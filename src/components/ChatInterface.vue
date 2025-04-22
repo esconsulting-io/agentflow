@@ -10,7 +10,14 @@ import { useToolStore } from '@/stores/tools'
 interface Message {
   role: 'user' | 'assistant' | 'error'
   content: string
-  toolResults?: ToolResult[]
+  toolResults?: { tool: string; result: any }[]
+}
+
+interface StreamChunk {
+  type: 'content' | 'tool_start' | 'tool_end' | 'error'
+  content?: string
+  tool?: string
+  result?: any
 }
 
 const messages = ref<Message[]>([])
@@ -54,31 +61,99 @@ const handleSubmit = async () => {
   error.value = null
 
   try {
-    const response = await sendMessage({
-      message: userMessage,
-      enabled_tools: toolStore.getSelectedTools(),
-      history: messages.value
-        .filter(m => m.role === 'user' || m.role === 'assistant')  // Only include user and assistant messages
-        .map(m => ({
-          role: m.role as 'user' | 'assistant',
-          content: m.content
-        }))
+    const response = await fetch('/api/agent', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        message: userMessage,
+        history: messages.value.slice(0, -1),
+        stream: toolStore.streamingEnabled,
+        enabled_tools: toolStore.getSelectedTools()
+      })
     })
     
-    console.log('Received response:', response)  // Debug log
-    
-    if (!response.response) {
-      throw new Error('Received empty response from server')
+    if (toolStore.streamingEnabled) {
+      // Initialize assistant message but don't add it to messages yet
+      const assistantMessage: Message = {
+        role: 'assistant',
+        content: '',
+        toolResults: []
+      }
+      let hasAddedMessage = false
+      
+      const reader = response.body?.getReader()
+      if (!reader) throw new Error('Response body is null')
+      
+      const decoder = new TextDecoder()
+      
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        
+        const chunk = decoder.decode(value)
+        const lines = chunk.split('\n').filter(line => line.trim())
+        
+        for (const line of lines) {
+          try {
+            const data = JSON.parse(line) as StreamChunk
+            
+            switch (data.type) {
+              case 'content':
+                if (data.content) {
+                  if (!hasAddedMessage) {
+                    messages.value.push(assistantMessage)
+                    hasAddedMessage = true
+                  }
+                  assistantMessage.content += data.content
+                }
+                break
+              case 'tool_start':
+                if (data.tool) {
+                  if (!hasAddedMessage) {
+                    messages.value.push(assistantMessage)
+                    hasAddedMessage = true
+                  }
+                  assistantMessage.toolResults?.push({
+                    tool: data.tool,
+                    result: 'Processing...'
+                  })
+                }
+                break
+              case 'tool_end':
+                if (data.tool && data.result) {
+                  const toolResult = assistantMessage.toolResults?.find(r => r.tool === data.tool)
+                  if (toolResult) {
+                    toolResult.result = data.result
+                  }
+                }
+                break
+              case 'error':
+                console.error('Stream error:', data.content)
+                break
+            }
+          } catch (e) {
+            console.error('Error parsing stream chunk:', e)
+          }
+        }
+      }
+    } else {
+      // Handle non-streaming response
+      const data = await response.json()
+      messages.value.push({
+        role: 'assistant',
+        content: data.content,
+        toolResults: data.toolResults || []
+      })
     }
-    
+  } catch (error) {
+    console.error('Error:', error)
     messages.value.push({
       role: 'assistant',
-      content: response.response || 'No response content available',  // Fallback content
-      toolResults: response.tool_results || []
+      content: 'An error occurred while processing your request.',
+      toolResults: []
     })
-  } catch (err) {
-    console.error('Error in handleSubmit:', err)  // Debug log
-    handleError(err instanceof Error ? err : new Error('Failed to send message'))
   } finally {
     isLoading.value = false
   }

@@ -7,6 +7,7 @@ export const useToolStore = defineStore('tools', () => {
   const tools = ref<Tool[]>([])
   const selectedTools = ref<Set<string>>(new Set())
   const isLoading = ref(false)
+  const streamingEnabled = ref(true)  // Default to true
 
   async function fetchTools() {
     isLoading.value = true
@@ -29,6 +30,7 @@ export const useToolStore = defineStore('tools', () => {
     tools,
     selectedTools,
     isLoading,
+    streamingEnabled,
     fetchTools,
     getSelectedTools
   }

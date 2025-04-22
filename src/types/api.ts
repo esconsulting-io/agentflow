@@ -21,4 +21,12 @@ export interface AgentRequest {
     role: 'user' | 'assistant'
     content: string
   }>
+  stream?: boolean
+}
+
+export interface StreamChunk {
+  type: 'content' | 'tool_start' | 'tool_end'
+  content?: string
+  tool?: string
+  result?: any
 } 

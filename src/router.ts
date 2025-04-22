@@ -1,6 +1,7 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import ChatInterface from './components/ChatInterface.vue'
 import Tools from './pages/Tools.vue'
+import Settings from './components/Settings.vue'
 
 const router = createRouter({
   history: createWebHistory(),
@@ -12,6 +13,10 @@ const router = createRouter({
     {
       path: '/tools',
       component: Tools
+    },
+    {
+      path: '/settings',
+      component: Settings
     }
   ]
 })

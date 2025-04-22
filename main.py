@@ -1,8 +1,9 @@
 import os
 import importlib
 import inspect
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from dotenv import load_dotenv
 import openai
@@ -45,10 +46,22 @@ class ToolRequest(BaseModel):
 class ToolResponse(BaseModel):
     result: Any
 
+class ToolResult(BaseModel):
+    tool: str
+    result: Any
+
+class HistoryMessage(BaseModel):
+    role: str
+    content: str
+    tool_results: Optional[List[ToolResult]] = None
+    tool_calls: Optional[List[Dict[str, Any]]] = None
+    tool_call_id: Optional[str] = None
+
 class AgentRequest(BaseModel):
     message: str
     enabled_tools: List[str] = []
-    history: List[Dict[str, str]] = []
+    history: List[HistoryMessage] = []
+    stream: bool = True
 
 class Tool(BaseModel):
     name: str
@@ -71,6 +84,100 @@ async def list_tools():
         logger.error(f"Error listing tools: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
+async def stream_response(messages: List[Dict], openai_tools: List[Dict]):
+    try:
+        # Convert rich history format to OpenAI format
+        openai_messages = []
+        for msg in messages:
+            if msg.get("role") in ["user", "assistant", "tool"]:
+                openai_msg = {
+                    "role": msg["role"],
+                    "content": msg["content"]
+                }
+                
+                # Include tool calls if present
+                if msg.get("tool_calls"):
+                    openai_msg["tool_calls"] = msg["tool_calls"]
+                
+                # Include tool_call_id if present (for tool responses)
+                if msg.get("tool_call_id"):
+                    openai_msg["tool_call_id"] = msg["tool_call_id"]
+                
+                openai_messages.append(openai_msg)
+
+        response = client.chat.completions.create(
+            model="gpt-4o",
+            messages=openai_messages,
+            tools=openai_tools,
+            tool_choice="auto",
+            stream=True
+        )
+        
+        collected_content = ""
+        
+        for chunk in response:
+            if not chunk.choices[0].delta:
+                continue
+                
+            delta = chunk.choices[0].delta
+            
+            # If we have content, stream it
+            if delta.content:
+                collected_content += delta.content
+                yield json.dumps({"type": "content", "content": delta.content}) + "\n"
+            
+            # If we have tool calls
+            if delta.tool_calls:
+                for tool_call in delta.tool_calls:
+                    if tool_call.function:
+                        tool_name = tool_call.function.name
+                        tool_args = eval(tool_call.function.arguments)
+                        
+                        # Signal tool start
+                        yield json.dumps({"type": "tool_start", "tool": tool_name}) + "\n"
+                        
+                        # Execute tool
+                        result = await mcp.call_tool(tool_name, tool_args)
+                        
+                        # Signal tool end with result
+                        yield json.dumps({
+                            "type": "tool_end",
+                            "tool": tool_name,
+                            "result": str(result[0].text) if isinstance(result, list) else str(result)
+                        }) + "\n"
+                        
+                        # Add tool results to conversation
+                        messages.extend([
+                            {
+                                "role": "assistant",
+                                "content": collected_content,
+                                "tool_calls": [{"id": tool_call.id, "type": "function", "function": {"name": tool_name, "arguments": json.dumps(tool_args)}}]
+                            },
+                            {
+                                "role": "tool",
+                                "tool_call_id": tool_call.id,
+                                "content": json.dumps(result[0].text) if isinstance(result, list) else str(result)
+                            }
+                        ])
+                        
+                        # Get final response after tool execution
+                        final_response = client.chat.completions.create(
+                            model="gpt-4o",
+                            messages=messages,
+                            stream=True
+                        )
+                        
+                        for final_chunk in final_response:
+                            if final_chunk.choices[0].delta.content:
+                                yield json.dumps({
+                                    "type": "content",
+                                    "content": final_chunk.choices[0].delta.content
+                                }) + "\n"
+                                
+    except Exception as e:
+        logger.error(f"Error in stream_response: {e}")
+        yield json.dumps({"type": "error", "content": str(e)}) + "\n"
+
 @app.post("/agent")
 async def agent_interaction(request: AgentRequest) -> Dict[str, Any]:
     """Handle agent interactions using OpenAI's function calling."""
@@ -92,7 +199,16 @@ async def agent_interaction(request: AgentRequest) -> Dict[str, Any]:
         ]
         
         # Initialize conversation with history and current message
-        messages = request.history + [{"role": "user", "content": request.message}]
+        history = [msg.model_dump() for msg in request.history]
+        messages = history + [{"role": "user", "content": request.message}]
+        
+        # If streaming is requested, return StreamingResponse
+        if request.stream:
+            return StreamingResponse(
+                stream_response(messages, openai_tools),
+                media_type="text/event-stream"
+            )
+            
         tool_results = []
         max_iterations = 5
         
