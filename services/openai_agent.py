@@ -40,19 +40,29 @@ def extract_tool_result(result: Any) -> str:
 
 async def process_tool_call(tool_call: Any, tool_args: Dict[str, Any]) -> Dict[str, Any]:
     """Process a single tool call and return the result."""
+    if not tool_call.function.name:
+        error_msg = "Tool call received with no tool name"
+        logger.error(error_msg)
+        raise ValueError(error_msg)
+        
     tool_name = tool_call.function.name
     logger.info(f"Calling tool: {tool_name} with args: {tool_args}")
     
-    result = await mcp.call_tool(tool_name, tool_args)
-    result_text = extract_tool_result(result)
-    logger.debug(f"Tool result: {result_text}")
-    
-    return {
-        "tool": tool_name,
-        "result": result_text,
-        "id": tool_call.id,
-        "arguments": tool_call.function.arguments
-    }
+    try:
+        # Pass arguments directly to call_tool
+        result = await mcp.call_tool(tool_name, tool_args)
+        result_text = extract_tool_result(result)
+        logger.debug(f"Tool result: {result_text}")
+        
+        return {
+            "tool": tool_name,
+            "result": result_text,
+            "id": tool_call.id,
+            "arguments": tool_call.function.arguments
+        }
+    except Exception as e:
+        logger.error(f"Error executing tool {tool_name}: {e}")
+        raise
 
 async def stream_response(messages: List[Dict], openai_tools: List[Dict]):
     """Stream responses from OpenAI, including tool calls and their results."""
@@ -86,84 +96,87 @@ async def stream_response(messages: List[Dict], openai_tools: List[Dict]):
             
             if delta.tool_calls:
                 for tool_call in delta.tool_calls:
-                    if tool_call.id and tool_call.function and tool_call.function.name:
-                        if current_tool_call and accumulated_args:
-                            error_msg = f"Previous tool call to {current_tool_call['name']} was incomplete. Discarding."
-                            logger.error(error_msg)
-                            yield json.dumps({"type": "error", "content": error_msg}) + "\n"
-                        
-                        current_tool_call = {
-                            "id": tool_call.id,
-                            "name": tool_call.function.name,
-                            "args": ""
-                        }
-                        accumulated_args = ""
+                    # Initialize or update current tool call
+                    if tool_call.id:
+                        if not current_tool_call or current_tool_call.id != tool_call.id:
+                            current_tool_call = tool_call
+                            accumulated_args = ""
                     
+                    # Accumulate function arguments
                     if tool_call.function and tool_call.function.arguments:
                         accumulated_args += tool_call.function.arguments
                         
                         try:
+                            # Check if we have complete JSON
                             if accumulated_args.strip().startswith("{") and accumulated_args.strip().endswith("}"):
                                 tool_args = json.loads(accumulated_args)
                                 
-                                if current_tool_call:
-                                    tool_name = current_tool_call["name"]
-                                    yield json.dumps({"type": "tool_start", "tool": tool_name}) + "\n"
+                                # Get tool name from the current tool call
+                                tool_name = current_tool_call.function.name
+                                if not tool_name:
+                                    logger.error("Tool name is None, skipping tool call")
+                                    continue
                                     
-                                    try:
-                                        result = await process_tool_call(tool_call, tool_args)
-                                        yield json.dumps({
-                                            "type": "tool_end",
-                                            "tool": tool_name,
-                                            "result": result["result"]
-                                        }) + "\n"
-                                        
-                                        messages.extend([
-                                            {
-                                                "role": "assistant",
-                                                "content": collected_content,
-                                                "tool_calls": [{
-                                                    "id": result["id"],
-                                                    "type": "function",
-                                                    "function": {
-                                                        "name": tool_name,
-                                                        "arguments": result["arguments"]
-                                                    }
-                                                }]
-                                            },
-                                            {
-                                                "role": "tool",
-                                                "tool_call_id": result["id"],
-                                                "content": result["result"]
-                                            }
-                                        ])
-                                        
-                                        final_response = client.chat.completions.create(
-                                            model="gpt-4o",
-                                            messages=convert_to_openai_messages(messages),
-                                            tools=openai_tools,
-                                            tool_choice="none",
-                                            stream=True
-                                        )
-                                        
-                                        for chunk in final_response:
-                                            if chunk.choices[0].delta.content:
-                                                yield json.dumps({
-                                                    "type": "content",
-                                                    "content": chunk.choices[0].delta.content
-                                                }) + "\n"
-                                        
-                                        current_tool_call = None
-                                        accumulated_args = ""
-                                        
-                                    except Exception as tool_error:
-                                        error_msg = f"Error executing tool {tool_name}: {str(tool_error)}"
-                                        logger.error(error_msg)
-                                        yield json.dumps({"type": "error", "content": error_msg}) + "\n"
-                                        current_tool_call = None
-                                        accumulated_args = ""
-                                        
+                                yield json.dumps({"type": "tool_start", "tool": tool_name}) + "\n"
+                                
+                                try:
+                                    result = await process_tool_call(current_tool_call, tool_args)
+                                    yield json.dumps({
+                                        "type": "tool_end",
+                                        "tool": tool_name,
+                                        "result": result["result"]
+                                    }) + "\n"
+                                    
+                                    # Update messages with tool call and result
+                                    messages.extend([
+                                        {
+                                            "role": "assistant",
+                                            "content": collected_content,
+                                            "tool_calls": [{
+                                                "id": result["id"],
+                                                "type": "function",
+                                                "function": {
+                                                    "name": tool_name,
+                                                    "arguments": result["arguments"]
+                                                }
+                                            }]
+                                        },
+                                        {
+                                            "role": "tool",
+                                            "tool_call_id": result["id"],
+                                            "content": result["result"]
+                                        }
+                                    ])
+                                    
+                                    # Get final response after tool call
+                                    final_response = client.chat.completions.create(
+                                        model="gpt-4o",
+                                        messages=convert_to_openai_messages(messages),
+                                        tools=openai_tools,
+                                        tool_choice="none",
+                                        stream=True
+                                    )
+                                    
+                                    for chunk in final_response:
+                                        if chunk.choices[0].delta.content:
+                                            yield json.dumps({
+                                                "type": "content",
+                                                "content": chunk.choices[0].delta.content
+                                            }) + "\n"
+                                    
+                                    # Reset for next potential tool call
+                                    current_tool_call = None
+                                    accumulated_args = ""
+                                    
+                                except Exception as tool_error:
+                                    error_msg = f"Error executing tool {tool_name}: {str(tool_error)}"
+                                    logger.error(error_msg)
+                                    yield json.dumps({"type": "error", "content": error_msg}) + "\n"
+                                    current_tool_call = None
+                                    accumulated_args = ""
+                                    
                         except json.JSONDecodeError:
+                            # Continue accumulating if JSON is incomplete
                             pass
                         
     except Exception as e:

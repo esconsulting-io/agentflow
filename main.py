@@ -1,12 +1,13 @@
 import os
 import logging
+import importlib
+import pkgutil
 from typing import List, Dict, Any, Optional
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from tools import mcp
 from services import openai_agent
-from services.tool_loader import ToolLoader
 
 # Configure logging
 logging.basicConfig(
@@ -22,10 +23,23 @@ logger.setLevel(logging.DEBUG)
 # Test log to verify configuration
 logger.debug("Logging initialized")
 
-# Load all tools using the ToolLoader service
-tool_loader = ToolLoader()
-loaded_tools = tool_loader.load_tools()
-logger.info(f"Successfully loaded tools: {', '.join(loaded_tools)}")
+# Automatically import all tools from the tools directory
+def load_tools():
+    """Dynamically load all tool modules from the tools package."""
+    import tools
+    tools_path = os.path.dirname(tools.__file__)
+    logger.info(f"Loading tools from: {tools_path}")
+    
+    for _, name, _ in pkgutil.iter_modules([tools_path]):
+        if name not in ['mcp', '__init__']:  # Skip mcp and __init__
+            try:
+                importlib.import_module(f'tools.{name}')
+                logger.info(f"Loaded tool module: {name}")
+            except Exception as e:
+                logger.error(f"Failed to load tool module {name}: {e}")
+
+# Load all tools
+load_tools()
 
 # Initialize FastAPI app
 app = FastAPI()
