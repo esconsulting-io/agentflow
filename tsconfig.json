@@ -7,7 +7,7 @@
     "skipLibCheck": true,
 
     /* Bundler mode */
-    "moduleResolution": "bundler",
+    "moduleResolution": "node",
     "allowImportingTsExtensions": true,
     "resolveJsonModule": true,
     "isolatedModules": true,
@@ -21,10 +21,11 @@
     "noFallthroughCasesInSwitch": true,
 
     /* Vue */
-    "types": ["vite/client"],
+    "types": ["vite/client", "vue"],
     "paths": {
       "@/*": ["./src/*"]
-    }
+    },
+    "allowJs": true
   },
   "include": [
     "src/**/*.ts",

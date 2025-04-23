@@ -4,6 +4,18 @@ import { storeToRefs } from 'pinia'
 import { useChatStore } from '../stores/chatStore'
 import type { HistoryMessage } from '../types'
 
+interface ToolResult {
+  tool: string;
+  result: any;
+  error?: boolean;
+}
+
+interface Message {
+  role: 'user' | 'assistant';
+  content: string;
+  tool_results?: ToolResult[];
+}
+
 const chatStore = useChatStore()
 // Use storeToRefs to maintain reactivity
 const { messages, isLoading } = storeToRefs(chatStore)
@@ -67,9 +79,14 @@ function clearChat() {
       <div v-for="(message, index) in messages" :key="index" class="message" :class="message.role">
         <div class="content">{{ message.content }}</div>
         <div v-if="message.tool_results" class="tool-results">
-          <div v-for="(result, idx) in message.tool_results" :key="idx" class="tool-result">
-            <div class="tool-name">{{ result.tool }}</div>
-            <div class="result">{{ result.result }}</div>
+          <div v-for="tool_result in message.tool_results" :key="tool_result.tool" class="tool-result">
+            <div class="tool-header">
+              <span class="tool-name">{{ tool_result.tool }}</span>
+              <span v-if="(tool_result as ToolResult).error" class="error-badge">Error</span>
+            </div>
+            <div :class="{ 'error-result': (tool_result as ToolResult).error }" class="result-content">
+              {{ typeof tool_result.result === 'object' ? JSON.stringify(tool_result.result, null, 2) : tool_result.result }}
+            </div>
           </div>
         </div>
       </div>
@@ -128,16 +145,60 @@ function clearChat() {
 }
 
 .tool-results {
-  margin-top: 10px;
-  padding: 8px;
+  margin-top: 12px;
+  padding: 12px;
   background-color: #f8f9fa;
-  border-radius: 4px;
+  border-radius: 6px;
+  border: 1px solid #e9ecef;
+}
+
+.tool-result {
+  margin-bottom: 12px;
+  &:last-child {
+    margin-bottom: 0;
+  }
+}
+
+.tool-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
 }
 
 .tool-name {
-  font-weight: bold;
-  margin-bottom: 4px;
+  font-weight: 600;
   color: #1976d2;
+  font-size: 0.9rem;
+}
+
+.error-badge {
+  background-color: #dc3545;
+  color: white;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 0.8rem;
+}
+
+.result-content {
+  background-color: white;
+  padding: 8px;
+  border-radius: 4px;
+  border: 1px solid #dee2e6;
+  font-family: monospace;
+  white-space: pre-wrap;
+  word-break: break-word;
+  
+  &.error {
+    background-color: #fff5f5;
+    border-color: #dc3545;
+    color: #dc3545;
+  }
+  
+  pre {
+    margin: 0;
+    font-size: 0.9rem;
+  }
 }
 
 .input-container {
