@@ -2,7 +2,7 @@
 import { ref } from 'vue'
 import { marked } from 'marked'
 import hljs from 'highlight.js'
-import { PaperAirplaneIcon } from '@heroicons/vue/24/solid'
+import { PaperAirplaneIcon, ChevronDownIcon, ChevronRightIcon } from '@heroicons/vue/24/solid'
 import { sendMessage } from '@/services/api'
 import type { ToolResult } from '@/types/api'
 import { useToolStore } from '@/stores/tools'
@@ -20,11 +20,16 @@ interface StreamChunk {
   result?: any
 }
 
+interface ToolResultState {
+  [key: string]: boolean;
+}
+
 const messages = ref<Message[]>([])
 const newMessage = ref('')
 const isLoading = ref(false)
 const error = ref<string | null>(null)
 const toolStore = useToolStore()
+const expandedTools = ref<ToolResultState>({})
 
 marked.use({
   gfm: true,
@@ -46,6 +51,22 @@ const handleError = (error: Error) => {
     role: 'error',
     content: error.message || 'An unexpected error occurred'
   })
+}
+
+const toggleToolResult = (messageIndex: number, toolIndex: number) => {
+  const key = `${messageIndex}-${toolIndex}`
+  expandedTools.value[key] = !expandedTools.value[key]
+}
+
+const prettyPrint = (result: any): string => {
+  if (typeof result === 'string') {
+    try {
+      return JSON.stringify(JSON.parse(result), null, 2)
+    } catch {
+      return result
+    }
+  }
+  return JSON.stringify(result, null, 2)
 }
 
 const handleSubmit = async () => {
@@ -162,7 +183,7 @@ const handleSubmit = async () => {
   <div class="flex flex-col h-full">
     <!-- Chat Messages -->
     <div class="flex-1 overflow-y-auto p-4 space-y-4">
-      <template v-for="(message, index) in messages" :key="index">
+      <template v-for="(message, messageIndex) in messages" :key="messageIndex">
         <!-- User Message -->
         <div v-if="message.role === 'user'" 
              class="flex justify-end">
@@ -182,7 +203,8 @@ const handleSubmit = async () => {
         <!-- Assistant Message -->
         <div v-else class="flex flex-col space-y-2">
           <!-- Only show content div if we have content -->
-          <div v-if="message.content || (message.toolResults && message.toolResults.length > 0)" class="bg-gray-100 rounded-lg px-4 py-2 max-w-3xl">
+          <div v-if="message.content || (message.toolResults && message.toolResults.length > 0)" 
+               class="bg-gray-100 rounded-lg px-4 py-2 max-w-3xl">
             <div v-if="message.content" v-html="marked(message.content)" class="prose"></div>
           </div>
           
@@ -190,14 +212,28 @@ const handleSubmit = async () => {
           <div v-if="message.toolResults && message.toolResults.length > 0" 
                class="ml-4 space-y-2">
             <div class="text-sm text-gray-500 italic">Tools used:</div>
-            <div v-for="(result, idx) in message.toolResults" 
-                 :key="idx"
-                 class="bg-gray-50 border border-gray-200 rounded p-2 overflow-x-auto">
-              <div class="font-medium text-sm text-gray-600">
-                {{ result.tool }}
+            <div v-for="(result, toolIndex) in message.toolResults" 
+                 :key="toolIndex"
+                 class="bg-gray-50 border border-gray-200 rounded-lg overflow-hidden">
+              <!-- Tool Header -->
+              <div 
+                @click="toggleToolResult(messageIndex, toolIndex)"
+                class="w-full px-4 py-2 flex items-center justify-between hover:bg-gray-100 transition-colors duration-150 cursor-pointer"
+              >
+                <div class="flex items-center space-x-2">
+                  <component 
+                    :is="expandedTools[`${messageIndex}-${toolIndex}`] ? ChevronDownIcon : ChevronRightIcon"
+                    class="h-4 w-4 text-gray-500"
+                  />
+                  <span class="font-medium text-sm text-gray-700">{{ result.tool }}</span>
+                </div>
+                <span class="text-xs text-gray-500">Function call</span>
               </div>
-              <div class="mt-1 text-sm text-gray-600 whitespace-pre-wrap break-words max-w-full">
-                {{ typeof result.result === 'string' ? result.result : JSON.stringify(result.result, null, 2) }}
+              
+              <!-- Tool Content -->
+              <div v-if="expandedTools[`${messageIndex}-${toolIndex}`]"
+                   class="border-t border-gray-200">
+                <pre class="p-4 text-sm text-gray-600 overflow-x-auto whitespace-pre-wrap break-words bg-gray-50">{{ prettyPrint(result.result) }}</pre>
               </div>
             </div>
           </div>
