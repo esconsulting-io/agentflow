@@ -1,10 +1,13 @@
 import os
 import json
 import logging
+import asyncio
 from typing import List, Dict, Any
 import openai
 from dotenv import load_dotenv
 from tools import mcp
+from error_handling import AgentError, RetryStrategy
+from pydantic_ai.exceptions import ModelHTTPError, UnexpectedModelBehavior, AgentRunError
 
 # Configure logging
 logger = logging.getLogger(__name__)
@@ -12,6 +15,9 @@ logger = logging.getLogger(__name__)
 # Load environment variables and initialize client
 load_dotenv()
 client = openai.OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
+
+# Initialize retry strategy
+retry_strategy = RetryStrategy()
 
 def convert_to_openai_messages(messages: List[Dict]) -> List[Dict]:
     """Convert rich history format to OpenAI format."""
@@ -41,28 +47,47 @@ def extract_tool_result(result: Any) -> str:
 async def process_tool_call(tool_call: Any, tool_args: Dict[str, Any]) -> Dict[str, Any]:
     """Process a single tool call and return the result."""
     if not tool_call.function.name:
-        error_msg = "Tool call received with no tool name"
-        logger.error(error_msg)
-        raise ValueError(error_msg)
+        error = AgentError(
+            error_type="INVALID_TOOL_CALL",
+            error_message="Tool call received with no tool name",
+            context={"tool_call": tool_call},
+            retryable=False,
+            max_retries=0,
+            retry_delay=0
+        )
+        logger.error(error.error_message)
+        raise ValueError(error.error_message)
         
     tool_name = tool_call.function.name
     logger.info(f"Calling tool: {tool_name} with args: {tool_args}")
     
-    try:
-        # Pass arguments directly to call_tool
-        result = await mcp.call_tool(tool_name, tool_args)
-        result_text = extract_tool_result(result)
-        logger.debug(f"Tool result: {result_text}")
-        
-        return {
-            "tool": tool_name,
-            "result": result_text,
-            "id": tool_call.id,
-            "arguments": tool_call.function.arguments
-        }
-    except Exception as e:
-        logger.error(f"Error executing tool {tool_name}: {e}")
-        raise
+    while True:
+        try:
+            # Pass arguments directly to call_tool
+            result = await mcp.call_tool(tool_name, tool_args)
+            result_text = extract_tool_result(result)
+            logger.debug(f"Tool result: {result_text}")
+            
+            # Reset retry strategy on success
+            retry_strategy.reset()
+            
+            return {
+                "tool": tool_name,
+                "result": result_text,
+                "id": tool_call.id,
+                "arguments": tool_call.function.arguments
+            }
+        except Exception as e:
+            error = AgentError.from_pydantic_ai_error(e)
+            
+            if not retry_strategy.should_retry(error):
+                logger.error(f"Error executing tool {tool_name}: {e}")
+                raise
+            
+            retry_strategy.record_error(error)
+            delay = retry_strategy.get_next_delay()
+            logger.warning(f"Retrying tool {tool_name} after {delay} seconds (attempt {retry_strategy.current_retry})")
+            await asyncio.sleep(delay)
 
 async def stream_response(messages: List[Dict], openai_tools: List[Dict]):
     """Stream responses from OpenAI, including tool calls and their results."""
@@ -196,12 +221,24 @@ async def handle_agent_interaction(messages: List[Dict], openai_tools: List[Dict
         for iteration in range(max_iterations):
             logger.info(f"Conversation iteration {iteration + 1}/{max_iterations}")
             
-            response = client.chat.completions.create(
-                model="gpt-4o",
-                messages=convert_to_openai_messages(messages),
-                tools=openai_tools,
-                tool_choice="auto"
-            )
+            try:
+                response = client.chat.completions.create(
+                    model="gpt-4o",
+                    messages=convert_to_openai_messages(messages),
+                    tools=openai_tools,
+                    tool_choice="auto"
+                )
+            except Exception as e:
+                error = AgentError.from_pydantic_ai_error(e)
+                
+                if not retry_strategy.should_retry(error):
+                    raise
+                
+                retry_strategy.record_error(error)
+                delay = retry_strategy.get_next_delay()
+                logger.warning(f"Retrying OpenAI API call after {delay} seconds (attempt {retry_strategy.current_retry})")
+                await asyncio.sleep(delay)
+                continue
             
             message = response.choices[0].message
             
@@ -214,12 +251,28 @@ async def handle_agent_interaction(messages: List[Dict], openai_tools: List[Dict
             for tool_call in message.tool_calls:
                 try:
                     if not tool_call.function.arguments:
-                        logger.error(f"Tool {tool_call.function.name} was called with empty arguments")
+                        error = AgentError(
+                            error_type="EMPTY_ARGUMENTS",
+                            error_message=f"Tool {tool_call.function.name} was called with empty arguments",
+                            context={"tool_call": tool_call},
+                            retryable=False,
+                            max_retries=0,
+                            retry_delay=0
+                        )
+                        logger.error(error.error_message)
                         continue
                     
                     tool_args = json.loads(tool_call.function.arguments)
                     if not tool_args:
-                        logger.error(f"Tool {tool_call.function.name} was called with empty parsed arguments")
+                        error = AgentError(
+                            error_type="EMPTY_PARSED_ARGUMENTS",
+                            error_message=f"Tool {tool_call.function.name} was called with empty parsed arguments",
+                            context={"tool_call": tool_call, "tool_args": tool_args},
+                            retryable=False,
+                            max_retries=0,
+                            retry_delay=0
+                        )
+                        logger.error(error.error_message)
                         continue
                         
                     result = await process_tool_call(tool_call, tool_args)
@@ -248,7 +301,8 @@ async def handle_agent_interaction(messages: List[Dict], openai_tools: List[Dict
                         }
                     ])
                     
-                except (json.JSONDecodeError, Exception) as e:
+                except Exception as e:
+                    error = AgentError.from_pydantic_ai_error(e)
                     logger.error(f"Error processing tool call: {str(e)}")
                     continue
         
