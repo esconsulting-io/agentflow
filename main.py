@@ -1,5 +1,7 @@
 import os
 import logging
+import importlib
+import pkgutil
 from typing import List, Dict, Any, Optional
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
@@ -21,9 +23,23 @@ logger.setLevel(logging.DEBUG)
 # Test log to verify configuration
 logger.debug("Logging initialized")
 
-# Import tools to register them with the MCP server
-import tools.calculator
-import tools.weather
+# Automatically import all tools from the tools directory
+def load_tools():
+    """Dynamically load all tool modules from the tools package."""
+    import tools
+    tools_path = os.path.dirname(tools.__file__)
+    logger.info(f"Loading tools from: {tools_path}")
+    
+    for _, name, _ in pkgutil.iter_modules([tools_path]):
+        if name not in ['mcp', '__init__']:  # Skip mcp and __init__
+            try:
+                importlib.import_module(f'tools.{name}')
+                logger.info(f"Loaded tool module: {name}")
+            except Exception as e:
+                logger.error(f"Failed to load tool module {name}: {e}")
+
+# Load all tools
+load_tools()
 
 # Initialize FastAPI app
 app = FastAPI()
