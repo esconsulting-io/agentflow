@@ -14,13 +14,24 @@ def calculator(operation: str, a: Union[int, float], b: Union[int, float]) -> di
     Perform basic arithmetic operations.
     
     Args:
-        operation: The arithmetic operation to perform
+        operation: The arithmetic operation to perform (add/addition, subtract/subtraction, multiply/multiplication, divide/division)
         a: First number
         b: Second number
         
     Returns:
         dict: Result of the calculation
     """
+    # Normalize operation names
+    operation_aliases = {
+        "addition": "add",
+        "subtraction": "subtract",
+        "multiplication": "multiply",
+        "division": "divide"
+    }
+    
+    # Convert operation alias to standard name if needed
+    operation = operation_aliases.get(operation, operation)
+    
     operations = {
         "add": lambda a, b: a + b,
         "subtract": lambda a, b: a - b,
@@ -29,7 +40,8 @@ def calculator(operation: str, a: Union[int, float], b: Union[int, float]) -> di
     }
     
     if operation not in operations:
-        return {"error": f"Unsupported operation: {operation}"}
+        valid_ops = list(operations.keys()) + list(operation_aliases.keys())
+        return {"error": f"Unsupported operation: {operation}. Valid operations are: {', '.join(valid_ops)}"}
     
     result = operations[operation](a, b)
     return {"result": result} 

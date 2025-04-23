@@ -75,13 +75,11 @@ const handleSubmit = async () => {
     })
     
     if (toolStore.streamingEnabled) {
-      // Initialize assistant message but don't add it to messages yet
       const assistantMessage: Message = {
         role: 'assistant',
         content: '',
         toolResults: []
       }
-      let hasAddedMessage = false
       
       const reader = response.body?.getReader()
       if (!reader) throw new Error('Response body is null')
@@ -102,25 +100,24 @@ const handleSubmit = async () => {
             switch (data.type) {
               case 'content':
                 if (data.content) {
-                  if (!hasAddedMessage) {
-                    messages.value.push(assistantMessage)
-                    hasAddedMessage = true
-                  }
                   assistantMessage.content += data.content
+                  // Only add message to chat once we have actual content
+                  if (!messages.value.includes(assistantMessage)) {
+                    messages.value.push(assistantMessage)
+                  }
                 }
                 break
+                
               case 'tool_start':
                 if (data.tool) {
-                  if (!hasAddedMessage) {
-                    messages.value.push(assistantMessage)
-                    hasAddedMessage = true
-                  }
+                  // Just collect the tool result
                   assistantMessage.toolResults?.push({
                     tool: data.tool,
                     result: 'Processing...'
                   })
                 }
                 break
+                
               case 'tool_end':
                 if (data.tool && data.result) {
                   const toolResult = assistantMessage.toolResults?.find(r => r.tool === data.tool)
@@ -129,6 +126,7 @@ const handleSubmit = async () => {
                   }
                 }
                 break
+                
               case 'error':
                 console.error('Stream error:', data.content)
                 break
@@ -183,9 +181,9 @@ const handleSubmit = async () => {
 
         <!-- Assistant Message -->
         <div v-else class="flex flex-col space-y-2">
-          <div class="bg-gray-100 rounded-lg px-4 py-2 max-w-3xl">
+          <!-- Only show content div if we have content -->
+          <div v-if="message.content || (message.toolResults && message.toolResults.length > 0)" class="bg-gray-100 rounded-lg px-4 py-2 max-w-3xl">
             <div v-if="message.content" v-html="marked(message.content)" class="prose"></div>
-            <div v-else class="text-gray-500 italic">No response content available</div>
           </div>
           
           <!-- Tool Results -->
