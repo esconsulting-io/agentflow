@@ -192,11 +192,13 @@ const handleSubmit = async () => {
             <div class="text-sm text-gray-500 italic">Tools used:</div>
             <div v-for="(result, idx) in message.toolResults" 
                  :key="idx"
-                 class="bg-gray-50 border border-gray-200 rounded p-2">
+                 class="bg-gray-50 border border-gray-200 rounded p-2 overflow-x-auto">
               <div class="font-medium text-sm text-gray-600">
                 {{ result.tool }}
               </div>
-              <pre class="mt-1 text-sm text-gray-400">{{ JSON.stringify(result.result, null, 2) }}</pre>
+              <div class="mt-1 text-sm text-gray-600 whitespace-pre-wrap break-words max-w-full">
+                {{ typeof result.result === 'string' ? result.result : JSON.stringify(result.result, null, 2) }}
+              </div>
             </div>
           </div>
         </div>
@@ -242,12 +244,44 @@ const handleSubmit = async () => {
   padding: 1rem;
   border-radius: 0.5rem;
   margin: 1rem 0;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-wrap: break-word;
 }
 
 .prose code {
   background-color: #f3f4f6;
   padding: 0.2rem 0.4rem;
   border-radius: 0.25rem;
-  font-size: 0.875em;
+  white-space: pre-wrap;
+  word-wrap: break-word;
+}
+
+/* Add these new styles */
+.overflow-x-auto {
+  max-width: 100%;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(156, 163, 175, 0.5) transparent;
+}
+
+.overflow-x-auto::-webkit-scrollbar {
+  height: 6px;
+}
+
+.overflow-x-auto::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.overflow-x-auto::-webkit-scrollbar-thumb {
+  background-color: rgba(156, 163, 175, 0.5);
+  border-radius: 3px;
+}
+
+.whitespace-pre-wrap {
+  white-space: pre-wrap;
+}
+
+.break-words {
+  word-wrap: break-word;
 }
 </style> 
