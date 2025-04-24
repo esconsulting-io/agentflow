@@ -31,6 +31,18 @@ const error = ref<string | null>(null)
 const toolStore = useToolStore()
 const expandedTools = ref<ToolResultState>({})
 
+// Add a computed property for marked content
+const getMarkedContent = (content: string) => {
+  return marked(content)
+}
+
+// Add a function to force Vue to recognize content updates
+const updateMessageContent = (message: Message, newContent: string) => {
+  message.content = newContent
+  // Force Vue to recognize the change by creating a new array reference
+  messages.value = [...messages.value]
+}
+
 marked.use({
   gfm: true,
   breaks: true,
@@ -101,11 +113,13 @@ const handleSubmit = async () => {
         content: '',
         toolResults: []
       }
+      messages.value.push(assistantMessage)
       
       const reader = response.body?.getReader()
       if (!reader) throw new Error('Response body is null')
       
       const decoder = new TextDecoder()
+      let accumulatedContent = ''
       
       while (true) {
         const { done, value } = await reader.read()
@@ -117,22 +131,23 @@ const handleSubmit = async () => {
         for (const line of lines) {
           try {
             const data = JSON.parse(line) as StreamChunk
+            console.log('Received chunk:', data)
             
             switch (data.type) {
               case 'content':
                 if (data.content) {
-                  assistantMessage.content += data.content
-                  // Only add message to chat once we have actual content
-                  if (!messages.value.includes(assistantMessage)) {
-                    messages.value.push(assistantMessage)
-                  }
+                  accumulatedContent += data.content
+                  updateMessageContent(assistantMessage, accumulatedContent)
+                  console.log('Updated content:', accumulatedContent)
                 }
                 break
                 
               case 'tool_start':
                 if (data.tool) {
-                  // Just collect the tool result
-                  assistantMessage.toolResults?.push({
+                  if (!assistantMessage.toolResults) {
+                    assistantMessage.toolResults = []
+                  }
+                  assistantMessage.toolResults.push({
                     tool: data.tool,
                     result: 'Processing...'
                   })
@@ -205,7 +220,7 @@ const handleSubmit = async () => {
           <!-- Only show content div if we have content -->
           <div v-if="message.content || (message.toolResults && message.toolResults.length > 0)" 
                class="bg-gray-100 rounded-lg px-4 py-2 max-w-3xl">
-            <div v-if="message.content" v-html="marked(message.content)" class="prose"></div>
+            <div v-if="message.content" v-html="getMarkedContent(message.content)" class="prose"></div>
           </div>
           
           <!-- Tool Results -->
