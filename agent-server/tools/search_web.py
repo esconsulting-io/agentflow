@@ -5,7 +5,7 @@ from typing import Optional
 from pydantic import BaseModel
 import httpx
 import json
-from tools import mcp
+from tools import tool
 
 logger = logging.getLogger(__name__)
 
@@ -13,7 +13,7 @@ class SearchWebInput(BaseModel):
     query: str
     max_results: Optional[int] = 3
 
-@mcp.tool()
+@tool(tags=["search", "web", "information"], group="Search")
 async def search_web(query: str, max_results: int = 3) -> dict:
     """
     Search the web for real-time information using Perplexity's API.

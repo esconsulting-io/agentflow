@@ -7,7 +7,7 @@
     "skipLibCheck": true,
 
     /* Bundler mode */
-    "moduleResolution": "bundler",
+    "moduleResolution": "node",
     "allowImportingTsExtensions": true,
     "resolveJsonModule": true,
     "isolatedModules": true,
@@ -20,13 +20,24 @@
     "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true,
 
-    /* Vue specific */
-    "allowJs": true,
-    "baseUrl": ".",
+    /* Vue */
+    "types": ["vite/client", "vue"],
     "paths": {
-      "@/*": ["src/*"]
-    }
+      "@/*": ["web-app/src/*"]
+    },
+    "allowJs": true,
+    "baseUrl": "."
   },
-  "include": ["src/**/*.ts", "src/**/*.d.ts", "src/**/*.tsx", "src/**/*.vue"],
-  "references": [{ "path": "./tsconfig.node.json" }]
+  "include": [
+    "web-app/src/**/*.ts",
+    "web-app/src/**/*.d.ts",
+    "web-app/src/**/*.tsx",
+    "web-app/src/**/*.vue",
+    "vite.config.ts"
+  ],
+  "references": [
+    {
+      "path": "./tsconfig.node.json"
+    }
+  ]
 } 

@@ -1,6 +1,6 @@
 from typing import Optional
 from pydantic import BaseModel
-from tools import mcp
+from tools import tool
 
 class AccountSummaryInput(BaseModel):
     account_name: str
@@ -10,7 +10,7 @@ class AccountSummaryInput(BaseModel):
     include_opportunities: Optional[bool] = True
     include_next_best_summary: Optional[bool] = True
 
-@mcp.tool()
+@tool(tags=["account", "analytics", "summary", "customer", "insights", "metrics", "health", "opportunities"], group="Account Analytics")
 def get_account_summary(
     account_name: str,
     include_health_score: bool = True,

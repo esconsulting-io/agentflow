@@ -1,14 +1,13 @@
 from typing import Union
 from pydantic import BaseModel
-from tools import mcp
+from tools import tool
 
 class CalculatorInput(BaseModel):
     operation: str
     a: Union[int, float]
     b: Union[int, float]
 
-
-@mcp.tool()
+@tool(tags=["math", "arithmetic", "calculation", "compute", "numbers"], group="Calculator")
 def calculator(operation: str, a: Union[int, float], b: Union[int, float]) -> dict:
     """
     Perform basic arithmetic operations.

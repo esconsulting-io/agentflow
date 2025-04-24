@@ -2,13 +2,13 @@ from typing import Optional
 from pydantic import BaseModel
 import random
 from datetime import datetime
-from tools import mcp
+from tools import tool
 
 class WeatherInput(BaseModel):
     location: str
     units: Optional[str] = "celsius"
 
-@mcp.tool()
+@tool(tags=["weather", "location", "environment", "forecast", "temperature"], group="Weather & Environment")
 def get_weather(location: str, units: str = "celsius") -> dict:
     """
     Get mock weather data for a location.
