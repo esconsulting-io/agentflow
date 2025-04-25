@@ -1,3 +1,5 @@
 """
 Services package for handling various backend functionalities.
-""" 
+"""
+
+# This file makes Python treat the 'services' directory as a package. 

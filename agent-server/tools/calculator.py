@@ -1,11 +1,32 @@
 from typing import Union
-from pydantic import BaseModel
+from enum import Enum
+from pydantic import BaseModel, validator
 from tools import tool
 
+class OperationType(str, Enum):
+    ADD = "add"
+    SUBTRACT = "subtract"
+    MULTIPLY = "multiply"
+    DIVIDE = "divide"
+    ADDITION = "addition"
+    SUBTRACTION = "subtraction"
+    MULTIPLICATION = "multiplication"
+    DIVISION = "division"
+
 class CalculatorInput(BaseModel):
-    operation: str
+    operation: OperationType
     a: Union[int, float]
     b: Union[int, float]
+
+    @validator('operation')
+    def normalize_operation(cls, v):
+        operation_aliases = {
+            "addition": "add",
+            "subtraction": "subtract",
+            "multiplication": "multiply",
+            "division": "divide"
+        }
+        return operation_aliases.get(v, v)
 
 @tool(tags=["math", "arithmetic", "calculation", "compute", "numbers"], group="Calculator")
 def calculator(operation: str, a: Union[int, float], b: Union[int, float]) -> dict:
