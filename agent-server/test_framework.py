@@ -1091,3 +1091,60 @@ async def test_sequential_tool_calls_via_api():
         except Exception as e:
             print(f"Test failed with error: {e}")
             raise
+
+@pytest.mark.asyncio
+async def test_simple_non_tool_streaming():
+    """Test a simple streaming request that doesn't use any tools."""
+    print("\nStarting simple non-tool streaming test...")
+    async with AsyncClient(base_url="http://localhost:8000", timeout=30.0) as client:
+        print("Sending request to /agent...")
+        try:
+            response = await client.post("/agent", json={
+                "message": "Tell me a simple fact about Python programming language.",
+                "stream": True,
+                "enabled_tools": []  # Explicitly disable tools
+            })
+            print(f"Received response with status code: {response.status_code}")
+            assert response.status_code == 200
+
+            content_chunks = []
+            tool_calls = []
+            
+            print("Reading stream...")
+            async for line in response.aiter_lines():
+                if not line.startswith("data: "):
+                    continue
+                
+                chunk = line[len("data: "):]
+                if not chunk.strip():
+                    continue
+                    
+                try:
+                    data = json.loads(chunk)
+                    if data.get("type") == "content":
+                        content_chunks.append(data.get("data", ""))
+                    elif data.get("type") in ["tool_start", "tool_end"]:
+                        tool_calls.append(data)
+                except Exception as e:
+                    print(f"Error parsing chunk: {e}")
+                    continue
+            
+            # Join all content chunks to get the full response
+            full_content = "".join(content_chunks)
+            
+            # Verify we got actual textual content
+            assert len(full_content) > 0, "Expected non-empty response content"
+            print(f"Received content of length {len(full_content)}")
+            
+            # Verify no tool calls were made
+            assert len(tool_calls) == 0, "Expected no tool calls in this test"
+            
+            # Basic verification that the response is about Python
+            assert "Python" in full_content, "Expected response to mention Python"
+            
+        except httpx.ReadTimeout:
+            print("Test timed out waiting for response")
+            raise
+        except Exception as e:
+            print(f"Test failed with error: {e}")
+            raise

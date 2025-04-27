@@ -1,9 +1,11 @@
-from typing import Optional, Dict, Any, Callable, List, TYPE_CHECKING, Union
+from typing import Optional, Dict, Any, Callable, List, TYPE_CHECKING, Union, Type
 import logging
 import asyncio
 import inspect
+import re
 from functools import wraps
 from dataclasses import dataclass
+from enum import Enum
 
 # Use TYPE_CHECKING to avoid circular import issues with type hints
 if TYPE_CHECKING:
@@ -14,6 +16,13 @@ from .registry import agent_registry, deferred_registrations
 
 logger = logging.getLogger(__name__)
 
+class RetryStrategy(str, Enum):
+    """Retry strategies for tools."""
+    NONE = "none"
+    SIMPLE = "simple"
+    EXPONENTIAL_BACKOFF = "exponential_backoff"
+    CONDITIONAL = "conditional"
+
 @dataclass
 class ToolMetadata:
     agent: List[str]  # List of agent names this tool is registered with
@@ -21,7 +30,136 @@ class ToolMetadata:
     description: str
     tags: Optional[List[str]] = None
     group: Optional[str] = None
+    
+    # Retry configuration
     max_retries: Optional[int] = None
+    retry_strategy: Optional[RetryStrategy] = None
+    retry_delay: Optional[float] = None
+    backoff_factor: Optional[float] = None
+    retry_on_exceptions: Optional[List[Type[Exception]]] = None
+    max_retry_time: Optional[float] = None
+    
+    # Examples and parameter descriptions
+    examples: Optional[List[Dict[str, Any]]] = None
+    param_descriptions: Optional[Dict[str, str]] = None
+
+def extract_examples_from_docstring(docstring: str) -> List[Dict[str, Any]]:
+    """
+    Extract examples from a docstring.
+    
+    Looks for sections marked with "Examples:" and parses the code blocks that follow.
+    """
+    if not docstring:
+        return []
+    
+    examples = []
+    # Find the Examples section
+    match = re.search(r'Examples?:(.*?)(?:$|(?:\n\s*\n)|\Z)', docstring, re.DOTALL)
+    if not match:
+        return []
+    
+    examples_text = match.group(1).strip()
+    
+    # Parse examples in doctest format (>>> followed by code)
+    doctest_examples = re.findall(r'>>>(.+?)\n(.+?)(?=\n>>>|\Z)', examples_text, re.DOTALL)
+    for input_code, output_code in doctest_examples:
+        try:
+            # Clean and parse the input
+            input_code = input_code.strip()
+            func_match = re.match(r'([a-zA-Z0-9_]+)\((.*)\)', input_code)
+            if func_match:
+                func_name = func_match.group(1)
+                params_str = func_match.group(2)
+                
+                # Parse parameters
+                # This is a simplified parser and may not handle all cases correctly
+                # For complex parameter parsing, consider using ast.parse
+                params = {}
+                if params_str:
+                    # Handle keyword arguments
+                    if '=' in params_str:
+                        for param in params_str.split(','):
+                            if '=' in param:
+                                key, value = param.split('=', 1)
+                                params[key.strip()] = eval(value.strip())
+                            else:
+                                # Positional arguments not supported in this simple parser
+                                pass
+                    else:
+                        # Handle positional arguments (very simplified)
+                        # This doesn't handle complex types correctly
+                        args = params_str.split(',')
+                        for i, arg in enumerate(args):
+                            params[f"arg{i}"] = eval(arg.strip())
+            
+                # Parse the output
+                output = eval(output_code.strip())
+                
+                examples.append({
+                    "input": params,
+                    "output": output
+                })
+        except Exception as e:
+            logger.warning(f"Failed to parse example: {e}")
+            continue
+    
+    return examples
+
+def extract_param_descriptions(docstring: str) -> Dict[str, str]:
+    """
+    Extract parameter descriptions from a docstring.
+    
+    Supports several docstring formats including Google style, NumPy style, and reST.
+    """
+    if not docstring:
+        return {}
+    
+    param_descriptions = {}
+    
+    # Check for Google style docstrings
+    args_match = re.search(r'Args:(.*?)(?:$|(?:\n\s*\n)|\Z|Returns:|\n\s*Yields:|\n\s*Raises:)', docstring, re.DOTALL)
+    if args_match:
+        args_text = args_match.group(1)
+        param_matches = re.findall(r'(\w+)(?:\s*\(.+?\))?:(.*?)(?=$|(?:\n\s+\w+(?:\s*\(.+?\))?:))', args_text, re.DOTALL)
+        for param_name, description in param_matches:
+            param_descriptions[param_name] = description.strip()
+        return param_descriptions
+    
+    # Check for reST style docstrings
+    rest_matches = re.findall(r':param\s+(\w+):(.*?)(?=$|(?:\n\s*:param)|\n\s*:type|\n\s*:return:)', docstring, re.DOTALL)
+    if rest_matches:
+        for param_name, description in rest_matches:
+            param_descriptions[param_name] = description.strip()
+        return param_descriptions
+    
+    # Check for NumPy style docstrings
+    np_match = re.search(r'Parameters\n-+\n(.*?)(?:\n\n|\Z|Returns\n-+)', docstring, re.DOTALL)
+    if np_match:
+        params_text = np_match.group(1)
+        param_blocks = re.split(r'\n\s*', params_text)
+        current_param = None
+        current_desc = []
+        
+        for block in param_blocks:
+            param_match = re.match(r'(\w+)(?:\s*:\s*(.+))?', block)
+            if param_match:
+                # Save previous parameter if any
+                if current_param and current_desc:
+                    param_descriptions[current_param] = ' '.join(current_desc).strip()
+                
+                # Start new parameter
+                current_param = param_match.group(1)
+                current_desc = []
+                if param_match.group(2):
+                    current_desc.append(param_match.group(2))
+            elif current_param:
+                current_desc.append(block)
+        
+        # Save last parameter
+        if current_param and current_desc:
+            param_descriptions[current_param] = ' '.join(current_desc).strip()
+    
+    return param_descriptions
 
 def tool(
     agent: Union['BaseAgent', str, None] = None, # Agent instance or agent name (string)
@@ -29,21 +167,71 @@ def tool(
     description: Optional[str] = None,
     tags: Optional[List[str]] = None,
     group: Optional[str] = None,
+    
+    # Retry configuration
     max_retries: Optional[int] = None,
+    retry_strategy: Optional[Union[RetryStrategy, str]] = None,
+    retry_delay: Optional[float] = None,
+    backoff_factor: Optional[float] = None,
+    retry_on_exceptions: Optional[List[Type[Exception]]] = None,
+    max_retry_time: Optional[float] = None,
+    
+    # Examples
+    examples: Optional[List[Dict[str, Any]]] = None,
 ) -> Callable:
     """
     Decorator to register an async or sync function as a tool.
     Registers directly if an agent instance is passed.
     Defers registration if an agent name (string) is passed.
     Raises error if agent type is invalid.
+    
+    Args:
+        agent: Agent instance or name to register the tool with
+        name: Custom name for the tool (defaults to function name)
+        description: Custom description (defaults to function docstring)
+        tags: List of tags for categorizing the tool
+        group: Group name for the tool
+        
+        # Retry configuration
+        max_retries: Maximum number of retry attempts (default: 1)
+        retry_strategy: Strategy for retries (none, simple, exponential_backoff, conditional)
+        retry_delay: Initial delay between retries in seconds (default: 0.5)
+        backoff_factor: Multiplier for increasing delay with each retry (default: 2.0)
+        retry_on_exceptions: List of exception types that should trigger retries
+        max_retry_time: Maximum total time to spend on retries in seconds
+        
+        # Examples
+        examples: List of example input/output pairs for the tool
+    
+    Returns:
+        Decorated function
     """
+    # Convert string to enum if needed
+    if isinstance(retry_strategy, str):
+        try:
+            retry_strategy = RetryStrategy(retry_strategy.lower())
+        except ValueError:
+            logger.warning(f"Invalid retry_strategy '{retry_strategy}'. Using default.")
+            retry_strategy = None
+
     def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
         if not asyncio.iscoroutinefunction(func):
             logger.warning(f"Tool function '{func.__name__}' is not async. Consider making it async.")
 
         tool_name = name or func.__name__
-        tool_description = description or inspect.getdoc(func) or f"Tool '{tool_name}'"
-
+        docstring = inspect.getdoc(func) or ""
+        tool_description = description or docstring or f"Tool '{tool_name}'"
+        
+        # Extract examples from docstring if not provided explicitly
+        tool_examples = examples or []
+        if not tool_examples and docstring:
+            extracted_examples = extract_examples_from_docstring(docstring)
+            if extracted_examples:
+                tool_examples = extracted_examples
+        
+        # Extract parameter descriptions from docstring
+        param_descriptions = extract_param_descriptions(docstring)
+        
         registration_args = {
             "func": func,
             "name": tool_name,
@@ -51,6 +239,13 @@ def tool(
             "tags": tags,
             "group": group,
             "max_retries": max_retries,
+            "retry_strategy": retry_strategy,
+            "retry_delay": retry_delay,
+            "backoff_factor": backoff_factor,
+            "retry_on_exceptions": retry_on_exceptions,
+            "max_retry_time": max_retry_time,
+            "examples": tool_examples,
+            "param_descriptions": param_descriptions,
         }
 
         target_agent_instance: Optional['BaseAgent'] = None
@@ -66,7 +261,14 @@ def tool(
             description=tool_description,
             tags=tags,
             group=group,
-            max_retries=max_retries
+            max_retries=max_retries,
+            retry_strategy=retry_strategy,
+            retry_delay=retry_delay,
+            backoff_factor=backoff_factor,
+            retry_on_exceptions=retry_on_exceptions,
+            max_retry_time=max_retry_time,
+            examples=tool_examples,
+            param_descriptions=param_descriptions
         )
 
         if isinstance(agent, BaseAgent):
@@ -99,13 +301,25 @@ def tool(
 
 def agent(
     name: str,
+    description: Optional[str] = None,
     system_prompt: Optional[str] = None,
     llm_config: Optional[Dict[str, Any]] = None,
+    examples: Optional[List[Dict[str, Any]]] = None,
 ) -> Callable:
     """Decorator to configure an agent class.
     
     Stores configuration on the class for later use during instantiation.
     Ensures the decorated class inherits from BaseAgent.
+    
+    Args:
+        name: Name of the agent
+        description: Description of the agent's capabilities
+        system_prompt: System prompt for the agent
+        llm_config: Configuration for the LLM (model, temperature, etc.)
+        examples: List of example interactions showing how the agent should behave
+    
+    Returns:
+        Decorated class
     """
     def decorator(cls):
         from .base_agent import BaseAgent # Local import for check
@@ -114,8 +328,10 @@ def agent(
              
         cls._agent_config = {
             "name": name,
+            "description": description,
             "system_prompt": system_prompt,
             "llm_config": llm_config,
+            "examples": examples,
         }
         logger.debug(f"Configured agent class '{cls.__name__}': {cls._agent_config}")
         return cls
@@ -160,7 +376,7 @@ def register_agent(master_agent: 'BaseAgent') -> Callable:
         # Assuming the class __init__ doesn't require arguments beyond config, 
         # or that BaseAgent.__init__ handles the config appropriately.
         try:
-            # Pass config items AND the master's llm_service
+            # Only pass parameters that BaseAgent.__init__ accepts
             sub_agent_instance = cls(
                  name=config.get("name"), 
                  system_prompt=config.get("system_prompt"), 
@@ -199,7 +415,7 @@ def register_agent(master_agent: 'BaseAgent') -> Callable:
                       return {"error": f"Failed to run sub-agent {sub_agent_name}: {run_e}"}
 
         # 4. Register the wrapper function as a tool on the master agent
-        sub_agent_tool_description = f"Delegates tasks to the {sub_agent_name}. Use this for tasks related to {sub_agent_name}'s capabilities."
+        sub_agent_tool_description = config.get("description") or f"Delegates tasks to the {sub_agent_name}. Use this for tasks related to {sub_agent_name}'s capabilities."
         # Use the sub-agent's name as the tool name
         # Consider adding specific tags/groups if needed
         try:
