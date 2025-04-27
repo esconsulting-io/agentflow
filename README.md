@@ -147,67 +147,608 @@ The system comes with several pre-built tools:
 
 ## Creating Custom Tools
 
-To add a new tool to the system:
+The Success Agents framework makes it easy to create and register new tools. Tools are functions that perform specific tasks and can be called by the agent during execution.
 
-1. Create a new Python file in the `agent-server/tools/` directory
-2. Use the `@tool` decorator from the framework package
+### Tool Creation Process
 
-Example:
+1. **Choose the right location**: 
+   - For general-purpose tools: create a new Python file in `agent-server/tools/`
+   - For domain-specific tools: create a subdirectory (e.g., `tools/my_domain/`) with an `__init__.py` file
+
+2. **Define your tool function**:
+   - Tools are async functions decorated with the `@tool` decorator
+   - Provide proper type hints for all parameters and return values
+   - Include a detailed docstring that explains what the tool does, its parameters, and return value
+
+3. **Register the tool**:
+   - The `@tool` decorator automatically registers the function as a tool
+   - Specify which agent(s) can use this tool
+   - Provide metadata like name, description, tags, and group
+
+### Basic Tool Example
+
+Here's a complete example of a simple tool that generates a greeting message:
 
 ```python
+# File: agent-server/tools/greeting.py
 from framework.decorators import tool
-from typing import Dict, Any
+from typing import Dict, str
+
+@tool(
+    agent="MasterAgent",  # This tool is available to the MasterAgent
+    name="generate_greeting",  # Name shown to the agent/user
+    description="Generates a personalized greeting message",
+    tags=["text", "utility"],
+    group="Text Generation"
+)
+async def generate_greeting(name: str, formal: bool = False) -> Dict[str, str]:
+    """
+    Generates a personalized greeting message.
+    
+    Args:
+        name: The name of the person to greet
+        formal: Whether to use a formal greeting style (default: False)
+        
+    Returns:
+        Dict containing the greeting message
+    """
+    if formal:
+        greeting = f"Good day, {name}. It's a pleasure to meet you."
+    else:
+        greeting = f"Hi {name}! Great to see you!"
+        
+    return {"greeting": greeting}
+```
+
+### Advanced Tool Example with Error Handling
+
+For more complex tools, you might need error handling, validation, or integration with external services:
+
+```python
+# File: agent-server/tools/data_processing.py
+from framework.decorators import tool
+from framework.base_tool import ToolError
+from typing import Dict, List, Any, Optional
+import aiohttp
+import json
+
+@tool(
+    agent=["MasterAgent", "DataProcessingAgent"],  # Available to multiple agents
+    name="fetch_and_process_data",
+    description="Fetches data from an API and processes it",
+    tags=["data", "api"],
+    group="Data Processing"
+)
+async def fetch_and_process_data(
+    api_url: str,
+    fields: List[str],
+    filter_condition: Optional[Dict[str, Any]] = None
+) -> Dict[str, Any]:
+    """
+    Fetches data from an API endpoint and processes it by filtering and selecting fields.
+    
+    Args:
+        api_url: The URL to fetch data from
+        fields: List of fields to include in the result
+        filter_condition: Optional dictionary of field/value pairs to filter by
+        
+    Returns:
+        Dict containing processed data or error information
+    """
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.get(api_url, timeout=10) as response:
+                if response.status != 200:
+                    return ToolError(
+                        tool_name="fetch_and_process_data",
+                        error_type="EXECUTION",
+                        message=f"API request failed with status {response.status}",
+                        inputs={"api_url": api_url, "fields": fields, "filter_condition": filter_condition}
+                    )
+                
+                data = await response.json()
+                
+        # Process the data
+        result = []
+        for item in data:
+            # Apply filter if provided
+            if filter_condition:
+                skip = False
+                for key, value in filter_condition.items():
+                    if item.get(key) != value:
+                        skip = True
+                        break
+                if skip:
+                    continue
+            
+            # Select only requested fields
+            filtered_item = {field: item.get(field) for field in fields if field in item}
+            result.append(filtered_item)
+                
+        return {
+            "status": "success",
+            "count": len(result),
+            "data": result
+        }
+    except aiohttp.ClientError as e:
+        return ToolError(
+            tool_name="fetch_and_process_data",
+            error_type="EXECUTION",
+            message=f"Connection error: {str(e)}",
+            inputs={"api_url": api_url, "fields": fields, "filter_condition": filter_condition}
+        )
+    except Exception as e:
+        return ToolError(
+            tool_name="fetch_and_process_data",
+            error_type="EXECUTION",
+            message=f"Unexpected error: {str(e)}",
+            inputs={"api_url": api_url, "fields": fields, "filter_condition": filter_condition}
+        )
+```
+
+### Streaming Tool Example
+
+For long-running operations or generating progressive content, you can create streaming tools:
+
+```python
+# File: agent-server/tools/streaming_generator.py
+from framework.decorators import tool
+from typing import AsyncGenerator, Dict, Any
+import asyncio
 
 @tool(
     agent="MasterAgent",
-    name="my_custom_tool", 
-    description="Description of what your tool does",
-    tags=["utility", "math"],
-    group="Calculations"
+    name="generate_stream",
+    description="Generates a stream of data over time",
+    tags=["streaming", "demo"],
+    group="Streaming Tools"
 )
-async def my_custom_tool(param1: str, param2: int) -> Dict[str, Any]:
+async def generate_stream(items: int, delay: float = 0.5) -> AsyncGenerator[Dict[str, Any], None]:
     """
-    Description of what your tool does.
+    Generates a stream of sequential data with a specified delay between items.
     
     Args:
-        param1: Description of first parameter
-        param2: Description of second parameter
+        items: Number of items to generate
+        delay: Delay in seconds between items (default: 0.5)
         
-    Returns:
-        Dict containing the results
+    Yields:
+        Dictionary containing the current item data
     """
-    # Tool implementation
-    result = {"result": f"Processed {param1} {param2} times"}
-    return result
+    for i in range(items):
+        yield {
+            "item": i + 1,
+            "total": items,
+            "message": f"Processing item {i + 1} of {items}",
+            "timestamp": datetime.now().isoformat()
+        }
+        await asyncio.sleep(delay)  # Simulate processing time
+
+    # Final completion message
+    yield {
+        "item": items,
+        "total": items,
+        "message": "All items processed",
+        "complete": True,
+        "timestamp": datetime.now().isoformat()
+    }
 ```
 
 ## Creating Custom Agents
 
-To create a new specialized agent:
+Agents are intelligent entities that can use tools to accomplish tasks. The Success Agents framework allows you to create specialized agents for specific domains.
 
-1. Create a new Python file in the `agent-server/agents/` directory
-2. Use the `@agent` and `@register_agent` decorators from the framework package
+### Agent Creation Process
 
-Example:
+1. **Choose the right location**:
+   - Create a new Python file in `agent-server/agents/` directory
+   - The file name should reflect the agent's purpose (e.g., `data_processing_agent.py`)
+
+2. **Define your agent class**:
+   - Agents are classes that inherit from `BaseAgent`
+   - Use the `@agent` decorator to provide metadata
+   - Use the `@register_agent` decorator to register with the master agent
+
+3. **Implement agent functionality**:
+   - Override necessary methods from `BaseAgent`
+   - Register tools specific to this agent
+   - Implement agent-specific logic
+
+### Basic Agent Example
+
+Here's a complete example of a simple agent:
 
 ```python
-from framework.decorators import agent, register_agent
+# File: agent-server/agents/data_processing_agent.py
+from framework.decorators import agent, register_agent, tool
 from framework.base_agent import BaseAgent
 from core import master_agent
+from typing import Dict, List, Any, Optional
+
+@register_agent(master_agent)  # Register with the master agent
+@agent(
+    name="DataProcessingAgent",
+    description="Specialized agent for data processing and analysis"
+)
+class DataProcessingAgent(BaseAgent):
+    def __init__(self, **kwargs):
+        # Initialize the agent with its name and any other parameters
+        super().__init__(name=kwargs.get('name', 'DataProcessingAgent'))
+        # Register tools specific to this agent
+        self._register_agent_tools()
+    
+    @tool()  # Tools can be methods on the agent class
+    async def analyze_data(self, data: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """
+        Analyzes a dataset and returns basic statistics.
+        
+        Args:
+            data: List of dictionaries containing data to analyze
+            
+        Returns:
+            Dictionary with analysis results
+        """
+        # Simple analysis example
+        if not data:
+            return {"error": "Empty dataset provided"}
+            
+        # Count records
+        count = len(data)
+        
+        # Extract all keys (fields) present in the data
+        all_fields = set()
+        for item in data:
+            all_fields.update(item.keys())
+            
+        # Calculate some basic stats for numeric fields
+        numeric_stats = {}
+        for field in all_fields:
+            values = [item.get(field) for item in data if field in item]
+            numeric_values = [v for v in values if isinstance(v, (int, float))]
+            
+            if numeric_values:
+                numeric_stats[field] = {
+                    "count": len(numeric_values),
+                    "min": min(numeric_values),
+                    "max": max(numeric_values),
+                    "avg": sum(numeric_values) / len(numeric_values)
+                }
+        
+        return {
+            "record_count": count,
+            "fields": list(all_fields),
+            "numeric_stats": numeric_stats
+        }
+    
+    @tool()
+    async def filter_data(
+        self, 
+        data: List[Dict[str, Any]], 
+        conditions: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """
+        Filters a dataset based on specified conditions.
+        
+        Args:
+            data: List of dictionaries containing data to filter
+            conditions: Dictionary with field:value pairs to filter by
+            
+        Returns:
+            Dictionary with filtered results
+        """
+        if not data:
+            return {"filtered_count": 0, "data": []}
+            
+        filtered_data = []
+        for item in data:
+            match = True
+            for field, value in conditions.items():
+                if field not in item or item[field] != value:
+                    match = False
+                    break
+            if match:
+                filtered_data.append(item)
+                
+        return {
+            "original_count": len(data),
+            "filtered_count": len(filtered_data),
+            "data": filtered_data
+        }
+    
+    def _register_agent_tools(self):
+        """Register all tools for this agent."""
+        self.register_tool(self.analyze_data)
+        self.register_tool(self.filter_data)
+        # You can also register external functions as tools
+```
+
+### Advanced Agent Example with Custom Logic
+
+For more complex agents with custom prompt handling and specialized behavior:
+
+```python
+# File: agent-server/agents/customer_support_agent.py
+from framework.decorators import agent, register_agent, tool
+from framework.base_agent import BaseAgent
+from core import master_agent
+from typing import Dict, List, Any, Optional
+import re
 
 @register_agent(master_agent)
-@agent(name="MySpecializedAgent")
-class MySpecializedAgent(BaseAgent):
+@agent(
+    name="CustomerSupportAgent",
+    description="Specialized agent for handling customer support requests"
+)
+class CustomerSupportAgent(BaseAgent):
     def __init__(self, **kwargs):
-        super().__init__(name=kwargs.get('name'))
+        super().__init__(
+            name=kwargs.get('name', 'CustomerSupportAgent'),
+            # Optional: customize the agent's system prompt
+            system_prompt="""You are a helpful customer support assistant. 
+            Your goal is to help customers solve their problems efficiently and professionally.
+            Always be polite, empathetic, and solution-oriented."""
+        )
         self._register_agent_tools()
         
-    async def custom_tool(self, param: str) -> Dict[str, Any]:
-        # Tool implementation
-        return {"result": f"Processed {param}"}
+        # Agent-specific state
+        self.ticket_counter = 0
+        self.open_tickets = {}
+    
+    @tool()
+    async def create_support_ticket(
+        self, 
+        customer_name: str, 
+        email: str, 
+        issue_description: str, 
+        priority: str = "medium"
+    ) -> Dict[str, Any]:
+        """
+        Creates a new customer support ticket.
         
+        Args:
+            customer_name: Name of the customer
+            email: Customer's email address
+            issue_description: Description of the issue
+            priority: Priority level (low, medium, high)
+            
+        Returns:
+            Dictionary with ticket information
+        """
+        # Validate priority
+        if priority not in ["low", "medium", "high"]:
+            priority = "medium"
+            
+        # Validate email format
+        if not re.match(r"[^@]+@[^@]+\.[^@]+", email):
+            return {
+                "status": "error",
+                "message": "Invalid email format"
+            }
+            
+        # Create ticket
+        self.ticket_counter += 1
+        ticket_id = f"TICKET-{self.ticket_counter:04d}"
+        
+        ticket = {
+            "ticket_id": ticket_id,
+            "customer_name": customer_name,
+            "email": email,
+            "issue_description": issue_description,
+            "priority": priority,
+            "status": "open",
+            "created_at": datetime.now().isoformat()
+        }
+        
+        self.open_tickets[ticket_id] = ticket
+        
+        return {
+            "status": "success",
+            "message": "Support ticket created successfully",
+            "ticket": ticket
+        }
+    
+    @tool()
+    async def get_ticket_status(self, ticket_id: str) -> Dict[str, Any]:
+        """
+        Retrieves the status of a support ticket.
+        
+        Args:
+            ticket_id: The ID of the ticket to check
+            
+        Returns:
+            Dictionary with ticket status information
+        """
+        if ticket_id not in self.open_tickets:
+            return {
+                "status": "error",
+                "message": f"Ticket {ticket_id} not found"
+            }
+            
+        return {
+            "status": "success",
+            "ticket": self.open_tickets[ticket_id]
+        }
+    
+    # Override the prepare_prompt method to add specialized prompt engineering
+    async def prepare_prompt(self, message: str, history: Optional[List[Dict]] = None) -> Dict[str, Any]:
+        prompt_data = await super().prepare_prompt(message, history)
+        
+        # Add a customized instruction for this agent
+        if not history or len(history) <= 1:
+            # This is a new conversation - add an intro message
+            prompt_data["messages"].insert(1, {
+                "role": "assistant",
+                "content": "Welcome to customer support! I'm here to help you with any issues you're experiencing. How can I assist you today?"
+            })
+            
+        # Extract potential ticket numbers from user message
+        ticket_matches = re.findall(r"TICKET-\d{4}", message)
+        if ticket_matches:
+            # User mentioned a ticket - add context about it
+            for ticket_id in ticket_matches:
+                if ticket_id in self.open_tickets:
+                    # Add ticket info to the prompt
+                    ticket_info = f"Referenced ticket {ticket_id} info: {self.open_tickets[ticket_id]}"
+                    prompt_data["messages"].insert(1, {
+                        "role": "system",
+                        "content": ticket_info
+                    })
+        
+        return prompt_data
+    
     def _register_agent_tools(self):
-        self.register_tool(self.custom_tool)
+        """Register all tools for this agent."""
+        self.register_tool(self.create_support_ticket)
+        self.register_tool(self.get_ticket_status)
+        # Add more tools as needed
+```
+
+### Agent with External API Integrations
+
+Here's an example of an agent that integrates with external APIs:
+
+```python
+# File: agent-server/agents/weather_agent.py
+from framework.decorators import agent, register_agent, tool
+from framework.base_agent import BaseAgent
+from core import master_agent
+from typing import Dict, List, Any, Optional
+import aiohttp
+import os
+
+@register_agent(master_agent)
+@agent(
+    name="WeatherAgent",
+    description="Agent for retrieving and analyzing weather information"
+)
+class WeatherAgent(BaseAgent):
+    def __init__(self, **kwargs):
+        super().__init__(name=kwargs.get('name', 'WeatherAgent'))
+        self._register_agent_tools()
+        # Get API key from environment variable
+        self.api_key = os.getenv("WEATHER_API_KEY")
+        self.base_url = "https://api.weatherapi.com/v1"
+        
+    @tool()
+    async def get_current_weather(self, location: str) -> Dict[str, Any]:
+        """
+        Gets the current weather conditions for a location.
+        
+        Args:
+            location: The location to get weather for (city name, postal code, etc.)
+            
+        Returns:
+            Dictionary with current weather information
+        """
+        if not self.api_key:
+            return {"error": "Weather API key not configured"}
+            
+        try:
+            url = f"{self.base_url}/current.json"
+            params = {
+                "key": self.api_key,
+                "q": location,
+                "aqi": "no"
+            }
+            
+            async with aiohttp.ClientSession() as session:
+                async with session.get(url, params=params) as response:
+                    if response.status != 200:
+                        return {
+                            "error": f"API returned status code {response.status}",
+                            "message": await response.text()
+                        }
+                        
+                    data = await response.json()
+                    
+            # Format the response to simplify for the agent
+            weather = {
+                "location": {
+                    "name": data["location"]["name"],
+                    "region": data["location"]["region"],
+                    "country": data["location"]["country"],
+                    "lat": data["location"]["lat"],
+                    "lon": data["location"]["lon"],
+                    "localtime": data["location"]["localtime"]
+                },
+                "current": {
+                    "temp_c": data["current"]["temp_c"],
+                    "temp_f": data["current"]["temp_f"],
+                    "condition": data["current"]["condition"]["text"],
+                    "wind_kph": data["current"]["wind_kph"],
+                    "wind_dir": data["current"]["wind_dir"],
+                    "humidity": data["current"]["humidity"],
+                    "uv": data["current"]["uv"]
+                }
+            }
+            
+            return weather
+        except Exception as e:
+            return {"error": f"Failed to fetch weather data: {str(e)}"}
+    
+    @tool()
+    async def get_forecast(self, location: str, days: int = 3) -> Dict[str, Any]:
+        """
+        Gets a weather forecast for a location.
+        
+        Args:
+            location: The location to get forecast for
+            days: Number of days to forecast (1-10)
+            
+        Returns:
+            Dictionary with forecast information
+        """
+        if not self.api_key:
+            return {"error": "Weather API key not configured"}
+            
+        # Validate days parameter
+        days = max(1, min(10, days))  # Ensure between 1 and 10
+            
+        try:
+            url = f"{self.base_url}/forecast.json"
+            params = {
+                "key": self.api_key,
+                "q": location,
+                "days": days,
+                "aqi": "no",
+                "alerts": "no"
+            }
+            
+            async with aiohttp.ClientSession() as session:
+                async with session.get(url, params=params) as response:
+                    if response.status != 200:
+                        return {
+                            "error": f"API returned status code {response.status}",
+                            "message": await response.text()
+                        }
+                        
+                    data = await response.json()
+            
+            # Format the forecast data
+            forecast = {
+                "location": data["location"]["name"],
+                "country": data["location"]["country"],
+                "days": []
+            }
+            
+            for day in data["forecast"]["forecastday"]:
+                forecast_day = {
+                    "date": day["date"],
+                    "max_temp_c": day["day"]["maxtemp_c"],
+                    "min_temp_c": day["day"]["mintemp_c"],
+                    "condition": day["day"]["condition"]["text"],
+                    "chance_of_rain": day["day"]["daily_chance_of_rain"],
+                    "sunrise": day["astro"]["sunrise"],
+                    "sunset": day["astro"]["sunset"]
+                }
+                forecast["days"].append(forecast_day)
+                
+            return forecast
+        except Exception as e:
+            return {"error": f"Failed to fetch forecast data: {str(e)}"}
+    
+    def _register_agent_tools(self):
+        self.register_tool(self.get_current_weather)
+        self.register_tool(self.get_forecast)
 ```
 
 ## API Endpoints
