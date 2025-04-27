@@ -10,13 +10,15 @@ import { useToolStore } from '@/stores/tools'
 interface Message {
   role: 'user' | 'assistant' | 'error'
   content: string
-  toolResults?: { tool: string; result: any }[]
+  toolResults?: ToolResult[]
 }
 
 interface StreamChunk {
-  type: 'content' | 'tool_start' | 'tool_end' | 'error'
+  type: 'content' | 'tool_start' | 'tool_end' | 'error' | 'stream_end'
   content?: string
+  data?: string
   tool?: string
+  tool_call_id?: string
   result?: any
 }
 
@@ -130,35 +132,52 @@ const handleSubmit = async () => {
         
         for (const line of lines) {
           try {
-            const data = JSON.parse(line) as StreamChunk
+            // Remove the "data: " prefix if it exists before parsing
+            const jsonData = line.startsWith('data: ') ? line.substring(5).trim() : line.trim();
+            // Ensure we don't parse empty lines that might result from splitting
+            if (!jsonData) continue; 
+            
+            const data = JSON.parse(jsonData) as StreamChunk
             console.log('Received chunk:', data)
             
             switch (data.type) {
               case 'content':
-                if (data.content) {
-                  accumulatedContent += data.content
+                if (data.data) {
+                  accumulatedContent += data.data
                   updateMessageContent(assistantMessage, accumulatedContent)
                   console.log('Updated content:', accumulatedContent)
                 }
                 break
                 
               case 'tool_start':
-                if (data.tool) {
+                if (data.tool && data.tool_call_id) {
                   if (!assistantMessage.toolResults) {
                     assistantMessage.toolResults = []
                   }
-                  assistantMessage.toolResults.push({
-                    tool: data.tool,
-                    result: 'Processing...'
-                  })
+                  // Check if we already have a tool result with this ID
+                  const existingToolResult = assistantMessage.toolResults.find(
+                    r => r.tool === data.tool && r.tool_call_id === data.tool_call_id
+                  )
+                  if (!existingToolResult) {
+                    assistantMessage.toolResults.push({
+                      tool: data.tool,
+                      tool_call_id: data.tool_call_id,
+                      result: 'Processing...'
+                    })
+                  }
                 }
                 break
                 
               case 'tool_end':
-                if (data.tool && data.result) {
-                  const toolResult = assistantMessage.toolResults?.find(r => r.tool === data.tool)
+                if (data.tool && data.tool_call_id && data.result) {
+                  const toolResults = assistantMessage.toolResults || []
+                  const toolResult = toolResults.find(
+                    r => r.tool === data.tool && r.tool_call_id === data.tool_call_id
+                  )
                   if (toolResult) {
                     toolResult.result = data.result
+                    // Force Vue to recognize the change
+                    assistantMessage.toolResults = [...toolResults]
                   }
                 }
                 break
@@ -166,9 +185,14 @@ const handleSubmit = async () => {
               case 'error':
                 console.error('Stream error:', data.content)
                 break
+                
+              case 'stream_end':
+                console.log('Stream ended.')
+                break
             }
           } catch (e) {
-            console.error('Error parsing stream chunk:', e)
+            // Add the problematic line to the error message for easier debugging
+            console.error('Error parsing stream chunk:', e, 'Raw line:', line);
           }
         }
       }

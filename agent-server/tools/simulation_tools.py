@@ -1,6 +1,13 @@
 import asyncio
 from typing import Dict, Any
-from tools import mcp, tool
+# from tools import mcp, tool # Remove this import
+
+# Import the master agent instance from main
+# This creates a slight coupling, but is necessary for the decorator to work
+# A more decoupled approach might use a central registry or pass the agent differently.
+# from main import master_agent # Old import
+from core import master_agent # Import from new central config
+from framework import tool # Import the new tool decorator
 
 # Predefined test data
 TEST_USERS = {
@@ -21,18 +28,19 @@ TEST_USERS = {
     }
 }
 
-@tool(tags=["test", "user", "data"], group="Testing")
+# Register with the master agent
+@tool(agent=master_agent, tags=["test", "user", "data"], group="Testing")
 async def fetch_user_data(user_id: str, delay: float = 0.0) -> Dict[str, Any]:
     """
     A test tool that simulates fetching user data from a database.
     Returns predefined data for specific user IDs.
     
     Args:
-        user_id: The ID of the user to fetch (must be one of: user_1, user_2, user_3)
-        delay: Optional delay in seconds to simulate processing time
+        user_id (str): The ID of the user to fetch (must be one of: user_1, user_2, user_3).
+        delay (float): Optional delay in seconds to simulate processing time.
         
     Returns:
-        dict: User data including name, email, and location
+        dict: User data including name, email, and location.
     """
     if delay > 0:
         await asyncio.sleep(delay)
@@ -45,19 +53,20 @@ async def fetch_user_data(user_id: str, delay: float = 0.0) -> Dict[str, Any]:
         "data": TEST_USERS[user_id]
     }
 
-@tool(tags=["test", "math", "calculation"], group="Testing")
+# Register with the master agent
+@tool(agent=master_agent, tags=["test", "math", "calculation"], group="Testing")
 async def test_math(operation: str, value: float, delay: float = 0.0) -> Dict[str, Any]:
     """
     A test tool that performs simple math operations with predictable results.
     Useful for testing parallel and serial execution.
     
     Args:
-        operation: The operation to perform ('double', 'triple', 'add_10')
-        value: The input value
-        delay: Optional delay in seconds to simulate processing time
+        operation (str): The operation to perform ('double', 'triple', 'add_10').
+        value (float): The input value.
+        delay (float): Optional delay in seconds to simulate processing time.
         
     Returns:
-        dict: Result of the operation
+        dict: Result of the operation.
     """
     if delay > 0:
         await asyncio.sleep(delay)

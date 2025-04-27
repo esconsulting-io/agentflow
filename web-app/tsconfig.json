@@ -23,16 +23,16 @@
     /* Vue */
     "types": ["vite/client", "vue"],
     "paths": {
-      "@/*": ["web-app/src/*"]
+      "@/*": ["./src/*"]
     },
     "allowJs": true,
     "baseUrl": "."
   },
   "include": [
-    "web-app/src/**/*.ts",
-    "web-app/src/**/*.d.ts",
-    "web-app/src/**/*.tsx",
-    "web-app/src/**/*.vue",
+    "src/**/*.ts",
+    "src/**/*.d.ts",
+    "src/**/*.tsx",
+    "src/**/*.vue",
     "vite.config.ts"
   ],
   "references": [

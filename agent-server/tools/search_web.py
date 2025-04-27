@@ -1,11 +1,18 @@
 import os
 import asyncio
 import logging
-from typing import Optional
-from pydantic import BaseModel
+from typing import Optional, Dict, Any
+from pydantic import BaseModel, Field
 import httpx
 import json
-from tools import tool
+import aiohttp
+from bs4 import BeautifulSoup
+from urllib.parse import urlparse, urljoin
+
+# Import the specific agent instance and the new decorator
+from core import master_agent
+from framework import tool
+from error_handling import ToolError
 
 logger = logging.getLogger(__name__)
 
@@ -13,14 +20,27 @@ class SearchWebInput(BaseModel):
     query: str
     max_results: Optional[int] = 3
 
-@tool(tags=["search", "web", "information"], group="Search")
-async def search_web(query: str, max_results: int = 3) -> dict:
+@tool(
+    agent=master_agent,
+    name="search_web", 
+    description="Search the web using DuckDuckGo or Brave Search and optionally scrape content from a result URL.",
+    tags=["web", "search", "internet", "duckduckgo", "brave", "scrape"], 
+    group="Web & Search"
+)
+async def search_web(
+    query: str, 
+    engine: str = "duckduckgo", 
+    num_results: int = 3, 
+    scrape_url: Optional[str] = None
+) -> Dict[str, Any]:
     """
-    Search the web for real-time information using Perplexity's API.
+    Performs a web search using DuckDuckGo or Brave Search API and optionally scrapes content.
     
     Args:
         query: The search query to find information about
-        max_results: Maximum number of results to return (default: 3)
+        engine: The search engine to use (default: "duckduckgo")
+        num_results: Maximum number of results to return (default: 3)
+        scrape_url: Optional URL to scrape content from
         
     Returns:
         dict: Search results
@@ -88,11 +108,14 @@ async def search_web(query: str, max_results: int = 3) -> dict:
                 return {"results": ["No content found in the response."]}
             
             logger.info(f"Successfully retrieved {len(results)} results")
-            return {"results": results[:max_results]}
+            return {"results": results[:num_results]}
             
         except httpx.HTTPError as e:
             logger.error(f"HTTP error occurred: {str(e)}")
             raise Exception(f"HTTP error occurred: {str(e)}")
         except Exception as e:
             logger.error(f"Error searching web: {str(e)}")
-            raise Exception(f"Error searching web: {str(e)}") 
+            raise Exception(f"Error searching web: {str(e)}")
+
+def create_tool_error(error_type: str, message: str, inputs: Dict[str, Any], is_retryable: bool) -> ToolError:
+    return ToolError(tool_name="search_web", error_type=error_type, message=message, inputs=inputs, is_retryable=is_retryable) 

@@ -1,14 +1,28 @@
 import os
 import logging
-import importlib
-import pkgutil
+# Remove unused imports related to loading
+# import importlib
+# import pkgutil 
+import json
 from typing import List, Dict, Any, Optional
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-from tools import mcp, tool_metadata
-from services import openai_agent
+from contextlib import asynccontextmanager # Import asynccontextmanager
+
+# Import framework components needed by endpoints
+from framework import BaseAgent 
+from error_handling import ToolError 
+
+
+# Import core components
+from core import master_agent # Still need master_agent for endpoints
+
+
+# --- Trigger Bootstrap --- 
+# Importing this module executes the bootstrap_app() function within it
+import core.bootstrap 
 
 # Configure logging
 logging.basicConfig(
@@ -21,52 +35,35 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.DEBUG)
 
-# Test log to verify configuration
-logger.debug("Logging initialized")
+logger.info("Logging configured in main.py")
+logger.info(f"Master agent '{master_agent.name}' should be ready.")
 
-# Automatically import all tools from the tools directory
-def load_tools():
-    """Dynamically load all tool modules from the tools package and its subdirectories."""
-    import tools
-    tools_path = os.path.dirname(tools.__file__)
-    logger.info(f"Loading tools from: {tools_path}")
+# --- Lifespan Event Handler --- 
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Code to run on startup
+    logger.info("Lifespan startup: Initializing application...")
     
-    # Load modules from the main tools directory
-    for _, name, _ in pkgutil.iter_modules([tools_path]):
-        if name not in ['mcp', '__init__']:  # Skip mcp and __init__
-            try:
-                importlib.import_module(f'tools.{name}')
-                logger.info(f"Loaded tool module: {name}")
-            except Exception as e:
-                logger.error(f"Failed to load tool module {name}: {e}")
+    # Get agent instances from the registry populated during bootstrap
+    # Import registry HERE, inside the lifespan scope
+    from framework.registry import agent_registry
+    agents_to_finalize = list(agent_registry.values()) 
+    if not agents_to_finalize:
+        logger.error("AGENT REGISTRY IS EMPTY AT STARTUP! Tools cannot be finalized.")
+    else:
+        logger.info(f"Finalizing tools for agents found in registry: {[agent.name for agent in agents_to_finalize]}")
+        # Import finalize function here, just before use
+        from framework.registry import finalize_tool_registrations
+        finalize_tool_registrations(agents_to_finalize)
+    logger.info("Tool finalization attempt complete.")
     
-    # Load modules from subdirectories
-    for item in os.listdir(tools_path):
-        subdir_path = os.path.join(tools_path, item)
-        if os.path.isdir(subdir_path) and not item.startswith('__'):
-            # Check if it's a Python package (has __init__.py)
-            if os.path.exists(os.path.join(subdir_path, '__init__.py')):
-                try:
-                    # Import the package
-                    importlib.import_module(f'tools.{item}')
-                    logger.info(f"Loaded tool package: {item}")
-                    
-                    # Load modules from the subdirectory
-                    for _, name, _ in pkgutil.iter_modules([subdir_path]):
-                        if name not in ['__init__']:
-                            try:
-                                importlib.import_module(f'tools.{item}.{name}')
-                                logger.info(f"Loaded tool module: {item}.{name}")
-                            except Exception as e:
-                                logger.error(f"Failed to load tool module {item}.{name}: {e}")
-                except Exception as e:
-                    logger.error(f"Failed to load tool package {item}: {e}")
+    logger.info("Lifespan startup complete.")
+    yield # Application runs after yield
+    # Code to run on shutdown (if any)
+    logger.info("Lifespan shutdown: Cleaning up...")
 
-# Load all tools
-load_tools()
-
-# Initialize FastAPI app
-app = FastAPI()
+# Initialize FastAPI app WITH the lifespan handler
+app = FastAPI(lifespan=lifespan)
 
 # Add CORS middleware
 app.add_middleware(
@@ -76,13 +73,6 @@ app.add_middleware(
     allow_methods=["*"],  # Allows all methods
     allow_headers=["*"],  # Allows all headers
 )
-
-class ToolRequest(BaseModel):
-    name: str
-    parameters: Dict[str, Any]
-
-class ToolResponse(BaseModel):
-    result: Any
 
 class ToolResult(BaseModel):
     tool: str
@@ -115,73 +105,65 @@ async def root():
 
 @app.get("/tools", response_model=List[Tool])
 async def list_tools():
-    """List all available tools and their metadata."""
+    """List all available tools registered directly with the master agent."""
     try:
-        tools = await mcp.list_tools()
-        logger.info(f"Found {len(tools)} tools")
-        logger.info(f"Tool metadata: {tool_metadata}")
+        # Use master_agent's method to list its tools
+        agent_tools = master_agent.list_tools(format='internal') 
+        logger.info(f"Master agent '{master_agent.name}' has {len(agent_tools)} tools.")
         
-        result = [{
-            "name": tool.name,
-            "description": tool.description,
-            "inputSchema": tool.inputSchema,
-            "tags": tool_metadata.get(tool.name, {}).get("tags", []),
-            "group": tool_metadata.get(tool.name, {}).get("group", "Other")
-        } for tool in tools]
+        # Convert internal format to the Pydantic Tool model
+        response_tools = [
+             Tool(
+                 name=t["name"],
+                 description=t["description"],
+                 inputSchema=t["input_schema"],
+                 tags=t["tags"],
+                 group=t["group"]
+             ) for t in agent_tools
+        ]
         
-        logger.info(f"Returning {len(result)} tools with metadata")
-        return result
+        logger.info(f"Returning {len(response_tools)} tools via /tools endpoint")
+        return response_tools
     except Exception as e:
-        logger.error(f"Error listing tools: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
-
-@app.post("/tools/{tool_name}")
-async def execute_tool(tool_name: str, parameters: Dict[str, Any]):
-    """Execute a specific tool with the given parameters."""
-    try:
-        result = await mcp.call_tool(tool_name, parameters)
-        return result
-    except Exception as e:
-        logger.error(f"Error executing tool {tool_name}: {e}")
+        logger.error(f"Error listing tools: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.post("/agent")
 async def agent_interaction(request: AgentRequest) -> Dict[str, Any]:
-    """Handle agent interactions using OpenAI's function calling."""
-    try:
-        mcp_tools = await mcp.list_tools()
-        logger.info(f"Agent using {len(mcp_tools)} tools")
+    """Handles agent interactions, delegating core logic to master_agent.run."""
+    try:        
+        # Call the master agent's run method
+        agent_result = await master_agent.run(
+            message=request.message,
+            history=[msg.model_dump() for msg in request.history],
+            stream=request.stream
+        )
         
-        # Convert MCP tools to OpenAI format
-        openai_tools = [
-            {
-                "type": "function",
-                "function": {
-                    "name": tool["name"],
-                    "description": tool["description"],
-                    "parameters": tool["inputSchema"]
-                }
-            }
-            for tool in [tool.model_dump() for tool in mcp_tools]
-        ]
-        
-        # Initialize conversation with history and current message
-        history = [msg.model_dump() for msg in request.history]
-        messages = history + [{"role": "user", "content": request.message}]
-        
-        # If streaming is requested, return StreamingResponse
+        # Handle streaming response
         if request.stream:
-            return StreamingResponse(
-                openai_agent.stream_response(messages, openai_tools),
-                media_type="text/event-stream"
-            )
-        
+             async def format_stream():
+                async for chunk in agent_result:
+                     # BaseAgent._run_conversation_streaming yields dicts
+                     if isinstance(chunk, dict):
+                          yield f"data: {json.dumps(chunk)}\n\n"
+                     else:
+                          # Log unexpected chunk type
+                          logger.warning(f"Received unexpected chunk type in stream: {type(chunk)}")
+                          yield f"data: {json.dumps({'type': 'error', 'error': 'Unexpected stream chunk format'})}\n\n"
+                # Yield a final stream end marker
+                yield f"data: {json.dumps({'type': 'stream_end'})}\n\n"
+             # Correct indentation for the return statement
+             return StreamingResponse(format_stream(), media_type="text/event-stream")
         # Handle non-streaming response
-        return await openai_agent.handle_agent_interaction(messages, openai_tools, stream=False)
+        else:
+            if isinstance(agent_result, dict):
+                return agent_result
+            else:
+                 logger.error(f"Non-streaming agent run returned unexpected type: {type(agent_result)}")
+                 raise HTTPException(status_code=500, detail="Internal server error: Unexpected agent response format.")
         
     except Exception as e:
-        logger.error(f"Error in agent interaction: {e}")
-        logger.error(f"Error details: {str(e)}")
+        logger.error(f"Error in agent interaction: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
 
 def kill_process_on_port(port: int):

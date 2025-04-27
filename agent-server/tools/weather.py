@@ -2,14 +2,16 @@ from typing import Optional
 from pydantic import BaseModel
 import random
 from datetime import datetime
-from tools import tool
+# Import the actual master_agent instance
+from core import master_agent
+from framework import tool
 
 class WeatherInput(BaseModel):
     location: str
     units: Optional[str] = "celsius"
 
-@tool(tags=["weather", "location", "environment", "forecast", "temperature"], group="Weather & Environment")
-def get_weather(location: str, units: str = "celsius") -> dict:
+@tool(agent=master_agent, tags=["weather", "location", "environment", "forecast", "temperature"], group="Weather & Environment")
+async def get_weather(location: str, units: str = "celsius") -> dict:
     """
     Get mock weather data for a location.
     

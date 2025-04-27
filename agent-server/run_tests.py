@@ -8,18 +8,10 @@ def main():
     """Run the test suite for the agent server."""
     print("Running agent server tests...")
     
-    # Check if required dependencies are installed
-    try:
-        import pytest
-        import httpx
-    except ImportError:
-        print("Installing test dependencies...")
-        subprocess.check_call([sys.executable, "-m", "pip", "install", "-r", "test_requirements.txt"])
-    
-    # Run the tests
+    # Run the tests that hit the existing server (assumed to be running on port 8000)
     print("\nStarting tests...\n")
-    result = subprocess.run([sys.executable, "-m", "pytest", "-xvs", "test_agent.py"])
-    
+    result = subprocess.run([sys.executable, "-m", "pytest", "-xvs", "test_framework.py"])
+
     if result.returncode == 0:
         print("\n✅ All tests passed!")
     else:

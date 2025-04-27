@@ -1,5 +1,6 @@
 export interface ToolResult {
   tool: string
+  tool_call_id: string
   result: any
 }
 
@@ -28,5 +29,6 @@ export interface StreamChunk {
   type: 'content' | 'tool_start' | 'tool_end'
   content?: string
   tool?: string
+  tool_call_id?: string
   result?: any
 } 

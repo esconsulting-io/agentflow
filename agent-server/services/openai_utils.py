@@ -37,33 +37,38 @@ def convert_to_openai_messages(messages: List[Dict]) -> List[Dict]:
 
 def convert_mcp_tools_to_openai_format(mcp_tools: List[Dict]) -> List[Dict]:
     """Convert MCP tools to OpenAI format, skipping malformed entries."""
-    openai_tools = []
-    if not isinstance(mcp_tools, list):
-        logger.error(f"Expected a list of tools, but got {type(mcp_tools)}. Returning empty list.")
-        return []
+    # TODO: This function needs to be updated or replaced.
+    # It should take the output of the new BaseAgent.list_tools() and convert it
+    # to the OpenAI tool format if necessary. The new format might be different.
+    logger.warning("convert_mcp_tools_to_openai_format is deprecated and needs refactoring. Returning empty list.")
+    return []
+    # openai_tools = []
+    # if not isinstance(mcp_tools, list):
+    #     logger.error(f"Expected a list of tools, but got {type(mcp_tools)}. Returning empty list.")
+    #     return []
         
-    for tool in mcp_tools:
-        if not isinstance(tool, dict):
-            logger.warning(f"Skipping invalid tool entry (not a dict): {tool}")
-            continue
+    # for tool in mcp_tools:
+    #     if not isinstance(tool, dict):
+    #         logger.warning(f"Skipping invalid tool entry (not a dict): {tool}")
+    #         continue
             
-        name = tool.get("name")
-        description = tool.get("description")
-        input_schema = tool.get("inputSchema")
+    #     name = tool.get("name")
+    #     description = tool.get("description")
+    #     input_schema = tool.get("inputSchema")
         
-        if not all([name, description, input_schema]):
-            logger.warning(f"Skipping tool due to missing fields (name, description, or inputSchema): {tool.get('name', '[NAME MISSING]')}")
-            continue
+    #     if not all([name, description, input_schema]):
+    #         logger.warning(f"Skipping tool due to missing fields (name, description, or inputSchema): {tool.get('name', '[NAME MISSING]')}")
+    #         continue
             
-        openai_tools.append({
-            "type": "function",
-            "function": {
-                "name": name,
-                "description": description,
-                "parameters": input_schema
-            }
-        })
-    return openai_tools
+    #     openai_tools.append({
+    #         "type": "function",
+    #         "function": {
+    #             "name": name,
+    #             "description": description,
+    #             "parameters": input_schema
+    #         }
+    #     })
+    # return openai_tools
 
 def extract_tool_result(result: Any) -> str:
     """Extract text content from tool result."""

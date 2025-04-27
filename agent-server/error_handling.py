@@ -3,6 +3,15 @@ from pydantic import BaseModel, Field
 from pydantic_ai import Agent, Tool, ModelRetry
 from pydantic_ai.exceptions import AgentRunError, ModelHTTPError, UnexpectedModelBehavior
 
+class ToolError(BaseModel):
+    """Structured error reporting for tool failures."""
+    tool_name: str = Field(description="Name of the tool that failed")
+    error_type: str = Field(description="Type of error (e.g., 'VALIDATION', 'EXECUTION', 'TIMEOUT', 'UNKNOWN')")
+    message: str = Field(description="Detailed error message or original exception string")
+    inputs: Optional[Dict[str, Any]] = Field(default=None, description="Inputs provided to the tool that caused the failure")
+    is_retryable: bool = Field(default=True, description="Indicates if this specific tool error might be resolved by a retry")
+    context: Optional[Dict[str, Any]] = Field(default=None, description="Additional context about the error")
+
 class AgentError(BaseModel):
     """Error model for agent interactions."""
     error_type: str = Field(description="The type of error that occurred")
