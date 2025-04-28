@@ -21,7 +21,10 @@ from .openai_utils import (
 # Framework imports
 from .llm_service import LLMService # Import the protocol
 # Import the registry from the new location
-from .registry import agent_registry 
+from .registry import agent_registry
+
+# Import the prompt management system
+from prompts import get_system_prompt
 
 logger = logging.getLogger(__name__)
 
@@ -39,9 +42,9 @@ class BaseAgent:
         llm_service: LLMService,
         system_prompt: Optional[str] = None,
         llm_config: Optional[Dict[str, Any]] = None, # e.g., {"model": "gpt-4o-mini", "temperature": 0.7}
+        examples: Optional[List[Dict[str, Any]]] = None,
     ):
         self.name = name
-        self.system_prompt = system_prompt or "You are a helpful assistant."
         default_llm_config = {"model": "gpt-4o-mini", "temperature": 0.7}
         self.llm_config = llm_config or default_llm_config
         if "model" not in self.llm_config:
@@ -54,6 +57,13 @@ class BaseAgent:
         if not isinstance(llm_service, LLMService):
             raise TypeError("llm_service must implement the LLMService protocol (create_completion, create_stream methods).")
         self.llm_service = llm_service
+        
+        # Set the system prompt using provided value or generate one
+        self.system_prompt = system_prompt or get_system_prompt(
+            agent_type=self.name,
+            # Will use available tools once they're registered
+            examples=examples
+        )
         
         # Track active tool calls initiated *by this agent instance*
         self._active_tool_call_tasks: Dict[str, asyncio.Task] = {}
@@ -100,6 +110,8 @@ class BaseAgent:
                 }
                 for tool in self._tools.values()
             ]
+        elif format == 'names':
+            return [tool.name for tool in self._tools.values()]
         else:
              raise ValueError(f"Unsupported format for list_tools: {format}")
 
@@ -165,8 +177,16 @@ class BaseAgent:
             try:
                 openai_tools = self.list_tools(format='openai')
                 openai_messages = convert_to_openai_messages(messages)
+                
+                # Generate dynamic system prompt with current tools if no system message exists
                 if not openai_messages or openai_messages[0].get("role") != "system":
-                    openai_messages.insert(0, {"role": "system", "content": self.system_prompt})
+                    # Generate dynamic system prompt with current tools
+                    current_system_prompt = get_system_prompt(
+                        agent_type=self.name,
+                        enabled_tools=[tool.name for tool in self._tools.values()],
+                        # Could add examples or context here if needed
+                    )
+                    openai_messages.insert(0, {"role": "system", "content": current_system_prompt})
                     
                 # Use the injected LLM service
                 stream = self.llm_service.create_stream(
@@ -403,8 +423,16 @@ class BaseAgent:
             
             openai_tools = self.list_tools(format='openai')
             openai_messages = convert_to_openai_messages(messages) 
+            
+            # Generate dynamic system prompt with current tools if no system message exists
             if not openai_messages or openai_messages[0].get("role") != "system":
-                openai_messages.insert(0, {"role": "system", "content": self.system_prompt})
+                # Generate dynamic system prompt with current tools
+                current_system_prompt = get_system_prompt(
+                    agent_type=self.name,
+                    enabled_tools=[tool.name for tool in self._tools.values()],
+                    # Could add examples or context here if needed
+                )
+                openai_messages.insert(0, {"role": "system", "content": current_system_prompt})
 
             try:
                 # Use the injected LLM service

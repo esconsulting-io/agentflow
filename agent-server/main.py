@@ -14,6 +14,7 @@ from contextlib import asynccontextmanager # Import asynccontextmanager
 # Import framework components needed by endpoints
 from framework import BaseAgent 
 from error_handling import ToolError 
+from prompts import get_system_prompt
 
 
 # Import core components
@@ -90,6 +91,7 @@ class AgentRequest(BaseModel):
     enabled_tools: List[str] = []
     history: List[HistoryMessage] = []
     stream: bool = True
+    context: Optional[Dict[str, Any]] = None  # Added context field for prompt customization
 
 class Tool(BaseModel):
     name: str
@@ -132,10 +134,26 @@ async def list_tools():
 async def agent_interaction(request: AgentRequest) -> Dict[str, Any]:
     """Handles agent interactions, delegating core logic to master_agent.run."""
     try:        
+        # Get the history in the right format
+        history = [msg.model_dump() for msg in request.history]
+        
+        # If there's no system message in history, add one with enabled tools
+        has_system_message = any(msg.get("role") == "system" for msg in history)
+        if not has_system_message and request.enabled_tools:
+            # Generate a system prompt customized to the enabled tools
+            custom_prompt = get_system_prompt(
+                agent_type="MasterAgent",
+                enabled_tools=request.enabled_tools,
+                context=request.context
+            )
+            # Add system message at the beginning of history
+            history.insert(0, {"role": "system", "content": custom_prompt})
+            logger.debug(f"Added custom system prompt for enabled tools: {request.enabled_tools}")
+        
         # Call the master agent's run method
         agent_result = await master_agent.run(
             message=request.message,
-            history=[msg.model_dump() for msg in request.history],
+            history=history,
             stream=request.stream
         )
         

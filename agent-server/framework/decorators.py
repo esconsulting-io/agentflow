@@ -12,7 +12,8 @@ if TYPE_CHECKING:
     from .base_agent import BaseAgent
 
 # Import framework registries/lists from the new location
-from .registry import agent_registry, deferred_registrations 
+from .registry import agent_registry, deferred_registrations
+from prompts import get_system_prompt
 
 logger = logging.getLogger(__name__)
 
@@ -377,10 +378,20 @@ def register_agent(master_agent: 'BaseAgent') -> Callable:
         # or that BaseAgent.__init__ handles the config appropriately.
         try:
             # Only pass parameters that BaseAgent.__init__ accepts
+            # Generate system prompt if not provided explicitly
+            system_prompt = config.get("system_prompt")
+            if not system_prompt:
+                system_prompt = get_system_prompt(
+                    agent_type=config.get("name"),
+                    examples=config.get("examples")
+                )
+                logger.debug(f"Generated system prompt for agent '{sub_agent_name}'")
+                
             sub_agent_instance = cls(
                  name=config.get("name"), 
-                 system_prompt=config.get("system_prompt"), 
+                 system_prompt=system_prompt, 
                  llm_config=config.get("llm_config"),
+                 examples=config.get("examples"),
                  llm_service=llm_service_to_pass # Pass the service
             )
             logger.info(f"Instantiated sub-agent '{sub_agent_name}' for registration.")
