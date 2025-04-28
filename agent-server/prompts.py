@@ -1,6 +1,9 @@
 from typing import Optional, Dict, Any, List, Union
 import logging
 from enum import Enum
+from datetime import datetime
+import platform
+import os
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +30,27 @@ AGENT_TEMPLATES = {
     "SalesforceAgent": "You are an expert Salesforce assistant. Use your tools to interact with Salesforce systems, retrieve data, and perform operations on behalf of the user.",
     # Add more specialized agents as needed
 }
+
+def get_current_time_info() -> Dict[str, str]:
+    """Get current date and time information"""
+    now = datetime.now()
+    return {
+        "current_date": now.strftime("%Y-%m-%d"),
+        "current_time": now.strftime("%H:%M:%S"),
+        "day_of_week": now.strftime("%A"),
+        "month": now.strftime("%B"),
+        "year": now.strftime("%Y"),
+        "iso_datetime": now.isoformat()
+    }
+
+def get_system_info() -> Dict[str, str]:
+    """Get basic system information"""
+    return {
+        "os": platform.system(),
+        "os_version": platform.version(),
+        "architecture": platform.machine(),
+        "python_version": platform.python_version()
+    }
 
 def format_examples(examples: List[Dict[str, Any]]) -> str:
     """Format examples for inclusion in the system prompt"""
@@ -71,12 +95,36 @@ def format_tools_section(enabled_tools: List[str]) -> str:
         tools_section += f"- {tool}\n"
     return tools_section
 
+def format_context_section(context: Dict[str, Any]) -> str:
+    """Format the context section of the prompt"""
+    if not context:
+        return ""
+        
+    context_section = "\n\nCONTEXT:\n"
+    for key, value in context.items():
+        # Format nested dictionaries or objects with indentation
+        if isinstance(value, dict):
+            context_section += f"{key}:\n"
+            for sub_key, sub_value in value.items():
+                context_section += f"  {sub_key}: {sub_value}\n"
+        # Format lists with bullet points
+        elif isinstance(value, list):
+            context_section += f"{key}:\n"
+            for item in value:
+                context_section += f"  - {item}\n"
+        else:
+            context_section += f"{key}: {value}\n"
+            
+    return context_section
+
 def get_system_prompt(
     agent_type: Optional[str] = None,
     enabled_tools: Optional[List[str]] = None,
     role: Optional[Union[AgentRole, str]] = None,
     examples: Optional[List[Dict[str, Any]]] = None,
-    context: Optional[Dict[str, Any]] = None
+    context: Optional[Dict[str, Any]] = None,
+    include_date: bool = True,
+    include_system_info: bool = False
 ) -> str:
     """
     Get the system prompt for the agent.
@@ -87,6 +135,8 @@ def get_system_prompt(
         role: The role the agent should adopt (from AgentRole enum or string)
         examples: List of examples to include in the prompt
         context: Additional context information to include in the prompt
+        include_date: Whether to include the current date and time in the prompt
+        include_system_info: Whether to include system information in the prompt
         
     Returns:
         str: The customized system prompt
@@ -108,12 +158,24 @@ def get_system_prompt(
         # Default prompt
         base_prompt = "You are a helpful AI assistant that can use tools to help users accomplish tasks."
         
-    # Add context if provided
+    # Combine user-provided context with system context
+    full_context = {}
+    
+    # Add current date and time if requested
+    if include_date:
+        full_context["datetime"] = get_current_time_info()
+        
+    # Add system info if requested
+    if include_system_info:
+        full_context["system"] = get_system_info()
+        
+    # Add user-provided context, which may override system context
     if context:
-        context_section = "\n\nCONTEXT:\n"
-        for key, value in context.items():
-            context_section += f"{key}: {value}\n"
-        base_prompt += context_section
+        full_context.update(context)
+        
+    # Add the formatted context section
+    if full_context:
+        base_prompt += format_context_section(full_context)
     
     # Add examples if provided
     if examples:
