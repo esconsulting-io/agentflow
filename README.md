@@ -17,6 +17,8 @@ Success Agents is a full-stack application that creates an AI agent capable of u
 - **Modern UI**: Responsive Vue.js frontend with TypeScript and Tailwind CSS
 - **Tool Management**: Select which tools are available to the agent for each conversation
 - **Salesforce Integration**: Comprehensive Salesforce tools including account summaries, bulk operations, and metadata retrieval
+- **Data Processing**:
+  - **Text to Structured Data**: Convert unstructured text to structured JSON based on specified fields
 
 ## Project Structure
 
@@ -43,9 +45,11 @@ Success Agents is a full-stack application that creates an AI agent capable of u
 │   │   ├── search_web.py      # Web search functionality
 │   │   ├── weather.py         # Weather information retrieval
 │   │   ├── simulation_tools.py # Tools for testing and simulation
+│   │   ├── text_to_structured_data.py # Convert text to structured data
 │   │   └── salesforce/        # Salesforce integration tools
 │   │       ├── __init__.py    # Makes 'salesforce' a tools package
 │   │       ├── account_summary.py # Account summary generator
+│   │       ├── account_notes.py # Account notes management
 │   │       ├── client_singleton.py # Salesforce client singleton pattern
 │   │       ├── salesforce_client.py # Core Salesforce API client
 │   │       ├── salesforce_bulk.py # Bulk API integration
@@ -142,8 +146,16 @@ The system comes with several pre-built tools:
 - **Weather**: Get weather information for locations
 - **Salesforce Tools**:
   - **Account Summary**: Generate comprehensive account summaries
-  - **Bulk Operations**: Execute SOQL queries and bulk operations
-  - **Metadata Retrieval**: Access and manipulate Salesforce metadata
+  - **Account Notes**: Add and retrieve notes for Salesforce accounts
+  - **SOQL Query**: Execute SOQL queries against Salesforce
+  - **SOSL Search**: Perform SOSL searches in Salesforce
+  - **Record Operations**: Create, read, update, and delete Salesforce records
+  - **Bulk API**: Execute bulk operations for large datasets
+  - **Metadata API**: Access and manipulate Salesforce metadata
+  - **Tooling API**: Execute Tooling API requests
+  - **REST API**: Make direct REST API calls to Salesforce
+- **Data Processing**:
+  - **Text to Structured Data**: Convert unstructured text to structured JSON based on specified fields
 
 ## Creating Custom Tools
 
@@ -173,9 +185,10 @@ Here's a complete example of a simple tool that generates a greeting message:
 # File: agent-server/tools/greeting.py
 from framework.decorators import tool
 from typing import Dict, str
+from core import master_agent  # Import the master agent instance
 
 @tool(
-    agent="MasterAgent",  # This tool is available to the MasterAgent
+    agent=master_agent,  # Use the actual master_agent instance
     name="generate_greeting",  # Name shown to the agent/user
     description="Generates a personalized greeting message",
     tags=["text", "utility"],
@@ -209,11 +222,12 @@ For more complex tools, you might need error handling, validation, or integratio
 from framework.decorators import tool
 from framework.base_tool import ToolError
 from typing import Dict, List, Any, Optional
+from core import master_agent  # Import the master agent instance
 import aiohttp
 import json
 
 @tool(
-    agent=["MasterAgent", "DataProcessingAgent"],  # Available to multiple agents
+    agent=master_agent,  # Use the actual master_agent instance
     name="fetch_and_process_data",
     description="Fetches data from an API and processes it",
     tags=["data", "api"],
@@ -286,52 +300,16 @@ async def fetch_and_process_data(
         )
 ```
 
-### Streaming Tool Example
+## Response Streaming
 
-For long-running operations or generating progressive content, you can create streaming tools:
+The Success Agents framework automatically handles streaming for agent responses and tool execution. When you set `stream=true` in your API request, the server will stream the following:
 
-```python
-# File: agent-server/tools/streaming_generator.py
-from framework.decorators import tool
-from typing import AsyncGenerator, Dict, Any
-import asyncio
+1. **Text generation**: Character by character streaming of the agent's text response
+2. **Tool calls**: Notifications when a tool is called, including tool name and parameters
+3. **Tool results**: Results returned by tools as they complete
+4. **Final response**: Complete composed response after tool usage
 
-@tool(
-    agent="MasterAgent",
-    name="generate_stream",
-    description="Generates a stream of data over time",
-    tags=["streaming", "demo"],
-    group="Streaming Tools"
-)
-async def generate_stream(items: int, delay: float = 0.5) -> AsyncGenerator[Dict[str, Any], None]:
-    """
-    Generates a stream of sequential data with a specified delay between items.
-    
-    Args:
-        items: Number of items to generate
-        delay: Delay in seconds between items (default: 0.5)
-        
-    Yields:
-        Dictionary containing the current item data
-    """
-    for i in range(items):
-        yield {
-            "item": i + 1,
-            "total": items,
-            "message": f"Processing item {i + 1} of {items}",
-            "timestamp": datetime.now().isoformat()
-        }
-        await asyncio.sleep(delay)  # Simulate processing time
-
-    # Final completion message
-    yield {
-        "item": items,
-        "total": items,
-        "message": "All items processed",
-        "complete": True,
-        "timestamp": datetime.now().isoformat()
-    }
-```
+This streaming functionality is built into the framework and doesn't require any special handling in your tool implementations. All tools automatically work with the streaming system regardless of whether they're designed for streaming or not.
 
 ## Creating Custom Agents
 
@@ -353,9 +331,44 @@ Agents are intelligent entities that can use tools to accomplish tasks. The Succ
    - Register tools specific to this agent
    - Implement agent-specific logic
 
-### Basic Agent Example
+### Barebones Agent Example
 
-Here's a complete example of a simple agent:
+Here's a simple example of an agent that just wraps existing tools:
+
+```python
+# File: agent-server/agents/search_agent.py
+from framework.decorators import agent, register_agent
+from framework.base_agent import BaseAgent
+from core import master_agent
+# Import pre-existing tools
+from tools.search_web import search_web
+from tools.weather import get_weather
+
+@register_agent(master_agent)
+@agent(
+    name="SearchAgent",
+    description="Agent specialized in searching for information",
+    system_prompt="You are a helpful search assistant. Use search tools to find information for users."
+)
+class SearchAgent(BaseAgent):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        # Register pre-existing tools
+        self._register_agent_tools()
+    
+    def _register_agent_tools(self):
+        """Register existing tools with this agent."""
+        # We can register tools that were decorated with @tool elsewhere
+        self.register_tool(search_web)
+        self.register_tool(get_weather)
+        # No need to implement new tools if existing ones meet the requirements
+```
+
+This minimal agent simply wraps existing tools like `search_web` and `get_weather` that have already been implemented and decorated elsewhere, making them available through a specialized agent with a focused purpose.
+
+### Agent with Custom Tool Methods
+
+Here's a complete example of an agent that implements its own tool methods:
 
 ```python
 # File: agent-server/agents/data_processing_agent.py
@@ -371,8 +384,8 @@ from typing import Dict, List, Any, Optional
 )
 class DataProcessingAgent(BaseAgent):
     def __init__(self, **kwargs):
-        # Initialize the agent with its name and any other parameters
-        super().__init__(name=kwargs.get('name', 'DataProcessingAgent'))
+        # The agent decorator already provides the name and other configuration
+        super().__init__(**kwargs)
         # Register tools specific to this agent
         self._register_agent_tools()
     
@@ -456,14 +469,16 @@ class DataProcessingAgent(BaseAgent):
     
     def _register_agent_tools(self):
         """Register all tools for this agent."""
-        self.register_tool(self.analyze_data)
-        self.register_tool(self.filter_data)
-        # You can also register external functions as tools
-```
+        # Note: With @tool() decorator, manual registration is not needed
+        # The decorator automatically registers these methods as tools
+        # No additional code is needed here for the decorated methods
+        
+        # You can register external tools here if needed
+        pass
 
-### Advanced Agent Example with Custom Logic
+### Hybrid Agent Example
 
-For more complex agents with custom prompt handling and specialized behavior:
+Here's an example of an agent that both uses existing tools and implements custom tools:
 
 ```python
 # File: agent-server/agents/customer_support_agent.py
@@ -472,28 +487,30 @@ from framework.base_agent import BaseAgent
 from core import master_agent
 from typing import Dict, List, Any, Optional
 import re
+from datetime import datetime
+# Import existing knowledge base search tool
+from tools.kb_search import search_knowledge_base
 
 @register_agent(master_agent)
 @agent(
     name="CustomerSupportAgent",
-    description="Specialized agent for handling customer support requests"
+    description="Specialized agent for handling customer support requests",
+    system_prompt="""You are a helpful customer support assistant. 
+        Your goal is to help customers solve their problems efficiently and professionally.
+        Always be polite, empathetic, and solution-oriented.""",
+    llm_config={"model": "gpt-4o", "temperature": 0.7}
 )
 class CustomerSupportAgent(BaseAgent):
     def __init__(self, **kwargs):
-        super().__init__(
-            name=kwargs.get('name', 'CustomerSupportAgent'),
-            # Optional: customize the agent's system prompt
-            system_prompt="""You are a helpful customer support assistant. 
-            Your goal is to help customers solve their problems efficiently and professionally.
-            Always be polite, empathetic, and solution-oriented."""
-        )
+        # The agent decorator provides name, system_prompt, and llm_config
+        super().__init__(**kwargs)
         self._register_agent_tools()
         
         # Agent-specific state
         self.ticket_counter = 0
         self.open_tickets = {}
     
-    @tool()
+    @tool()  # This tool is automatically registered with the agent
     async def create_support_ticket(
         self, 
         customer_name: str, 
@@ -546,7 +563,7 @@ class CustomerSupportAgent(BaseAgent):
             "ticket": ticket
         }
     
-    @tool()
+    @tool()  # This tool is automatically registered with the agent
     async def get_ticket_status(self, ticket_id: str) -> Dict[str, Any]:
         """
         Retrieves the status of a support ticket.
@@ -596,10 +613,10 @@ class CustomerSupportAgent(BaseAgent):
         return prompt_data
     
     def _register_agent_tools(self):
-        """Register all tools for this agent."""
-        self.register_tool(self.create_support_ticket)
-        self.register_tool(self.get_ticket_status)
-        # Add more tools as needed
+        """Register external tools with this agent."""
+        # Only need to register tools that are defined elsewhere
+        # Methods decorated with @tool() are automatically registered
+        self.register_tool(search_knowledge_base)
 ```
 
 ### Agent with External API Integrations
@@ -618,17 +635,19 @@ import os
 @register_agent(master_agent)
 @agent(
     name="WeatherAgent",
-    description="Agent for retrieving and analyzing weather information"
+    description="Agent for retrieving and analyzing weather information",
+    llm_config={"model": "gpt-4o-mini", "temperature": 0.2}
 )
 class WeatherAgent(BaseAgent):
     def __init__(self, **kwargs):
-        super().__init__(name=kwargs.get('name', 'WeatherAgent'))
-        self._register_agent_tools()
+        # The agent decorator provides name and llm_config
+        super().__init__(**kwargs)
+        
         # Get API key from environment variable
         self.api_key = os.getenv("WEATHER_API_KEY")
         self.base_url = "https://api.weatherapi.com/v1"
         
-    @tool()
+    @tool()  # Tool is automatically registered with the agent
     async def get_current_weather(self, location: str) -> Dict[str, Any]:
         """
         Gets the current weather conditions for a location.
@@ -685,7 +704,7 @@ class WeatherAgent(BaseAgent):
         except Exception as e:
             return {"error": f"Failed to fetch weather data: {str(e)}"}
     
-    @tool()
+    @tool()  # Tool is automatically registered with the agent
     async def get_forecast(self, location: str, days: int = 3) -> Dict[str, Any]:
         """
         Gets a weather forecast for a location.
@@ -745,10 +764,6 @@ class WeatherAgent(BaseAgent):
             return forecast
         except Exception as e:
             return {"error": f"Failed to fetch forecast data: {str(e)}"}
-    
-    def _register_agent_tools(self):
-        self.register_tool(self.get_current_weather)
-        self.register_tool(self.get_forecast)
 ```
 
 ## API Endpoints
