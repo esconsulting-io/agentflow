@@ -147,6 +147,7 @@ The system comes with several pre-built tools:
 - **Salesforce Tools**:
   - **Account Summary**: Generate comprehensive account summaries
   - **Account Notes**: Add and retrieve notes for Salesforce accounts
+  - **Rep Business Summary**: Comprehensive overview of a sales rep's book of business
   - **SOQL Query**: Execute SOQL queries against Salesforce
   - **SOSL Search**: Perform SOSL searches in Salesforce
   - **Record Operations**: Create, read, update, and delete Salesforce records

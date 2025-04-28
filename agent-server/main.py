@@ -15,24 +15,42 @@ from contextlib import asynccontextmanager # Import asynccontextmanager
 from framework import BaseAgent 
 from error_handling import ToolError 
 from prompts import get_system_prompt
-
+# Import tracer AND the formatter class
+from framework.request_tracer import get_tracer, RequestLogFormatter 
 
 # Import core components
 from core import master_agent # Still need master_agent for endpoints
-
 
 # --- Trigger Bootstrap --- 
 # Importing this module executes the bootstrap_app() function within it
 import core.bootstrap 
 
 # Configure logging
-logging.basicConfig(
-    level=logging.DEBUG,
-    format='%(asctime)s - %(levelname)s - %(message)s',
-    handlers=[
-        logging.StreamHandler()
-    ]
-)
+# Basic Formatter (for standard app console logs)
+console_formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+
+# Configure 'app.main' logger (Console - Standard Format)
+app_logger = logging.getLogger('app.main') 
+app_logger.setLevel(logging.INFO) 
+app_logger.propagate = False
+if not app_logger.handlers:
+    stream_handler_app = logging.StreamHandler()
+    stream_handler_app.setFormatter(console_formatter)
+    app_logger.addHandler(stream_handler_app)
+
+# Configure 'request_tracer' logger (Console - JSON Format)
+trace_logger = logging.getLogger('request_tracer') 
+trace_logger.setLevel(logging.DEBUG) # Ensure DEBUG level for tracer
+trace_logger.propagate = False
+# Remove any existing handlers first (important for hot-reload)
+if trace_logger.hasHandlers():
+    trace_logger.handlers.clear()
+# Add stream handler with JSON formatter 
+stream_handler_tracer = logging.StreamHandler()
+stream_handler_tracer.setFormatter(RequestLogFormatter())
+trace_logger.addHandler(stream_handler_tracer)
+
+app_logger.info(f"Logging Configured: 'app.main' -> Console (Text), 'request_tracer' -> Console (JSON)")
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.DEBUG)
 
@@ -42,26 +60,40 @@ logger.info(f"Master agent '{master_agent.name}' should be ready.")
 # --- Lifespan Event Handler --- 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Code to run on startup
-    logger.info("Lifespan startup: Initializing application...")
+    # --- REMOVE Core Component Init ---
+    # app_logger.info("Lifespan startup: Initializing core components...")
+    # try:
+    #     from core.config import initialize_core_components
+    #     await initialize_core_components() 
+    #     app_logger.info("Core component initialization complete.")
+    # except Exception as core_init_err:
+    #     app_logger.exception("Core component initialization failed! Server might not function correctly.")
+    # --- End Core Component Init ---
+
+    app_logger.info("Lifespan startup: Initializing application tools (if any)...")
     
-    # Get agent instances from the registry populated during bootstrap
-    # Import registry HERE, inside the lifespan scope
-    from framework.registry import agent_registry
-    agents_to_finalize = list(agent_registry.values()) 
+    # --- Tool Finalization --- RESTORED (but previously commented out)
+    app_logger.info("Starting Tool Finalization...") 
+    from framework.registry import finalize_tool_registrations 
+    from core.bootstrap import get_registered_agents
+    
+    # Get agents after waiting for bootstrap to complete
+    agents_to_finalize = await get_registered_agents()
+    
     if not agents_to_finalize:
-        logger.error("AGENT REGISTRY IS EMPTY AT STARTUP! Tools cannot be finalized.")
+        app_logger.error("AGENT REGISTRY IS EMPTY AT STARTUP! Tools cannot be finalized.")
     else:
-        logger.info(f"Finalizing tools for agents found in registry: {[agent.name for agent in agents_to_finalize]}")
-        # Import finalize function here, just before use
-        from framework.registry import finalize_tool_registrations
+        # Log the names of agents being finalized
+        app_logger.info(f"Finalizing tools for ALL agents found in registry: {[agent.name for agent in agents_to_finalize]}")
+        # --- UNCOMMENT FINALIZATION CALL --- 
         finalize_tool_registrations(agents_to_finalize)
-    logger.info("Tool finalization attempt complete.")
+        app_logger.info("Tool finalization attempt complete.") # Log completion
+    # --- End Tool Finalization ---
     
-    logger.info("Lifespan startup complete.")
+    app_logger.info("Lifespan startup complete.")
     yield # Application runs after yield
     # Code to run on shutdown (if any)
-    logger.info("Lifespan shutdown: Cleaning up...")
+    app_logger.info("Lifespan shutdown: Cleaning up...")
 
 # Initialize FastAPI app WITH the lifespan handler
 app = FastAPI(lifespan=lifespan)
@@ -111,7 +143,7 @@ async def list_tools():
     try:
         # Use master_agent's method to list its tools
         agent_tools = master_agent.list_tools(format='internal') 
-        logger.info(f"Master agent '{master_agent.name}' has {len(agent_tools)} tools.")
+        app_logger.info(f"Master agent '{master_agent.name}' has {len(agent_tools)} tools.")
         
         # Convert internal format to the Pydantic Tool model
         response_tools = [
@@ -124,16 +156,29 @@ async def list_tools():
              ) for t in agent_tools
         ]
         
-        logger.info(f"Returning {len(response_tools)} tools via /tools endpoint")
+        app_logger.info(f"Returning {len(response_tools)} tools via /tools endpoint")
         return response_tools
     except Exception as e:
-        logger.error(f"Error listing tools: {e}", exc_info=True)
+        app_logger.error(f"Error listing tools: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.post("/agent")
 async def agent_interaction(request: AgentRequest) -> Dict[str, Any]:
     """Handles agent interactions, delegating core logic to master_agent.run."""
+    tracer = get_tracer() # This will use trace_logger -> console (JSON)
     try:        
+        # This log call uses trace_logger -> console (JSON)
+        tracer.log(
+            "Received agent request",
+            {
+                "message": request.message,
+                "enabled_tools": request.enabled_tools,
+                "history_length": len(request.history),
+                "stream": request.stream
+            },
+            level="INFO"
+        )
+        
         # Get the history in the right format
         history = [msg.model_dump() for msg in request.history]
         
@@ -148,7 +193,12 @@ async def agent_interaction(request: AgentRequest) -> Dict[str, Any]:
             )
             # Add system message at the beginning of history
             history.insert(0, {"role": "system", "content": custom_prompt})
-            logger.debug(f"Added custom system prompt for enabled tools: {request.enabled_tools}")
+            tracer.log(
+                "Added system prompt",
+                {"prompt": custom_prompt},
+                agent="MasterAgent",
+                level="DEBUG" # Will show if DEBUG level is working
+            )
         
         # Call the master agent's run method
         agent_result = await master_agent.run(
@@ -163,10 +213,23 @@ async def agent_interaction(request: AgentRequest) -> Dict[str, Any]:
                 async for chunk in agent_result:
                      # BaseAgent._run_conversation_streaming yields dicts
                      if isinstance(chunk, dict):
+                          # Uses trace_logger -> console (JSON)
+                          tracer.log(
+                              "Stream chunk",
+                              {"chunk": chunk},
+                              agent="MasterAgent",
+                              level="DEBUG"
+                          )
                           yield f"data: {json.dumps(chunk)}\n\n"
                      else:
                           # Log unexpected chunk type
-                          logger.warning(f"Received unexpected chunk type in stream: {type(chunk)}")
+                          # Uses trace_logger -> console (JSON)
+                          tracer.log(
+                              "Unexpected chunk type",
+                              {"type": str(type(chunk))},
+                              level="WARNING",
+                              agent="MasterAgent"
+                          )
                           yield f"data: {json.dumps({'type': 'error', 'error': 'Unexpected stream chunk format'})}\n\n"
                 # Yield a final stream end marker
                 yield f"data: {json.dumps({'type': 'stream_end'})}\n\n"
@@ -175,13 +238,29 @@ async def agent_interaction(request: AgentRequest) -> Dict[str, Any]:
         # Handle non-streaming response
         else:
             if isinstance(agent_result, dict):
+                 # Uses trace_logger -> console (JSON)
+                tracer.log(
+                    "Non-streaming response",
+                    {"result": agent_result},
+                    agent="MasterAgent",
+                    level="INFO"
+                )
                 return agent_result
             else:
-                 logger.error(f"Non-streaming agent run returned unexpected type: {type(agent_result)}")
-                 raise HTTPException(status_code=500, detail="Internal server error: Unexpected agent response format.")
+                 # Uses trace_logger -> console (JSON)
+                tracer.log(
+                    "Invalid response type",
+                    {"type": str(type(agent_result))},
+                    level="ERROR",
+                    agent="MasterAgent"
+                )
+                raise HTTPException(status_code=500, detail="Internal server error: Unexpected agent response format.")
         
     except Exception as e:
-        logger.error(f"Error in agent interaction: {e}", exc_info=True)
+        # Log detailed error via trace_logger -> console (JSON)
+        trace_logger.error(f"Error in agent interaction: {e}", exc_info=True) 
+        # Log basic error via app_logger -> console (Text)
+        app_logger.error(f"Error in agent interaction (see JSON trace log for details): {e}") 
         raise HTTPException(status_code=500, detail=str(e))
 
 def kill_process_on_port(port: int):
@@ -191,17 +270,20 @@ def kill_process_on_port(port: int):
         # For macOS (since you're on darwin)
         cmd = f"lsof -ti tcp:{port} | xargs kill -9"
         subprocess.run(cmd, shell=True)
-        logger.info(f"Killed existing process on port {port}")
+        app_logger.info(f"Killed existing process on port {port}")
     except Exception as e:
-        logger.warning(f"No process was running on port {port}")
+        app_logger.warning(f"No process was running on port {port}")
 
 if __name__ == "__main__":
     import uvicorn
     port = 8000
     try:
-        # Kill any existing process on port 8000
+        # Kill any existing process on port 8000 - COMMENTED OUT FOR TESTING
         kill_process_on_port(port)
-        logger.info(f"Starting server on port {port}...")
+        print("Starting server on port 8000...")
+        app_logger.info(f"Starting server on port {port}... (Uvicorn log_config=None)")
         uvicorn.run(app, host="0.0.0.0", port=port)
     except Exception as e:
-        logger.error(f"Error starting server: {e}") 
+        # Log startup error via app_logger -> console (Text)
+        print(f"Error starting server: {e}")
+        app_logger.exception(f"Error starting server: {e}") 

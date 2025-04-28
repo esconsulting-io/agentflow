@@ -395,6 +395,15 @@ def register_agent(master_agent: 'BaseAgent') -> Callable:
                  llm_service=llm_service_to_pass # Pass the service
             )
             logger.info(f"Instantiated sub-agent '{sub_agent_name}' for registration.")
+            
+            # --- ADD SUB-AGENT TO REGISTRY - CORRECT LOCATION --- 
+            from .registry import agent_registry # Import registry locally
+            if sub_agent_name in agent_registry:
+                logger.warning(f"Agent '{sub_agent_name}' already exists in registry. Overwriting.")
+            agent_registry[sub_agent_name] = sub_agent_instance
+            logger.info(f"Added agent instance '{sub_agent_name}' to central agent_registry.")
+            # --- END REGISTRY ADDITION ---
+            
         except Exception as e:
             logger.error(f"Failed to instantiate sub-agent class '{cls.__name__}': {e}", exc_info=True)
             raise # Fail registration if instantiation fails
@@ -408,40 +417,100 @@ def register_agent(master_agent: 'BaseAgent') -> Callable:
              if not hasattr(sub_agent_instance, "run") or not callable(getattr(sub_agent_instance, "run")):
                   raise NotImplementedError(f"Sub-agent '{sub_agent_name}' does not have a callable 'run' method.")
              
+             # Add tracer logging for sub-agent request
+             from .request_tracer import get_tracer
+             tracer = get_tracer()
+             
+             # Log the request being sent to the sub-agent
+             tracer.log(
+                 event="Master agent calling sub-agent",
+                 data={
+                     "sub_agent_name": sub_agent_name,
+                     "message": message,
+                     "master_agent": master_agent.name
+                 },
+                 agent=master_agent.name,
+                 level="INFO"
+             )
+             
              # Assuming the run method takes a message and returns a result
              # It should handle its own internal conversation logic
              logger.info(f"Master agent calling sub-agent tool '{sub_agent_name}'...")
-             # The run method should ideally be async
+             
+             # IMPORTANT: Always use non-streaming mode for sub-agent calls to avoid chunk parsing issues
              if asyncio.iscoroutinefunction(sub_agent_instance.run):
-                 return await sub_agent_instance.run(message=message)
+                 # Force stream=False to avoid chunk parsing issues with tool calls
+                 result = await sub_agent_instance.run(message=message, stream=False)
+                 
+                 # Log the response from the sub-agent
+                 tracer.log(
+                     event="Sub-agent response received",
+                     data={
+                         "sub_agent_name": sub_agent_name,
+                         "result_type": type(result).__name__,
+                         "master_agent": master_agent.name
+                     },
+                     agent=master_agent.name,
+                     level="INFO"
+                 )
+                 
+                 return result
              else:
                  # Handle synchronous run method if necessary, maybe via to_thread
                  logger.warning(f"Sub-agent '{sub_agent_name}'.run method is synchronous. Consider making it async.")
                  # Use asyncio.to_thread for sync methods called from async
                  try:
-                     return await asyncio.to_thread(sub_agent_instance.run, message=message)
+                     # Force stream=False for synchronous run methods too
+                     result = await asyncio.to_thread(sub_agent_instance.run, message=message, stream=False)
+                     
+                     # Log the response from the sub-agent (sync case)
+                     tracer.log(
+                         event="Sub-agent response received (sync)",
+                         data={
+                             "sub_agent_name": sub_agent_name,
+                             "result_type": type(result).__name__,
+                             "master_agent": master_agent.name
+                         },
+                         agent=master_agent.name,
+                         level="INFO"
+                     )
+                     
+                     return result
                  except Exception as run_e:
                       logger.error(f"Error executing synchronous run method for sub-agent '{sub_agent_name}' via asyncio.to_thread: {run_e}", exc_info=True)
+                      
+                      # Log the error
+                      tracer.log(
+                          event="Sub-agent error",
+                          data={
+                              "sub_agent_name": sub_agent_name,
+                              "error": str(run_e),
+                              "master_agent": master_agent.name
+                          },
+                          agent=master_agent.name,
+                          level="ERROR"
+                      )
+                      
                       # Return an error structure?
                       return {"error": f"Failed to run sub-agent {sub_agent_name}: {run_e}"}
 
         # 4. Register the wrapper function as a tool on the master agent
         sub_agent_tool_description = config.get("description") or f"Delegates tasks to the {sub_agent_name}. Use this for tasks related to {sub_agent_name}'s capabilities."
-        # Use the sub-agent's name as the tool name
-        # Consider adding specific tags/groups if needed
         try:
             master_agent.register_tool(
                 func=sub_agent_tool_wrapper,
-                name=sub_agent_name, # Tool name is the sub-agent name
+                name=sub_agent_name, 
                 description=sub_agent_tool_description,
-                group="SubAgents", # Assign to a specific group
-                # Tags could potentially come from the sub-agent config?
+                group="SubAgents",
+                # Add param_descriptions for the wrapper
+                param_descriptions={
+                    "message": "The user's specific request, question, or task to be handled by the specialized sub-agent. Formulate the complete query or instruction for the sub-agent here."
+                }
             )
             logger.info(f"Registered sub-agent '{sub_agent_name}' as a tool on master agent '{master_agent.name}'")
         except Exception as e:
             logger.error(f"Failed to register sub-agent '{sub_agent_name}' as a tool: {e}", exc_info=True)
-            raise # Fail registration
+            raise 
             
-        # Return the original class, registration is done
         return cls
     return decorator

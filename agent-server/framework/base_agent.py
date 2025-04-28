@@ -26,6 +26,13 @@ from .registry import agent_registry
 # Import the prompt management system
 from prompts import get_system_prompt
 
+# --- ADD TRACER IMPORT --- 
+from .request_tracer import get_tracer
+# --- END TRACER IMPORT --- 
+
+# Import decorators
+from .decorators import RetryStrategy
+
 logger = logging.getLogger(__name__)
 
 # Constants
@@ -70,35 +77,67 @@ class BaseAgent:
         logger.info(f"Initialized BaseAgent: {self.name} using model {self.llm_config.get('model')} via {type(llm_service).__name__}")
 
     # --- Tool Management --- 
-    def register_tool(self, func: Callable[..., Any], name: Optional[str] = None, description: Optional[str] = None, tags: Optional[List[str]] = None, group: Optional[str] = None, max_retries: Optional[int] = None) -> BaseTool:
-        # (Implementation as before)
-        import inspect # Moved import here as it's only used here
+    def register_tool(
+        self, 
+        func: Callable[..., Any], 
+        name: Optional[str] = None, 
+        description: Optional[str] = None,
+        tags: Optional[List[str]] = None,
+        group: Optional[str] = None,
+        max_retries: Optional[int] = None,
+        retry_strategy: Optional[Union[RetryStrategy, str]] = None,
+        retry_delay: Optional[float] = None,
+        backoff_factor: Optional[float] = None,
+        retry_on_exceptions: Optional[List[Type[Exception]]] = None,
+        max_retry_time: Optional[float] = None,
+        examples: Optional[List[Dict[str, Any]]] = None,
+        param_descriptions: Optional[Dict[str, str]] = None,
+    ) -> BaseTool:
+        import inspect 
+        from .decorators import RetryStrategy
+
         tool_name = name or func.__name__
         if tool_name in self._tools:
             logger.warning(f"Tool '{tool_name}' already registered with agent '{self.name}'. Overwriting.")
         
         tool_description = description or inspect.getdoc(func) or "No description provided."
         
+        if isinstance(retry_strategy, str):
+            try:
+                retry_strategy = RetryStrategy(retry_strategy.lower())
+            except ValueError:
+                logger.warning(f"Invalid retry_strategy '{retry_strategy}' passed to register_tool. Using default.")
+                retry_strategy = None
+
         try:
+            # Call BaseTool constructor synchronously again
             base_tool = BaseTool(
+                # --- Pass arguments to BaseTool --- 
                 func=func,
                 name=tool_name,
                 description=tool_description,
                 tags=tags,
                 group=group,
                 max_retries=max_retries,
+                retry_strategy=retry_strategy,
+                retry_delay=retry_delay,
+                backoff_factor=backoff_factor,
+                retry_on_exceptions=retry_on_exceptions,
+                max_retry_time=max_retry_time,
+                examples=examples,
+                param_descriptions=param_descriptions,
             )
             self._tools[tool_name] = base_tool
             logger.info(f"Registered tool '{tool_name}' with agent '{self.name}'")
             return base_tool
         except Exception as e:
-            logger.error(f"Failed to register tool '{tool_name}' with agent '{self.name}': {e}")
+            logger.error(f"Failed to register tool '{tool_name}' with agent '{self.name}': {e}", exc_info=True)
             raise
             
     def list_tools(self, format: str = 'openai') -> List[Dict[str, Any]]:
         # (Implementation as before)
         if format == 'openai':
-            return [tool.get_openai_format() for tool in self._tools.values()]
+            return [tool.get_tool_definition() for tool in self._tools.values()]
         elif format == 'internal':
             return [
                 {
@@ -130,12 +169,59 @@ class BaseAgent:
         tool_instance = self._tools[tool_name]
         logger.info(f"Agent '{self.name}' calling tool '{tool_name}' (ID: {tool_call_id})")
         
-        result = await tool_instance(**kwargs) # BaseTool handles internal retries
+        # Add tracer logging for tool call
+        tracer = get_tracer()
         
-        if isinstance(result, ToolError):
-            logger.error(f"Tool call '{tool_name}' (ID: {tool_call_id}) resulted in an error: {result.message}")
+        # Log the tool request
+        tracer.log(
+            event="Tool call request",
+            data={
+                "tool_name": tool_name,
+                "tool_call_id": tool_call_id,
+                "inputs": kwargs
+            },
+            agent=self.name,
+            level="INFO"
+        )
+        
+        try:
+            result = await tool_instance(**kwargs) # BaseTool handles internal retries
             
-        return result
+            # Log the tool response
+            tracer.log(
+                event="Tool call response",
+                data={
+                    "tool_name": tool_name,
+                    "tool_call_id": tool_call_id,
+                    "result_type": type(result).__name__,
+                    "is_error": isinstance(result, ToolError)
+                },
+                agent=self.name,
+                level="INFO"
+            )
+            
+            if isinstance(result, ToolError):
+                logger.error(f"Tool call '{tool_name}' (ID: {tool_call_id}) resulted in an error: {result.message}")
+                
+            return result
+        except Exception as e:
+            # Log exceptions that weren't caught by the BaseTool retry mechanism
+            logger.error(f"Unhandled exception in tool call '{tool_name}' (ID: {tool_call_id}): {e}", exc_info=True)
+            
+            # Log the error in tracer
+            tracer.log(
+                event="Tool call exception",
+                data={
+                    "tool_name": tool_name,
+                    "tool_call_id": tool_call_id,
+                    "error": str(e)
+                },
+                agent=self.name,
+                level="ERROR"
+            )
+            
+            # Re-raise to let caller handle it
+            raise
 
     # --- Core Agent Logic --- 
     
@@ -150,6 +236,22 @@ class BaseAgent:
         conversation = history or []
         conversation.append({"role": "user", "content": message})
         
+        # Get the tracer instance
+        tracer = get_tracer()
+        
+        # Log the run request
+        tracer.log(
+            event="Agent run request",
+            data={
+                "agent_name": self.name,
+                "message": message,
+                "stream": stream,
+                "history_length": len(conversation)
+            },
+            agent=self.name,
+            level="INFO"
+        )
+        
         if stream:
             return self._run_conversation_streaming(conversation)
         else:
@@ -159,6 +261,9 @@ class BaseAgent:
         """Handles the conversation loop for streaming responses."""
         depth = 0
         active_tool_execution_tasks = set()
+        # Get the tracer instance
+        tracer = get_tracer()
+        
         # Import necessary functions/types if not already globally available
         from .openai_utils import convert_to_openai_messages, create_error_chunk
         import json
@@ -187,7 +292,27 @@ class BaseAgent:
                         # Could add examples or context here if needed
                     )
                     openai_messages.insert(0, {"role": "system", "content": current_system_prompt})
+                    logger.debug(f"Added system prompt (streaming): {current_system_prompt}")
                     
+                # --- ADD DEBUG LOG FOR TOOLS --- 
+                logger.debug(f"Agent '{self.name}' calling create_stream with tools: {json.dumps(openai_tools, indent=2)}")
+                # --- END DEBUG LOG --- 
+                
+                # --- Log the tools being sent to the LLM --- 
+                tracer.log(
+                    event="Preparing LLM stream request",
+                    data={
+                        "tools_sent": openai_tools, # Log the actual tool definitions
+                        "tools_count": len(openai_tools),
+                        "model": self.llm_config.get("model"),
+                        "temperature": self.llm_config.get("temperature", 0.7),
+                        "request_type": "streaming"
+                    },
+                    agent=self.name,
+                    level="DEBUG"
+                )
+                # --- End Tool Log ---
+                
                 # Use the injected LLM service
                 stream = self.llm_service.create_stream(
                     messages=openai_messages, 
@@ -195,6 +320,10 @@ class BaseAgent:
                     temperature=self.llm_config.get("temperature", 0.7),
                     tools=openai_tools
                 )
+
+                # Maintain a mapping between tool call index and ID to handle missing IDs in chunks
+                index_to_id_map = {}  # Maps index -> id
+                pending_tool_calls = {}  # Store incomplete tool calls: id -> {name, args_chunks, is_name_complete, is_args_complete}
 
                 async for chunk in stream:
                     if not chunk or not chunk.choices:
@@ -208,48 +337,75 @@ class BaseAgent:
                          yield {"type": "content", "data": delta.content}
                     
                     if delta.tool_calls:
-                        # Process tool call chunks
+                        # Process tool call chunks in a more robust way
                         for tool_call_chunk in delta.tool_calls:
+                            chunk_index = tool_call_chunk.index
                             chunk_id = tool_call_chunk.id
                             chunk_func = tool_call_chunk.function
                             
+                            # If we have an index but no ID, try to get ID from our mapping
+                            if chunk_index is not None and not chunk_id and chunk_index in index_to_id_map:
+                                chunk_id = index_to_id_map[chunk_index]
+                                logger.debug(f"Recovered ID '{chunk_id}' for index {chunk_index}")
+                            
+                            # If we have an ID and index, update our mapping
+                            if chunk_id and chunk_index is not None:
+                                index_to_id_map[chunk_index] = chunk_id
+                            
+                            # If we still don't have an ID, log and skip
                             if not chunk_id:
-                                logger.warning(f"Tool call chunk received without ID: {tool_call_chunk}")
+                                logger.warning(f"Tool call chunk received without ID and cannot map index: {tool_call_chunk}")
                                 continue
-
-                            # Use chunk_id consistently 
-                            current_tool_call_id = chunk_id
                             
-                            # Initialize if first time seeing this ID
-                            if chunk_id not in tool_calls_this_turn:
-                                tool_calls_this_turn[chunk_id] = {"name": None, "args_str": ""}
+                            # Initialize or get tool call data
+                            if chunk_id not in pending_tool_calls:
+                                pending_tool_calls[chunk_id] = {
+                                    "name": None,
+                                    "args_chunks": [],
+                                    "is_name_complete": False,
+                                    "is_args_complete": False
+                                }
                             
-                            if chunk_func:
-                                # Capture name if it appears and wasn't known
-                                if chunk_func.name and tool_calls_this_turn[chunk_id]["name"] is None:
-                                    tool_calls_this_turn[chunk_id]["name"] = chunk_func.name
-                                    logger.debug(f"Captured tool name '{chunk_func.name}' for call ID '{chunk_id}'")
+                            tool_call_data = pending_tool_calls[chunk_id]
+                            
+                            # Process function name
+                            if chunk_func and chunk_func.name:
+                                tool_call_data["name"] = chunk_func.name
+                                tool_call_data["is_name_complete"] = True
+                                
+                                # Only emit tool_start event once when we first get the name
+                                if chunk_id not in tool_calls_this_turn:
+                                    logger.debug(f"Emitting tool_start for {chunk_func.name} (ID: {chunk_id})")
                                     yield {
                                         "type": "tool_start",
-                                        "tool": chunk_func.name, 
+                                        "tool": chunk_func.name,
                                         "tool_call_id": chunk_id,
-                                        "args_str": "" # UI doesn't need args 
+                                        "args_str": ""  # UI doesn't need args
                                     }
-                                         
-                                # Accumulate arguments if present in this chunk
-                                if chunk_func.arguments:
-                                     # LOGGING: Check if we enter accumulation block
-                                     logger.debug(f"[[ ENTERING ARG ACCUMULATION for {chunk_id} ]]") 
-                                     # LOGGING: Raw argument chunk received
-                                     logger.debug(f"RAW ARGS CHUNK for {chunk_id}: '{chunk_func.arguments}'")
-                                     # Use accumulation again
-                                     tool_calls_this_turn[chunk_id]["args_str"] += chunk_func.arguments
-                                     # LOGGING: Args string after accumulation
-                                     logger.debug(f"ACCUMULATED args for {chunk_id}: '{tool_calls_this_turn[chunk_id]['args_str']}'") 
-                                else:
-                                     # LOGGING: Log if arguments are missing in a func chunk
-                                     if chunk_func:
-                                          logger.debug(f"Chunk for {chunk_id} had function details BUT NO arguments.")
+                                    
+                                    # Initialize in main tracking dictionary
+                                    tool_calls_this_turn[chunk_id] = {"name": chunk_func.name, "args_str": ""}
+                            
+                            # Process function arguments
+                            if chunk_func and chunk_func.arguments:
+                                tool_call_data["args_chunks"].append(chunk_func.arguments)
+                                logger.debug(f"Added args chunk for {chunk_id}: '{chunk_func.arguments}'")
+                                
+                                # Update the accumulated args in the main tracking
+                                if chunk_id in tool_calls_this_turn:
+                                    tool_calls_this_turn[chunk_id]["args_str"] += chunk_func.arguments
+                                    logger.debug(f"Updated args for {chunk_id}: '{tool_calls_this_turn[chunk_id]['args_str']}'")
+                
+                # After all chunks are processed, ensure tool calls data is fully assembled
+                for tool_id, tool_data in pending_tool_calls.items():
+                    if tool_id not in tool_calls_this_turn:
+                        # Handle any tool calls that didn't get properly initialized
+                        if tool_data["name"]:
+                            tool_calls_this_turn[tool_id] = {
+                                "name": tool_data["name"],
+                                "args_str": "".join(tool_data["args_chunks"])
+                            }
+                            logger.info(f"Completed assembly of tool call {tool_id} ({tool_data['name']}) after stream finished")
 
                 # Check finish reason after processing delta
                 if finish_reason:
@@ -435,6 +591,22 @@ class BaseAgent:
                 openai_messages.insert(0, {"role": "system", "content": current_system_prompt})
 
             try:
+                # --- Log the tools being sent to the LLM in non-streaming mode --- 
+                tracer = get_tracer()
+                tracer.log(
+                    event="Preparing LLM completion request",
+                    data={
+                        "tools_sent": openai_tools, # Log the actual tool definitions
+                        "tools_count": len(openai_tools),
+                        "model": self.llm_config.get("model"),
+                        "temperature": self.llm_config.get("temperature", 0.2),
+                        "request_type": "non-streaming"
+                    },
+                    agent=self.name,
+                    level="DEBUG"
+                )
+                # --- END TOOL LOG ---
+                
                 # Use the injected LLM service
                 completion = await self.llm_service.create_completion(
                     messages=openai_messages, 

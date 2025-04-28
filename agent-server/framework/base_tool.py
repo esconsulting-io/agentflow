@@ -350,9 +350,13 @@ class BaseTool:
         Return the tool definition in OpenAI function calling format.
         
         Returns:
-            Dict[str, Any]: Function definition compatible with OpenAI function calling
+            Dict[str, Any]: Tool definition compatible with OpenAI, including the 'type'.
         """
-        return self.function_schema
+        # Wrap the existing function schema with the required 'type' field
+        return {
+            "type": "function",
+            "function": self.function_schema
+        }
         
     def get_examples(self) -> List[Dict[str, Any]]:
         """

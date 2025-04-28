@@ -6,3 +6,6 @@ pydantic>=2.6.0
 pydantic-ai>=0.1.0
 simple-salesforce==1.12.5
 beautifulsoup4>=4.0.0
+requests
+pytest
+httpx
