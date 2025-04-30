@@ -1,25 +1,15 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { ref, computed } from 'vue'
 import { marked } from 'marked'
 import hljs from 'highlight.js'
 import { PaperAirplaneIcon, ChevronDownIcon, ChevronRightIcon } from '@heroicons/vue/24/solid'
-import { sendMessage } from '@/services/api'
-import type { ToolResult } from '@/types/api'
+import type { StreamChunk, ToolResponse, ToolCall, AgentResponse } from '@/types/api'
 import { useToolStore } from '@/stores/tools'
 
 interface Message {
   role: 'user' | 'assistant' | 'error'
   content: string
-  toolResults?: ToolResult[]
-}
-
-interface StreamChunk {
-  type: 'content' | 'tool_start' | 'tool_end' | 'error' | 'stream_end'
-  content?: string
-  data?: string
-  tool?: string
-  tool_call_id?: string
-  result?: any
+  toolResponses?: ToolResponse[]
 }
 
 interface ToolResultState {
@@ -29,20 +19,48 @@ interface ToolResultState {
 const messages = ref<Message[]>([])
 const newMessage = ref('')
 const isLoading = ref(false)
-const error = ref<string | null>(null)
 const toolStore = useToolStore()
 const expandedTools = ref<ToolResultState>({})
 
-// Add a computed property for marked content
 const getMarkedContent = (content: string) => {
-  return marked(content)
+  try {
+    return marked(content)
+  } catch (e) {
+    console.error('Error rendering markdown:', e)
+    return `<p>Error rendering content.</p>`
+  }
 }
 
-// Add a function to force Vue to recognize content updates
 const updateMessageContent = (message: Message, newContent: string) => {
   message.content = newContent
-  // Force Vue to recognize the change by creating a new array reference
   messages.value = [...messages.value]
+}
+
+const updateToolResponse = (message: Message, toolResponse: ToolResponse) => {
+  if (!message.toolResponses) {
+    message.toolResponses = []
+  }
+  const index = message.toolResponses.findIndex(tr => tr.call_id === toolResponse.call_id)
+  if (index !== -1) {
+    message.toolResponses[index] = toolResponse
+  } else {
+    message.toolResponses.push(toolResponse)
+  }
+  messages.value = [...messages.value]
+}
+
+const addToolCallPlaceholder = (message: Message, toolCall: ToolCall) => {
+  if (!message.toolResponses) {
+    message.toolResponses = []
+  }
+  if (!message.toolResponses.some(tr => tr.call_id === toolCall.id)) {
+    message.toolResponses.push({
+      name: toolCall.function.name,
+      call_id: toolCall.id,
+      result: 'Processing...',
+    })
+    messages.value = [...messages.value]
+  }
 }
 
 marked.use({
@@ -52,20 +70,20 @@ marked.use({
     code(code, language) {
       if (language && hljs.getLanguage(language)) {
         try {
-          return hljs.highlight(code, { language }).value
-        } catch (err) {}
+          return `<pre><code class="hljs language-${language}">${hljs.highlight(code, { language }).value}</code></pre>`
+        } catch (err) {
+          console.error('Highlight.js error:', err)
+        }
       }
-      return hljs.highlightAuto(code).value
+      try {
+        return `<pre><code class="hljs">${hljs.highlightAuto(code).value}</code></pre>`
+      } catch (err) {
+        console.error('Highlight.js auto error:', err)
+        return `<pre><code>${code}</code></pre>`
+      }
     }
   }
 })
-
-const handleError = (error: Error) => {
-  messages.value.push({
-    role: 'error',
-    content: error.message || 'An unexpected error occurred'
-  })
-}
 
 const toggleToolResult = (messageIndex: number, toolIndex: number) => {
   const key = `${messageIndex}-${toolIndex}`
@@ -80,20 +98,24 @@ const prettyPrint = (result: any): string => {
       return result
     }
   }
-  return JSON.stringify(result, null, 2)
+  try {
+    return JSON.stringify(result, null, 2)
+  } catch (e) {
+    console.error('Error pretty printing:', e)
+    return '[Error displaying result]'
+  }
 }
 
 const handleSubmit = async () => {
   if (!newMessage.value.trim() || isLoading.value) return
 
-  const userMessage = newMessage.value
+  const userMessageContent = newMessage.value
   messages.value.push({
     role: 'user',
-    content: userMessage
+    content: userMessageContent
   })
   newMessage.value = ''
   isLoading.value = true
-  error.value = null
 
   try {
     const response = await fetch('/api/agent', {
@@ -102,18 +124,26 @@ const handleSubmit = async () => {
         'Content-Type': 'application/json'
       },
       body: JSON.stringify({
-        message: userMessage,
-        history: messages.value.slice(0, -1),
+        message: userMessageContent,
+        history: messages.value.slice(0, -1).map(msg => ({
+          role: msg.role,
+          content: msg.content,
+        })),
         stream: toolStore.streamingEnabled,
         enabled_tools: toolStore.getSelectedTools()
       })
     })
-    
+
+    if (!response.ok) {
+        const errorData = await response.json().catch(() => ({ detail: 'Failed to fetch response' }))
+        throw new Error(errorData.detail || `HTTP error! status: ${response.status}`)
+    }
+
     if (toolStore.streamingEnabled) {
       const assistantMessage: Message = {
         role: 'assistant',
         content: '',
-        toolResults: []
+        toolResponses: []
       }
       messages.value.push(assistantMessage)
       
@@ -127,90 +157,98 @@ const handleSubmit = async () => {
         const { done, value } = await reader.read()
         if (done) break
         
-        const chunk = decoder.decode(value)
-        const lines = chunk.split('\n').filter(line => line.trim())
+        const chunkText = decoder.decode(value)
+        const lines = chunkText.split('\n').filter(line => line.trim().startsWith('data:'))
         
         for (const line of lines) {
           try {
-            // Remove the "data: " prefix if it exists before parsing
-            const jsonData = line.startsWith('data: ') ? line.substring(5).trim() : line.trim();
-            // Ensure we don't parse empty lines that might result from splitting
+            const jsonData = line.substring(5).trim();
             if (!jsonData) continue; 
             
             const data = JSON.parse(jsonData) as StreamChunk
             console.log('Received chunk:', data)
             
+            let handledByType = false; // Flag to track if chunk was handled by type
             switch (data.type) {
-              case 'content':
-                if (data.data) {
-                  accumulatedContent += data.data
+              case 'content': 
+                if (data.content && data.role === 'assistant') {
+                  accumulatedContent += data.content
                   updateMessageContent(assistantMessage, accumulatedContent)
-                  console.log('Updated content:', accumulatedContent)
+                  handledByType = true;
                 }
                 break
                 
               case 'tool_start':
-                if (data.tool && data.tool_call_id) {
-                  if (!assistantMessage.toolResults) {
-                    assistantMessage.toolResults = []
-                  }
-                  // Check if we already have a tool result with this ID
-                  const existingToolResult = assistantMessage.toolResults.find(
-                    r => r.tool === data.tool && r.tool_call_id === data.tool_call_id
-                  )
-                  if (!existingToolResult) {
-                    assistantMessage.toolResults.push({
-                      tool: data.tool,
-                      tool_call_id: data.tool_call_id,
-                      result: 'Processing...'
-                    })
-                  }
+                if (data.tool_calls) {
+                  data.tool_calls.forEach(toolCall => {
+                    addToolCallPlaceholder(assistantMessage, toolCall)
+                  })
+                  handledByType = true;
                 }
                 break
                 
               case 'tool_end':
-                if (data.tool && data.tool_call_id && data.result) {
-                  const toolResults = assistantMessage.toolResults || []
-                  const toolResult = toolResults.find(
-                    r => r.tool === data.tool && r.tool_call_id === data.tool_call_id
-                  )
-                  if (toolResult) {
-                    toolResult.result = data.result
-                    // Force Vue to recognize the change
-                    assistantMessage.toolResults = [...toolResults]
+                if (data.role === 'tool' && data.name && data.tool_call_id && data.content) {
+                  let parsedResult: any;
+                  try {
+                      parsedResult = JSON.parse(data.content);
+                  } catch (e) {
+                      console.warn(`Tool result for ${data.name} not valid JSON, using raw content:`, data.content);
+                      parsedResult = data.content;
                   }
+                  const toolResponse: ToolResponse = {
+                    name: data.name,
+                    call_id: data.tool_call_id,
+                    result: parsedResult,
+                  }
+                  updateToolResponse(assistantMessage, toolResponse)
+                  handledByType = true;
                 }
                 break
                 
               case 'error':
-                console.error('Stream error:', data.content)
+                console.error('Stream error chunk:', data.error)
+                messages.value.push({
+                  role: 'error',
+                  content: data.error?.message || 'An unknown stream error occurred'
+                })
+                handledByType = true;
                 break
                 
               case 'stream_end':
                 console.log('Stream ended.')
+                handledByType = true;
                 break
             }
+
+            // Handle assistant content chunks that might lack a 'type' field
+            if (!handledByType && data.role === 'assistant' && data.content) {
+                accumulatedContent += data.content
+                updateMessageContent(assistantMessage, accumulatedContent)
+            }
+
           } catch (e) {
-            // Add the problematic line to the error message for easier debugging
             console.error('Error parsing stream chunk:', e, 'Raw line:', line);
+             messages.value.push({ // Add parse error message to UI
+                role: 'error',
+                content: `Error parsing message stream. See console for details.`
+             });
           }
         }
       }
     } else {
-      // Handle non-streaming response
-      const data = await response.json()
+      const data: AgentResponse = await response.json()
       messages.value.push({
         role: 'assistant',
         content: data.content,
-        toolResults: data.toolResults || []
+        toolResponses: data.tool_results || [] 
       })
     }
-  } catch (error) {
-    console.error('Error:', error)
+  } catch (error: any) {
+    console.error('Error submitting message:', error)
     messages.value.push({
-      role: 'assistant',
-      content: 'An error occurred while processing your request.',
-      toolResults: []
+      role: 'error',
+      content: error.message || 'An error occurred while processing your request.'
     })
   } finally {
     isLoading.value = false
@@ -242,16 +280,16 @@ const handleSubmit = async () => {
         <!-- Assistant Message -->
         <div v-else class="flex flex-col space-y-2">
           <!-- Only show content div if we have content -->
-          <div v-if="message.content || (message.toolResults && message.toolResults.length > 0)" 
+          <div v-if="message.content || (message.toolResponses && message.toolResponses.length > 0)" 
                class="bg-gray-100 rounded-lg px-4 py-2 max-w-3xl">
             <div v-if="message.content" v-html="getMarkedContent(message.content)" class="prose"></div>
           </div>
           
           <!-- Tool Results -->
-          <div v-if="message.toolResults && message.toolResults.length > 0" 
+          <div v-if="message.toolResponses && message.toolResponses.length > 0" 
                class="ml-4 space-y-2">
             <div class="text-sm text-gray-500 italic">Tools used:</div>
-            <div v-for="(result, toolIndex) in message.toolResults" 
+            <div v-for="(result, toolIndex) in message.toolResponses" 
                  :key="toolIndex"
                  class="bg-gray-50 border border-gray-200 rounded-lg overflow-hidden">
               <!-- Tool Header -->
@@ -264,7 +302,7 @@ const handleSubmit = async () => {
                     :is="expandedTools[`${messageIndex}-${toolIndex}`] ? ChevronDownIcon : ChevronRightIcon"
                     class="h-4 w-4 text-gray-500"
                   />
-                  <span class="font-medium text-sm text-gray-700">{{ result.tool }}</span>
+                  <span class="font-medium text-sm text-gray-700">{{ result.name }}</span>
                 </div>
                 <span class="text-xs text-gray-500">Function call</span>
               </div>

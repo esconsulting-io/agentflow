@@ -94,31 +94,24 @@ def create_error_chunk(error_message: str, model: str = "gpt-4o", tool_name: str
         # Custom format for tool-specific errors
         return {
             "type": "error",
-            "error": error_message,
-            "tool_name": tool_name,
-            "tool_call_id": tool_call_id
+            "role": "error",
+            "tool_call_id": tool_call_id,
+            "name": tool_name,
+            "error": {
+                "message": error_message,
+                "type": "TOOL_ERROR"
+            }
         }
     
-    # OpenAI format for general errors
-    # Creating a fake chunk might be confusing; maybe use custom dict format always?
-    # Let's standardize on the custom dict format for errors.
+    # General error format
     return {
         "type": "error",
-        "error": f"General Error: {error_message}"
+        "role": "error",
+        "error": {
+            "message": error_message,
+            "type": "GENERAL_ERROR"
+        }
     }
-    # Previous implementation:
-    # return ChatCompletionChunk(
-    #     id=str(uuid4()),
-    #     object="chat.completion.chunk",
-    #     created=int(time.time()),
-    #     model=model,
-    #     choices=[
-    #         Choice(
-    #             index=0,
-    #             delta=ChoiceDelta(content=f"Error: {error_message}"),
-    #         )
-    #     ],
-    # )
 
 # These Pydantic model generation functions might be less necessary now
 # if BaseTool handles its own validation internally.

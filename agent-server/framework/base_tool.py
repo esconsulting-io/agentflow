@@ -358,6 +358,19 @@ class BaseTool:
             "function": self.function_schema
         }
         
+    def get_tool_response_schema(self) -> Dict[str, Any]:
+        """
+        Return the tool schema in OpenAI function calling format.
+        
+        Returns:
+            Dict[str, Any]: Tool schema compatible with OpenAI, including the 'type'.
+        """
+        # Wrap the existing function schema with the required 'type' field
+        return {
+            "type": "function",
+            "function": self.function_schema
+        }
+        
     def get_examples(self) -> List[Dict[str, Any]]:
         """
         Return examples of using this tool.

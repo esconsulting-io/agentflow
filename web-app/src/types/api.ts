@@ -1,18 +1,30 @@
-export interface ToolResult {
-  tool: string
-  tool_call_id: string
-  result: any
-}
-
 export interface Tool {
   name: string
   description: string
   inputSchema: Record<string, any>
 }
 
+export interface ToolResponse {
+  name: string
+  call_id: string
+  result: any
+  error?: string
+  error_type?: string
+}
+
+export interface ToolCall {
+  id: string
+  function: {
+    name: string
+    arguments: string
+  }
+}
+
 export interface AgentResponse {
-  response: string
-  tool_results?: ToolResult[]
+  content: string
+  tool_results?: ToolResponse[]
+  error?: string
+  error_type?: string
 }
 
 export interface AgentRequest {
@@ -26,9 +38,15 @@ export interface AgentRequest {
 }
 
 export interface StreamChunk {
-  type: 'content' | 'tool_start' | 'tool_end'
+  type: 'content' | 'tool_start' | 'tool_end' | 'error' | 'stream_end'
   content?: string
   tool?: string
   tool_call_id?: string
   result?: any
+  role?: 'assistant' | 'tool'
+  name?: string
+  tool_calls?: ToolCall[]
+  error?: {
+    message: string
+  }
 } 
