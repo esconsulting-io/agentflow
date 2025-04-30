@@ -6,6 +6,7 @@ import uuid
 import os
 from contextvars import ContextVar
 import asyncio
+from .models import ToolResponse  # Add this with the other imports
 
 # Define log event types for filtering
 class LogEventType:
@@ -45,7 +46,20 @@ conversation_id_var = ContextVar('conversation_id', default=None)
 message_id_var = ContextVar('message_id', default=None)
 call_id_var = ContextVar('call_id', default=None)
 
-class JSONFormatter(logging.Formatter):
+def json_serialize(obj):
+    """JSON serializer for objects not serializable by default json code"""
+    if isinstance(obj, bytes):
+        return obj.decode("utf-8")
+    # For any other non-serializable objects, convert to string
+    return str(obj)
+
+def serialize_tool_response(obj):
+    """Handles serialization of ToolResponse objects and falls back to json_serialize"""
+    if isinstance(obj, ToolResponse):
+        return obj.__dict__
+    return json.dumps(obj, default=json_serialize)
+
+class EnhancedJSONFormatter(logging.Formatter):
     """Formatter that outputs JSON strings after parsing the log record."""
     
     def format(self, record):
@@ -103,7 +117,7 @@ class JSONFormatter(logging.Formatter):
         if record.exc_info:
             log_data['exception'] = self.formatException(record.exc_info)
         
-        return json.dumps(log_data)
+        return json.dumps(log_data, default=serialize_tool_response)
 
 class EnhancedLogger:
     """
@@ -132,7 +146,7 @@ class EnhancedLogger:
         if not self.logger.handlers:
             # Add a default console handler with JSON formatter
             console_handler = logging.StreamHandler()
-            console_handler.setFormatter(JSONFormatter())
+            console_handler.setFormatter(EnhancedJSONFormatter())
             self.logger.addHandler(console_handler)
     
     def set_verbosity(self, level: int):

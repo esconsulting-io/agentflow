@@ -251,7 +251,7 @@ class BaseAgent:
                 # Use tracer for tool end event (removing redundant logger.info)
                 tracer.log(
                     LogEventType.TOOL_END,
-                    {"tool_name": tool_name, "result": result},
+                    {"tool_name": tool_name, "result": str(result)},
                     agent=self.name,
                     tool=tool_name
                 )
@@ -469,9 +469,9 @@ class BaseAgent:
                 # Log completion only if NOT streaming (stream logs itself)
                 if not hasattr(response, '__aiter__'):
                     logger.info(
-                        "Agent run completion event", # Generic message, logger adjusts
+                        "Agent run completion event",
                         event=LogEventType.AGENT_END,
-                        data={"response": response} # Pass response for logger to inspect
+                        data={"response": str(response)}  # Convert to string
                     )
                 
                 return response
@@ -796,74 +796,23 @@ class BaseAgent:
                     if task in active_tool_execution_tasks:
                         active_tool_execution_tasks.remove(task)
                     
-                    tool_result_content = ""
-                    result_or_exc = None
-                    try:
-                        result_or_exc = task.result()  # Get result or raise exception
-                    except Exception as e:
-                        result_or_exc = e  # Capture exception
-                    
-                    if isinstance(result_or_exc, Exception):
-                        with logger.with_context(**log_context):
-                            logger.error(f"Caught exception from tool task (LLM ID: {tool_id}): {result_or_exc}")
-                        tool_result_content = json.dumps({"error": str(result_or_exc), "error_type": type(result_or_exc).__name__})
-                        error_chunk = create_error_chunk(tool_call_id=tool_id, error_message=str(result_or_exc))
+                    tool_result_content = self.serialize_tool_result(task.result(), tool_name)
+
+                    if isinstance(task.result(), Exception) or (isinstance(task.result(), ToolResponse) and task.result().error):
+                        error_message = str(task.result()) if isinstance(task.result(), Exception) else task.result().error
+                        error_chunk = create_error_chunk(tool_call_id=tool_id, error_message=error_message)
                         all_chunks.append(error_chunk)
                         yield error_chunk
-                    
-                    elif isinstance(result_or_exc, ToolResponse):
-                        if result_or_exc.error:
-                            with logger.with_context(**log_context):
-                                logger.warning(f"Tool call failed (LLM ID: {tool_id}): {result_or_exc.error}")
-                            tool_result_content = json.dumps({"error": result_or_exc.error, "error_type": result_or_exc.error_type})
-                            error_chunk = create_error_chunk(tool_call_id=tool_id, error_message=result_or_exc.error)
-                            all_chunks.append(error_chunk)
-                            yield error_chunk
-                        else:
-                            # Successful tool call
-                            any_tool_succeeded = True
-                            try:
-                                tool_result_content = json.dumps(result_or_exc.result)
-                                chunk = {
-                                    "type": "tool_end",
-                                    "role": "tool",
-                                    "tool_call_id": tool_id,
-                                    "name": result_or_exc.name,
-                                    "content": tool_result_content
-                                }
-                                all_chunks.append(chunk)
-                                yield chunk
-                            except TypeError as json_err:
-                                with logger.with_context(**log_context):
-                                    logger.error(f"Tool result for {result_or_exc.name} not JSON serializable (LLM ID: {tool_id}): {json_err}")
-                                tool_result_content = json.dumps({"error": f"Result not JSON serializable: {json_err}", "error_type": "SERIALIZATION_ERROR"})
-                                error_chunk = create_error_chunk(tool_call_id=tool_id, error_message=f"Result not JSON serializable: {json_err}")
-                                all_chunks.append(error_chunk)
-                                yield error_chunk
                     else:
-                        # Handle raw result by wrapping it in a ToolResponse
-                        try:
-                            tool_response = ToolResponse(
-                                name=tool_name,
-                                result=result_or_exc,
-                                call_id=tool_id,
-                                conversation_id=conversation_id
-                            )
-                            any_tool_succeeded = True
-                            tool_result_content = json.dumps(tool_response.result)
-                            chunk = {
-                                "type": "tool_end",
-                                "role": "tool",
-                                "tool_call_id": tool_id,
-                                "name": tool_name,
-                                "content": tool_result_content
-                            }
-                            all_chunks.append(chunk)
-                            yield chunk
-                        except TypeError as json_err:
-                            # ... handle JSON serialization error ...
-                            with logger.with_context(**log_context):
-                                logger.error(f"Tool result for {tool_name} not JSON serializable (LLM ID: {tool_id}): {json_err}")
+                        chunk = {
+                            "type": "tool_end",
+                            "role": "tool",
+                            "tool_call_id": tool_id,
+                            "name": task.result().name if isinstance(task.result(), ToolResponse) else tool_name,
+                            "content": tool_result_content
+                        }
+                        all_chunks.append(chunk)
+                        yield chunk
 
                     # Store the tool result for message history
                     tool_result = {"role": "tool", "tool_call_id": tool_id, "content": tool_result_content}
@@ -871,15 +820,17 @@ class BaseAgent:
                     messages.append(tool_result)
             
             # After processing all results for this turn, decide whether to continue
-            if not any_tool_succeeded and depth >= MAX_DEPTH:
-                with logger.with_context(**log_context):
-                    logger.warning(f"No tools succeeded and max depth reached. Ending streaming conversation.")
-                break
-            elif not any_tool_succeeded:
-                with logger.with_context(**log_context):
-                    logger.warning("No tools succeeded this turn, continuing streaming conversation loop.")
-                continue
-            # If at least one tool succeeded, continue loop
+            if not any_tool_succeeded:  # If no tools worked...
+                if depth >= MAX_DEPTH:  # and we've tried too many times
+                    with logger.with_context(**log_context):
+                        logger.warning(f"No tools succeeded and max depth reached. Ending streaming conversation.")
+                    break  # Exit the loop entirely - we're done trying
+                else:  # but we haven't tried too many times yet
+                    with logger.with_context(**log_context):
+                        logger.warning("No tools succeeded this turn, trying again.")
+                    continue  # Try another iteration of the loop
+            # If we get here, it means any_tool_succeeded was True
+            # The loop will naturally continue to the next iteration
         
         # --- Loop End ---
         if depth >= MAX_DEPTH:
@@ -1055,7 +1006,7 @@ class BaseAgent:
                 any_tool_succeeded = False
                 for tool_id, result_or_exc in zip(tool_tasks.keys(), results):
                     tool_name = tool_call_details[tool_id].function.name
-                    tool_result_for_history = "" # Content for the 'tool' role message
+                    tool_result_for_history = ""  # Keep this placeholder initialization
                     
                     if isinstance(result_or_exc, Exception):
                         # Track error event
@@ -1066,9 +1017,6 @@ class BaseAgent:
                             "tool_id": tool_id,
                             "error": str(result_or_exc)
                         })
-                        # Create ToolError for consistent format
-                        tool_err = ToolError(tool_name=tool_name, error_type="EXECUTION_EXCEPTION", message=str(result_or_exc), inputs=tool_call_details[tool_id].function.arguments)
-                        tool_result_for_history = tool_err.model_dump_json()
                         # Add to tool results history with proper format
                         tool_results_history.append({
                             "name": tool_name,
@@ -1077,6 +1025,8 @@ class BaseAgent:
                             "error": str(result_or_exc),
                             "error_type": "EXECUTION_EXCEPTION"
                         })
+                        tool_result_for_history = self.serialize_tool_result(result_or_exc, tool_name)
+                        
                     elif isinstance(result_or_exc, ToolError):
                         # Track error event
                         all_events.append({
@@ -1086,7 +1036,6 @@ class BaseAgent:
                             "tool_id": tool_id,
                             "error": result_or_exc.message
                         })
-                        tool_result_for_history = result_or_exc.model_dump_json()
                         # Add to tool results history with proper format
                         tool_results_history.append({
                             "name": tool_name,
@@ -1095,6 +1044,8 @@ class BaseAgent:
                             "error": result_or_exc.message,
                             "error_type": result_or_exc.error_type
                         })
+                        tool_result_for_history = self.serialize_tool_result(result_or_exc, tool_name)
+                    
                     else:
                         # Tool succeeded
                         any_tool_succeeded = True
@@ -1103,7 +1054,7 @@ class BaseAgent:
                             "type": "tool_end",
                             "tool_name": tool_name,
                             "tool_id": tool_id,
-                            "result": result_or_exc
+                            "result": str(result_or_exc)
                         })
                         # Add raw result to the final response dict
                         tool_results_history.append({
@@ -1111,28 +1062,7 @@ class BaseAgent:
                             "result": result_or_exc,
                             "call_id": tool_id
                         })
-                        # Serialize for message history
-                        try:
-                            tool_result_for_history = json.dumps(result_or_exc)
-                        except TypeError as json_err:
-                            # Track error event
-                            all_events.append({
-                                "type": "error",
-                                "error_type": "JSON_SERIALIZATION",
-                                "tool_name": tool_name,
-                                "tool_id": tool_id,
-                                "error": str(json_err)
-                            })
-                            err_msg = f"Tool {tool_name} result type ({type(result_or_exc)}) not JSON serializable."
-                            tool_result_for_history = json.dumps({"error": err_msg, "error_type": "SERIALIZATION_ERROR"})
-                            # Also add error to results history
-                            tool_results_history.append({
-                                "name": tool_name,
-                                "result": None,
-                                "call_id": tool_id,
-                                "error": err_msg,
-                                "error_type": "SERIALIZATION_ERROR"
-                            })
+                        tool_result_for_history = self.serialize_tool_result(result_or_exc, tool_name)
                     
                     # Append tool result message to history for next LLM call
                     messages.append({"role": "tool", "tool_call_id": tool_id, "content": tool_result_for_history})
@@ -1318,3 +1248,49 @@ class BaseAgent:
                 exc_info=True
             )
             return {"error": str(e)}
+
+    def serialize_tool_result(self, result: Any, tool_name: Optional[str] = None) -> str:
+        """Centralized function to serialize tool results consistently.
+        
+        Args:
+            result: The result to serialize
+            tool_name: Optional tool name for error context
+            
+        Returns:
+            JSON string representation of the result
+        """
+        def json_serialize(obj):
+            """JSON serializer for objects not serializable by default json code"""
+            if isinstance(obj, bytes):
+                return obj.decode("utf-8")
+            # Convert any other non-serializable objects to string
+            return str(obj)
+        
+        try:
+            # Handle ToolResponse objects
+            if isinstance(result, ToolResponse):
+                if result.error:
+                    return json.dumps({
+                        "error": result.error,
+                        "error_type": result.error_type
+                    })
+                result = result.result  # Get the actual result from ToolResponse
+            
+            # Handle exceptions
+            if isinstance(result, Exception):
+                return json.dumps({
+                    "error": str(result),
+                    "error_type": type(result).__name__
+                })
+            
+            # Try to serialize with our custom serializer
+            return json.dumps(result, default=json_serialize)
+        
+        except Exception as e:
+            error_msg = f"Serialization failed: {str(e)}"
+            if tool_name:
+                error_msg = f"Tool {tool_name}: {error_msg}"
+            return json.dumps({
+                "error": error_msg,
+                "error_type": "SERIALIZATION_ERROR"
+            })
