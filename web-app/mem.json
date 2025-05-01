@@ -1,0 +1,116 @@
+{
+    "nodes": [
+      {
+        "name": "Success Agents Repository",
+        "observations": "Root directory. Contains backend (agent-server), frontend (web-app), docs (README), config (.git, .gitignore, .env.example), and build/cache artifacts (.vite, node_modules, __pycache__, .pytest_cache, venv)."
+      },
+      {
+        "name": "agent-server/",
+        "observations": "FastAPI backend. Contains main app (main.py), core framework (framework/), system components (core/), agent implementations (agents/), tools (tools/), services (services/), tests (tests/, test_framework.py, run_tests.py), prompts (prompts.py), error handling (error_handling.py), dependencies (requirements.txt), and logs (request_trace.log)."
+      },
+      {
+        "name": "web-app/",
+        "observations": "Vue.js/Vite frontend. Contains source code (src/), entry HTML (index.html), dependencies (package.json, package-lock.json), and config files (vite.config.ts, tsconfig.json, tailwind.config.js, etc.)."
+      },
+      {
+        "name": "agent-server/main.py",
+        "observations": "Main entry point for the FastAPI backend. Defines API endpoints, likely sets up CORS, middleware, and includes routers."
+      },
+      {
+        "name": "agent-server/framework/",
+        "observations": "Core agent framework. Contains base classes (base_agent.py, base_tool.py, base_client.py), registration (decorators.py, registry.py), OpenAI integration (openai_utils.py, llm_service.py), utilities (enhanced_logger.py, request_tracer.py, call_tracker.py, retry_strategy.py), data models (models.py), and client management (client_registry.py)."
+      },
+      {
+        "name": "agent-server/core/",
+        "observations": "Core system components. Contains configuration management (config.py) and system initialization (bootstrap.py)."
+      },
+       {
+        "name": "agent-server/services/",
+        "observations": "Contains backend services, potentially integrating external APIs or handling specific business logic separate from agents/tools."
+      },
+      {
+        "name": "agent-server/agents/",
+        "observations": "Contains specific agent implementations (e.g., salesforce_agent.py)."
+      },
+      {
+        "name": "agent-server/tools/",
+        "observations": "Contains tool implementations. Includes general tools (calculator.py, search_web.py, weather.py, simulation_tools.py, text_to_structured_data.py) and domain-specific tool packages (salesforce/). Auto-discovery likely managed via __init__.py."
+      },
+      {
+        "name": "agent-server/tools/salesforce/",
+        "observations": "Subdirectory for Salesforce tools. Includes client logic (salesforce_client.py, client_singleton.py), specific features (account_summary.py, account_notes.py, rep_business_summary.py, salesforce_bulk.py, salesforce_metadata.py), and possibly documentation (docs/)."
+      },
+       {
+        "name": "agent-server/tests/",
+        "observations": "Contains unit and integration tests for the backend components."
+      },
+      {
+        "name": "web-app/src/",
+        "observations": "Frontend source code. Contains main entry (main.ts), root component (App.vue), routing (router.ts), pages (pages/), reusable components (components/), API services (services/), state management (stores/), assets (assets/), type definitions (types/), and potentially core app structure (app/)."
+      },
+      {
+        "name": "web-app/src/components/",
+        "observations": "Contains reusable Vue components (e.g., ChatInterface.vue, ToolSelector.vue)."
+      },
+      {
+         "name": "web-app/src/pages/",
+         "observations": "Contains Vue components representing different pages/views of the application."
+      },
+      {
+        "name": "web-app/src/services/",
+        "observations": "Contains frontend services, including the API client (api.ts) for backend communication."
+      },
+      {
+        "name": "web-app/src/stores/",
+        "observations": "Likely contains state management logic (e.g., using Pinia or Vuex)."
+      },
+      {
+        "name": "README.md",
+        "observations": "Project documentation: overview, features, structure, setup, tools, customization."
+      },
+      {
+         "name": ".gitignore",
+         "observations": "Specifies files/directories for Git to ignore."
+      },
+      {
+         "name": "agent-server/requirements.txt",
+         "observations": "Lists Python dependencies for the backend."
+      },
+      {
+         "name": "web-app/package.json",
+         "observations": "Lists Node.js dependencies and scripts for the frontend."
+      }
+    ],
+    "edges": [
+      { "source": "Success Agents Repository", "target": "agent-server/", "name": "contains", "description": "Contains backend server." },
+      { "source": "Success Agents Repository", "target": "web-app/", "name": "contains", "description": "Contains frontend application." },
+      { "source": "Success Agents Repository", "target": "README.md", "name": "contains", "description": "Contains documentation." },
+      { "source": "Success Agents Repository", "target": ".gitignore", "name": "contains", "description": "Contains Git ignore rules." },
+      { "source": "agent-server/", "target": "agent-server/main.py", "name": "contains", "description": "Entry point for backend." },
+      { "source": "agent-server/", "target": "agent-server/framework/", "name": "contains", "description": "Core agent framework." },
+      { "source": "agent-server/", "target": "agent-server/core/", "name": "contains", "description": "Core system utilities." },
+      { "source": "agent-server/", "target": "agent-server/agents/", "name": "contains", "description": "Agent implementations." },
+      { "source": "agent-server/", "target": "agent-server/tools/", "name": "contains", "description": "Tool implementations." },
+      { "source": "agent-server/", "target": "agent-server/services/", "name": "contains", "description": "Backend services." },
+      { "source": "agent-server/", "target": "agent-server/tests/", "name": "contains", "description": "Backend tests." },
+      { "source": "agent-server/", "target": "agent-server/requirements.txt", "name": "contains", "description": "Backend Python dependencies." },
+      { "source": "agent-server/framework/", "target": "agent-server/agents/", "name": "provides_abstractions_for", "description": "Framework provides base classes/decorators used by agents." },
+      { "source": "agent-server/framework/", "target": "agent-server/tools/", "name": "provides_abstractions_for", "description": "Framework provides base classes/decorators used by tools." },
+      { "source": "agent-server/tools/", "target": "agent-server/tools/salesforce/", "name": "contains", "description": "Contains Salesforce tool sub-package." },
+      { "source": "agent-server/main.py", "target": "agent-server/framework/", "name": "uses", "description": "Main app likely uses framework components (e.g., registry, decorators)." },
+      { "source": "agent-server/main.py", "target": "agent-server/agents/", "name": "loads/uses", "description": "Main app likely loads/interacts with registered agents." },
+      { "source": "agent-server/main.py", "target": "agent-server/tools/", "name": "loads/uses", "description": "Main app likely loads/interacts with registered tools." },
+      { "source": "agent-server/main.py", "target": "agent-server/core/", "name": "uses", "description": "Main app likely uses core components (e.g., config)." },
+       { "source": "agent-server/agents/", "target": "agent-server/tools/", "name": "utilizes", "description": "Agents utilize tools to perform tasks." },
+      { "source": "web-app/", "target": "web-app/src/", "name": "contains", "description": "Frontend source code." },
+      { "source": "web-app/", "target": "web-app/package.json", "name": "contains", "description": "Frontend Node.js dependencies/scripts." },
+      { "source": "web-app/", "target": "web-app/vite.config.ts", "name": "contains", "description": "Frontend build configuration." },
+      { "source": "web-app/src/", "target": "web-app/src/main.ts", "name": "contains", "description": "Frontend entry point." },
+      { "source": "web-app/src/", "target": "web-app/src/App.vue", "name": "contains", "description": "Root Vue component." },
+      { "source": "web-app/src/", "target": "web-app/src/components/", "name": "contains", "description": "Reusable UI components." },
+      { "source": "web-app/src/", "target": "web-app/src/pages/", "name": "contains", "description": "Application page components." },
+      { "source": "web-app/src/", "target": "web-app/src/services/", "name": "contains", "description": "Frontend services (incl. API client)." },
+      { "source": "web-app/src/", "target": "web-app/src/stores/", "name": "contains", "description": "State management stores." },
+      { "source": "web-app/src/services/", "target": "agent-server/main.py", "name": "communicates_with", "description": "Frontend API service calls backend API endpoints." }
+    ]
+  }

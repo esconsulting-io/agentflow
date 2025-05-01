@@ -1,15 +1,24 @@
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, reactive, watch } from 'vue'
 import { marked } from 'marked'
 import hljs from 'highlight.js'
 import { PaperAirplaneIcon, ChevronDownIcon, ChevronRightIcon } from '@heroicons/vue/24/solid'
-import type { StreamChunk, ToolResponse, ToolCall, AgentResponse } from '@/types/api'
+import type { StreamChunk, ToolResponse as ApiToolResponse, AgentResponse, ExecutionContext } from '@/types/api'
 import { useToolStore } from '@/stores/tools'
+
+interface DisplayToolResponse extends ApiToolResponse {
+  parent_tool_call_id?: string | null;
+  sub_agent_context?: string | null;
+  status?: 'processing' | 'completed' | 'error';
+  accumulatedContent?: string;
+  execution_context?: ExecutionContext | null;
+  nestedToolResponses?: DisplayToolResponse[];
+}
 
 interface Message {
   role: 'user' | 'assistant' | 'error'
   content: string
-  toolResponses?: ToolResponse[]
+  toolResponses?: DisplayToolResponse[]
 }
 
 interface ToolResultState {
@@ -21,6 +30,12 @@ const newMessage = ref('')
 const isLoading = ref(false)
 const toolStore = useToolStore()
 const expandedTools = ref<ToolResultState>({})
+
+// Buffer for sub-agent content arriving before the placeholder
+const subAgentContentBuffer = reactive<Record<string, string>>({});
+
+// Structure to hold processed timeline events for each sub-agent call
+const subAgentTimelines = reactive<Record<string, Array<{ type: 'thought' | 'tool'; data: any; id: string }>>>({});
 
 const getMarkedContent = (content: string) => {
   try {
@@ -36,32 +51,174 @@ const updateMessageContent = (message: Message, newContent: string) => {
   messages.value = [...messages.value]
 }
 
-const updateToolResponse = (message: Message, toolResponse: ToolResponse) => {
-  if (!message.toolResponses) {
-    message.toolResponses = []
-  }
-  const index = message.toolResponses.findIndex(tr => tr.call_id === toolResponse.call_id)
-  if (index !== -1) {
-    message.toolResponses[index] = toolResponse
-  } else {
-    message.toolResponses.push(toolResponse)
-  }
-  messages.value = [...messages.value]
-}
+const updateSubAgentContent = (message: Message, chunk: StreamChunk) => {
+  const parentId = chunk.execution_context?.parent_tool_call_id;
+  const content = chunk.content;
 
-const addToolCallPlaceholder = (message: Message, toolCall: ToolCall) => {
-  if (!message.toolResponses) {
-    message.toolResponses = []
+  if (!parentId || !content) return; // Basic check
+
+  // --- Timeline Logic ---
+  if (!subAgentTimelines[parentId]) {
+      // If timeline doesn't exist, we might be getting content before the parent tool_start
+      // Buffer it using the original buffer logic (or handle differently if needed)
+      if (!subAgentContentBuffer[parentId]) subAgentContentBuffer[parentId] = "";
+      subAgentContentBuffer[parentId] += content;
+      console.warn(`Buffered sub-agent content for parent ${parentId} as timeline not found yet.`);
+      return; // Don't proceed further until placeholder creates the timeline
   }
-  if (!message.toolResponses.some(tr => tr.call_id === toolCall.id)) {
-    message.toolResponses.push({
-      name: toolCall.function.name,
-      call_id: toolCall.id,
-      result: 'Processing...',
-    })
-    messages.value = [...messages.value]
+
+  const timeline = subAgentTimelines[parentId];
+  const lastEvent = timeline.length > 0 ? timeline[timeline.length - 1] : null;
+
+  if (lastEvent && lastEvent.type === 'thought') {
+      // Append to the existing thought block
+      lastEvent.data.content += content;
+       // console.log(`Appended content to existing thought block for ${parentId}`);
+  } else {
+      // Start a new thought block
+      // Create a unique ID for the new thought block
+      const thoughtBlockId = `${parentId}_thought_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+      timeline.push({
+          type: 'thought',
+          data: { content: content }, // Store content in a nested object
+          id: thoughtBlockId // Assign unique ID
+      });
+      console.log(`Started new thought block ${thoughtBlockId} for ${parentId}`);
   }
-}
+  // --- End Timeline Logic ---
+
+   // We still need to update the parent's accumulatedContent for the overall display
+   // IF that display is still being used (e.g., for non-expanded view summary?)
+   // If not, this part can be removed. Let's keep it for now.
+   const parentTool = message.toolResponses?.find(tr => tr.call_id === parentId);
+   if (parentTool) {
+       if (parentTool.accumulatedContent === undefined || parentTool.accumulatedContent === null) {
+          parentTool.accumulatedContent = "";
+       }
+        if (subAgentContentBuffer[parentId]) { // Apply buffer if parentTool just appeared
+            parentTool.accumulatedContent += subAgentContentBuffer[parentId];
+            delete subAgentContentBuffer[parentId];
+        }
+       parentTool.accumulatedContent += content;
+   }
+
+
+  messages.value = [...messages.value]; // Trigger reactivity
+};
+
+const updateToolResponse = (message: Message, chunk: StreamChunk) => {
+  const toolCallId = chunk.tool_call_id;
+  if (!message.toolResponses || !toolCallId) return;
+
+  // Find the original toolResponse object to update its reactive properties
+  const toolResponse = message.toolResponses.find(tr => tr.call_id === toolCallId);
+
+  if (toolResponse) {
+      console.log(`updateToolResponse: Found tool ${toolCallId}. Updating status/result.`);
+      let parsedResult: any;
+      let status: 'completed' | 'error' = 'completed';
+
+      if (chunk.type === 'error' && chunk.error) {
+        parsedResult = chunk.error;
+        status = 'error';
+        console.warn(`Received error chunk for tool ${toolResponse.name} (ID: ${toolCallId})`, parsedResult);
+      } else if (chunk.content) {
+        try {
+          parsedResult = JSON.parse(chunk.content);
+          if (typeof parsedResult === 'object' && parsedResult !== null && parsedResult.error) {
+            status = 'error';
+            console.warn(`Tool ${toolResponse.name} (ID: ${toolCallId}) result content indicates error`, parsedResult);
+            parsedResult = parsedResult.error;
+          } else if (toolResponse.execution_context?.callable_type === 'sub_agent') {
+            parsedResult = parsedResult?.result ?? parsedResult;
+          }
+        } catch (e) {
+          parsedResult = chunk.content;
+          console.warn(`Tool result for ${toolResponse.name} (ID: ${toolCallId}) not valid JSON, using raw content.`, parsedResult);
+        }
+      } else {
+        parsedResult = '[No result content provided]';
+      }
+
+      // Update the reactive properties of the existing toolResponse object
+      toolResponse.result = parsedResult;
+      toolResponse.status = status;
+
+      console.log(`Updated tool response for ${toolResponse.name} (ID: ${toolCallId}), Status: ${status}`);
+
+      // --- Timeline Logic ---
+      // No need to update the timeline structure here,
+      // as it holds a reference to the reactive toolResponse object,
+      // which has now been updated. The template iterating the timeline
+      // will see the changes automatically.
+      // --- End Timeline Logic ---
+
+      messages.value = [...messages.value]; // Trigger reactivity for the main list if needed
+
+  } else {
+      console.warn(`updateToolResponse: Received ${chunk.type} for unknown tool_call_id: ${toolCallId}`);
+  }
+};
+
+const addToolCallPlaceholder = (
+  message: Message,
+  chunk: StreamChunk
+) => {
+  if (!message.toolResponses) message.toolResponses = [];
+  const context = chunk.execution_context;
+  const toolCallId = context?.tool_call_id;
+  const toolName = context?.tool_name;
+  const parentId = context?.parent_tool_call_id; // Needed for timeline
+
+  if (!toolCallId || !toolName || !context) {
+    console.warn("Cannot add placeholder: Missing call_id, name, or context", chunk);
+    return;
+  }
+
+  if (message.toolResponses.some(tr => tr.call_id === toolCallId)) {
+    // console.log(`Placeholder for ${toolName} (ID: ${toolCallId}) already exists.`); // Can be noisy
+    return;
+  }
+
+  console.log(`Adding placeholder for ${toolName} (ID: ${toolCallId}), Context:`, context);
+
+  let initialContent = "";
+  // Apply buffer only if it's a sub-agent placeholder itself
+  if (context.callable_type === 'sub_agent' && subAgentContentBuffer[toolCallId]) {
+    initialContent = subAgentContentBuffer[toolCallId];
+    console.log(`Applying ${initialContent.length} chars buffer to new sub-agent ${toolCallId}`);
+    delete subAgentContentBuffer[toolCallId];
+  }
+
+  const newPlaceholder: DisplayToolResponse = {
+    name: toolName,
+    call_id: toolCallId,
+    result: 'Processing...',
+    status: 'processing',
+    execution_context: context,
+    accumulatedContent: (context.callable_type === 'sub_agent' ? initialContent : undefined),
+  };
+
+  message.toolResponses.push(newPlaceholder);
+
+  // --- Timeline Logic ---
+  // If this is a NESTED tool call, add it to the parent's timeline
+  if (parentId && context.callable_type === 'tool') {
+    if (!subAgentTimelines[parentId]) {
+      subAgentTimelines[parentId] = [];
+    }
+    // Add the placeholder to the timeline
+    subAgentTimelines[parentId].push({
+      type: 'tool',
+      data: newPlaceholder, // Store the reactive tool response object
+      id: toolCallId // Use toolCallId as the unique key for this timeline entry
+    });
+    console.log(`Added tool placeholder ${toolCallId} to timeline for ${parentId}`);
+  }
+  // --- End Timeline Logic ---
+
+  messages.value = [...messages.value];
+};
 
 marked.use({
   gfm: true,
@@ -85,9 +242,8 @@ marked.use({
   }
 })
 
-const toggleToolResult = (messageIndex: number, toolIndex: number) => {
-  const key = `${messageIndex}-${toolIndex}`
-  expandedTools.value[key] = !expandedTools.value[key]
+const toggleToolResult = (callId: string) => {
+  expandedTools.value[callId] = !expandedTools.value[callId];
 }
 
 const prettyPrint = (result: any): string => {
@@ -151,7 +307,6 @@ const handleSubmit = async () => {
       if (!reader) throw new Error('Response body is null')
       
       const decoder = new TextDecoder()
-      let accumulatedContent = ''
       
       while (true) {
         const { done, value } = await reader.read()
@@ -163,76 +318,32 @@ const handleSubmit = async () => {
         for (const line of lines) {
           try {
             const jsonData = line.substring(5).trim();
-            if (!jsonData) continue; 
-            
-            const data = JSON.parse(jsonData) as StreamChunk
-            console.log('Received chunk:', data)
-            
-            let handledByType = false; // Flag to track if chunk was handled by type
-            switch (data.type) {
-              case 'content': 
-                if (data.content && data.role === 'assistant') {
-                  accumulatedContent += data.content
-                  updateMessageContent(assistantMessage, accumulatedContent)
-                  handledByType = true;
-                }
-                break
-                
-              case 'tool_start':
-                if (data.tool_calls) {
-                  data.tool_calls.forEach(toolCall => {
-                    addToolCallPlaceholder(assistantMessage, toolCall)
-                  })
-                  handledByType = true;
-                }
-                break
-                
-              case 'tool_end':
-                if (data.role === 'tool' && data.name && data.tool_call_id && data.content) {
-                  let parsedResult: any;
-                  try {
-                      parsedResult = JSON.parse(data.content);
-                  } catch (e) {
-                      console.warn(`Tool result for ${data.name} not valid JSON, using raw content:`, data.content);
-                      parsedResult = data.content;
-                  }
-                  const toolResponse: ToolResponse = {
-                    name: data.name,
-                    call_id: data.tool_call_id,
-                    result: parsedResult,
-                  }
-                  updateToolResponse(assistantMessage, toolResponse)
-                  handledByType = true;
-                }
-                break
-                
-              case 'error':
-                console.error('Stream error chunk:', data.error)
-                messages.value.push({
-                  role: 'error',
-                  content: data.error?.message || 'An unknown stream error occurred'
-                })
-                handledByType = true;
-                break
-                
-              case 'stream_end':
-                console.log('Stream ended.')
-                handledByType = true;
-                break
-            }
+            if (!jsonData) continue;
 
-            // Handle assistant content chunks that might lack a 'type' field
-            if (!handledByType && data.role === 'assistant' && data.content) {
-                accumulatedContent += data.content
-                updateMessageContent(assistantMessage, accumulatedContent)
+            const data = JSON.parse(jsonData) as StreamChunk;
+            console.log('Processing chunk:', data);
+
+            const context = data.execution_context;
+
+            if (data.type === 'content' && data.content) {
+              if (context && context.agent_name === 'MasterAgent') {
+                updateMessageContent(assistantMessage, assistantMessage.content + data.content);
+              } else if (context?.parent_tool_call_id) {
+                updateSubAgentContent(assistantMessage, data);
+              } else {
+                console.warn("Received content chunk without clear origin:", data);
+              }
+            } else if (data.type === 'tool_start') {
+              addToolCallPlaceholder(assistantMessage, data);
+            } else if (data.type === 'tool_end' || data.type === 'error') {
+              updateToolResponse(assistantMessage, data);
+            } else if (data.type === 'stream_end') {
+              console.log('Stream ended.');
             }
 
           } catch (e) {
             console.error('Error parsing stream chunk:', e, 'Raw line:', line);
-             messages.value.push({ // Add parse error message to UI
-                role: 'error',
-                content: `Error parsing message stream. See console for details.`
-             });
+             messages.value.push({ role: 'error', content: `Error parsing message stream.` });
           }
         }
       }
@@ -279,40 +390,93 @@ const handleSubmit = async () => {
 
         <!-- Assistant Message -->
         <div v-else class="flex flex-col space-y-2">
-          <!-- Only show content div if we have content -->
-          <div v-if="message.content || (message.toolResponses && message.toolResponses.length > 0)" 
-               class="bg-gray-100 rounded-lg px-4 py-2 max-w-3xl">
-            <div v-if="message.content" v-html="getMarkedContent(message.content)" class="prose"></div>
+          <!-- Assistant Text Content (Main) -->
+          <div v-if="message.content" class="bg-gray-100 rounded-lg px-4 py-2 max-w-3xl">
+            <div v-html="getMarkedContent(message.content)" class="prose"></div>
           </div>
-          
-          <!-- Tool Results -->
-          <div v-if="message.toolResponses && message.toolResponses.length > 0" 
+
+          <!-- Tool Results Area -->
+          <div v-if="message.toolResponses && message.toolResponses.length > 0"
                class="ml-4 space-y-2">
             <div class="text-sm text-gray-500 italic">Tools used:</div>
-            <div v-for="(result, toolIndex) in message.toolResponses" 
-                 :key="toolIndex"
-                 class="bg-gray-50 border border-gray-200 rounded-lg overflow-hidden">
-              <!-- Tool Header -->
-              <div 
-                @click="toggleToolResult(messageIndex, toolIndex)"
-                class="w-full px-4 py-2 flex items-center justify-between hover:bg-gray-100 transition-colors duration-150 cursor-pointer"
-              >
-                <div class="flex items-center space-x-2">
-                  <component 
-                    :is="expandedTools[`${messageIndex}-${toolIndex}`] ? ChevronDownIcon : ChevronRightIcon"
-                    class="h-4 w-4 text-gray-500"
-                  />
-                  <span class="font-medium text-sm text-gray-700">{{ result.name }}</span>
+
+            <!-- Loop through TOP-LEVEL tool calls (check context for parent info) -->
+            <template v-for="topLevelResult in message.toolResponses.filter(tr => !tr.execution_context?.parent_tool_call_id)" :key="topLevelResult.call_id">
+              <div class="bg-gray-50 border border-gray-200 rounded-lg overflow-hidden">
+                <!-- Top-Level Tool Header -->
+                <div
+                  @click="toggleToolResult(topLevelResult.call_id)"
+                  class="w-full px-4 py-2 flex items-center justify-between hover:bg-gray-100 transition-colors duration-150 cursor-pointer"
+                >
+                   <div class="flex items-center space-x-2">
+                    <component
+                      :is="expandedTools[topLevelResult.call_id] ? ChevronDownIcon : ChevronRightIcon"
+                      class="h-4 w-4 text-gray-500"
+                    />
+                    <span class="font-medium text-sm text-gray-700">{{ topLevelResult.name }}</span>
+                    <!-- Use context to display type -->
+                    <span v-if="topLevelResult.execution_context?.callable_type === 'sub_agent'" class="text-xs text-purple-600">(Sub-Agent)</span>
+                    <span v-else-if="topLevelResult.execution_context?.callable_type === 'tool'" class="text-xs text-green-600">(Tool)</span>
+                  </div>
+                   <span :class="['text-xs', topLevelResult.status === 'error' ? 'text-red-500' : 'text-gray-500']">
+                       {{ topLevelResult.status === 'processing' ? 'Processing...' : (topLevelResult.status === 'error' ? 'Error' : 'Completed') }}
+                   </span>
                 </div>
-                <span class="text-xs text-gray-500">Function call</span>
+
+                <!-- Expanded View -->
+                <div v-if="expandedTools[topLevelResult.call_id]"
+                     class="border-t border-gray-200 p-4 space-y-3">
+
+                   <!-- Display Final Result/Error for Top-Level Call -->
+                   <!-- Regular Tool Result -->
+                   <div v-if="topLevelResult.status !== 'processing' && topLevelResult.execution_context?.callable_type === 'tool'">
+                         <h4 class="text-xs font-semibold text-gray-600 mb-1">Result:</h4>
+                         <pre class="text-sm text-gray-600 overflow-x-auto whitespace-pre-wrap break-words bg-white p-2 rounded border border-gray-100">{{ prettyPrint(topLevelResult.result) }}</pre>
+                   </div>
+                   <!-- Sub-Agent Error -->
+                   <div v-if="topLevelResult.status === 'error' && topLevelResult.execution_context?.callable_type === 'sub_agent'">
+                         <h4 class="text-xs font-semibold text-red-600 mb-1">Sub-Agent Error:</h4>
+                         <pre class="text-sm text-red-600 overflow-x-auto whitespace-pre-wrap break-words bg-red-50 p-2 rounded border border-red-100">{{ prettyPrint(topLevelResult.result) }}</pre>
+                   </div>
+                   <!-- Sub-Agent Completion Message -->
+                   <div v-if="topLevelResult.status === 'completed' && topLevelResult.execution_context?.callable_type === 'sub_agent'" class="text-xs text-green-600 italic pt-2">
+                         Sub-agent call completed.
+                         <!-- The final result is now part of the "Sub-Agent Thinking" block above -->
+                         <!-- <pre v-if="topLevelResult.result" class="text-sm text-gray-600 overflow-x-auto whitespace-pre-wrap break-words bg-white p-2 rounded border border-gray-100 mt-1">{{ prettyPrint(topLevelResult.result) }}</pre> -->
+                   </div>
+
+                   <!-- *** NEW Timeline Loop *** -->
+                   <template v-for="timelineEvent in subAgentTimelines[topLevelResult.call_id]" :key="timelineEvent.id">
+
+                       <!-- Render Combined Sub-Agent Thought Block -->
+                       <div v-if="timelineEvent.type === 'thought'"
+                            class="prose prose-sm text-sm my-2 p-2 bg-purple-50 border border-purple-100 rounded max-w-none">
+                            <div v-html="getMarkedContent(timelineEvent.data.content)"></div>
+                       </div>
+
+                       <!-- Render Nested Tool Call Block -->
+                       <div v-else-if="timelineEvent.type === 'tool'"
+                            class="ml-4 border-l-2 border-blue-200 pl-3 pt-2 pb-1 mb-2 bg-blue-50 rounded">
+                            <!-- Nested Tool Header -->
+                            <div class="flex items-center justify-between mb-1">
+                                <div class="flex items-center space-x-2">
+                                    <span class="font-medium text-xs text-blue-700">{{ timelineEvent.data.name }}</span>
+                                    <span class="text-xs text-green-600">(Tool)</span>
+                                </div>
+                                <span :class="['text-xs', timelineEvent.data.status === 'error' ? 'text-red-500' : 'text-gray-500']">
+                                    {{ timelineEvent.data.status === 'processing' ? 'Processing...' : (timelineEvent.data.status === 'error' ? 'Error' : 'Completed') }}
+                                </span>
+                            </div>
+                            <!-- Nested Tool Result/Error -->
+                            <div v-if="timelineEvent.data.status !== 'processing'">
+                                 <pre class="text-xs text-gray-500 overflow-x-auto whitespace-pre-wrap break-words bg-white p-1 rounded border border-gray-100">{{ prettyPrint(timelineEvent.data.result) }}</pre>
+                            </div>
+                       </div>
+                   </template>
+
+                </div>
               </div>
-              
-              <!-- Tool Content -->
-              <div v-if="expandedTools[`${messageIndex}-${toolIndex}`]"
-                   class="border-t border-gray-200">
-                <pre class="p-4 text-sm text-gray-600 overflow-x-auto whitespace-pre-wrap break-words bg-gray-50">{{ prettyPrint(result.result) }}</pre>
-              </div>
-            </div>
+            </template>
           </div>
         </div>
       </template>
