@@ -18,7 +18,15 @@
       },
       {
         "name": "agent-server/framework/",
-        "observations": "Core agent framework. Contains base classes (base_agent.py, base_tool.py, base_client.py), registration (decorators.py, registry.py), OpenAI integration (openai_utils.py, llm_service.py), utilities (enhanced_logger.py, request_tracer.py, call_tracker.py, retry_strategy.py), data models (models.py), and client management (client_registry.py)."
+        "observations": "Core agent framework. Contains modular components: base_agent.py (core agent logic), conversation_manager.py (conversation handling), base_tool.py (tool abstractions), registry.py (registration), enhanced_logger.py (logging), request_tracer.py (tracing), call_tracker.py (execution tracking), tool_manager.py (tool management), and utilities."
+      },
+      {
+        "name": "agent-server/framework/conversation_manager.py",
+        "observations": "Manages conversation flow and streaming responses. Handles LLM interactions, tool calls, and sub-agent execution using AsyncIO.Queue for concurrent processing. Supports both streaming and non-streaming modes."
+      },
+      {
+        "name": "agent-server/framework/base_agent.py",
+        "observations": "Core agent class focusing on tool management, execution context, and delegation to ConversationManager for main conversation flow. Handles tool registration, calling, and error management."
       },
       {
         "name": "agent-server/core/",
@@ -79,6 +87,10 @@
       {
          "name": "web-app/package.json",
          "observations": "Lists Node.js dependencies and scripts for the frontend."
+      },
+      {
+        "name": "web-app/src/components/ChatInterface.vue",
+        "observations": "Vue component managing chat UI. Features timeline-based rendering of sub-agent responses, tool calls, and intermediate thoughts. Uses reactive state management for streaming updates and maintains chronological order of events."
       }
     ],
     "edges": [
@@ -111,6 +123,24 @@
       { "source": "web-app/src/", "target": "web-app/src/pages/", "name": "contains", "description": "Application page components." },
       { "source": "web-app/src/", "target": "web-app/src/services/", "name": "contains", "description": "Frontend services (incl. API client)." },
       { "source": "web-app/src/", "target": "web-app/src/stores/", "name": "contains", "description": "State management stores." },
-      { "source": "web-app/src/services/", "target": "agent-server/main.py", "name": "communicates_with", "description": "Frontend API service calls backend API endpoints." }
+      { "source": "web-app/src/services/", "target": "agent-server/main.py", "name": "communicates_with", "description": "Frontend API service calls backend API endpoints." },
+      {
+        "source": "agent-server/framework/base_agent.py",
+        "target": "agent-server/framework/conversation_manager.py",
+        "name": "delegates_to",
+        "description": "Delegates conversation handling and response streaming to ConversationManager"
+      },
+      {
+        "source": "agent-server/framework/conversation_manager.py",
+        "target": "agent-server/framework/base_agent.py",
+        "name": "uses",
+        "description": "Uses agent instance for tool management and execution"
+      },
+      {
+        "source": "web-app/src/components/ChatInterface.vue",
+        "target": "agent-server/framework/conversation_manager.py",
+        "name": "consumes_stream",
+        "description": "Consumes and renders streamed responses from conversation manager"
+      }
     ]
   }

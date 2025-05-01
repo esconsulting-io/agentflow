@@ -19,6 +19,20 @@ Success Agents is a full-stack application that creates an AI agent capable of u
 - **Salesforce Integration**: Comprehensive Salesforce tools including account summaries, bulk operations, and metadata retrieval
 - **Data Processing**:
   - **Text to Structured Data**: Convert unstructured text to structured JSON based on specified fields
+- **Modular Agent Architecture**: 
+  - Separation of concerns between agent logic and conversation management
+  - Dedicated ConversationManager for handling complex interaction flows
+  - Enhanced tool management with dedicated ToolManager class
+- **Advanced Streaming**:
+  - Concurrent processing of tool calls and sub-agent responses
+  - AsyncIO.Queue-based streaming for ordered event delivery
+  - Timeline-based rendering of intermediate results
+  - Proper sequencing of sub-agent thoughts and tool calls
+- **Enhanced UI Features**:
+  - Chronological display of sub-agent interactions
+  - Clear separation between thoughts and tool calls
+  - Real-time streaming of intermediate results
+  - Improved error handling and display
 
 ## Project Structure
 
