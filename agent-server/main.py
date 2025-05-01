@@ -1,25 +1,26 @@
 import os
 import logging
-# Remove unused imports related to loading
-# import importlib
-# import pkgutil 
 import json
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Union
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-from contextlib import asynccontextmanager # Import asynccontextmanager
+from contextlib import asynccontextmanager
+
+from framework.models import AgentResponse
+from framework.models import AgentRequest
 
 # Import framework components needed by endpoints
 from framework import BaseAgent 
 from error_handling import ToolError 
 from prompts import get_system_prompt
+
 # Import the enhanced logger
 from framework.enhanced_logger import get_logger, LogEventType
 
 # Import core components
-from core import master_agent # Still need master_agent for endpoints
+from core import master_agent
 
 # --- Trigger Bootstrap --- 
 # Importing this module executes the bootstrap_app() function within it
@@ -30,10 +31,10 @@ logger = get_logger()
 
 # Configure module logger
 module_logger = logging.getLogger(__name__)
-module_logger.setLevel(logging.INFO) # Changed from DEBUG to INFO
+module_logger.setLevel(logging.INFO)
 
 # Set logger to INFO level to see startup logs
-logger.set_verbosity(logging.INFO)
+logger.set_verbosity(logging.DEBUG)
 
 # Log startup information
 logger.info("Success Agents server starting up", event=LogEventType.SYSTEM_INFO)
@@ -154,21 +155,10 @@ async def list_tools():
                         agent="MasterAgent")
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.post("/agent")
-async def agent_interaction(request: AgentRequest) -> Dict[str, Any]:
+@app.post("/agent", response_model=None)
+async def agent_interaction(request: AgentRequest) -> Union[StreamingResponse, Dict[str, Any]]:
     """Handles agent interactions, delegating core logic to master_agent.run."""
     try:        
-        # Log the request
-        # with logger.with_context(conversation_id=request.conversation_id, agent="MasterAgent"):
-        #     logger.info("Received agent request", 
-        #                event=LogEventType.REQUEST_START,
-        #                data={
-        #                    "message": request.message,
-        #                    "enabled_tools": request.enabled_tools,
-        #                    "history_length": len(request.history),
-        #                    "stream": request.stream
-        #                })
-        
         # Get the history in the right format
         history = [msg.model_dump() for msg in request.history]
         
@@ -222,15 +212,18 @@ async def agent_interaction(request: AgentRequest) -> Dict[str, Any]:
              return StreamingResponse(format_stream(), media_type="text/event-stream")
         # Handle non-streaming response
         else:
-            if isinstance(agent_result, dict):
+            # Expect an AgentResponse object now
+            if isinstance(agent_result, AgentResponse):
                  with logger.with_context(conversation_id=request.conversation_id, agent="MasterAgent"):
-                     logger.info("Non-streaming response", 
+                     logger.info("Non-streaming response",
                                 event=LogEventType.REQUEST_END,
-                                data={"result": agent_result})
+                                data=agent_result.model_dump(exclude={'tool_results': {'__all__': {'result'}}})) # Log summary
+                 # Return the Pydantic model, FastAPI will serialize it to JSON
                  return agent_result
             else:
+                 # Handle unexpected non-streaming return type (should not happen ideally)
                  with logger.with_context(conversation_id=request.conversation_id, agent="MasterAgent"):
-                     logger.error("Invalid response type", 
+                     logger.error("Invalid non-streaming response type",
                                  event=LogEventType.REQUEST_ERROR,
                                  data={"type": str(type(agent_result))})
                  raise HTTPException(status_code=500, detail="Internal server error: Unexpected agent response format.")
