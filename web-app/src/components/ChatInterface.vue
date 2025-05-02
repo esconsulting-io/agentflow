@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, reactive, watch } from 'vue'
+import { ref, reactive, watch, nextTick } from 'vue'
 import { marked } from 'marked'
 import hljs from 'highlight.js'
 import { PaperAirplaneIcon, ChevronDownIcon, ChevronRightIcon } from '@heroicons/vue/24/solid'
@@ -40,6 +40,12 @@ const subAgentContentBuffer = reactive<Record<string, string>>({});
 // Structure to hold processed timeline events for each sub-agent call
 // Key: parent_tool_call_id (sub-agent's ID)
 const subAgentTimelines = reactive<Record<string, Array<{ type: 'thought' | 'tool'; data: any; id: string }>>>({});
+
+const activeToolCallName = ref<string | null>(null);
+const lastIndicatorUpdateTime = ref<number>(0); // Tracks when the indicator text *actually* changed
+const pendingIndicatorTimeoutId = ref<ReturnType<typeof setTimeout> | null>(null); // Stores ID of pending timer
+const MIN_INDICATOR_DISPLAY_MS = 1000; // Minimum time (1 second) - adjust as needed
+const hasFinalContentStarted = ref(false); // Track if final response has started
 
 const getMarkedContent = (content: string) => {
   try {
@@ -119,7 +125,7 @@ const updateToolResponse = (message: Message, chunk: StreamChunk) => {
           // Handle sub-agent structured result {result: ..., status: ...}
           else if (toolResponse.execution_context?.callable_type === 'sub_agent') {
              // Extract the actual 'result' field if present, otherwise keep parsed obj
-             parsedResult = parsedResult?.result ?? parsedResult;
+            parsedResult = parsedResult?.result ?? parsedResult;
              // We don't set status based on parsedResult.status here, chunk.type determines that
           }
         } catch (e) {
@@ -205,12 +211,12 @@ const addToolCallPlaceholder = (
 
   if (isNestedTool) {
      // It's a nested tool, add it to the parent's timeline
-     if (!subAgentTimelines[parentId]) {
-       subAgentTimelines[parentId] = [];
+    if (!subAgentTimelines[parentId]) {
+      subAgentTimelines[parentId] = [];
        console.warn(`Timeline for parent ${parentId} not found when adding nested tool ${placeholderId}. Initializing.`);
-     }
-     subAgentTimelines[parentId].push({
-       type: 'tool',
+    }
+    subAgentTimelines[parentId].push({
+      type: 'tool',
        data: newPlaceholder, // Add the reactive placeholder object
        id: placeholderId // Use placeholderId as unique key within timeline
      });
@@ -292,6 +298,25 @@ const prettyPrint = (result: any): string => {
   }
 }
 
+const setIndicator = (newName: string | null) => {
+  // Clear any previously scheduled update/clear operation
+  if (pendingIndicatorTimeoutId.value) {
+    clearTimeout(pendingIndicatorTimeoutId.value);
+    pendingIndicatorTimeoutId.value = null;
+  }
+
+  const now = Date.now();
+  const elapsedSinceLastUpdate = now - lastIndicatorUpdateTime.value;
+  const delay = Math.max(0, MIN_INDICATOR_DISPLAY_MS - elapsedSinceLastUpdate);
+
+  pendingIndicatorTimeoutId.value = setTimeout(() => {
+    activeToolCallName.value = newName;
+    lastIndicatorUpdateTime.value = Date.now(); // Record the time of the *actual* change
+    pendingIndicatorTimeoutId.value = null;
+    // console.log(`Indicator updated/cleared. New value: ${newName}`); // Debug log
+  }, delay);
+};
+
 const handleSubmit = async () => {
   if (!newMessage.value.trim() || isLoading.value) return
 
@@ -333,19 +358,21 @@ const handleSubmit = async () => {
         toolResponses: []
       })
       messages.value.push(assistantMessage)
-
+      hasFinalContentStarted.value = false; // Reset for new message
+      setIndicator(null); // Clear indicator at the very start
+      
       const reader = response.body?.getReader()
       if (!reader) throw new Error('Response body is null')
-
+      
       const decoder = new TextDecoder()
-
+      
       while (true) {
         const { done, value } = await reader.read()
         if (done) break
-
+        
         const chunkText = decoder.decode(value, { stream: true }) // Use stream: true for better multi-byte char handling
         const lines = chunkText.split('\n').filter(line => line.trim().startsWith('data:'))
-
+        
         for (const line of lines) {
           try {
             const jsonData = line.substring(5).trim();
@@ -358,23 +385,37 @@ const handleSubmit = async () => {
 
             // Route chunks based on type and context
             if (data.type === 'content') {
-                 // If it has a parent_tool_call_id, it's sub-agent content/thought
                  if (context?.parent_tool_call_id) {
-                     updateSubAgentContent(assistantMessage, data);
-                 }
-                 // Otherwise, assume it's main assistant content
-                 else {
+                updateSubAgentContent(assistantMessage, data);
+              } else {
+                     // This is final Master Agent content
+                     if (!hasFinalContentStarted.value) {
+                         // First chunk of final content arrived, clear indicator
+                         setIndicator(null);
+                         hasFinalContentStarted.value = true;
+                     }
                      assistantMessage.content += data.content || "";
-                 }
+              }
             } else if (data.type === 'tool_start') {
               addToolCallPlaceholder(assistantMessage, data);
+              // Set the indicator to show this new tool call
+              if (data.name) {
+                setIndicator(data.name);
+              }
             } else if (data.type === 'tool_end' || data.type === 'error') {
               updateToolResponse(assistantMessage, data);
+              // **Important:** We DON'T clear the indicator here.
+              // A tool ending might be followed immediately by another tool start
+              // or the final content. Let those events handle clearing.
             } else if (data.type === 'stream_end') {
               console.log('Stream ended.');
-              // Optional: final UI state updates?
+              // Fallback: ensure indicator is cleared if stream ends abruptly
+              // before final content started
+              if (!hasFinalContentStarted.value) {
+                  setIndicator(null);
+              }
             } else if (data.type === 'stream_start') {
-              // Already handled by pushing assistantMessage
+              // Already handled
             } else {
                  console.warn("Received unknown chunk type:", data);
             }
@@ -383,17 +424,24 @@ const handleSubmit = async () => {
             console.error('Error parsing stream chunk:', e, 'Raw line:', line);
              messages.value.push({ role: 'error', content: `Error parsing message stream.` });
              // Potentially break or handle recovery here
+             setIndicator(null); // Clear indicator on parse error
           }
         }
+        if (done) break; // Exit while loop cleanly
+      }
+       // Ensure indicator is cleared if loop finished but no clearing event occurred
+       if (!hasFinalContentStarted.value && activeToolCallName.value) {
+           setIndicator(null);
       }
     } else {
        // Non-streaming response handling (remains the same)
-       const data: AgentResponse = await response.json()
-       messages.value.push({
-         role: 'assistant',
-         content: data.content,
+      const data: AgentResponse = await response.json()
+      messages.value.push({
+        role: 'assistant',
+        content: data.content,
          toolResponses: data.tool_results?.map(tr => ({...tr, status: tr.error ? 'error' : 'completed'} as DisplayToolResponse)) || [] // Ensure status is set
-       })
+      })
+       setIndicator(null); // Clear indicator for non-streaming
     }
   } catch (error: any) {
     console.error('Error submitting message:', error)
@@ -401,6 +449,7 @@ const handleSubmit = async () => {
       role: 'error',
       content: error.message || 'An error occurred while processing your request.'
     })
+    setIndicator(null); // Clear indicator on fetch error
   } finally {
     isLoading.value = false
   }
@@ -485,19 +534,19 @@ const handleSubmit = async () => {
                                  :class="topLevelResult.status === 'error'
                                      ? 'text-red-600 bg-red-50 border-red-100'
                                      : 'text-gray-600 bg-white border-gray-100'">{{ prettyPrint(topLevelResult.result) }}</pre>
-                       </div>
+                   </div>
                    </template>
 
                    <!-- Display Final Result/Error/Completion for Top-Level SUB-AGENT Calls -->
                    <template v-if="topLevelResult.execution_context?.callable_type === 'sub_agent'">
-                       <!-- Sub-Agent Error -->
+                   <!-- Sub-Agent Error -->
                        <div v-if="topLevelResult.status === 'error'">
-                             <h4 class="text-xs font-semibold text-red-600 mb-1">Sub-Agent Error:</h4>
-                             <pre class="text-sm text-red-600 overflow-x-auto whitespace-pre-wrap break-words bg-red-50 p-2 rounded border border-red-100">{{ prettyPrint(topLevelResult.result) }}</pre>
-                       </div>
-                       <!-- Sub-Agent Completion Message -->
+                         <h4 class="text-xs font-semibold text-red-600 mb-1">Sub-Agent Error:</h4>
+                         <pre class="text-sm text-red-600 overflow-x-auto whitespace-pre-wrap break-words bg-red-50 p-2 rounded border border-red-100">{{ prettyPrint(topLevelResult.result) }}</pre>
+                   </div>
+                   <!-- Sub-Agent Completion Message -->
                        <div v-if="topLevelResult.status === 'completed'" class="text-xs text-green-600 italic pt-2">
-                             Sub-agent call completed.
+                         Sub-agent call completed.
                        </div>
                    </template>
 
@@ -511,30 +560,30 @@ const handleSubmit = async () => {
                                <div v-if="timelineEvent.type === 'thought'" class="prose prose-sm text-sm my-2 p-2 bg-purple-50 border border-purple-100 rounded max-w-none">
                                    <div v-html="getMarkedContent(timelineEvent.data.content)"></div>
                                </div>
-                               <!-- Render Nested Tool Call Block -->
+                       <!-- Render Nested Tool Call Block -->
                                <div v-else-if="timelineEvent.type === 'tool'" class="ml-4 border-l-2 border-blue-200 pl-3 pt-2 pb-1 mb-2 bg-blue-50 rounded">
-                                   <div class="flex items-center justify-between mb-1">
-                                       <div class="flex items-center space-x-2">
-                                           <span class="font-medium text-xs text-blue-700">{{ timelineEvent.data.name }}</span>
-                                           <span class="text-xs text-green-600">(Tool)</span>
-                                       </div>
-                                       <span :class="['text-xs', timelineEvent.data.status === 'error' ? 'text-red-500' : 'text-gray-500']">
-                                           {{ timelineEvent.data.status === 'processing' ? 'Processing...' : (timelineEvent.data.status === 'error' ? 'Error' : 'Completed') }}
-                                       </span>
-                                   </div>
+                            <div class="flex items-center justify-between mb-1">
+                                <div class="flex items-center space-x-2">
+                                    <span class="font-medium text-xs text-blue-700">{{ timelineEvent.data.name }}</span>
+                                    <span class="text-xs text-green-600">(Tool)</span>
+                                </div>
+                                <span :class="['text-xs', timelineEvent.data.status === 'error' ? 'text-red-500' : 'text-gray-500']">
+                                    {{ timelineEvent.data.status === 'processing' ? 'Processing...' : (timelineEvent.data.status === 'error' ? 'Error' : 'Completed') }}
+                                </span>
+                            </div>
                                    <!-- Display Nested Tool Arguments -->
                                    <div v-if="timelineEvent.data.arguments" class="mt-1 mb-2">
                                       <h5 class="text-xs font-semibold text-gray-500 mb-1">Arguments:</h5>
                                       <pre class="text-xs text-gray-500 overflow-x-auto whitespace-pre-wrap break-words bg-white p-1 rounded border border-gray-100">{{ prettyPrint(timelineEvent.data.arguments) }}</pre>
                                    </div>
                                    <!-- Display Nested Tool Result/Error -->
-                                   <div v-if="timelineEvent.data.status !== 'processing'">
+                            <div v-if="timelineEvent.data.status !== 'processing'">
                                         <h5 class="text-xs font-semibold text-gray-500 mb-1" :class="{'text-red-500': timelineEvent.data.status === 'error'}">
                                            {{ timelineEvent.data.status === 'error' ? 'Error:' : 'Result:' }}
                                         </h5>
                                         <pre class="text-xs text-gray-500 overflow-x-auto whitespace-pre-wrap break-words bg-white p-1 rounded border border-gray-100" :class="{'text-red-600 bg-red-50 border-red-100': timelineEvent.data.status === 'error'}">{{ prettyPrint(timelineEvent.data.result) }}</pre>
-                                   </div>
-                               </div>
+                            </div>
+                       </div>
                            </template>
                        </template>
                        <!-- Only show timeline missing message if it *should* exist -->
@@ -548,11 +597,18 @@ const handleSubmit = async () => {
         </div>
       </template>
 
-      <!-- Loading Indicator -->
-      <div v-if="isLoading" class="flex items-center space-x-2 text-gray-500">
+      <!-- Loading Indicator & Active Tool Call -->
+      <div class="flex items-center justify-center p-2 text-sm text-gray-500 h-8"> <!-- Fixed height container -->
+        <!-- Standard Loading Dots -->
+        <div v-if="isLoading && !activeToolCallName" class="flex items-center space-x-2">
         <div class="animate-bounce">●</div>
         <div class="animate-bounce delay-100">●</div>
         <div class="animate-bounce delay-200">●</div>
+        </div>
+        <!-- Animated Tool Call Indicator -->
+        <div v-else-if="activeToolCallName" class="animated-thinking-indicator">
+          Running {{ activeToolCallName }}...
+        </div>
       </div>
     </div>
 
@@ -627,5 +683,47 @@ const handleSubmit = async () => {
 
 .break-words {
   word-wrap: break-word;
+}
+
+.animated-thinking-indicator {
+  position: relative;
+  overflow: hidden;
+  /* Add some padding so the highlight doesn't touch the text edges */
+  padding: 2px 4px;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+
+.animated-thinking-indicator::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: -100%; /* Start off-screen left */
+  width: 100%;
+  height: 100%;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(209, 213, 219, 0.6), /* Light gray highlight, adjust opacity */
+    transparent
+  );
+  animation: sweep 1.8s linear infinite; /* Adjust duration for speed */
+}
+
+@keyframes sweep {
+  0% {
+    left: -100%;
+  }
+  50% {
+    left: 100%;
+  }
+  100% {
+     left: 100%; /* Hold at end briefly before looping */
+  }
+}
+
+/* Style for the loading container */
+.h-8 { /* Give the container a fixed height to prevent layout shifts */
+  height: 2rem;
 }
 </style> 
