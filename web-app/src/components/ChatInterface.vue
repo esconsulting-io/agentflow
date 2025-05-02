@@ -13,6 +13,7 @@ interface DisplayToolResponse extends ApiToolResponse {
   accumulatedContent?: string;
   execution_context?: ExecutionContext | null;
   nestedToolResponses?: DisplayToolResponse[];
+  tool_call_id?: string | null;
 }
 
 interface Message {
@@ -32,9 +33,11 @@ const toolStore = useToolStore()
 const expandedTools = ref<ToolResultState>({})
 
 // Buffer for sub-agent content arriving before the placeholder
+// Key: parent_tool_call_id (sub-agent's ID), Value: buffered content string
 const subAgentContentBuffer = reactive<Record<string, string>>({});
 
 // Structure to hold processed timeline events for each sub-agent call
+// Key: parent_tool_call_id (sub-agent's ID)
 const subAgentTimelines = reactive<Record<string, Array<{ type: 'thought' | 'tool'; data: any; id: string }>>>({});
 
 const getMarkedContent = (content: string) => {
@@ -52,108 +55,98 @@ const updateMessageContent = (message: Message, newContent: string) => {
 }
 
 const updateSubAgentContent = (message: Message, chunk: StreamChunk) => {
-  const parentId = chunk.execution_context?.parent_tool_call_id;
+  const parentId = chunk.execution_context?.parent_tool_call_id; // The sub-agent's call_id
   const content = chunk.content;
 
-  if (!parentId || !content) return; // Basic check
+  if (!parentId || !content) return;
 
-  // --- Timeline Logic ---
+  // Ensure timeline exists - it SHOULD exist if placeholder was added correctly
   if (!subAgentTimelines[parentId]) {
-      // If timeline doesn't exist, we might be getting content before the parent tool_start
-      // Buffer it using the original buffer logic (or handle differently if needed)
+      // This case might still happen if chunks arrive out of order, buffer defensively
       if (!subAgentContentBuffer[parentId]) subAgentContentBuffer[parentId] = "";
       subAgentContentBuffer[parentId] += content;
-      console.warn(`Buffered sub-agent content for parent ${parentId} as timeline not found yet.`);
-      return; // Don't proceed further until placeholder creates the timeline
+      console.warn(`Buffered sub-agent content for parent ${parentId} - timeline STILL not found.`);
+      return;
   }
 
   const timeline = subAgentTimelines[parentId];
   const lastEvent = timeline.length > 0 ? timeline[timeline.length - 1] : null;
 
+  // Append to existing thought or create new one
   if (lastEvent && lastEvent.type === 'thought') {
-      // Append to the existing thought block
       lastEvent.data.content += content;
-       // console.log(`Appended content to existing thought block for ${parentId}`);
   } else {
-      // Start a new thought block
-      // Create a unique ID for the new thought block
       const thoughtBlockId = `${parentId}_thought_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
       timeline.push({
           type: 'thought',
-          data: { content: content }, // Store content in a nested object
-          id: thoughtBlockId // Assign unique ID
+          data: { content: content },
+          id: thoughtBlockId
       });
-      console.log(`Started new thought block ${thoughtBlockId} for ${parentId}`);
+      // console.log(`Started new thought block ${thoughtBlockId} for ${parentId}`); // Can be noisy
   }
-  // --- End Timeline Logic ---
-
-   // We still need to update the parent's accumulatedContent for the overall display
-   // IF that display is still being used (e.g., for non-expanded view summary?)
-   // If not, this part can be removed. Let's keep it for now.
-   const parentTool = message.toolResponses?.find(tr => tr.call_id === parentId);
-   if (parentTool) {
-       if (parentTool.accumulatedContent === undefined || parentTool.accumulatedContent === null) {
-          parentTool.accumulatedContent = "";
-       }
-        if (subAgentContentBuffer[parentId]) { // Apply buffer if parentTool just appeared
-            parentTool.accumulatedContent += subAgentContentBuffer[parentId];
-            delete subAgentContentBuffer[parentId];
-        }
-       parentTool.accumulatedContent += content;
-   }
-
 
   messages.value = [...messages.value]; // Trigger reactivity
 };
 
 const updateToolResponse = (message: Message, chunk: StreamChunk) => {
-  const toolCallId = chunk.tool_call_id;
+  const toolCallId = chunk.tool_call_id; // The LLM ID identifying the call
   if (!message.toolResponses || !toolCallId) return;
 
-  // Find the original toolResponse object to update its reactive properties
-  const toolResponse = message.toolResponses.find(tr => tr.call_id === toolCallId);
+  // Find the original toolResponse object using the LLM's tool_call_id
+  // Corrected: Check against the 'tool_call_id' field on DisplayToolResponse
+  const toolResponse = message.toolResponses.find(tr => tr.tool_call_id === toolCallId);
 
   if (toolResponse) {
-      console.log(`updateToolResponse: Found tool ${toolCallId}. Updating status/result.`);
+      // console.log(`updateToolResponse: Found tool response for ${toolResponse.name} (ID: ${toolCallId}). Updating status/result.`);
       let parsedResult: any;
-      let status: 'completed' | 'error' = 'completed';
+      let status: 'completed' | 'error' = 'completed'; // Assume completed unless error found
 
       if (chunk.type === 'error' && chunk.error) {
-        parsedResult = chunk.error;
+        parsedResult = chunk.error; // Use the structured error object directly
         status = 'error';
-        console.warn(`Received error chunk for tool ${toolResponse.name} (ID: ${toolCallId})`, parsedResult);
+        console.warn(`Received explicit error chunk for tool ${toolResponse.name} (ID: ${toolCallId})`, parsedResult);
       } else if (chunk.content) {
+        // Try parsing content, could be JSON result or error structure
         try {
           parsedResult = JSON.parse(chunk.content);
+          // Check if the parsed content *is* an error structure (common pattern)
           if (typeof parsedResult === 'object' && parsedResult !== null && parsedResult.error) {
             status = 'error';
             console.warn(`Tool ${toolResponse.name} (ID: ${toolCallId}) result content indicates error`, parsedResult);
-            parsedResult = parsedResult.error;
-          } else if (toolResponse.execution_context?.callable_type === 'sub_agent') {
-            parsedResult = parsedResult?.result ?? parsedResult;
+            parsedResult = parsedResult.error; // Extract the inner error message/object
+          }
+          // Handle sub-agent structured result {result: ..., status: ...}
+          else if (toolResponse.execution_context?.callable_type === 'sub_agent') {
+             // Extract the actual 'result' field if present, otherwise keep parsed obj
+             parsedResult = parsedResult?.result ?? parsedResult;
+             // We don't set status based on parsedResult.status here, chunk.type determines that
           }
         } catch (e) {
+          // Content wasn't JSON, use raw content
           parsedResult = chunk.content;
           console.warn(`Tool result for ${toolResponse.name} (ID: ${toolCallId}) not valid JSON, using raw content.`, parsedResult);
+           // If the chunk type was 'error' but content wasn't JSON, still mark as error
+           if (chunk.type === 'error') {
+               status = 'error';
+           }
         }
+      } else if (chunk.type === 'error') {
+         // Error chunk with no content/error object? Mark as error with placeholder.
+         parsedResult = '[Error reported with no details]';
+         status = 'error';
       } else {
+        // tool_end chunk with no content
         parsedResult = '[No result content provided]';
+        status = 'completed'; // Still completed, just no data
       }
 
       // Update the reactive properties of the existing toolResponse object
       toolResponse.result = parsedResult;
       toolResponse.status = status;
 
-      console.log(`Updated tool response for ${toolResponse.name} (ID: ${toolCallId}), Status: ${status}`);
+      // console.log(`Updated tool response for ${toolResponse.name} (ID: ${toolCallId}), Status: ${status}`); // Can be noisy
 
-      // --- Timeline Logic ---
-      // No need to update the timeline structure here,
-      // as it holds a reference to the reactive toolResponse object,
-      // which has now been updated. The template iterating the timeline
-      // will see the changes automatically.
-      // --- End Timeline Logic ---
-
-      messages.value = [...messages.value]; // Trigger reactivity for the main list if needed
+      messages.value = [...messages.value]; // Trigger reactivity
 
   } else {
       console.warn(`updateToolResponse: Received ${chunk.type} for unknown tool_call_id: ${toolCallId}`);
@@ -166,58 +159,92 @@ const addToolCallPlaceholder = (
 ) => {
   if (!message.toolResponses) message.toolResponses = [];
   const context = chunk.execution_context;
-  const toolCallId = context?.tool_call_id;
+  // Use execution_call_id for the placeholder's primary ID if it's available and makes sense
+  // Fall back to tool_call_id if needed (e.g., for direct tool calls without exec id)
+  // **Correction**: The placeholder ID *must* match what `updateToolResponse` expects later.
+  // `updateToolResponse` uses `chunk.tool_call_id` from the `tool_end`/`error` chunk.
+  // The `tool_start` chunk *should* have the same `tool_call_id`.
+  // Let's stick to `context.tool_call_id` for consistency.
+  const placeholderId = context?.tool_call_id;
   const toolName = context?.tool_name;
-  const parentId = context?.parent_tool_call_id; // Needed for timeline
+  const parentId = context?.parent_tool_call_id; // The ID of the parent (e.g., the sub-agent call) if this is nested
+  const callableType = context?.callable_type; // 'tool' or 'sub_agent'
 
-  if (!toolCallId || !toolName || !context) {
+  if (!placeholderId || !toolName || !context) {
     console.warn("Cannot add placeholder: Missing call_id, name, or context", chunk);
     return;
   }
 
-  if (message.toolResponses.some(tr => tr.call_id === toolCallId)) {
-    // console.log(`Placeholder for ${toolName} (ID: ${toolCallId}) already exists.`); // Can be noisy
+  // Check if placeholder already exists using tool_call_id
+  const existingPlaceholder = message.toolResponses.find(tr => tr.tool_call_id === placeholderId);
+  if (existingPlaceholder) {
     return;
   }
 
-  console.log(`Adding placeholder for ${toolName} (ID: ${toolCallId}), Context:`, context);
+  // Check if this is a nested tool call (it has a parentId)
+  const isNestedTool = !!parentId;
 
-  let initialContent = "";
-  // Apply buffer only if it's a sub-agent placeholder itself
-  if (context.callable_type === 'sub_agent' && subAgentContentBuffer[toolCallId]) {
-    initialContent = subAgentContentBuffer[toolCallId];
-    console.log(`Applying ${initialContent.length} chars buffer to new sub-agent ${toolCallId}`);
-    delete subAgentContentBuffer[toolCallId];
-  }
+  console.log(`Adding placeholder for ${toolName} (ID: ${placeholderId}), Type: ${callableType}, Nested: ${isNestedTool}, Context:`, context);
 
-  const newPlaceholder: DisplayToolResponse = {
+  const newPlaceholder: DisplayToolResponse = reactive({ // Make placeholder reactive
     name: toolName,
-    call_id: toolCallId,
+    tool_call_id: placeholderId,
+    call_id: context.execution_call_id ?? '',
     result: 'Processing...',
     status: 'processing',
     execution_context: context,
-    accumulatedContent: (context.callable_type === 'sub_agent' ? initialContent : undefined),
-  };
+    accumulatedContent: (callableType === 'sub_agent' ? "" : undefined), // Initialize for sub-agents
+    nestedToolResponses: (callableType === 'sub_agent' ? [] : undefined), // Initialize for sub-agents
+  });
 
-  message.toolResponses.push(newPlaceholder);
 
-  // --- Timeline Logic ---
-  // If this is a NESTED tool call, add it to the parent's timeline
-  if (parentId && context.callable_type === 'tool') {
-    if (!subAgentTimelines[parentId]) {
-      subAgentTimelines[parentId] = [];
-    }
-    // Add the placeholder to the timeline
-    subAgentTimelines[parentId].push({
-      type: 'tool',
-      data: newPlaceholder, // Store the reactive tool response object
-      id: toolCallId // Use toolCallId as the unique key for this timeline entry
-    });
-    console.log(`Added tool placeholder ${toolCallId} to timeline for ${parentId}`);
+  // --- Timeline / Placement Logic ---
+
+  if (isNestedTool) {
+     // It's a nested tool, add it to the parent's timeline
+     if (!subAgentTimelines[parentId]) {
+       subAgentTimelines[parentId] = [];
+       console.warn(`Timeline for parent ${parentId} not found when adding nested tool ${placeholderId}. Initializing.`);
+     }
+     subAgentTimelines[parentId].push({
+       type: 'tool',
+       data: newPlaceholder, // Add the reactive placeholder object
+       id: placeholderId // Use placeholderId as unique key within timeline
+     });
+     console.log(`Added NESTED tool placeholder ${placeholderId} to timeline for parent ${parentId}`);
+     // Also, add to the main toolResponses list so updateToolResponse can find it later
+     message.toolResponses.push(newPlaceholder);
+
+  } else {
+     // It's a top-level tool or sub-agent call initiated by the master agent
+     message.toolResponses.push(newPlaceholder);
+     console.log(`Added TOP-LEVEL placeholder ${placeholderId}`);
+
+     // If it's a sub-agent, initialize its timeline structure
+     if (callableType === 'sub_agent') {
+        if (!subAgentTimelines[placeholderId]) {
+            subAgentTimelines[placeholderId] = [];
+            console.log(`Initialized timeline for sub-agent ${placeholderId}`);
+
+            // Apply any buffered content *now* that the timeline exists
+             if (subAgentContentBuffer[placeholderId]) {
+               const bufferedContent = subAgentContentBuffer[placeholderId];
+               console.log(`Applying ${bufferedContent.length} chars buffer to new sub-agent ${placeholderId} timeline`);
+               // Add buffered content as the first thought block
+                const thoughtBlockId = `${placeholderId}_thought_buffered_${Date.now()}`;
+                subAgentTimelines[placeholderId].push({
+                    type: 'thought',
+                    data: { content: bufferedContent },
+                    id: thoughtBlockId
+                });
+               delete subAgentContentBuffer[placeholderId];
+             }
+        }
+     }
   }
   // --- End Timeline Logic ---
 
-  messages.value = [...messages.value];
+  messages.value = [...messages.value]; // Trigger reactivity
 };
 
 marked.use({
@@ -284,6 +311,7 @@ const handleSubmit = async () => {
         history: messages.value.slice(0, -1).map(msg => ({
           role: msg.role,
           content: msg.content,
+          // Send back tool calls for history (Optional, backend might rebuild)
         })),
         stream: toolStore.streamingEnabled,
         enabled_tools: toolStore.getSelectedTools()
@@ -296,64 +324,73 @@ const handleSubmit = async () => {
     }
 
     if (toolStore.streamingEnabled) {
-      const assistantMessage: Message = {
+      const assistantMessage: Message = reactive({ // Make assistant message reactive
         role: 'assistant',
         content: '',
         toolResponses: []
-      }
+      })
       messages.value.push(assistantMessage)
-      
+
       const reader = response.body?.getReader()
       if (!reader) throw new Error('Response body is null')
-      
+
       const decoder = new TextDecoder()
-      
+
       while (true) {
         const { done, value } = await reader.read()
         if (done) break
-        
-        const chunkText = decoder.decode(value)
+
+        const chunkText = decoder.decode(value, { stream: true }) // Use stream: true for better multi-byte char handling
         const lines = chunkText.split('\n').filter(line => line.trim().startsWith('data:'))
-        
+
         for (const line of lines) {
           try {
             const jsonData = line.substring(5).trim();
             if (!jsonData) continue;
 
             const data = JSON.parse(jsonData) as StreamChunk;
-            console.log('Processing chunk:', data);
+            // console.log('Processing chunk:', data); // Can be very noisy
 
             const context = data.execution_context;
 
-            if (data.type === 'content' && data.content) {
-              if (context && context.agent_name === 'MasterAgent') {
-                updateMessageContent(assistantMessage, assistantMessage.content + data.content);
-              } else if (context?.parent_tool_call_id) {
-                updateSubAgentContent(assistantMessage, data);
-              } else {
-                console.warn("Received content chunk without clear origin:", data);
-              }
+            // Route chunks based on type and context
+            if (data.type === 'content') {
+                 // If it has a parent_tool_call_id, it's sub-agent content/thought
+                 if (context?.parent_tool_call_id) {
+                     updateSubAgentContent(assistantMessage, data);
+                 }
+                 // Otherwise, assume it's main assistant content
+                 else {
+                     assistantMessage.content += data.content || "";
+                 }
             } else if (data.type === 'tool_start') {
               addToolCallPlaceholder(assistantMessage, data);
             } else if (data.type === 'tool_end' || data.type === 'error') {
               updateToolResponse(assistantMessage, data);
             } else if (data.type === 'stream_end') {
               console.log('Stream ended.');
+              // Optional: final UI state updates?
+            } else if (data.type === 'stream_start') {
+              // Already handled by pushing assistantMessage
+            } else {
+                 console.warn("Received unknown chunk type:", data);
             }
 
           } catch (e) {
             console.error('Error parsing stream chunk:', e, 'Raw line:', line);
              messages.value.push({ role: 'error', content: `Error parsing message stream.` });
+             // Potentially break or handle recovery here
           }
         }
       }
     } else {
-      const data: AgentResponse = await response.json()
-      messages.value.push({
-        role: 'assistant',
-        content: data.content,
-        toolResponses: data.tool_results || [] 
-      })
+       // Non-streaming response handling (remains the same)
+       const data: AgentResponse = await response.json()
+       messages.value.push({
+         role: 'assistant',
+         content: data.content,
+         toolResponses: data.tool_results?.map(tr => ({...tr, status: tr.error ? 'error' : 'completed'} as DisplayToolResponse)) || [] // Ensure status is set
+       })
     }
   } catch (error: any) {
     console.error('Error submitting message:', error)
@@ -400,21 +437,22 @@ const handleSubmit = async () => {
                class="ml-4 space-y-2">
             <div class="text-sm text-gray-500 italic">Tools used:</div>
 
-            <!-- Loop through TOP-LEVEL tool calls (check context for parent info) -->
-            <template v-for="topLevelResult in message.toolResponses.filter(tr => !tr.execution_context?.parent_tool_call_id)" :key="topLevelResult.call_id">
+            <!-- Loop through TOP-LEVEL tool calls -->
+            <!-- Key binding using topLevelResult.tool_call_id which is the LLM's ID -->
+            <template v-for="topLevelResult in message.toolResponses.filter(tr => !tr.execution_context?.parent_tool_call_id)" :key="topLevelResult.tool_call_id">
               <div class="bg-gray-50 border border-gray-200 rounded-lg overflow-hidden">
                 <!-- Top-Level Tool Header -->
+                <!-- Use tool_call_id for toggling -->
                 <div
-                  @click="toggleToolResult(topLevelResult.call_id)"
+                  @click="toggleToolResult(topLevelResult.tool_call_id ?? '')"
                   class="w-full px-4 py-2 flex items-center justify-between hover:bg-gray-100 transition-colors duration-150 cursor-pointer"
                 >
                    <div class="flex items-center space-x-2">
                     <component
-                      :is="expandedTools[topLevelResult.call_id] ? ChevronDownIcon : ChevronRightIcon"
+                      :is="expandedTools[topLevelResult.tool_call_id || ''] ? ChevronDownIcon : ChevronRightIcon"
                       class="h-4 w-4 text-gray-500"
-                    />
+                    ></component>
                     <span class="font-medium text-sm text-gray-700">{{ topLevelResult.name }}</span>
-                    <!-- Use context to display type -->
                     <span v-if="topLevelResult.execution_context?.callable_type === 'sub_agent'" class="text-xs text-purple-600">(Sub-Agent)</span>
                     <span v-else-if="topLevelResult.execution_context?.callable_type === 'tool'" class="text-xs text-green-600">(Tool)</span>
                   </div>
@@ -424,7 +462,8 @@ const handleSubmit = async () => {
                 </div>
 
                 <!-- Expanded View -->
-                <div v-if="expandedTools[topLevelResult.call_id]"
+                <!-- Use tool_call_id for toggling -->
+                <div v-if="expandedTools[topLevelResult.tool_call_id || '']" 
                      class="border-t border-gray-200 p-4 space-y-3">
 
                    <!-- Display Final Result/Error for Top-Level Call -->
@@ -445,34 +484,32 @@ const handleSubmit = async () => {
                          <!-- <pre v-if="topLevelResult.result" class="text-sm text-gray-600 overflow-x-auto whitespace-pre-wrap break-words bg-white p-2 rounded border border-gray-100 mt-1">{{ prettyPrint(topLevelResult.result) }}</pre> -->
                    </div>
 
-                   <!-- *** NEW Timeline Loop *** -->
-                   <template v-for="timelineEvent in subAgentTimelines[topLevelResult.call_id]" :key="timelineEvent.id">
-
-                       <!-- Render Combined Sub-Agent Thought Block -->
-                       <div v-if="timelineEvent.type === 'thought'"
-                            class="prose prose-sm text-sm my-2 p-2 bg-purple-50 border border-purple-100 rounded max-w-none">
-                            <div v-html="getMarkedContent(timelineEvent.data.content)"></div>
-                       </div>
-
-                       <!-- Render Nested Tool Call Block -->
-                       <div v-else-if="timelineEvent.type === 'tool'"
-                            class="ml-4 border-l-2 border-blue-200 pl-3 pt-2 pb-1 mb-2 bg-blue-50 rounded">
-                            <!-- Nested Tool Header -->
-                            <div class="flex items-center justify-between mb-1">
-                                <div class="flex items-center space-x-2">
-                                    <span class="font-medium text-xs text-blue-700">{{ timelineEvent.data.name }}</span>
-                                    <span class="text-xs text-green-600">(Tool)</span>
-                                </div>
-                                <span :class="['text-xs', timelineEvent.data.status === 'error' ? 'text-red-500' : 'text-gray-500']">
-                                    {{ timelineEvent.data.status === 'processing' ? 'Processing...' : (timelineEvent.data.status === 'error' ? 'Error' : 'Completed') }}
-                                </span>
-                            </div>
-                            <!-- Nested Tool Result/Error -->
-                            <div v-if="timelineEvent.data.status !== 'processing'">
-                                 <pre class="text-xs text-gray-500 overflow-x-auto whitespace-pre-wrap break-words bg-white p-1 rounded border border-gray-100">{{ prettyPrint(timelineEvent.data.result) }}</pre>
-                            </div>
-                       </div>
+                   <!-- *** Timeline Loop *** -->
+                   <!-- Use tool_call_id (LLM ID) of the topLevelResult (sub-agent) to access the correct timeline -->
+                   <template v-if="topLevelResult.tool_call_id && subAgentTimelines[topLevelResult.tool_call_id]">
+                       <template v-for="timelineEvent in subAgentTimelines[topLevelResult.tool_call_id]" :key="timelineEvent.id">
+                           <!-- Render Thought Block -->
+                           <div v-if="timelineEvent.type === 'thought'" class="prose prose-sm text-sm my-2 p-2 bg-purple-50 border border-purple-100 rounded max-w-none">
+                               <div v-html="getMarkedContent(timelineEvent.data.content)"></div>
+                           </div>
+                           <!-- Render Nested Tool Call Block -->
+                           <div v-else-if="timelineEvent.type === 'tool'" class="ml-4 border-l-2 border-blue-200 pl-3 pt-2 pb-1 mb-2 bg-blue-50 rounded">
+                               <div class="flex items-center justify-between mb-1">
+                                   <div class="flex items-center space-x-2">
+                                       <span class="font-medium text-xs text-blue-700">{{ timelineEvent.data.name }}</span>
+                                       <span class="text-xs text-green-600">(Tool)</span>
+                                   </div>
+                                   <span :class="['text-xs', timelineEvent.data.status === 'error' ? 'text-red-500' : 'text-gray-500']">
+                                       {{ timelineEvent.data.status === 'processing' ? 'Processing...' : (timelineEvent.data.status === 'error' ? 'Error' : 'Completed') }}
+                                   </span>
+                               </div>
+                               <div v-if="timelineEvent.data.status !== 'processing'">
+                                    <pre class="text-xs text-gray-500 overflow-x-auto whitespace-pre-wrap break-words bg-white p-1 rounded border border-gray-100">{{ prettyPrint(timelineEvent.data.result) }}</pre>
+                               </div>
+                           </div>
+                       </template>
                    </template>
+                   <div v-else class="text-xs text-gray-400 italic"> (Timeline data not available for {{ topLevelResult.tool_call_id }}) </div> <!-- Debugging line -->
 
                 </div>
               </div>

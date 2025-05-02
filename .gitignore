@@ -78,3 +78,7 @@ yarn-error.log*
 .vscode/
 *.swp
 *.swo 
+
+
+*example_flow.md
+*mem.json

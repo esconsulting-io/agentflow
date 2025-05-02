@@ -22,7 +22,7 @@
       },
       {
         "name": "agent-server/framework/conversation_manager.py",
-        "observations": "Manages conversation flow and streaming responses. Handles LLM interactions, tool calls, and sub-agent execution using AsyncIO.Queue for concurrent processing. Supports both streaming and non-streaming modes."
+        "observations": "Orchestrates conversation flow using helper methods for LLM interaction, tool/sub-agent execution, and history management. Manages streaming responses via AsyncIO.Queue and delegates sub-agent stream processing to SubAgentStreamProcessor. Supports both streaming and non-streaming modes."
       },
       {
         "name": "agent-server/framework/base_agent.py",
@@ -91,6 +91,10 @@
       {
         "name": "web-app/src/components/ChatInterface.vue",
         "observations": "Vue component managing chat UI. Features timeline-based rendering of sub-agent responses, tool calls, and intermediate thoughts. Uses reactive state management for streaming updates and maintains chronological order of events."
+      },
+      {
+        "name": "agent-server/framework/stream_processor.py",
+        "observations": "Contains the SubAgentStreamProcessor class, responsible for iterating through a sub-agent's output stream, forwarding chunks with appropriate context, aggregating results, and handling stream-specific errors."
       }
     ],
     "edges": [
@@ -135,6 +139,12 @@
         "target": "agent-server/framework/base_agent.py",
         "name": "uses",
         "description": "Uses agent instance for tool management and execution"
+      },
+      {
+        "source": "agent-server/framework/conversation_manager.py",
+        "target": "agent-server/framework/stream_processor.py",
+        "name": "uses",
+        "description": "Delegates sub-agent stream iteration and processing to SubAgentStreamProcessor"
       },
       {
         "source": "web-app/src/components/ChatInterface.vue",
