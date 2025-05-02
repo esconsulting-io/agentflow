@@ -299,22 +299,32 @@ const prettyPrint = (result: any): string => {
 }
 
 const setIndicator = (newName: string | null) => {
-  // Clear any previously scheduled update/clear operation
+  // Clear any pending *clear* operation if one exists
   if (pendingIndicatorTimeoutId.value) {
     clearTimeout(pendingIndicatorTimeoutId.value);
     pendingIndicatorTimeoutId.value = null;
   }
 
-  const now = Date.now();
-  const elapsedSinceLastUpdate = now - lastIndicatorUpdateTime.value;
-  const delay = Math.max(0, MIN_INDICATOR_DISPLAY_MS - elapsedSinceLastUpdate);
-
-  pendingIndicatorTimeoutId.value = setTimeout(() => {
+  if (newName) {
+    // --- Setting a new tool name: Update immediately ---
     activeToolCallName.value = newName;
-    lastIndicatorUpdateTime.value = Date.now(); // Record the time of the *actual* change
-    pendingIndicatorTimeoutId.value = null;
-    // console.log(`Indicator updated/cleared. New value: ${newName}`); // Debug log
-  }, delay);
+    lastIndicatorUpdateTime.value = Date.now(); // Record time of change
+    // console.log(`Indicator SET immediately: ${newName}`); // For debugging
+  } else {
+    // --- Clearing the indicator: Use a small delay to prevent flicker ---
+    // This happens when the first final content chunk arrives or the stream ends.
+    const delay = 50; // ms - Short delay before removing the indicator text. Adjust if needed.
+
+    pendingIndicatorTimeoutId.value = setTimeout(() => {
+      // Only clear if a new tool hasn't been set in the meantime
+      if (activeToolCallName.value !== null) { // Ensure it still needs clearing
+            activeToolCallName.value = null;
+            lastIndicatorUpdateTime.value = Date.now(); // Record time of clear
+            // console.log(`Indicator CLEARED after delay.`); // For debugging
+      }
+      pendingIndicatorTimeoutId.value = null;
+    }, delay);
+  }
 };
 
 const handleSubmit = async () => {
@@ -352,14 +362,14 @@ const handleSubmit = async () => {
     }
 
     if (toolStore.streamingEnabled) {
-      const assistantMessage: Message = reactive({ // Make assistant message reactive
+      const assistantMessage: Message = reactive({
         role: 'assistant',
         content: '',
         toolResponses: []
       })
       messages.value.push(assistantMessage)
-      hasFinalContentStarted.value = false; // Reset for new message
-      setIndicator(null); // Clear indicator at the very start
+      hasFinalContentStarted.value = false;
+      // No need to call setIndicator(null) here, isLoading handles initial state
       
       const reader = response.body?.getReader()
       if (!reader) throw new Error('Response body is null')
@@ -390,7 +400,7 @@ const handleSubmit = async () => {
               } else {
                      // This is final Master Agent content
                      if (!hasFinalContentStarted.value) {
-                         // First chunk of final content arrived, clear indicator
+                         // --- First chunk of final content: Clear indicator ---
                          setIndicator(null);
                          hasFinalContentStarted.value = true;
                      }
@@ -398,21 +408,19 @@ const handleSubmit = async () => {
               }
             } else if (data.type === 'tool_start') {
               addToolCallPlaceholder(assistantMessage, data);
-              // Set the indicator to show this new tool call
+              // --- Tool start: Set indicator immediately ---
               if (data.name) {
-                setIndicator(data.name);
+                setIndicator(data.name); // This will now update immediately
               }
             } else if (data.type === 'tool_end' || data.type === 'error') {
               updateToolResponse(assistantMessage, data);
-              // **Important:** We DON'T clear the indicator here.
-              // A tool ending might be followed immediately by another tool start
-              // or the final content. Let those events handle clearing.
+              // No change needed here - we don't clear the indicator on tool_end,
+              // allowing the next tool_start or final content to handle it.
             } else if (data.type === 'stream_end') {
               console.log('Stream ended.');
-              // Fallback: ensure indicator is cleared if stream ends abruptly
-              // before final content started
+              // Fallback clear if stream ends before final content
               if (!hasFinalContentStarted.value) {
-                  setIndicator(null);
+                setIndicator(null);
               }
             } else if (data.type === 'stream_start') {
               // Already handled
@@ -429,7 +437,7 @@ const handleSubmit = async () => {
         }
         if (done) break; // Exit while loop cleanly
       }
-       // Ensure indicator is cleared if loop finished but no clearing event occurred
+       // Final cleanup clear if loop finishes unexpectedly
        if (!hasFinalContentStarted.value && activeToolCallName.value) {
            setIndicator(null);
       }
@@ -479,12 +487,32 @@ const handleSubmit = async () => {
 
         <!-- Assistant Message -->
         <div v-else class="flex flex-col space-y-2">
+
+          <!-- *** MOVED INDICATOR BLOCK (NOW FIRST) *** -->
+          <!-- Show only for the *last* assistant message -->
+          <div v-if="messageIndex === messages.length - 1 && message.role === 'assistant'"
+               class="flex items-center justify-start pl-0 p-2 text-sm text-gray-500 h-8"> <!-- Alignment with bubble start -->
+            <!-- Standard Loading Dots -->
+            <div v-if="isLoading && !activeToolCallName" class="flex items-center space-x-1">
+              <div class="animate-bounce">●</div>
+              <div class="animate-bounce delay-100">●</div>
+              <div class="animate-bounce delay-200">●</div>
+            </div>
+            <!-- Animated Tool Call Indicator -->
+            <div v-else-if="activeToolCallName" class="animated-thinking-indicator">
+              Running {{ activeToolCallName }}...
+            </div>
+          </div>
+          <!-- *** END MOVED INDICATOR BLOCK *** -->
+
           <!-- Assistant Text Content (Main) -->
+          <!-- Renders below the indicator if content exists -->
           <div v-if="message.content" class="bg-gray-100 rounded-lg px-4 py-2 max-w-3xl">
             <div v-html="getMarkedContent(message.content)" class="prose"></div>
           </div>
 
           <!-- Tool Results Area -->
+          <!-- Renders below the indicator and text content if tool responses exist -->
           <div v-if="message.toolResponses && message.toolResponses.length > 0"
                class="ml-4 space-y-2">
             <div class="text-sm text-gray-500 italic">Tools used:</div>
@@ -594,22 +622,9 @@ const handleSubmit = async () => {
               </div>
             </template>
           </div>
+
         </div>
       </template>
-
-      <!-- Loading Indicator & Active Tool Call -->
-      <div class="flex items-center justify-center p-2 text-sm text-gray-500 h-8"> <!-- Fixed height container -->
-        <!-- Standard Loading Dots -->
-        <div v-if="isLoading && !activeToolCallName" class="flex items-center space-x-2">
-        <div class="animate-bounce">●</div>
-        <div class="animate-bounce delay-100">●</div>
-        <div class="animate-bounce delay-200">●</div>
-        </div>
-        <!-- Animated Tool Call Indicator -->
-        <div v-else-if="activeToolCallName" class="animated-thinking-indicator">
-          Running {{ activeToolCallName }}...
-        </div>
-      </div>
     </div>
 
     <!-- Message Input -->
