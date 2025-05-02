@@ -131,12 +131,19 @@ class ConversationManager:
         master_agent_name = self.agent.name
         execution_call_id: Optional[str] = None
         callable_type: Optional[str] = None
+        args: Optional[Dict | str] = None # Store parsed args or raw string
 
         try:
-            args = json.loads(tool_args_str) if tool_args_str else {}
+            # Parse args early to include them in the start chunk
+            try:
+                args = json.loads(tool_args_str) if tool_args_str else {}
+            except json.JSONDecodeError as json_e:
+                 self.logger.warning(f"JSON decode error for tool {tool_name} args before execution (ID: {tool_id}): {json_e}. Will send raw string in start chunk.")
+                 args = tool_args_str # Keep the raw string if parsing fails
+
             tool_call_result, execution_call_id, callable_type = await self.agent.call_tool(
                 tool_name=tool_name, tool_call_id=tool_id,
-                conversation_id=conversation_id, stream=True, **args
+                conversation_id=conversation_id, stream=True, **(args if isinstance(args, dict) else {}) # Only pass dict args here
             )
 
             start_chunk_context = self._create_execution_context(
@@ -144,7 +151,16 @@ class ConversationManager:
                  chunk_type="tool_start", tool_name=tool_name, tool_call_id=tool_id,
                  execution_call_id=execution_call_id, callable_type=callable_type
             )
-            start_chunk = {"type": "tool_start", "role": "tool", "tool_call_id": tool_id, "name": tool_name, "content": "", "execution_context": start_chunk_context}
+            # Add parsed arguments (or raw string) to the start chunk
+            start_chunk = {
+                "type": "tool_start",
+                "role": "tool",
+                "tool_call_id": tool_id,
+                "name": tool_name,
+                "arguments": args, # Add the arguments here
+                "content": "",
+                "execution_context": start_chunk_context
+            }
             await queue.put(start_chunk)
 
             if isinstance(tool_call_result, AsyncGeneratorABC):
@@ -186,7 +202,10 @@ class ConversationManager:
             else: raise TypeError(f"Unexpected result type from call_tool for '{tool_name}': {type(tool_call_result)}")
 
         except json.JSONDecodeError as e:
-            self.logger.error(f"JSON decode error for tool {tool_name} args (ID: {tool_id}): {e}")
+            # This block now primarily handles errors if args were needed *before* call_tool
+            # but parsing failed *after* the start chunk was already sent.
+            # Or if parsing was deferred and failed here. We already logged a warning above.
+            self.logger.error(f"JSON decode error encountered during execution setup for tool {tool_name} (ID: {tool_id}): {e}")
             err_msg = f"Invalid JSON arguments: {e}"; error_chunk = create_error_chunk(tool_call_id=tool_id, error_message=err_msg)
             error_context = self._create_execution_context(
                  master_agent_name=master_agent_name, master_agent_call_id=master_agent_call_id,

@@ -14,6 +14,7 @@ interface DisplayToolResponse extends ApiToolResponse {
   execution_context?: ExecutionContext | null;
   nestedToolResponses?: DisplayToolResponse[];
   tool_call_id?: string | null;
+  arguments?: any;
 }
 
 interface Message {
@@ -169,6 +170,7 @@ const addToolCallPlaceholder = (
   const toolName = context?.tool_name;
   const parentId = context?.parent_tool_call_id; // The ID of the parent (e.g., the sub-agent call) if this is nested
   const callableType = context?.callable_type; // 'tool' or 'sub_agent'
+  const toolArguments = chunk.arguments;
 
   if (!placeholderId || !toolName || !context) {
     console.warn("Cannot add placeholder: Missing call_id, name, or context", chunk);
@@ -184,17 +186,18 @@ const addToolCallPlaceholder = (
   // Check if this is a nested tool call (it has a parentId)
   const isNestedTool = !!parentId;
 
-  console.log(`Adding placeholder for ${toolName} (ID: ${placeholderId}), Type: ${callableType}, Nested: ${isNestedTool}, Context:`, context);
+  console.log(`Adding placeholder for ${toolName} (ID: ${placeholderId}), Type: ${callableType}, Nested: ${isNestedTool}, Args:`, toolArguments);
 
-  const newPlaceholder: DisplayToolResponse = reactive({ // Make placeholder reactive
+  const newPlaceholder: DisplayToolResponse = reactive({
     name: toolName,
     tool_call_id: placeholderId,
     call_id: context.execution_call_id ?? '',
+    arguments: toolArguments,
     result: 'Processing...',
     status: 'processing',
     execution_context: context,
-    accumulatedContent: (callableType === 'sub_agent' ? "" : undefined), // Initialize for sub-agents
-    nestedToolResponses: (callableType === 'sub_agent' ? [] : undefined), // Initialize for sub-agents
+    accumulatedContent: (callableType === 'sub_agent' ? "" : undefined),
+    nestedToolResponses: (callableType === 'sub_agent' ? [] : undefined),
   });
 
 
@@ -466,50 +469,77 @@ const handleSubmit = async () => {
                 <div v-if="expandedTools[topLevelResult.tool_call_id || '']" 
                      class="border-t border-gray-200 p-4 space-y-3">
 
-                   <!-- Display Final Result/Error for Top-Level Call -->
-                   <!-- Regular Tool Result -->
-                   <div v-if="topLevelResult.status !== 'processing' && topLevelResult.execution_context?.callable_type === 'tool'">
-                         <h4 class="text-xs font-semibold text-gray-600 mb-1">Result:</h4>
-                         <pre class="text-sm text-gray-600 overflow-x-auto whitespace-pre-wrap break-words bg-white p-2 rounded border border-gray-100">{{ prettyPrint(topLevelResult.result) }}</pre>
-                   </div>
-                   <!-- Sub-Agent Error -->
-                   <div v-if="topLevelResult.status === 'error' && topLevelResult.execution_context?.callable_type === 'sub_agent'">
-                         <h4 class="text-xs font-semibold text-red-600 mb-1">Sub-Agent Error:</h4>
-                         <pre class="text-sm text-red-600 overflow-x-auto whitespace-pre-wrap break-words bg-red-50 p-2 rounded border border-red-100">{{ prettyPrint(topLevelResult.result) }}</pre>
-                   </div>
-                   <!-- Sub-Agent Completion Message -->
-                   <div v-if="topLevelResult.status === 'completed' && topLevelResult.execution_context?.callable_type === 'sub_agent'" class="text-xs text-green-600 italic pt-2">
-                         Sub-agent call completed.
-                         <!-- The final result is now part of the "Sub-Agent Thinking" block above -->
-                         <!-- <pre v-if="topLevelResult.result" class="text-sm text-gray-600 overflow-x-auto whitespace-pre-wrap break-words bg-white p-2 rounded border border-gray-100 mt-1">{{ prettyPrint(topLevelResult.result) }}</pre> -->
-                   </div>
-
-                   <!-- *** Timeline Loop *** -->
-                   <!-- Use tool_call_id (LLM ID) of the topLevelResult (sub-agent) to access the correct timeline -->
-                   <template v-if="topLevelResult.tool_call_id && subAgentTimelines[topLevelResult.tool_call_id]">
-                       <template v-for="timelineEvent in subAgentTimelines[topLevelResult.tool_call_id]" :key="timelineEvent.id">
-                           <!-- Render Thought Block -->
-                           <div v-if="timelineEvent.type === 'thought'" class="prose prose-sm text-sm my-2 p-2 bg-purple-50 border border-purple-100 rounded max-w-none">
-                               <div v-html="getMarkedContent(timelineEvent.data.content)"></div>
-                           </div>
-                           <!-- Render Nested Tool Call Block -->
-                           <div v-else-if="timelineEvent.type === 'tool'" class="ml-4 border-l-2 border-blue-200 pl-3 pt-2 pb-1 mb-2 bg-blue-50 rounded">
-                               <div class="flex items-center justify-between mb-1">
-                                   <div class="flex items-center space-x-2">
-                                       <span class="font-medium text-xs text-blue-700">{{ timelineEvent.data.name }}</span>
-                                       <span class="text-xs text-green-600">(Tool)</span>
-                                   </div>
-                                   <span :class="['text-xs', timelineEvent.data.status === 'error' ? 'text-red-500' : 'text-gray-500']">
-                                       {{ timelineEvent.data.status === 'processing' ? 'Processing...' : (timelineEvent.data.status === 'error' ? 'Error' : 'Completed') }}
-                                   </span>
-                               </div>
-                               <div v-if="timelineEvent.data.status !== 'processing'">
-                                    <pre class="text-xs text-gray-500 overflow-x-auto whitespace-pre-wrap break-words bg-white p-1 rounded border border-gray-100">{{ prettyPrint(timelineEvent.data.result) }}</pre>
-                               </div>
-                           </div>
-                       </template>
+                   <!-- Display Arguments & Final Result/Error for Top-Level TOOL Calls -->
+                   <template v-if="topLevelResult.execution_context?.callable_type === 'tool'">
+                       <!-- Display Top-Level Tool Arguments -->
+                       <div v-if="topLevelResult.arguments" class="mb-3">
+                         <h5 class="text-xs font-semibold text-gray-500 mb-1">Arguments:</h5>
+                         <pre class="text-sm text-gray-600 overflow-x-auto whitespace-pre-wrap break-words bg-white p-2 rounded border border-gray-100">{{ prettyPrint(topLevelResult.arguments) }}</pre>
+                       </div>
+                       <!-- Display Top-Level Tool Result/Error -->
+                       <div v-if="topLevelResult.status !== 'processing'">
+                            <h5 class="text-xs font-semibold mb-1" :class="topLevelResult.status === 'error' ? 'text-red-600' : 'text-gray-600'">
+                                {{ topLevelResult.status === 'error' ? 'Error:' : 'Result:' }}
+                            </h5>
+                            <pre class="text-sm overflow-x-auto whitespace-pre-wrap break-words p-2 rounded border"
+                                 :class="topLevelResult.status === 'error'
+                                     ? 'text-red-600 bg-red-50 border-red-100'
+                                     : 'text-gray-600 bg-white border-gray-100'">{{ prettyPrint(topLevelResult.result) }}</pre>
+                       </div>
                    </template>
-                   <div v-else class="text-xs text-gray-400 italic"> (Timeline data not available for {{ topLevelResult.tool_call_id }}) </div> <!-- Debugging line -->
+
+                   <!-- Display Final Result/Error/Completion for Top-Level SUB-AGENT Calls -->
+                   <template v-if="topLevelResult.execution_context?.callable_type === 'sub_agent'">
+                       <!-- Sub-Agent Error -->
+                       <div v-if="topLevelResult.status === 'error'">
+                             <h4 class="text-xs font-semibold text-red-600 mb-1">Sub-Agent Error:</h4>
+                             <pre class="text-sm text-red-600 overflow-x-auto whitespace-pre-wrap break-words bg-red-50 p-2 rounded border border-red-100">{{ prettyPrint(topLevelResult.result) }}</pre>
+                       </div>
+                       <!-- Sub-Agent Completion Message -->
+                       <div v-if="topLevelResult.status === 'completed'" class="text-xs text-green-600 italic pt-2">
+                             Sub-agent call completed.
+                       </div>
+                   </template>
+
+                   <!-- *** Timeline Loop (Only for Sub-Agents) *** -->
+                   <template v-if="topLevelResult.tool_call_id && topLevelResult.execution_context?.callable_type === 'sub_agent'">
+                       <template v-if="subAgentTimelines[topLevelResult.tool_call_id]">
+                           <template v-for="timelineEvent in subAgentTimelines[topLevelResult.tool_call_id]" :key="timelineEvent.id">
+                               <!-- *** DEBUG LOG HERE *** -->
+                               <!-- {{ console.log(`Timeline Event (${timelineEvent.id}): Type=${timelineEvent.type}, Data=`, timelineEvent.data) }} -->
+                               <!-- Render Thought Block -->
+                               <div v-if="timelineEvent.type === 'thought'" class="prose prose-sm text-sm my-2 p-2 bg-purple-50 border border-purple-100 rounded max-w-none">
+                                   <div v-html="getMarkedContent(timelineEvent.data.content)"></div>
+                               </div>
+                               <!-- Render Nested Tool Call Block -->
+                               <div v-else-if="timelineEvent.type === 'tool'" class="ml-4 border-l-2 border-blue-200 pl-3 pt-2 pb-1 mb-2 bg-blue-50 rounded">
+                                   <div class="flex items-center justify-between mb-1">
+                                       <div class="flex items-center space-x-2">
+                                           <span class="font-medium text-xs text-blue-700">{{ timelineEvent.data.name }}</span>
+                                           <span class="text-xs text-green-600">(Tool)</span>
+                                       </div>
+                                       <span :class="['text-xs', timelineEvent.data.status === 'error' ? 'text-red-500' : 'text-gray-500']">
+                                           {{ timelineEvent.data.status === 'processing' ? 'Processing...' : (timelineEvent.data.status === 'error' ? 'Error' : 'Completed') }}
+                                       </span>
+                                   </div>
+                                   <!-- Display Nested Tool Arguments -->
+                                   <div v-if="timelineEvent.data.arguments" class="mt-1 mb-2">
+                                      <h5 class="text-xs font-semibold text-gray-500 mb-1">Arguments:</h5>
+                                      <pre class="text-xs text-gray-500 overflow-x-auto whitespace-pre-wrap break-words bg-white p-1 rounded border border-gray-100">{{ prettyPrint(timelineEvent.data.arguments) }}</pre>
+                                   </div>
+                                   <!-- Display Nested Tool Result/Error -->
+                                   <div v-if="timelineEvent.data.status !== 'processing'">
+                                        <h5 class="text-xs font-semibold text-gray-500 mb-1" :class="{'text-red-500': timelineEvent.data.status === 'error'}">
+                                           {{ timelineEvent.data.status === 'error' ? 'Error:' : 'Result:' }}
+                                        </h5>
+                                        <pre class="text-xs text-gray-500 overflow-x-auto whitespace-pre-wrap break-words bg-white p-1 rounded border border-gray-100" :class="{'text-red-600 bg-red-50 border-red-100': timelineEvent.data.status === 'error'}">{{ prettyPrint(timelineEvent.data.result) }}</pre>
+                                   </div>
+                               </div>
+                           </template>
+                       </template>
+                       <!-- Only show timeline missing message if it *should* exist -->
+                       <div v-else class="text-xs text-gray-400 italic"> (Timeline data not available for {{ topLevelResult.tool_call_id }}) </div> <!-- Debugging line -->
+                   </template>
 
                 </div>
               </div>
