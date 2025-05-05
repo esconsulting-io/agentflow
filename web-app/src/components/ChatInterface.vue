@@ -1,13 +1,14 @@
 <script setup lang="ts">
-import { ref, reactive, onMounted, onUnmounted, nextTick, toRaw } from 'vue'
+import { ref, reactive, onMounted, onUnmounted, nextTick, toRaw, computed } from 'vue'
 import { marked } from 'marked'
 import hljs from 'highlight.js'
-import { PaperAirplaneIcon, ChevronDownIcon, ChevronRightIcon } from '@heroicons/vue/24/solid'
+import { PaperAirplaneIcon, ChevronDownIcon, ChevronRightIcon, ArrowPathIcon, XCircleIcon, ClipboardDocumentIcon } from '@heroicons/vue/24/solid'
 import type { StreamChunk, ToolResponse as ApiToolResponse, AgentResponse, ExecutionContext } from '@/types/api'
 import { useToolStore } from '@/stores/tools'
 import { debounce, DebouncedFunc } from 'lodash-es'
-// import { clear } from 'console'
-// import { toRaw } from 'vue'
+import { CalculatorIcon, CloudIcon } from '@heroicons/vue/24/outline'
+
+const DEBUG = process.env.NODE_ENV !== 'production';
 
 interface DisplayToolResponse extends ApiToolResponse {
   parent_tool_call_id?: string | null;
@@ -20,6 +21,9 @@ interface DisplayToolResponse extends ApiToolResponse {
   tool_call_id?: string | null;
   arguments?: any;
   retryCount?: number;
+  icon?: string | null;
+  result: any;
+  name: string;
 }
 
 interface Message {
@@ -31,6 +35,18 @@ interface Message {
 
 interface ToolResultState {
   [key: string]: boolean;
+}
+
+interface GroupedToolResponse {
+  id: string; // Unique ID for the group (tool_call_id or a generated ID)
+  type: 'tool' | 'sub_agent'; // Distinguish group type
+  name: string;
+  icon: string | null; // Might be less relevant for sub-agent group itself
+  status: 'processing' | 'completed' | 'error' | 'mixed'; // Overall status
+  count: number; // Only relevant for type 'tool'
+  calls: DisplayToolResponse[]; // Array of the original calls (for type 'tool')
+  // Add reference to the original sub-agent DisplayToolResponse for easy access
+  subAgentCall?: DisplayToolResponse; // Only relevant for type 'sub_agent'
 }
 
 const messages = ref<Message[]>([])
@@ -49,7 +65,7 @@ const subAgentTimelines = reactive<Record<string, Array<{ type: 'thought' | 'too
 
 const MIN_INDICATOR_DISPLAY_MS = 1000; // Minimum time (1 second)
 
-const activeToolCallName = ref<string | null>(null);
+const activeToolCallInfo = ref<{ name: string; icon: string | null } | null>(null);
 const lastIndicatorUpdateTime = ref<number>(0); // Tracks when the indicator text *actually* changed
 const pendingIndicatorTimeoutId = ref<ReturnType<typeof setTimeout> | null>(null); // Stores ID of pending timer
 const hasFinalContentStarted = ref(false); // Track if final response has started
@@ -64,8 +80,6 @@ const isRetrying = ref(false);
 const PRIMARY_AGENT_NAME = "MasterAgent"; // Move hardcoded name to constant
 
 const getBufferKey = (executionId: string) => `buffer_${executionId}`;
-
-const DEBUG = process.env.NODE_ENV !== 'production';
 
 const getMarkedContent = (content: string) => {
   try {
@@ -245,6 +259,7 @@ const addToolCallPlaceholder = (
     execution_context: context,
     retryCount: 0,
     nestedToolResponses: [],
+    icon: chunk.icon,
   };
   const reactiveNewPlaceholder = reactive(newPlaceholder);
 
@@ -371,7 +386,7 @@ const prettyPrint = (result: any): string => {
   }
 }
 
-const setIndicator = (newName: string | null) => {
+const setIndicator = (newName: string | null, newIcon: string | null = null) => {
   // Clear any pending timeout *regardless* of whether setting or clearing
   if (pendingIndicatorTimeoutId.value) {
     clearTimeout(pendingIndicatorTimeoutId.value);
@@ -382,8 +397,8 @@ const setIndicator = (newName: string | null) => {
   const now = Date.now();
 
   if (newName) {
-    // Setting a new tool name: Update immediately
-    activeToolCallName.value = newName;
+    // Setting a new tool name and icon
+    activeToolCallInfo.value = { name: newName, icon: newIcon };
     lastIndicatorUpdateTime.value = now; // Record time of actual display change
     // console.log(`Indicator SET: ${newName}`); // Debug
   } else {
@@ -391,20 +406,20 @@ const setIndicator = (newName: string | null) => {
     const elapsed = now - lastIndicatorUpdateTime.value;
     const remainingTime = MIN_INDICATOR_DISPLAY_MS - elapsed;
 
-    if (remainingTime > 0 && activeToolCallName.value !== null) {
+    if (remainingTime > 0 && activeToolCallInfo.value !== null) {
         // If min time hasn't passed AND there's an indicator to clear, delay clearing
         // console.log(`Indicator CLEAR requested, delaying by ${remainingTime}ms`); // Debug
     pendingIndicatorTimeoutId.value = setTimeout(() => {
-            activeToolCallName.value = null;
+            activeToolCallInfo.value = null;
             // No need to update lastIndicatorUpdateTime when clearing after delay
             // console.log("Indicator CLEARED after delay"); // Debug
             pendingIndicatorTimeoutId.value = null; // Clear timeout ID after execution
         }, remainingTime);
     } else {
         // Min time already passed OR nothing to clear, clear immediately
-        if (activeToolCallName.value !== null) {
+        if (activeToolCallInfo.value !== null) {
             // console.log("Indicator CLEAR immediately (min time passed or already null)"); // Debug
-            activeToolCallName.value = null;
+            activeToolCallInfo.value = null;
             // No need to update lastIndicatorUpdateTime when clearing immediately either
         }
     }
@@ -440,6 +455,110 @@ const clearReactiveObject = (obj: Record<string, any>) => {
   }
 };
 
+// *** NEW Computed Property for Grouping Tool Responses ***
+const groupedToolResponses = computed((): GroupedToolResponse[] => {
+  const lastMessage = messages.value.length > 0 ? messages.value[messages.value.length - 1] : null;
+  if (!lastMessage || lastMessage.role !== 'assistant' || !lastMessage.toolResponses || lastMessage.toolResponses.length === 0) {
+    return [];
+  }
+
+  // Get ALL top-level responses associated with the primary agent
+  const topLevelResponses = lastMessage.toolResponses.filter(
+    tr => !tr.parent_tool_call_id && tr.execution_context?.agent_name === PRIMARY_AGENT_NAME
+  );
+
+  if (topLevelResponses.length === 0) return [];
+
+  const groups: GroupedToolResponse[] = [];
+  let currentToolGroup: GroupedToolResponse | null = null;
+
+  for (const response of topLevelResponses) {
+    const isSubAgent = response.execution_context?.callable_type === 'sub_agent';
+    const isTool = response.execution_context?.callable_type === 'tool';
+
+    if (isTool) {
+      // --- Handle Tool Calls ---
+      if (currentToolGroup && response.name === currentToolGroup.name && currentToolGroup.type === 'tool') {
+        // Add to existing tool group
+        currentToolGroup.calls.push(response);
+        currentToolGroup.count++;
+      } else {
+        // Start a new tool group
+        currentToolGroup = {
+          id: response.tool_call_id || `${response.name}_${Date.now()}_${Math.random()}`,
+          type: 'tool', // Explicitly set type
+          name: response.name || 'Unnamed Tool',
+          icon: response.icon || null,
+          status: 'processing', // Will be updated later
+          count: 1,
+          calls: [response],
+          subAgentCall: undefined, // Not applicable
+        };
+        groups.push(currentToolGroup);
+      }
+    } else if (isSubAgent) {
+       // --- Handle Sub-Agent Calls ---
+       // Each sub-agent call forms its own group
+       const subAgentGroup: GroupedToolResponse = {
+         id: response.tool_call_id || `${response.name}_${Date.now()}_${Math.random()}`, // Use its tool_call_id
+         type: 'sub_agent', // Explicitly set type
+         name: response.name || 'Unnamed Sub-Agent',
+         icon: response.icon || 'sub_agent_icon', // Use specific icon or placeholder
+         status: response.status || 'processing', // Use its direct status
+         count: 1, // Not really applicable for grouping, but set to 1
+         calls: [], // Not applicable for showing individual calls directly
+         subAgentCall: response, // Store the reference
+       };
+       groups.push(subAgentGroup);
+       currentToolGroup = null; // Reset tool group sequence if interrupted by sub-agent
+    } else {
+        // Handle other potential top-level types if necessary
+        currentToolGroup = null; // Reset tool group sequence
+    }
+  }
+
+  // Determine the overall status for TOOL groups (Sub-agent status is already set)
+  groups.forEach(group => {
+    if (group.type === 'tool') {
+        const statuses = new Set(group.calls.map(call => call.status || 'processing'));
+        if (statuses.has('error')) {
+            group.status = statuses.size > 1 ? 'mixed' : 'error';
+        } else if (statuses.has('processing')) {
+            group.status = statuses.size > 1 ? 'mixed' : 'processing';
+        } else if (statuses.has('completed')) {
+            group.status = 'completed';
+        } else {
+            group.status = 'processing';
+        }
+        if (group.calls.length > 0) {
+            group.icon = group.calls[0].icon || null;
+        }
+    }
+     // For sub-agents, ensure status is at least 'processing' if null/undefined initially
+     else if (group.type === 'sub_agent' && !group.status) {
+         group.status = 'processing';
+     }
+  });
+
+  return groups;
+});
+
+const splitRunningText = (toolName: string | null | undefined): string[] => {
+  const text = `Running ${toolName || ''}...`;
+  return text.split('');
+};
+
+const copyToClipboard = async (text: string) => {
+  try {
+    await navigator.clipboard.writeText(text);
+    // Use DEBUG correctly now
+    DEBUG && console.log('Copied to clipboard'); 
+  } catch (err) {
+    console.error('Failed to copy text: ', err);
+    // Optional: Show basic error feedback to the user
+  }
+};
+
 // In setup code, setup the debounced function
 onMounted(() => {
   debouncedSubmit = debounce(async () => {
@@ -447,7 +566,7 @@ onMounted(() => {
     
     // *** FIX: Reset state variables at the START of a new submission ***
     hasFinalContentStarted.value = false; // Reset final content flag
-    activeToolCallName.value = null; // Reset indicator
+    activeToolCallInfo.value = null; // Reset indicator
     if (pendingIndicatorTimeoutId.value) { // Clear any pending indicator timeout
         clearTimeout(pendingIndicatorTimeoutId.value);
         pendingIndicatorTimeoutId.value = null;
@@ -553,8 +672,8 @@ onMounted(() => {
           }
 
           // Final cleanup clear if loop finishes unexpectedly
-          if (!hasFinalContentStarted.value && activeToolCallName.value) {
-              setIndicator(null);
+          if (!hasFinalContentStarted.value && activeToolCallInfo.value) {
+              setIndicator(null, null);
           }
         } else {
            // Non-streaming response handling (remains the same)
@@ -564,7 +683,7 @@ onMounted(() => {
             content: data.content,
              toolResponses: data.tool_results?.map(tr => ({...tr, status: tr.error ? 'error' : 'completed'} as DisplayToolResponse)) || [] // Ensure status is set and starts fresh
           })
-           setIndicator(null); // Clear indicator for non-streaming
+           setIndicator(null, null); // Clear indicator for non-streaming
         }
         
         isRetrying.value = false;
@@ -670,7 +789,7 @@ function handleStreamChunk(data: StreamChunk, targetMessage: Message) {
       updateSubAgentContent(targetMessage, data);
               } else {
                      if (!hasFinalContentStarted.value) {
-                         setIndicator(null);
+                         setIndicator(null, null);
                          hasFinalContentStarted.value = true;
                      }
       targetMessage.content += data.content || "";
@@ -679,7 +798,7 @@ function handleStreamChunk(data: StreamChunk, targetMessage: Message) {
             } else if (data.type === 'tool_start') {
     addToolCallPlaceholder(targetMessage, data);
               if (data.name) {
-      setIndicator(data.name);
+      setIndicator(data.name, data.icon ?? null);
               }
             } else if (data.type === 'tool_end' || data.type === 'error') {
     updateToolResponse(targetMessage, data);
@@ -688,7 +807,7 @@ function handleStreamChunk(data: StreamChunk, targetMessage: Message) {
             } else if (data.type === 'stream_end') {
     DEBUG && console.log('Stream ended.'); // Use DEBUG flag
               if (!hasFinalContentStarted.value) {
-                setIndicator(null);
+                setIndicator(null, null);
               }
             } else if (data.type === 'stream_start') {
     // No specific action needed, maybe log if DEBUG is on
@@ -784,18 +903,29 @@ const retryToolCall = async (toolResponse: DisplayToolResponse) => {
         <div v-else class="flex flex-col space-y-2">
 
           <!-- *** MOVED INDICATOR BLOCK (NOW FIRST) *** -->
-          <!-- Show only for the *last* assistant message -->
           <div v-if="messageIndex === messages.length - 1 && message.role === 'assistant'"
                class="flex items-center justify-start pl-0 p-2 text-sm text-gray-500 h-8"> <!-- Alignment with bubble start -->
             <!-- Standard Loading Dots -->
-            <div v-if="isLoading && !activeToolCallName" class="flex items-center space-x-1">
+            <div v-if="isLoading && !activeToolCallInfo" class="flex items-center space-x-1">
               <div class="animate-bounce">●</div>
               <div class="animate-bounce delay-100">●</div>
               <div class="animate-bounce delay-200">●</div>
             </div>
             <!-- Animated Tool Call Indicator -->
-            <div v-else-if="activeToolCallName" class="animated-thinking-indicator">
-              Running {{ activeToolCallName }}...
+            <div v-else-if="activeToolCallInfo" class="flex items-center space-x-1.5">
+               <!-- Icon -->
+               <template v-if="activeToolCallInfo.icon === 'calculator'">
+                   <CalculatorIcon class="h-4 w-4 text-gray-400" />
+               </template>
+               <template v-else-if="activeToolCallInfo.icon === 'weather'">
+                   <CloudIcon class="h-4 w-4 text-gray-400" />
+               </template>
+               <!-- Text with Character Animation -->
+               <span class="character-highlight-text">
+                   <span v-for="(char, index) in splitRunningText(activeToolCallInfo.name)" :key="index" :style="{ animationDelay: `${index * 0.08}s` }">
+                       {{ char === ' ' ? '&nbsp;' : char }}
+                   </span>
+               </span>
             </div>
           </div>
           <!-- *** END MOVED INDICATOR BLOCK *** -->
@@ -806,146 +936,145 @@ const retryToolCall = async (toolResponse: DisplayToolResponse) => {
             <div v-html="getMarkedContent(message.content)" class="prose"></div>
           </div>
 
-          <!-- Tool Results Area -->
-          <div v-if="message.toolResponses && message.toolResponses.length > 0"
-               class="ml-4 space-y-2">
-            <div class="text-sm text-gray-500 italic">Tools used:</div>
+          <!-- *** NEW: Inline Tool Accordion Area (Concept 1) *** -->
+          <div v-if="messageIndex === messages.length - 1 && message.role === 'assistant' && groupedToolResponses.length > 0"
+               class="pl-4 pt-2 space-y-1.5">
 
-            <!-- Loop through TOP-LEVEL tool calls -->
-            <!-- *** FIX: Filter based on agent_name matching PRIMARY_AGENT_NAME *** -->
-            <template v-for="topLevelResult in message.toolResponses.filter(tr => tr.execution_context?.agent_name === PRIMARY_AGENT_NAME)" :key="topLevelResult.tool_call_id">
-              <div class="bg-gray-50 border border-gray-200 rounded-lg overflow-hidden">
-                <!-- Top-Level Tool Header -->
+            <template v-for="group in groupedToolResponses" :key="group.id">
+               <!-- Add left border for sub-agents -->
+              <div :class="[
+                  'bg-white border border-gray-200 rounded-md overflow-hidden text-sm',
+                  { 'border-l-2 border-purple-300': group.type === 'sub_agent' }
+              ]">
+                <!-- Tool/Sub-Agent Chip / Accordion Trigger -->
                 <div
-                  @click="toggleToolResult(topLevelResult.tool_call_id ?? '')"
-                  class="w-full px-4 py-2 flex items-center justify-between hover:bg-gray-100 transition-colors duration-150 cursor-pointer"
+                  @click="toggleToolResult(group.id)"
+                  class="flex items-center justify-between px-3 py-1.5 hover:bg-gray-50 transition-colors duration-150 cursor-pointer"
                 >
-                   <div class="flex items-center space-x-2">
-                    <component
-                      :is="expandedTools[topLevelResult.tool_call_id || ''] ? ChevronDownIcon : ChevronRightIcon"
-                      class="h-4 w-4 text-gray-500"
-                    ></component>
-                    <span class="font-medium text-sm text-gray-700">{{ topLevelResult.name }}</span>
-                    <span v-if="topLevelResult.execution_context?.callable_type === 'sub_agent'" class="text-xs text-purple-600">(Sub-Agent)</span>
-                    <span v-else-if="topLevelResult.execution_context?.callable_type === 'tool'" class="text-xs text-green-600">(Tool)</span>
+                   <div class="flex items-center space-x-1.5">
+                     <component :is="expandedTools[group.id] ? ChevronDownIcon : ChevronRightIcon" class="h-3.5 w-3.5 text-gray-400"></component>
+                     <!-- *** ADDED ICON HERE *** -->
+                     <template v-if="group.type === 'sub_agent'"> <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" class="w-4 h-4 text-purple-600"><path fill-rule="evenodd" d="M15.988 3.012A2.25 2.25 0 0 1 18 5.25v7.5A2.25 2.25 0 0 1 15.75 15h-3.865a.75.75 0 0 1-.53-.22l-1-1a.75.75 0 0 0-.53-.22H6.75A2.25 2.25 0 0 1 4.5 11.25v-6A2.25 2.25 0 0 1 6.75 3h9.238Zm-5.73 9.99a.75.75 0 0 0 1.06 0l1.75-1.75a.75.75 0 1 0-1.06-1.06l-1.22 1.22V7.5a.75.75 0 0 0-1.5 0v3.94l-1.22-1.22a.75.75 0 0 0-1.06 1.06l1.75 1.75Z" clip-rule="evenodd" /><path d="M3 5.25A2.25 2.25 0 0 1 5.25 3h9.5A2.25 2.25 0 0 1 17 5.25v7.5A2.25 2.25 0 0 1 14.75 15h-9.5A2.25 2.25 0 0 1 3 12.75v-7.5Z" /></svg> </template>
+                     <template v-else-if="group.icon === 'calculator'"> <CalculatorIcon class="h-4 w-4 text-gray-500" /> </template>
+                     <template v-else-if="group.icon === 'weather'"> <CloudIcon class="h-4 w-4 text-gray-500" /> </template>
+                     <template v-else> <span class="h-4 w-4 text-gray-500">?</span> <!-- Placeholder --> </template>
+                     <!-- *** END ICON *** -->
+                    <span class="font-medium text-gray-700">{{ group.name }}</span>
+                    <span v-if="group.type === 'tool' && group.count > 1" class="text-xs text-gray-500">({{ group.count }} calls)</span>
+                    <span v-if="group.type === 'sub_agent'" class="text-xs text-purple-600">(Sub-Agent)</span>
                   </div>
-                   <span :class="['text-xs', topLevelResult.status === 'error' ? 'text-red-500' : 'text-gray-500']">
-                       {{ topLevelResult.status === 'processing' ? 'Processing...' : (topLevelResult.status === 'error' ? 'Error' : 'Completed') }}
-                   </span>
+
+                   <!-- Status Indicator -->
+                  <span :class="['text-xs px-1.5 py-0.5 rounded-full flex items-center space-x-1', // Added flex/space
+                      group.status === 'error' ? 'bg-red-100 text-red-700' :
+                      group.status === 'processing' ? 'bg-yellow-100 text-yellow-700' : // Removed pulse here
+                      group.status === 'mixed' ? 'bg-orange-100 text-orange-700' : // Removed pulse here
+                      'bg-green-100 text-green-700'
+                  ]">
+                     <!-- Add Icons to Status -->
+                     <template v-if="group.status === 'processing' || group.status === 'mixed'">
+                         <ArrowPathIcon class="h-3 w-3 animate-spin" />
+                     </template>
+                     <template v-else-if="group.status === 'error'">
+                         <XCircleIcon class="h-3.5 w-3.5" />
+                     </template>
+                     <span> <!-- Wrap text in span -->
+                       {{ group.status === 'processing' ? 'Running' : group.status === 'error' ? 'Error' : group.status === 'mixed' ? 'Mixed' : 'Done' }}
+                     </span>
+                  </span>
                 </div>
 
-                <!-- Expanded View -->
-                <div v-if="expandedTools[topLevelResult.tool_call_id || '']" 
-                     class="border-t border-gray-200 p-4 space-y-3">
+                <!-- Expanded Accordion Content -->
+                <Transition name="accordion">
+                  <div v-if="expandedTools[group.id]"
+                       class="border-t border-gray-200 p-3 space-y-3 bg-gray-50/50">
 
-                   <!-- Display Args/Result for Top-Level TOOL Calls -->
-                   <template v-if="topLevelResult.execution_context?.callable_type === 'tool'">
-                       <!-- Display Top-Level Tool Arguments -->
-                       <div v-if="topLevelResult.arguments" class="mb-3">
-                         <h5 class="text-xs font-semibold text-gray-500 mb-1">Arguments:</h5>
-                         <pre class="text-sm text-gray-600 overflow-x-auto whitespace-pre-wrap break-words bg-white p-2 rounded border border-gray-100">{{ prettyPrint(topLevelResult.arguments) }}</pre>
-                       </div>
-                       <!-- Display Top-Level Tool Result/Error -->
-                       <div v-if="topLevelResult.status !== 'processing'">
-                            <h5 class="text-xs font-semibold mb-1" :class="topLevelResult.status === 'error' ? 'text-red-600' : 'text-gray-600'">
-                                {{ topLevelResult.status === 'error' ? 'Error:' : 'Result:' }}
-                            </h5>
-                            <pre class="text-sm overflow-x-auto whitespace-pre-wrap break-words p-2 rounded border"
-                                 :class="topLevelResult.status === 'error'
-                                     ? 'text-red-600 bg-red-50 border-red-100'
-                                     : 'text-gray-600 bg-white border-gray-100'">{{ prettyPrint(topLevelResult.result) }}</pre>
-                            <!-- Add Retry Button for Tool Errors -->
-                            <button v-if="topLevelResult.status === 'error' && (!topLevelResult.retryCount || topLevelResult.retryCount < MAX_RETRIES)"
-                                    @click="retryToolCall(topLevelResult)"
-                                    class="text-xs bg-red-100 hover:bg-red-200 text-red-700 px-2 py-1 rounded mt-2 ml-1 transition-colors">
-                              Retry ({{ (topLevelResult.retryCount || 0) + 1 }}/{{ MAX_RETRIES }})
-                            </button>
-                            <span v-if="topLevelResult.status === 'error' && topLevelResult.retryCount && topLevelResult.retryCount >= MAX_RETRIES"
-                                  class="text-xs text-red-500 italic ml-1">(Max retries reached)</span>
-                   </div>
-                   </template>
+                     <!-- === Render TOOL GROUP Details === -->
+                     <template v-if="group.type === 'tool'">
+                        <template v-for="(call, callIndex) in group.calls" :key="call.tool_call_id || `${group.id}_call_${callIndex}`">
+                          <div class="border-b border-gray-100 last:border-b-0 pb-2 last:pb-0">
+                             <!-- Call Index -->
+                             <!-- ... -->
+                             <!-- Arguments with Copy Button -->
+                             <div v-if="call.arguments" class="mb-2">
+                               <h6 class="text-xs font-semibold text-gray-500 mb-0.5">Arguments:</h6>
+                               <div class="relative group/copy"> <!-- Added relative and group -->
+                                 <pre class="text-xs text-gray-600 overflow-x-auto whitespace-pre-wrap break-words bg-white p-1.5 rounded border border-gray-100 pr-6">{{ prettyPrint(call.arguments) }}</pre> <!-- Added padding-right -->
+                                 <button @click="copyToClipboard(prettyPrint(call.arguments))"
+                                         title="Copy arguments"
+                                         class="absolute top-1 right-1 text-gray-400 hover:text-gray-600 bg-white/80 hover:bg-gray-100 p-0.5 rounded opacity-0 group-hover/copy:opacity-100 transition-opacity"> <!-- Style copy button -->
+                                   <ClipboardDocumentIcon class="h-3.5 w-3.5"/>
+                                 </button>
+                               </div>
+                             </div>
+                             <!-- Result/Error with Copy Button -->
+                             <div v-if="call.status && call.status !== 'processing'">
+                                  <h6 class="text-xs font-semibold mb-0.5" :class="call.status === 'error' ? 'text-red-600' : 'text-gray-600'">
+                                      {{ call.status === 'error' ? 'Error:' : 'Result:' }}
+                                  </h6>
+                                  <div class="relative group/copy"> <!-- Added relative and group -->
+                                    <pre :class="['text-xs overflow-x-auto whitespace-pre-wrap break-words p-1.5 rounded border pr-6', call.status === 'error' ? 'text-red-600 bg-red-50 border-red-100' : 'text-gray-600 bg-white border-gray-100']">{{ prettyPrint(call.result) }}</pre> <!-- Added padding-right -->
+                                    <button @click="copyToClipboard(prettyPrint(call.result))"
+                                            title="Copy result"
+                                            class="absolute top-1 right-1 text-gray-400 hover:text-gray-600 bg-white/80 hover:bg-gray-100 p-0.5 rounded opacity-0 group-hover/copy:opacity-100 transition-opacity"> <!-- Style copy button -->
+                                       <ClipboardDocumentIcon class="h-3.5 w-3.5"/>
+                                    </button>
+                                  </div>
+                                  <!-- Retry Button -->
+                                  <!-- ... -->
+                                  <!-- Max Retries Span -->
+                                  <!-- ... -->
+                             </div>
+                             <!-- ... -->
+                          </div>
+                        </template>
+                     </template>
 
-                   <!-- Display Final Result/Error/Completion for Top-Level SUB-AGENT Calls -->
-                   <template v-if="topLevelResult.execution_context?.callable_type === 'sub_agent'">
-                   <!-- Sub-Agent Error -->
-                       <div v-if="topLevelResult.status === 'error'">
-                         <h4 class="text-xs font-semibold text-red-600 mb-1">Sub-Agent Error:</h4>
-                         <pre class="text-sm text-red-600 overflow-x-auto whitespace-pre-wrap break-words bg-red-50 p-2 rounded border border-red-100">{{ prettyPrint(topLevelResult.result) }}</pre>
-                          <!-- Add Retry Button for Sub-Agent Errors -->
-                           <button v-if="!topLevelResult.retryCount || topLevelResult.retryCount < MAX_RETRIES"
-                                   @click="retryToolCall(topLevelResult)"
-                                   class="text-xs bg-red-100 hover:bg-red-200 text-red-700 px-2 py-1 rounded mt-2 ml-1 transition-colors">
-                             Retry Sub-Agent ({{ (topLevelResult.retryCount || 0) + 1 }}/{{ MAX_RETRIES }})
-                           </button>
-                           <span v-if="topLevelResult.retryCount && topLevelResult.retryCount >= MAX_RETRIES"
-                                 class="text-xs text-red-500 italic ml-1">(Max retries reached)</span>
-                   </div>
-                   <!-- Sub-Agent Completion Message -->
-                       <div v-else-if="topLevelResult.status === 'completed'" class="text-xs text-green-600 italic pt-2">
-                         Sub-agent call completed. <!-- Show completion message -->
-                       </div>
-                       <!-- Still Processing Message -->
-                       <div v-else class="text-xs text-gray-500 italic pt-2">
-                         Sub-agent processing... <!-- Show processing message -->
-                       </div>
-                   </template>
-
-                   <!-- *** Timeline Loop (Only for Sub-Agents) *** -->
-                   <template v-if="topLevelResult.tool_call_id && topLevelResult.execution_context?.callable_type === 'sub_agent'">
-                       <template v-if="subAgentTimelines[topLevelResult.tool_call_id] && subAgentTimelines[topLevelResult.tool_call_id].length > 0">
-                           <template v-for="timelineEvent in subAgentTimelines[topLevelResult.tool_call_id]" :key="timelineEvent.id">
-                               <!-- Render Thought Block -->
-                               <div v-if="timelineEvent.type === 'thought'" class="prose prose-sm text-sm my-2 p-2 bg-purple-50 border border-purple-100 rounded max-w-none">
+                     <!-- === Render SUB-AGENT Details (Timeline) === -->
+                     <template v-else-if="group.type === 'sub_agent' && group.subAgentCall?.tool_call_id">
+                         <!-- ... Sub-Agent header ... -->
+                         <template v-if="subAgentTimelines[group.subAgentCall.tool_call_id] && subAgentTimelines[group.subAgentCall.tool_call_id].length > 0">
+                            <!-- ... Sub-Agent Final Status/Error ... -->
+                           <template v-for="timelineEvent in subAgentTimelines[group.subAgentCall.tool_call_id]" :key="timelineEvent.id">
+                               <!-- Thought Block -->
+                               <div v-if="timelineEvent.type === 'thought'" class="prose prose-sm text-xs my-1 p-1.5 bg-purple-50 border border-purple-100 rounded max-w-none">
                                    <div v-html="getMarkedContent(timelineEvent.data.content)"></div>
                                </div>
-                       <!-- Render Nested Tool Call Block -->
-                               <div v-else-if="timelineEvent.type === 'tool'" class="ml-4 border-l-2 border-blue-200 pl-3 pt-2 pb-1 mb-2 bg-blue-50 rounded">
-                                   <!-- Nested Tool Header -->
-                                   <div class="flex items-center justify-between mb-2">
-                                <div class="flex items-center space-x-2">
-                                           <span class="font-medium text-xs text-gray-700">{{ timelineEvent.data.name }}</span>
-                                    <span class="text-xs text-green-600">(Tool)</span>
-                                </div>
-                                <span :class="['text-xs', timelineEvent.data.status === 'error' ? 'text-red-500' : 'text-gray-500']">
-                                    {{ timelineEvent.data.status === 'processing' ? 'Processing...' : (timelineEvent.data.status === 'error' ? 'Error' : 'Completed') }}
-                                </span>
-                            </div>
-                                   
-                                   <!-- Nested Tool Arguments -->
-                                   <div v-if="timelineEvent.data.arguments" class="mb-2">
-                                      <h5 class="text-xs font-semibold text-gray-500 mb-1">Arguments:</h5>
-                                       <pre class="text-xs text-gray-600 overflow-x-auto whitespace-pre-wrap break-words bg-white p-2 rounded border border-gray-100">{{ prettyPrint(timelineEvent.data.arguments) }}</pre>
+                               <!-- Render Nested Tool Call Block -->
+                               <div v-else-if="timelineEvent.type === 'tool'" class="ml-2 border-l-2 border-blue-200 pl-2 py-1 my-1 bg-blue-50 rounded text-xs">
+                                   <!-- Nested Header -->
+                                   <!-- ... -->
+                                   <!-- Nested Arguments with Copy Button -->
+                                   <div v-if="timelineEvent.data.arguments" class="mb-1">
+                                      <h6 class="text-xs font-semibold text-gray-500 mb-0.5">Arguments:</h6>
+                                       <div class="relative group/copy">
+                                         <pre class="text-xs text-gray-600 overflow-x-auto whitespace-pre-wrap break-words bg-white p-1 rounded border border-gray-100 pr-6">{{ prettyPrint(timelineEvent.data.arguments) }}</pre>
+                                         <button @click="copyToClipboard(prettyPrint(timelineEvent.data.arguments))"
+                                                 title="Copy arguments"
+                                                 class="absolute top-1 right-1 text-gray-400 hover:text-gray-600 bg-white/80 hover:bg-gray-100 p-0.5 rounded opacity-0 group-hover/copy:opacity-100 transition-opacity">
+                                           <ClipboardDocumentIcon class="h-3 w-3"/>
+                                         </button>
+                                       </div>
                                    </div>
-                                   
-                                   <!-- Nested Tool Result/Error -->
-                            <div v-if="timelineEvent.data.status !== 'processing'">
-                                       <h5 class="text-xs font-semibold mb-1" :class="timelineEvent.data.status === 'error' ? 'text-red-600' : 'text-gray-600'">
-                                           {{ timelineEvent.data.status === 'error' ? 'Error:' : 'Result:' }}
-                                        </h5>
-                                       <pre class="text-xs overflow-x-auto whitespace-pre-wrap break-words p-2 rounded border"
-                                            :class="timelineEvent.data.status === 'error'
-                                                ? 'text-red-600 bg-red-50 border-red-100'
-                                                : 'text-gray-600 bg-white border-gray-100'">{{ prettyPrint(timelineEvent.data.result) }}</pre>
-                                       <!-- Add Retry Button for Nested Tool Errors -->
-                                       <button v-if="timelineEvent.data.status === 'error' && (!timelineEvent.data.retryCount || timelineEvent.data.retryCount < MAX_RETRIES)"
-                                               @click="retryToolCall(timelineEvent.data)"
-                                               class="text-xs bg-red-100 hover:bg-red-200 text-red-700 px-2 py-1 rounded mt-2 ml-1 transition-colors">
-                                         Retry ({{ (timelineEvent.data.retryCount || 0) + 1 }}/{{ MAX_RETRIES }})
+                                   <!-- Nested Result/Error with Copy Button -->
+                                   <div v-if="timelineEvent.data.status !== 'processing'">
+                                       <h6 :class="['text-xs overflow-x-auto whitespace-pre-wrap break-words p-1.5 rounded border pr-6', timelineEvent.data.status === 'error' ? 'text-red-600 bg-red-50 border-red-100' : 'text-gray-600 bg-white border-gray-100']">{{ prettyPrint(timelineEvent.data.result) }}</h6>
+                                       <button @click="copyToClipboard(prettyPrint(timelineEvent.data.result))"
+                                                 title="Copy result"
+                                                 class="absolute top-1 right-1 text-gray-400 hover:text-gray-600 bg-white/80 hover:bg-gray-100 p-0.5 rounded opacity-0 group-hover/copy:opacity-100 transition-opacity">
+                                             <ClipboardDocumentIcon class="h-3 w-3"/>
                                        </button>
-                                       <span v-if="timelineEvent.data.status === 'error' && timelineEvent.data.retryCount && timelineEvent.data.retryCount >= MAX_RETRIES"
-                                             class="text-xs text-red-500 italic ml-1">(Max retries reached)</span>
-                            </div>
-                       </div>
-                           </template> <!-- Closes v-for timelineEvent -->
+                                   </div>
+                               </div>
                            </template>
-                       <div v-else class="text-xs text-gray-400 italic mt-2"> (No timeline events for this sub-agent yet) </div> <!-- Show message if timeline array is empty or doesn't exist -->
-                   </template> <!-- Closes v-if subAgentTimelines[...] exists -->
-
-                </div>
+                         </template>
+                         <!-- ... No timeline events message ... -->
+                     </template>
+                  </div>
+                </Transition>
               </div>
             </template>
           </div>
-
         </div>
       </template>
     </div>
@@ -1063,5 +1192,56 @@ const retryToolCall = async (toolResponse: DisplayToolResponse) => {
 /* Style for the loading container */
 .h-8 { /* Give the container a fixed height to prevent layout shifts */
   height: 2rem;
+}
+
+/* -- Character Highlight Animation -- */
+.character-highlight-text {
+  display: inline-block; /* Ensure spans flow correctly */
+  white-space: pre; /* Preserve spaces */
+}
+
+.character-highlight-text span {
+  display: inline-block; /* Needed for animation */
+  opacity: 0.6; /* Start slightly dimmed */
+  animation: characterFade 1.5s infinite alternate;
+  animation-fill-mode: both; /* Keep state at end of animation */
+}
+
+@keyframes characterFade {
+  0%, 100% { /* Hold at start/end */
+    opacity: 0.6;
+  }
+  50% { /* Highlight state */
+    opacity: 1;
+    /* Optional: slight color change */
+    /* color: #3b82f6; */
+  }
+}
+
+/* -- Accordion Transition -- */
+.accordion-enter-active,
+.accordion-leave-active {
+  transition: all 0.3s ease-out;
+  max-height: 500px; /* Adjust max-height if needed */
+  overflow: hidden;
+}
+
+.accordion-enter-from,
+.accordion-leave-to {
+  opacity: 0;
+  max-height: 0;
+  padding-top: 0;
+  padding-bottom: 0;
+  margin-top: 0;
+  margin-bottom: 0;
+   /* Ensure borders collapse too if needed */
+   border-top-width: 0;
+   border-bottom-width: 0;
+}
+
+.accordion-enter-to,
+.accordion-leave-from {
+  opacity: 1;
+  max-height: 500px; /* Should match enter-active */
 }
 </style> 

@@ -69,4 +69,5 @@ export interface StreamChunk {
   // Add the new structured context field
   execution_context?: ExecutionContext | null;
   arguments?: any;
+  icon?: string | null;
 } 

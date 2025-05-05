@@ -563,12 +563,24 @@ class ToolExecutor:
         execution_id: str | None = None
         callable_type: str | None = None
         start_chunk_sent = False # Track if start chunk was successfully sent
+        tool_icon: str | None = None # Variable to store icon
 
         self.logger.debug(
             f"Executing validated streaming tool: Name='{tool_name}', LLM ID={llm_tool_call_id}"
         )
 
         try:
+            # --- Get Tool Instance to access metadata ---
+            tool_instance: BaseTool | None = self.agent.tool_manager.get_tool(tool_name)
+            if tool_instance:
+                tool_icon = tool_instance.icon # Get the icon identifier
+            else:
+                # This case should ideally be caught by validation earlier,
+                # but handle defensively just in case.
+                 self.logger.error(f"Tool '{tool_name}' instance not found during execution!")
+                 # Raise error or proceed without icon? Raising is safer.
+                 raise ToolNotFoundError(message=f"Tool '{tool_name}' not found during execution.", tool_name=tool_name)
+
             # 1. Call Agent's Tool Method
             tool_call_result, execution_id, callable_type = await self.agent.call_tool(
                 tool_name=tool_name,
@@ -579,7 +591,7 @@ class ToolExecutor:
                 stream=True,
             )
 
-            # 2. Put 'tool_start' Chunk
+            # 2. Put 'tool_start' Chunk (including icon)
             start_chunk_context = self._create_execution_context(
                 parent_execution_id=parent_run_execution_id,
                 chunk_type=ChunkType.TOOL_START,
@@ -595,10 +607,11 @@ class ToolExecutor:
                 "name": tool_name,
                 "arguments": validated_args,
                 "content": None,
+                "icon": tool_icon,
                 "execution_context": start_chunk_context,
             }
             await self._safe_put_queue(chunk_queue, start_chunk)
-            start_chunk_sent = True # Mark as sent if put succeeded
+            start_chunk_sent = True
 
             # 3. Process Result (Generator or Direct Response)
             if isinstance(tool_call_result, AsyncGenerator):
