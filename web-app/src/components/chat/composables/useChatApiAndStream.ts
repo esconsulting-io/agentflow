@@ -92,7 +92,7 @@ function computeGroupedTools(
            count: 1, // Not really applicable
            calls: [], // Not applicable
            subAgentCall: response,
-           // stepCount will be calculated below
+           // nestedToolCallCount will be calculated below
          };
          groups.push(subAgentGroup);
          currentToolGroup = null;
@@ -124,11 +124,13 @@ function computeGroupedTools(
               // This might need refinement based on actual subAgentCall.status
               group.status = group.subAgentCall?.status || 'completed';
           }
-          // *** Calculate stepCount using the passed timelines ***
+          // *** Calculate nestedToolCallCount ***
           if (group.subAgentCall?.tool_call_id) {
-              group.stepCount = timelines[group.subAgentCall.tool_call_id]?.length || 0;
+              const timeline = timelines[group.subAgentCall.tool_call_id];
+              // Count only items in the timeline with type 'tool'
+              group.nestedToolCallCount = timeline?.filter(event => event.type === 'tool').length || 0;
           } else {
-              group.stepCount = 0;
+              group.nestedToolCallCount = 0;
           }
       }
     });
@@ -444,18 +446,39 @@ export function useChatApiAndStream({
       }
   };
 
-  const prettyPrint = (result: any): string => {
-      if (result === undefined || result === null) return '';
-      if (typeof result === 'string') {
-          try { return JSON.stringify(JSON.parse(result), null, 2); } catch { return result; }
+  const prettyPrint = (data: any): string => {
+      if (data === undefined || data === null) return '';
+
+      // *** Add Error Message Extraction Logic ***
+      // Check if it's the specific array structure from the screenshot
+      if (Array.isArray(data) && data.length > 0 && typeof data[0] === 'object' && data[0] !== null && 'message' in data[0]) {
+          // Extract and return just the message content
+          return data[0].message || '[Error message not found]';
       }
-      try { return JSON.stringify(result, null, 2); } catch (e) { DEBUG && console.error('[Util] Error pretty printing:', e); return '[Error displaying]'; }
+      // *** End Error Message Extraction Logic ***
+
+      // Existing logic for general objects/strings
+      if (typeof data === 'string') {
+          try {
+              // Attempt to parse/re-stringify for consistent formatting of JSON strings
+              return JSON.stringify(JSON.parse(data), null, 2);
+          } catch {
+              return data; // Return raw string if not JSON
+          }
+      }
+      try {
+          // General JSON stringification for other objects
+          return JSON.stringify(data, null, 2);
+      } catch (e) {
+           DEBUG && console.error('[Util] Error pretty printing:', e); return '[Error displaying]';
+      }
   };
 
   // --- Return exposed state and functions ---
   return {
     // Indicator state (read-only needed by display)
     activeToolCallInfo,
+    hasFinalContentStarted,
     // Functions
     sendMessage, // Main function to trigger API call
     retryToolCall,

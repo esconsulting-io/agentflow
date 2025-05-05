@@ -26,9 +26,9 @@ const {
 
 const {
   activeToolCallInfo,
+  hasFinalContentStarted,
   sendMessage,
   retryToolCall,
-  copyToClipboard,
   prettyPrint,
   clearPendingIndicator
 } = useChatApiAndStream({
@@ -66,8 +66,8 @@ onUnmounted(() => {
       :active-tool-call-info="activeToolCallInfo"
       :expanded-tools="expandedTools"
       :sub-agent-timelines="subAgentTimelines"
+      :has-final-content-started="hasFinalContentStarted"
       @toggle-tool-expansion="toggleToolResult"
-      @copy-to-clipboard="copyToClipboard"
       @retry-tool-call="retryToolCall"
       :pretty-print-fn="prettyPrint"
     />

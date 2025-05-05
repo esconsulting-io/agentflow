@@ -121,10 +121,10 @@ const MAX_RETRIES = 3; // Or pass as prop if configurable
             <span v-if="group.type === 'tool' && group.count > 1" class="text-xs text-gray-500 whitespace-nowrap">({{ group.count }} calls)</span>
             <!-- Sub-Agent Label -->
             <span v-if="group.type === 'sub_agent'" class="text-xs text-indigo-600 font-medium whitespace-nowrap">(Sub-Agent)</span>
-            <!-- *** ADDED: Display stepCount for completed/error sub-agents *** -->
-            <span v-if="group.type === 'sub_agent' && group.stepCount !== undefined && (group.status === 'completed' || group.status === 'error')"
+            <!-- *** Display nestedToolCallCount for sub-agents *** -->
+            <span v-if="group.type === 'sub_agent' && group.nestedToolCallCount !== undefined && group.nestedToolCallCount > 0"
                   class="text-xs text-gray-500 ml-1">
-              ({{ group.stepCount }} {{ group.stepCount === 1 ? 'step' : 'steps' }})
+               ({{ group.nestedToolCallCount }} tool {{ group.nestedToolCallCount === 1 ? 'call' : 'calls' }})
             </span>
           </div>
 
@@ -246,7 +246,7 @@ const MAX_RETRIES = 3; // Or pass as prop if configurable
                                <!-- Nested Result/Error -->
                                <div v-if="timelineEvent.data.status && timelineEvent.data.status !== 'processing'">
                                    <h6 :class="['text-xs font-semibold mb-0.5', timelineEvent.data.status === 'error' ? 'text-red-600' : 'text-gray-600']">
-                                       {{ timelineEvent.data.status === 'error' ? 'Err:' : 'Res:' }}
+                                       {{ timelineEvent.data.status === 'error' ? 'Error:' : 'Res:' }}
                                    </h6>
                                    <div class="relative group/copy">
                                       <pre :class="['text-xs overflow-x-auto whitespace-pre-wrap break-words p-1 rounded border pr-6', timelineEvent.data.status === 'error' ? 'text-red-600 bg-red-50 border-red-100' : 'text-gray-600 bg-white border-gray-100']">{{ prettyPrint(timelineEvent.data.result) }}</pre>
@@ -256,17 +256,6 @@ const MAX_RETRIES = 3; // Or pass as prop if configurable
                                           <ClipboardDocumentIcon class="h-3 w-3"/>
                                       </button>
                                    </div>
-                                   <!-- Nested Retry -->
-                                    <div v-if="timelineEvent.data.status === 'error'" class="mt-1 flex items-center">
-                                        <button
-                                            v-if="!timelineEvent.data.retryCount || timelineEvent.data.retryCount < MAX_RETRIES"
-                                            @click="emit('retryToolCall', timelineEvent.data)"
-                                            class="text-xs bg-red-100 hover:bg-red-200 text-red-700 px-1.5 py-0.5 rounded transition-colors flex items-center space-x-1">
-                                            <ArrowPathIcon class="h-2.5 w-2.5"/>
-                                            <span>Retry</span>
-                                        </button>
-                                        <span v-else class="text-xs text-red-500 italic ml-1">(Max retries)</span>
-                                    </div>
                                </div>
                            </div>
                        </template>
