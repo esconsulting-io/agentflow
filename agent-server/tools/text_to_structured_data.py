@@ -1,47 +1,49 @@
 import json
 import logging
-from typing import Dict, Any, Optional
+from typing import Any
+
+# Remove direct import to prevent circular imports
+# from core import llm_service_instance, master_agent
+from framework import tool
 from pydantic import BaseModel
 
-# Import the master agent instance
-from core import master_agent, llm_service_instance
-from framework import tool
-
 logger = logging.getLogger(__name__)
+
 
 class StructuredDataInput(BaseModel):
     input_text: str
     description_of_fields_and_attributes: str
 
+
 @tool(
-    agent=master_agent,
+    agent="MasterAgent",
     name="convert_text_to_structured_data",
     description="Analyzes text and converts it to structured JSON data based on specified fields and attributes.",
     tags=["text", "conversion", "json", "data", "extraction", "structured"],
-    group="Data Processing"
+    group="Data Processing",
 )
 async def convert_text_to_structured_data(
-    input_text: str, 
-    description_of_fields_and_attributes: str
-) -> Dict[str, Any]:
+    input_text: str, description_of_fields_and_attributes: str
+) -> dict[str, Any]:
     """
     Analyzes the input text and uses an LLM to convert it to a JSON structure. The attributes of the
     returned JSON data are determined from the input description. This is a valuable tool to create
     data objects that may be needed by the user or another tool. Use this call once per input user request.
-    
+
     Args:
         input_text: The text from which data will be derived
         description_of_fields_and_attributes: User input of data to be extracted from the text block
-        
+
     Returns:
         dict: Structured data extracted from the text in JSON format
-        
+
     Example:
         >>> convert_text_to_structured_data("The weather was rainy with a high of 75", "Include a numeric temperature and one word description of the weather")
         {"temperature": 75, "weather": "rainy"}
     """
-    if not llm_service_instance:
-        raise ValueError("No LLM service found. This tool cannot be used.")
+
+    # Import inside the function to avoid circular imports
+    from core import llm_service_instance
 
     # Create template for extraction
     template = f"""
@@ -50,31 +52,34 @@ async def convert_text_to_structured_data(
     that {description_of_fields_and_attributes}.
 
     Be sure to return each column requested even if you have to leave it blank "".
-    
+
     Make sure your response is ONLY valid JSON without any explanation.
 
     Input Text:
     {input_text}
     """
-    
-    logger.debug(f"Sending template to LLM for text-to-structured-data conversion")
-    
+
+    logger.debug("Sending template to LLM for text-to-structured-data conversion")
+
     # Create messages list for the LLM
     messages = [
-        {"role": "system", "content": "You are a precise data extraction assistant. Your responses must be valid JSON only."},
-        {"role": "user", "content": template}
+        {
+            "role": "system",
+            "content": "You are a precise data extraction assistant. Your responses must be valid JSON only.",
+        },
+        {"role": "user", "content": template},
     ]
-    
+
     # Use the LLM service to get the completion with JSON response format
     completion = await llm_service_instance.create_completion(
         messages=messages,
         model="gpt-4o-mini",
-        temperature=0.0  # Low temperature for consistent, deterministic output
+        temperature=0.0,  # Low temperature for consistent, deterministic output
     )
-    
+
     # Extract the content from the completion
     content = completion.choices[0].message.content
-    
+
     # Clean up content to ensure it's valid JSON
     # Sometimes LLM might add backticks or explanation text
     content = content.strip()
@@ -84,8 +89,8 @@ async def convert_text_to_structured_data(
         content = content.replace("```", "", 1).strip()
     if content.endswith("```"):
         content = content.rsplit("```", 1)[0].strip()
-    
+
     # Parse the JSON content
     structured_data = json.loads(content)
-    logger.debug(f"Successfully converted text to structured data")
-    return structured_data 
+    logger.debug("Successfully converted text to structured data")
+    return structured_data

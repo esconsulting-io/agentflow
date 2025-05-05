@@ -1,97 +1,132 @@
-from typing import Optional, List, Dict, Any
+from typing import Any
+
 from pydantic import BaseModel, Field
-from pydantic_ai import Agent, Tool, ModelRetry
-from pydantic_ai.exceptions import AgentRunError, ModelHTTPError, UnexpectedModelBehavior
 
-class ToolError(BaseModel):
-    """Structured error reporting for tool failures."""
-    tool_name: str = Field(description="Name of the tool that failed")
-    error_type: str = Field(description="Type of error (e.g., 'VALIDATION', 'EXECUTION', 'TIMEOUT', 'UNKNOWN')")
-    message: str = Field(description="Detailed error message or original exception string")
-    inputs: Optional[Dict[str, Any]] = Field(default=None, description="Inputs provided to the tool that caused the failure")
-    is_retryable: bool = Field(default=True, description="Indicates if this specific tool error might be resolved by a retry")
-    context: Optional[Dict[str, Any]] = Field(default=None, description="Additional context about the error")
+# --- Standard Exception Classes ---
 
-class AgentError(BaseModel):
-    """Error model for agent interactions."""
-    error_type: str = Field(description="The type of error that occurred")
-    error_message: str = Field(description="Detailed error message")
-    context: Dict[str, Any] = Field(description="Additional context about the error")
-    retryable: bool = Field(description="Whether this error can be retried")
-    max_retries: int = Field(description="Maximum number of retries for this error type")
-    retry_delay: float = Field(description="Delay in seconds before retrying")
 
-    @classmethod
-    def from_pydantic_ai_error(cls, error: Exception) -> 'AgentError':
-        """Create an AgentError from a pydanticAI error."""
-        if isinstance(error, ModelHTTPError):
-            return cls(
-                error_type="MODEL_HTTP_ERROR",
-                error_message=str(error),
-                context={"status_code": getattr(error, "status_code", None)},
-                retryable=True,
-                max_retries=3,
-                retry_delay=1.0
-            )
-        elif isinstance(error, UnexpectedModelBehavior):
-            return cls(
-                error_type="UNEXPECTED_MODEL_BEHAVIOR",
-                error_message=str(error),
-                context={},
-                retryable=True,
-                max_retries=2,
-                retry_delay=0.5
-            )
-        elif isinstance(error, AgentRunError):
-            return cls(
-                error_type="AGENT_RUN_ERROR",
-                error_message=str(error),
-                context={},
-                retryable=False,
-                max_retries=0,
-                retry_delay=0
-            )
-        else:
-            return cls(
-                error_type=type(error).__name__,
-                error_message=str(error),
-                context={},
-                retryable=True,
-                max_retries=3,
-                retry_delay=1.0
-            )
+class FrameworkError(Exception):
+    """Base class for framework-specific exceptions."""
 
-class RetryStrategy(BaseModel):
-    """Retry strategy for agent interactions."""
-    current_retry: int = Field(default=0)
-    max_retries: int = Field(default=3)
-    base_delay: float = Field(default=1.0)
-    max_delay: float = Field(default=10.0)
-    exponential_backoff: bool = Field(default=True)
-    error_history: List[AgentError] = Field(default_factory=list)
+    def __init__(self, message: str, details: dict[str, Any] | None = None):
+        super().__init__(message)
+        self.message = message
+        self.details = details or {}
 
-    def should_retry(self, error: AgentError) -> bool:
-        """Determine if we should retry based on the error and current state."""
-        if not error.retryable:
-            return False
-        if self.current_retry >= min(error.max_retries, self.max_retries):
-            return False
-        return True
 
-    def get_next_delay(self) -> float:
-        """Calculate the next delay using exponential backoff if enabled."""
-        if not self.exponential_backoff:
-            return self.base_delay
-        
-        delay = self.base_delay * (2 ** self.current_retry)
-        return min(delay, self.max_delay)
+class ToolError(FrameworkError):
+    """Base class for errors related to tool definition or execution."""
 
-    def record_error(self, error: AgentError):
-        """Record an error and increment the retry counter."""
-        self.error_history.append(error)
-        self.current_retry += 1
+    def __init__(
+        self,
+        message: str,
+        tool_name: str | None = None,
+        details: dict[str, Any] | None = None,
+        is_retryable: bool | None = None,  # Optional hint
+    ):
+        super().__init__(message, details)
+        self.tool_name = tool_name
+        # Store retryable hint directly on the exception instance
+        self._is_retryable = is_retryable
 
-    def reset(self):
-        """Reset the retry state."""
-        self.current_retry = 0
-        self.error_history = [] 
+    @property
+    def is_retryable(self) -> bool | None:
+        """Provides access to the retryable hint."""
+        return getattr(self, "_is_retryable", None)
+
+    def __str__(self):
+        return f"{type(self).__name__}(Tool: {self.tool_name}): {self.message}"
+
+
+class ToolValidationError(ToolError):
+    """Error during tool argument parsing or validation."""
+
+    def __init__(
+        self,
+        message: str,
+        tool_name: str | None = None,
+        details: dict[str, Any] | None = None,
+    ):
+        # Validation errors are typically not retryable with the same input
+        super().__init__(
+            message=message, tool_name=tool_name, details=details, is_retryable=False
+        )
+
+
+class ToolExecutionError(ToolError):
+    """Error during the actual execution of the tool's function."""
+
+    def __init__(
+        self,
+        message: str,
+        tool_name: str | None = None,
+        details: dict[str, Any] | None = None,
+        is_retryable: bool | None = None,
+        execution_id: str | None = None,
+    ):
+        super().__init__(
+            message=message,
+            tool_name=tool_name,
+            details=details,
+            is_retryable=is_retryable,
+        )
+        self.execution_id = execution_id
+
+
+class ToolRetryFailedError(ToolExecutionError):
+    """Error indicating all retry attempts for a tool have failed."""
+
+    def __init__(
+        self,
+        message: str,
+        tool_name: str | None = None,
+        attempts: int = 0,
+        last_exception: Exception | None = None,
+        details: dict[str, Any] | None = None,
+        execution_id: str | None = None,
+    ):
+        final_message = f"Tool '{tool_name}' failed after {attempts} attempt(s). Last error: {last_exception}. Original Message: {message}"
+        base_details = {"attempts": attempts, "last_exception": str(last_exception)}
+        if details:
+            base_details.update(details)
+        # Final retry failure is not retryable
+        super().__init__(
+            message=final_message,
+            tool_name=tool_name,
+            details=base_details,
+            is_retryable=False,
+            execution_id=execution_id,
+        )
+        self.attempts = attempts
+        self.last_exception = last_exception
+
+
+class ToolNotFoundError(ToolError):
+    """Error when a requested tool is not registered."""
+
+    def __init__(
+        self,
+        message: str,
+        tool_name: str | None = None,
+        details: dict[str, Any] | None = None,
+    ):
+        super().__init__(
+            message=message, tool_name=tool_name, details=details, is_retryable=False
+        )
+
+
+# --- Pydantic Data Models (Renamed/Refined) ---
+
+
+class ToolErrorData(BaseModel):
+    """Pydantic model for structured data representation of a tool error in responses/chunks."""
+
+    tool_name: str | None = Field(None, description="Name of the tool that failed")
+    # Use specific strings for error types, matching exception class names where possible
+    error_type: str = Field(
+        description="Type of error (e.g., 'ToolValidationError', 'ToolExecutionError', 'ToolNotFoundError', 'JSONDecodeError', 'TypeError')"
+    )
+    message: str = Field(description="Detailed error message")
+    # Keep optional fields for context if needed later
+    # inputs: Optional[Dict[str, Any]] = Field(default=None, description="Inputs provided to the tool that caused the failure")
+    # details: Optional[Dict[str, Any]] = Field(default=None, description="Additional context/details about the error")

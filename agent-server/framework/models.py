@@ -1,65 +1,204 @@
-from typing import Dict, List, Any, Optional, Union
-from pydantic import BaseModel, Field
 import uuid
 from datetime import datetime
+from enum import Enum
+from typing import Any, Type
+import json
+
+from pydantic import BaseModel, Field, field_validator, ValidationError
+
+
+# --- Core Models ---
 
 class HistoryMessage(BaseModel):
     """Enhanced history message with support for nested agent and tool calls."""
-    role: str
+
+    role: "MessageRole"
     content: str
     message_id: str = Field(default_factory=lambda: f"msg_{uuid.uuid4().hex[:8]}")
-    tool_results: Optional[List['ToolResponse']] = None
-    tool_calls: Optional[List[Dict[str, Any]]] = None
-    tool_call_id: Optional[str] = None
-    parent_call_id: Optional[str] = None  # Track parent call for nesting
-    call_depth: Optional[int] = 0  # Track nesting depth
-    timestamp: Optional[datetime] = Field(default_factory=datetime.now)
-    conversation_id: Optional[str] = None  # Track conversation across the system
-    error: Optional[str] = None
-    error_type: Optional[str] = None
+    tool_results: list["ToolResponse"] | None = None
+    tool_calls: list[dict[str, Any]] | None = None
+    tool_call_id: str | None = None
+    parent_call_id: str | None = None  # Track parent call for nesting
+    call_depth: int | None = 0  # Track nesting depth
+    timestamp: datetime | None = Field(default_factory=datetime.now)
+    conversation_id: str | None = None  # Track conversation across the system
+    error: str | None = None
+    error_type: str | None = None
+
 
 class AgentRequest(BaseModel):
     """Request to an agent."""
+
     message: str
-    message_id: Optional[str] = Field(default_factory=lambda: f"msg_{uuid.uuid4().hex[:8]}")
-    enabled_tools: List[str] = []
-    history: List[HistoryMessage] = []
+    message_id: str | None = Field(
+        default_factory=lambda: f"msg_{uuid.uuid4().hex[:8]}"
+    )
+    enabled_tools: list[str] = []
+    history: list[HistoryMessage] = []
     stream: bool = True
-    context: Optional[Dict[str, Any]] = None
-    conversation_id: Optional[str] = Field(default_factory=lambda: f"conv_{uuid.uuid4().hex[:8]}")
-    error: Optional[str] = None
-    error_type: Optional[str] = None
+    context: dict[str, Any] | None = None
+    conversation_id: str | None = Field(
+        default_factory=lambda: f"conv_{uuid.uuid4().hex[:8]}"
+    )
+    error: str | None = None
+    error_type: str | None = None
+
 
 class AgentResponse(BaseModel):
     """Response from an agent."""
+
     content: str
     message_id: str = Field(default_factory=lambda: f"msg_{uuid.uuid4().hex[:8]}")
-    tool_results: List['ToolResponse'] = []
-    conversation_id: Optional[str] = None
-    timestamp: Optional[datetime] = Field(default_factory=datetime.now)
-    error: Optional[str] = None
-    error_type: Optional[str] = None
+    tool_results: list["ToolResponse"] = []
+    conversation_id: str | None = None
+    timestamp: datetime | None = Field(default_factory=datetime.now)
+    error: str | None = None
+    error_type: str | None = None
+
 
 class ToolRequest(BaseModel):
     """Request to a tool."""
+
     name: str
-    arguments: Dict[str, Any]
-    call_id: Optional[str] = Field(default_factory=lambda: f"call_{uuid.uuid4().hex[:8]}")
-    parent_call_id: Optional[str] = None
-    call_depth: Optional[int] = 0
-    timestamp: Optional[datetime] = Field(default_factory=datetime.now)
-    error: Optional[str] = None
-    error_type: Optional[str] = None
-    conversation_id: Optional[str] = None  # Link to the parent conversation
+    arguments: dict[str, Any]
+    call_id: str | None = Field(default_factory=lambda: f"call_{uuid.uuid4().hex[:8]}")
+    parent_call_id: str | None = None
+    call_depth: int | None = 0
+    timestamp: datetime | None = Field(default_factory=datetime.now)
+    conversation_id: str | None = None  # Link to the parent conversation
+
 
 class ToolResponse(BaseModel):
     """Response from a tool."""
+
     name: str
     result: Any
-    call_id: Optional[str] = None
-    parent_call_id: Optional[str] = None
-    call_depth: Optional[int] = 0
-    timestamp: Optional[datetime] = Field(default_factory=datetime.now)
-    error: Optional[str] = None
-    error_type: Optional[str] = None
-    conversation_id: Optional[str] = None  # Link to the parent conversation 
+    call_id: str | None = None
+    parent_call_id: str | None = None
+    call_depth: int | None = 0
+    timestamp: datetime | None = Field(default_factory=datetime.now)
+    error: str | None = None
+    error_type: str | None = None
+    conversation_id: str | None = None  # Link to the parent conversation
+
+
+# --- Tooling & Retry Models (ADD THESE) ---
+
+class RetryStrategy(str, Enum):
+    """Defines the retry strategy for tool execution."""
+    NONE = "none"          # No retries
+    FIXED = "fixed"        # Retry with a fixed delay
+    EXPONENTIAL = "exponential" # Retry with exponential backoff
+
+class RetryConfig(BaseModel):
+    """Configuration for tool retry behavior."""
+    strategy: RetryStrategy = RetryStrategy.NONE
+    max_retries: int = 3              # Max attempts (original + retries)
+    delay: float = 1.0                # Initial delay in seconds (for fixed/exponential)
+    backoff_factor: float = 2.0       # Multiplier for delay (for exponential)
+    retry_on_exceptions: list[Type[Exception]] | None = None # Specific exceptions to trigger retry
+    max_retry_time: float | None = None # Optional overall time limit for retries
+
+class ToolExample(BaseModel):
+    """Structure for providing tool usage examples."""
+
+    input: dict[str, Any] = Field(description="Example input arguments for the tool.")
+    output: Any | None = Field(
+        None, description="Expected output for the example input."
+    )
+    description: str | None = Field(
+        None, description="Optional description explaining the example."
+    )
+
+    # Use field_validator for Pydantic V2 (Moved from decorators.py)
+    @field_validator("input", mode="before") # Use mode='before' to validate raw input
+    @classmethod
+    def check_input_is_dict(cls, v: Any) -> dict[str, Any]:
+        """Ensures input is a dictionary, attempting to parse from JSON string if needed."""
+        if isinstance(v, dict):
+            return v
+        if isinstance(v, str):
+            try:
+                parsed_v = json.loads(v)
+                if isinstance(parsed_v, dict):
+                    return parsed_v
+                else:
+                    raise ValueError(
+                        "Parsed input string did not result in a dictionary."
+                    )
+            except json.JSONDecodeError as e:
+                raise ValueError(f"Input string is not valid JSON: {e}") from e
+            except (
+                Exception
+            ) as e:  # Catch other potential errors during parsing/validation
+                raise ValueError(
+                    f"Could not process input string '{v[:100]}...': {e}"
+                ) from e
+        # If not dict or parsable string, raise error
+        raise TypeError(
+            f"Input must be a dictionary or a valid JSON string representing a dictionary, got {type(v).__name__}"
+        )
+
+
+# --- Streaming & Agent Turn Models (ADD THIS) ---
+
+class StreamingTurnResult(BaseModel):
+    """Holds the final metadata after processing a streaming LLM turn."""
+    aggregated_content: str
+    tool_calls: dict[
+        str, dict[str, str]
+    ]  # {tool_id: {"name": name, "args_str": args_str}}
+    finish_reason: str | None = None
+    parsing_errors: dict[str, str]  # {tool_id: error_json_string}
+
+
+# --- Enums ---
+
+class MessageRole(str, Enum):
+    """Standard roles used in chat messages."""
+
+    SYSTEM = "system"
+    USER = "user"
+    ASSISTANT = "assistant"
+    TOOL = "tool"
+
+
+class ChunkType(str, Enum):
+    """Types of chunks in the streaming protocol."""
+
+    CONTENT = "content"
+    TOOL_START = "tool_start"
+    TOOL_END = "tool_end"
+    ERROR = "error"
+    STREAM_START = "stream_start"
+    STREAM_END = "stream_end"
+    SUB_AGENT_RAW_CHUNK = "sub_agent_raw_chunk"  # From stream_processor - Verify if still used
+    # Add others if discovered, e.g., stream_start/end if we decide to use them
+
+
+class ErrorOrigin(str, Enum):
+    """Identifies the component where an error originated (for execution_context)."""
+
+    ARGUMENT_VALIDATION = "argument_validation"
+    TASK_CREATION_MISSING_NAME = "task_creation_missing_name"
+    INTERNAL_VALIDATION_ERROR = "internal_validation_error"
+    TASK_CREATION_TG = "task_creation_tg"  # TaskGroup creation error
+    TOOL_EXECUTOR_STREAMING = (
+        "tool_executor_streaming"  # General error in tool streaming task
+    )
+    TOOL_EXECUTOR_STREAMING_UNEXPECTED = "tool_executor_streaming_unexpected"
+    LLM_ARG_PARSING = "llm_arg_parsing" # Added during LLMProcessor review
+    LLM_STREAM = "llm_stream"  # Error during LLM stream iteration/API call
+    SUBAGENT_ITERATION = "iteration"  # Error iterating sub-agent stream in processor
+    UNKNOWN = "unknown"  # Generic fallback
+
+
+class CallableType(str, Enum):
+    """Identifies the type of callable being executed (for execution_context)."""
+
+    TOOL = "tool"
+    SUB_AGENT = "sub_agent"
+    LLM_CONTENT = "llm_content"  # Represents LLM generating text content
+    AGENT_RUN = "agent_run"  # Top-level agent execution
+    SUB_AGENT_META = "sub_agent_meta"
+    UNKNOWN = "unknown"  # Fallback

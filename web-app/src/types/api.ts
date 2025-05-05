@@ -48,6 +48,8 @@ export interface ExecutionContext {
   parent_tool_call_id?: string | null;// ID of the call that invoked a sub-agent
   error_origin?: string | null;     // Optional indicator for where an error originated
   execution_call_id?: string | null; // ID of the call that invoked a sub-agent
+  execution_id?: string;
+  parent_execution_id?: string | null;
 }
 
 export interface StreamChunk {

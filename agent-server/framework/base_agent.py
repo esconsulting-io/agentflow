@@ -1,34 +1,43 @@
-from typing import Dict, List, Any, Optional, Callable, Type, AsyncGenerator, Union, Tuple, TypedDict
-from collections.abc import AsyncGenerator as AsyncGeneratorABC # Import for type checking
-from openai import AsyncOpenAI 
-from openai.types.chat import ChatCompletionMessage, ChatCompletionMessageToolCall
-from openai.types.chat.chat_completion_chunk import ChatCompletionChunk, ChoiceDeltaToolCall
-import os
-import traceback
-from datetime import datetime
+import asyncio
 import json
 import uuid
-import asyncio
-from asyncio import Queue # Step 2: Import Queue
+from collections.abc import AsyncGenerator
+from collections.abc import (
+    AsyncGenerator as AsyncGeneratorABC,
+)
+from typing import Any, TypedDict
+
+from prompts import get_system_prompt
+from tenacity import (
+    RetryError,
+    retry,
+    retry_if_exception_type,
+    stop_after_attempt,
+    wait_exponential,
+    wait_fixed,
+)
+
+# Use direct import from the top-level package ('agent-server')
+from error_handling import ToolExecutionError, ToolNotFoundError, ToolRetryFailedError
+from .base_tool import BaseTool
+from .call_tracker import CallTracker
+from .conversation.conversation_manager import ConversationManager
+from .base_tool import BaseTool
 
 # Framework imports
-from .enhanced_logger import get_logger, LogEventType, conversation_id_var, message_id_var, call_id_var
-from .base_tool import BaseTool
-from error_handling import ToolError
+from .enhanced_logger import LogEventType, get_logger
+from .llm_service import LLMService
+from .models import AgentResponse, ToolResponse, RetryStrategy
 from .openai_utils import (
     convert_to_openai_messages,
-    create_error_chunk,
 )
-from .llm_service import LLMService
 from .registry import agent_registry
-from prompts import get_system_prompt
-from .request_tracer import get_tracer, tracer
-from .decorators import RetryStrategy
-from .call_tracker import CallTracker
-from .models import ToolResponse, AgentResponse
-from .utils.serialization import serialize_tool_result
+from .request_tracer import tracer
 from .tool_manager import ToolManager
-from .conversation_manager import ConversationManager
+
+# Import specific retryable exceptions
+from openai import APIConnectionError, APITimeoutError, RateLimitError
+import httpx # Assuming httpx is used by openai client or other tools
 
 # Get the enhanced logger
 logger = get_logger()
@@ -36,239 +45,370 @@ logger = get_logger()
 # Constants
 MAX_DEPTH = 5
 
+
 # Define the structure for pending tool call data
 class PendingToolCallData(TypedDict):
-    name: Optional[str]
-    args_chunks: List[str]
+    name: str | None
+    args_chunks: list[str]
     is_name_complete: bool
+
 
 class BaseAgent:
     """
     Base class for modular agents, managing tools via ToolManager
-    and handling execution logic.
+    and handling execution logic. Dependencies like ToolManager and CallTracker
+    are injected during initialization.
     """
+
     def __init__(
         self,
         name: str,
         llm_service: LLMService,
-        system_prompt: Optional[str] = None,
-        llm_config: Optional[Dict[str, Any]] = None, # e.g., {"model": "gpt-4o-mini", "temperature": 0.7}
-        examples: Optional[List[Dict[str, Any]]] = None,
+        tool_manager: ToolManager,
+        call_tracker: CallTracker,
+        system_prompt: str | None = None,
+        llm_config: dict[str, Any] | None = None,
+        examples: list[dict[str, Any]] | None = None,
+        icon: str | None = None,
     ):
+        """
+        Initializes the BaseAgent with injected dependencies.
+
+        Args:
+            name: The name of the agent.
+            llm_service: An instance conforming to the LLMService protocol.
+            tool_manager: An instance of ToolManager specific to this agent.
+            call_tracker: An instance of CallTracker (can be shared or per-agent).
+            system_prompt: Optional system prompt string. If None, generated automatically.
+            llm_config: Optional dictionary for LLM configuration (e.g., model, temperature).
+            examples: Optional list of example interactions for prompt generation.
+            icon: Optional string identifier for a UI icon associated with the agent.
+        """
         self.name = name
         self.description = ""
         self.history = []
-        self.stream_depth = 0  # Track nesting level for streaming
-        
-        # Log agent initialization
-        logger.info(f"Initializing agent: {name}", 
-                   event=LogEventType.SYSTEM_INFO,
-                   agent=name)
-        
+        self.stream_depth = 0
+
+        logger.info(
+            f"Initializing agent: {name}", event=LogEventType.SYSTEM_INFO, agent=name
+        )
+
+        # --- LLM Service and Config ---
+        if not isinstance(llm_service, LLMService):
+            raise TypeError("llm_service must implement the LLMService protocol.")
+        self.llm_service = llm_service
+
         default_llm_config = {"model": "gpt-4o-mini", "temperature": 0.7}
         self.llm_config = llm_config or default_llm_config
         if "model" not in self.llm_config:
-             logger.warning(f"Agent '{self.name}' llm_config missing 'model'. Defaulting to gpt-4o-mini.")
-             self.llm_config["model"] = "gpt-4o-mini"
-        
-        # Store the provided LLM service instance
-        if not isinstance(llm_service, LLMService):
-            raise TypeError("llm_service must implement the LLMService protocol (create_completion, create_stream methods).")
-        self.llm_service = llm_service
-        
-        # Set the system prompt using provided value or generate one
-        self.system_prompt = system_prompt or get_system_prompt(
-            agent_type=self.name,
-            # Will use available tools once they're registered
-            examples=examples
-        )
-        
-        # Instantiate ToolManager
-        self.tool_manager = ToolManager(agent_name=self.name)
-        
-        # Track active tool calls initiated *by this agent instance*
-        self._active_tool_call_tasks: Dict[str, asyncio.Task] = {}
-        logger.info(f"Initialized BaseAgent: {self.name} using model {self.llm_config.get('model')} via {type(llm_service).__name__}")
+            logger.warning(
+                f"Agent '{self.name}' llm_config missing 'model'. Defaulting to gpt-4o-mini."
+            )
+            self.llm_config["model"] = "gpt-4o-mini"
 
-        self.call_tracker = CallTracker()
+        # --- Inject Dependencies ---
+        if not isinstance(tool_manager, ToolManager):
+            raise TypeError(
+                f"tool_manager must be an instance of ToolManager, got {type(tool_manager)}"
+            )
+        self.tool_manager = tool_manager
+
+        if not isinstance(call_tracker, CallTracker):
+            raise TypeError(
+                f"call_tracker must be an instance of CallTracker, got {type(call_tracker)}"
+            )
+        self.call_tracker = call_tracker
+
+        # --- System Prompt ---
+        self.system_prompt = system_prompt or get_system_prompt(
+            agent_type=self.name, examples=examples
+        )
+
+        # --- Other Initialization ---
+        self._active_tool_call_tasks: dict[str, asyncio.Task] = {}
+
         logger.info(
-            "Agent initialized",
+            "Agent initialized with injected dependencies",
             event=LogEventType.SYSTEM_INFO,
             agent=self.name,
             data={
                 "llm_config": self.llm_config,
-                "system_prompt_length": len(self.system_prompt) if self.system_prompt else 0,
+                "system_prompt_length": (
+                    len(self.system_prompt) if self.system_prompt else 0
+                ),
                 "examples_count": len(examples) if examples else 0,
-            }
+                "tool_manager_id": id(self.tool_manager),
+                "call_tracker_id": id(self.call_tracker),
+            },
         )
 
     # --- Tool Management (Delegated) ---
-    def register_tool(self, *args, **kwargs) -> BaseTool:
-        """Registers a tool by delegating to the ToolManager."""
-        # No need to log here, ToolManager logs it
-        return self.tool_manager.register_tool(*args, **kwargs)
+    def register_tool(self, tool_instance: BaseTool):
+        """Registers a tool by delegating to the ToolManager, adding uniqueness check."""
+        if not isinstance(tool_instance, BaseTool):
+             raise TypeError("Object to register must be an instance of BaseTool.")
 
-    def list_tools(self, format: str = 'openai') -> List[Any]:
+        tool_name = tool_instance.name
+        # *** Tool Uniqueness Check ***
+        if self.tool_manager.get_tool(tool_name) is not None:
+            # Raise ValueError if the tool name already exists for this agent
+            raise ValueError(f"Duplicate tool name: Tool '{tool_name}' is already registered for agent '{self.name}'.")
+
+        # If check passes, delegate to ToolManager's registration
+        self.tool_manager.register_tool(tool_instance)
+        # Logging moved inside ToolManager.register_tool for consistency
+
+    def list_tools(self, format: str = "openai") -> list[Any]:
         """Lists available tools by delegating to the ToolManager."""
         return self.tool_manager.list_tools(format=format)
 
     async def call_tool(
         self,
         tool_name: str,
-        tool_call_id: Optional[str] = None,
-        stream: bool = False,
-        **kwargs: Any
-    ) -> Tuple[Any, Optional[str], Optional[str]]:
+        validated_args: dict[str, Any],
+        tool_call_id: str | None = None,  # This is the LLM's ID
+        conversation_id: str | None = None,
+        # Add parent_execution_id here for clarity, it comes from ToolExecutor
+        parent_execution_id: str | None = None,
+        # message_id: str | None = None, # Uncomment if needed later
+        # history: list[dict] | None = None, # Uncomment if needed later
+        stream: bool = True,
+    ) -> tuple[Any, str | None, str | None]:
         """
-        Call a tool, track interaction, and return result, execution ID, and callable type.
+        Call a tool using pre-validated arguments, track interaction, handle retries,
+        inject error context, and return result, execution ID, and callable type.
+
+        Args:
+            tool_name: The name of the tool to call.
+            validated_args: A dictionary of arguments already validated against the tool's schema.
+            tool_call_id: The original tool_call_id from the LLM requesting this execution.
+            conversation_id: The ID of the current conversation.
+            parent_execution_id: The framework execution ID of the calling context (e.g., master agent run).
+            stream: Boolean indicating streaming preference (primarily for sub-agents).
+
+        Returns:
+            Tuple containing:
+            - Result (ToolResponse for sync tools/errors, AsyncGenerator for streaming sub-agents).
+            - Execution Call ID (from CallTracker for the successful/last failed attempt).
+            - Callable Type ('tool' or 'sub_agent').
+
+        Raises:
+            ToolNotFoundError: If the tool is not found.
+            ToolExecutionError: If execution fails after retries or is not retryable.
+            ToolRetryFailedError: If all retry attempts fail (wrapped in RetryError).
         """
-        conversation_id = kwargs.pop('conversation_id', None)
         tool_instance = self.tool_manager.get_tool(tool_name)
-        callable_type = None # Default
 
         if not tool_instance:
-            logger.error(f"Agent '{self.name}' attempted to call unknown tool '{tool_name}'")
-            error_response = ToolResponse(
-                name=tool_name,
-                result=None,
-                call_id=None, 
-                parent_call_id=tool_call_id, # Pass original LLM tool call ID if available
-                error=f"Tool '{tool_name}' is not registered with agent '{self.name}'.",
-                error_type="UNKNOWN_TOOL",
-                conversation_id=conversation_id
+            raise ToolNotFoundError(
+                message=f"Tool '{tool_name}' is not registered with agent '{self.name}'.",
+                tool_name=tool_name,
             )
-            return error_response, None, None # Return None for type
-        
-        # Determine callable type
-        is_sub_agent = hasattr(tool_instance.func, '_is_sub_agent_wrapper') and getattr(tool_instance.func, '_is_sub_agent_wrapper', False)
-        if is_sub_agent:
-            callable_type = 'sub_agent'
-        elif hasattr(tool_instance.func, '__tool_metadata__') and getattr(getattr(tool_instance.func, '__tool_metadata__', {}), 'callable_type', None):
-             # Check for explicit type from decorator if added later
-             callable_type = getattr(tool_instance.func.__tool_metadata__, 'callable_type')
-        else:
-            callable_type = 'tool' # Default to 'tool' if not sub-agent
 
-        call_id = self.call_tracker.start_call( # Add callable_type to tracking? (Optional)
-            call_type=callable_type, # Use determined type here
-            parent_id=tool_call_id,
-            agent_name=self.name,
-            tool_name=tool_name
+        callable_type = tool_instance.callable_type
+        is_sub_agent = callable_type == "sub_agent"
+
+        # --- Prepare Retry Configuration ---
+        retry_enabled = (
+            tool_instance.retry_strategy
+            and tool_instance.retry_strategy != RetryStrategy.NONE
         )
+        max_attempts = (
+            (tool_instance.max_retries or 0) + 1 if retry_enabled else 1
+        )
+        retry_kwargs = {"stop": stop_after_attempt(max_attempts)}
+        if retry_enabled:
+            # Define wait strategy
+            if tool_instance.retry_strategy == RetryStrategy.EXPONENTIAL_BACKOFF:
+                retry_kwargs["wait"] = wait_exponential(
+                    multiplier=(tool_instance.backoff_factor or 1),
+                    min=(tool_instance.retry_delay or 0.1), max=10,
+                )
+            else: # Simple or Conditional (use fixed delay for now)
+                retry_kwargs["wait"] = wait_fixed(tool_instance.retry_delay or 0.5)
+            # Define exceptions to retry on
+            if tool_instance.retry_on_exceptions:
+                retry_kwargs["retry"] = retry_if_exception_type(tuple(tool_instance.retry_on_exceptions))
+            else: # Default transient errors
+                default_retry_exceptions = (
+                    APIConnectionError, APITimeoutError, RateLimitError,
+                    httpx.TimeoutException, httpx.NetworkError,
+                    asyncio.TimeoutError, IOError
+                 )
+                retry_kwargs["retry"] = retry_if_exception_type(default_retry_exceptions)
+            logger.debug(f"Retry enabled for tool '{tool_name}': Strategy={tool_instance.retry_strategy}, MaxAttempts={max_attempts}")
 
-        with logger.with_context(call_id=call_id, agent=self.name, tool=tool_name):
-            tracer.log( # Log the type
-                LogEventType.TOOL_START if callable_type == 'tool' else LogEventType.AGENT_CALL_START,
-                {"tool_name": tool_name, "arguments": kwargs, "is_sub_agent": is_sub_agent, "callable_type": callable_type, "requested_stream": stream}, # Added callable_type
-                agent=self.name, tool=tool_name
+
+        # --- Define the core execution logic (to be retried) ---
+        async def attempt_tool_call():
+            call_id = self.call_tracker.start_call(
+                call_type=callable_type,
+                parent_execution_id=parent_execution_id,
+                agent_name=self.name,
+                tool_name=tool_name
             )
+            result = None
+            error = None # Define error here for clarity in except block
             try:
-                # Add conversation_id and the LLM's tool_call_id back to kwargs before calling the tool/wrapper
-                # The wrapper needs the LLM's tool_call_id to pass as parent_call_id to the sub-agent's run
-                if conversation_id is not None:
-                    kwargs['conversation_id'] = conversation_id
-                if tool_call_id is not None:
-                     # Pass the LLM tool call ID for the wrapper to use as parent_call_id for sub-agent's run
-                     kwargs['tool_call_id'] = tool_call_id 
-
-                # Pass the stream preference if it's a sub-agent
-                if is_sub_agent:
-                    kwargs['stream'] = stream 
-
-                # Call the tool/wrapper's func directly via BaseTool's __call__
-                result = await tool_instance(**kwargs)
-
-                # --- Handling the result ---
-                if is_sub_agent and isinstance(result, AsyncGeneratorABC):
-                    # If it's a streaming sub-agent, return the generator directly
+                with logger.with_context(call_id=call_id, agent=self.name, tool=tool_name):
+                    # --- Logging TOOL_START / AGENT_CALL_START ---
                     tracer.log(
-                        LogEventType.AGENT_CALL_START,
-                        {"tool_name": tool_name, "status": "streaming"},
-                        agent=self.name,
-                        tool=tool_name
+                        (LogEventType.TOOL_START if callable_type == "tool" else LogEventType.AGENT_CALL_START),
+                        {
+                            "tool_name": tool_name, "arguments": validated_args, "is_sub_agent": is_sub_agent,
+                            "attempt": attempt_tool_call.retry.statistics["attempt_number"] if retry_enabled else 1,
+                        },
+                        agent=self.name, tool=tool_name,
                     )
-                    # Return generator AND the execution call_id
-                    return result, call_id, callable_type
-                else:
-                    # For regular tools or non-streaming sub-agents, or errors returned directly
-                    
-                    # Check if the result itself indicates an error (e.g., dict from sync sub-agent error)
-                    error_details = None
-                    actual_result = result
-                    if isinstance(result, dict) and "error" in result:
-                        error_details = result
-                        actual_result = None # Don't put the error dict in the result field
 
-                tool_response = ToolResponse(
-                    name=tool_name,
-                        result=actual_result, 
-                        call_id=call_id, # The call_id generated by call_tracker for this specific execution
-                        parent_call_id=tool_call_id, # The original LLM tool_call_id that requested this
-                        conversation_id=conversation_id,
-                        error=error_details.get("error") if error_details else None,
-                        error_type=error_details.get("error_type") if error_details else None
-                    )
-                    
-                # End tracking the tool call immediately for non-streaming results/errors
-                self.call_tracker.end_call(
-                    call_id=call_id,
-                        result=tool_response if not error_details else None, 
-                        error=tool_response.error
-                    )
-                    
-                log_event = LogEventType.TOOL_END if callable_type == 'tool' else LogEventType.AGENT_CALL_END
-                log_data = {"tool_name": tool_name}
-                if tool_response.error:
-                    log_event = LogEventType.TOOL_ERROR if callable_type == 'tool' else LogEventType.AGENT_ERROR
-                    log_data["error"] = tool_response.error
-                else:
-                    # Ensure result is not None before stringifying
-                    res_str = str(tool_response.result) if tool_response.result is not None else "None"
-                    log_data["result"] = res_str[:200] + ("..." if len(res_str) > 200 else "")
+                    tool_kwargs = validated_args.copy()
 
-                tracer.log(log_event, log_data, agent=self.name, tool=tool_name)
-                # Return response AND the execution call_id
-                return tool_response, call_id, callable_type
+                    if is_sub_agent:
+                        # Sub-agent wrappers *do* expect stream and kwargs which contain context
+                        tool_kwargs["stream"] = stream
+                        # Pass necessary context *within* kwargs for sub-agent wrapper
+                        if conversation_id is not None:
+                           tool_kwargs["conversation_id"] = conversation_id # Re-add specifically for sub-agent wrapper
+                        tool_kwargs["execution_id"] = call_id # Re-add specifically for sub-agent wrapper
+                        logger.debug(f"Calling sub-agent wrapper '{tool_name}' with stream={stream}...")
+
+                    # --- Execute Tool ---
+                    # Now tool_kwargs only contains validated args for standard tools,
+                    # but includes stream/conversation_id/execution_id for sub-agent wrappers
+                    result = await tool_instance(**tool_kwargs)
+
+
+                    # --- Logging TOOL_END / AGENT_CALL_END (Success) ---
+                    log_event = (LogEventType.TOOL_END if callable_type == "tool" else LogEventType.AGENT_CALL_END)
+                    log_data = {"tool_name": tool_name, "status": "success"}
+                    if not (is_sub_agent and isinstance(result, AsyncGeneratorABC)):
+                        res_str = str(result) if result is not None else "None"
+                        log_data["result_preview"] = res_str[:100] + ("..." if len(res_str) > 100 else "")
+                    tracer.log(log_event, log_data, agent=self.name, tool=tool_name)
+
+                    # --- End Tracker Call (Success) ---
+                    self.call_tracker.end_call(execution_id=call_id, result=result)
+                    return result, call_id # Return result and this attempt's execution_id
 
             except Exception as e:
-                 # This catches exceptions raised during tool_instance(**kwargs) call
-                error_response = ToolResponse(
-                    name=tool_name,
-                    result=None,
-                    call_id=call_id, # The call_id for this specific execution attempt
-                    parent_call_id=tool_call_id, # The original LLM tool_call_id
-                    error=str(e),
-                    error_type=type(e).__name__,
-                    conversation_id=conversation_id
+                error = e # Assign error for logging/tracking
+                # --- Logging TOOL_ERROR / AGENT_ERROR ---
+                logger.warning(
+                    f"Attempt {attempt_tool_call.retry.statistics['attempt_number'] if retry_enabled else 1} for tool '{tool_name}' failed: {e}",
+                    exc_info=False, # Keep exc_info=False unless needed for deep debug
                 )
-                # Ensure call tracking ends on exception
-                self.call_tracker.end_call(call_id=call_id, error=str(e))
-
-                log_event = LogEventType.TOOL_ERROR if callable_type == 'tool' else LogEventType.AGENT_ERROR
+                log_event = (LogEventType.TOOL_ERROR if callable_type == "tool" else LogEventType.AGENT_ERROR)
                 tracer.log(
                     log_event,
-                    {"tool_name": tool_name, "error": str(e)},
-                    agent=self.name,
-                    tool=tool_name
+                    {
+                        "tool_name": tool_name, "error": str(e), "error_type": type(e).__name__,
+                        "attempt": attempt_tool_call.retry.statistics["attempt_number"] if retry_enabled else 1,
+                    },
+                    agent=self.name, tool=tool_name,
                 )
-                logger.error(f"Error calling tool/sub-agent '{tool_name}': {e}", exc_info=True)
-                # Return error response AND the execution call_id
-                return error_response, call_id, callable_type
 
-    # --- Core Agent Logic --- 
-    
+                # --- End Tracker Call (Error) ---
+                self.call_tracker.end_call(execution_id=call_id, error=error)
+                raise e  # Re-raise exception for tenacity
+
+        # --- Apply the retry decorator ---
+        if retry_enabled:
+            retry_decorator = retry(**retry_kwargs)
+            decorated_attempt_call = retry_decorator(attempt_tool_call)
+        else:
+            decorated_attempt_call = attempt_tool_call
+
+        # --- Execute the (potentially retried) call ---
+        final_result = None
+        execution_call_id = None # Holds ID of final attempt
+        final_error = None
+
+        try:
+            final_result, execution_call_id = await decorated_attempt_call()
+            # --- Process Successful Result ---
+            if is_sub_agent and isinstance(final_result, AsyncGeneratorABC):
+                return final_result, execution_call_id, callable_type
+            else:
+                tool_response = ToolResponse(
+                    name=tool_name, result=final_result, call_id=execution_call_id,
+                    llm_tool_call_id=tool_call_id, conversation_id=conversation_id,
+                    error=None, error_type=None,
+                )
+                return tool_response, execution_call_id, callable_type
+
+        except RetryError as e:
+            final_error = e.last_attempt.exception() if e.last_attempt else ToolExecutionError(
+                "RetryError with no last attempt info", tool_name=tool_name
+            )
+            logger.error(f"Tool call '{tool_name}' failed after all retry attempts: {final_error}")
+            # --- FIX 3: Use correct parent ID for lookup ---
+            last_attempt_execution_id = self.call_tracker.get_last_id_for_parent(
+                parent_execution_id=parent_execution_id # Use the actual parent ID
+                # Do NOT pass llm_tool_call_id here
+            )
+            if not last_attempt_execution_id:
+                logger.error(f"Could not retrieve last execution ID for failed tool call '{tool_name}' (Parent: {parent_execution_id}). Error response will lack specific execution ID.")
+                execution_call_id_for_response = None
+            else:
+                 execution_call_id_for_response = last_attempt_execution_id
+
+            # --- Create ToolResponse for RetryError ---
+            error_type_str = type(final_error).__name__
+            error_message = str(final_error)
+            if isinstance(final_error, ToolExecutionError) and not final_error.execution_id:
+                 final_error.execution_id = execution_call_id_for_response
+            tool_response = ToolResponse(
+                name=tool_name, result=None, call_id=execution_call_id_for_response,
+                llm_tool_call_id=tool_call_id, conversation_id=conversation_id,
+                error=error_message, error_type=error_type_str,
+            )
+            # Note: call_tracker.end_call was already called inside the failed attempt's except block
+            return tool_response, execution_call_id_for_response, callable_type
+
+        except Exception as e:
+             # --- Handle unexpected errors outside the retry loop ---
+            logger.exception(f"Unexpected error during call_tool for '{tool_name}': {e}")
+            last_exec_id = None
+            # Try to find last attempt ID if retries were enabled
+            if retry_enabled and parent_execution_id: # Check parent_execution_id exists
+                 try:
+                    # --- FIX 3 (Applied Here Too): Use correct parent ID ---
+                    last_exec_id = self.call_tracker.get_last_id_for_parent(
+                        parent_execution_id=parent_execution_id
+                        # Do NOT pass llm_tool_call_id here
+                    )
+                 except Exception as lookup_err:
+                     logger.error(f"Error looking up last execution ID during unexpected error handling: {lookup_err}")
+
+            # --- Create ToolResponse for unexpected error ---
+            error_response = ToolResponse(
+                 name=tool_name, result=None, call_id=last_exec_id, # Use looked-up ID or None
+                 llm_tool_call_id=tool_call_id, conversation_id=conversation_id,
+                 error=str(e), error_type=type(e).__name__
+            )
+             # If an execution ID was found, ensure its call record is ended
+            if last_exec_id:
+                 # Check if it's still active before ending (might have ended in a failed attempt)
+                 if self.call_tracker.get_call_by_id(last_exec_id): # Assumes get_call_by_id checks active_calls
+                      logger.warning(f"Ending call record {last_exec_id} due to unexpected error outside retry loop.")
+                      self.call_tracker.end_call(execution_id=last_exec_id, error=e)
+
+            return error_response, last_exec_id, callable_type
+
+    # --- Core Agent Logic ---
+
     async def call_agent(
         self,
         agent_name: str,
         message: str,
-        history: Optional[List[Dict]] = None,
+        history: list[dict] | None = None,
         stream: bool = True,
-        parent_call_id: Optional[str] = None,
-        conversation_id: Optional[str] = None,
-    ) -> Union[AgentResponse, AsyncGenerator[Dict[str, Any], None]]:
+        parent_call_id: str | None = None,
+        conversation_id: str | None = None,
+    ) -> AgentResponse | AsyncGenerator[dict[str, Any], None]:
         """
         Call another agent and track the interaction.
-        
+
         Args:
             agent_name: Name of the agent to call
             message: Message to send to the agent
@@ -276,7 +416,7 @@ class BaseAgent:
             stream: Whether to stream the response
             parent_call_id: ID of the parent call (if any)
             conversation_id: ID of the conversation (if any)
-            
+
         Returns:
             The agent's response
         """
@@ -287,20 +427,22 @@ class BaseAgent:
                 error_msg,
                 event=LogEventType.AGENT_ERROR,
                 agent=self.name,
-                data={"target_agent": agent_name}
+                data={"target_agent": agent_name},
             )
             raise ValueError(error_msg)
-            
+
         # Start tracking the agent call
         call_id = self.call_tracker.start_call(
             call_type="agent",
-            parent_id=parent_call_id,
-            agent_name=agent_name, # This is the target agent
-            message=message
+            parent_execution_id=parent_call_id,
+            agent_name=agent_name,  # This is the target agent
+            message=message,
         )
 
         # Set context for logs related to *this specific call* to another agent
-        with logger.with_context(call_id=call_id, agent=self.name): # Context agent is the *caller* (self.name)
+        with logger.with_context(
+            call_id=call_id, agent=self.name
+        ):  # Context agent is the *caller* (self.name)
             try:
                 logger.info(
                     f"Calling agent '{agent_name}'",
@@ -308,7 +450,7 @@ class BaseAgent:
                     data={
                         "target_agent": agent_name,
                         "message": message,
-                    }
+                    },
                 )
 
                 # Call the target agent's run method
@@ -316,14 +458,13 @@ class BaseAgent:
                     message=message,
                     history=history,
                     stream=stream,
-                    parent_call_id=call_id, 
-                    conversation_id=conversation_id 
+                    parent_call_id=call_id,
+                    conversation_id=conversation_id,
                 )
 
                 # End tracking *this* agent call
                 self.call_tracker.end_call(
-                    call_id=call_id,
-                    result=response # Might be large or a generator
+                    execution_id=call_id, result=response  # Might be large or a generator
                 )
 
                 logger.info(
@@ -331,17 +472,14 @@ class BaseAgent:
                     event=LogEventType.AGENT_CALL_END,
                     data={
                         "target_agent": agent_name,
-                    }
+                    },
                 )
 
                 return response
 
             except Exception as e:
                 # End tracking *this* agent call with error
-                self.call_tracker.end_call(
-                    call_id=call_id,
-                    error=str(e)
-                )
+                self.call_tracker.end_call(execution_id=call_id, error=str(e))
 
                 logger.error(
                     f"Error calling agent {agent_name}: {str(e)}",
@@ -350,7 +488,7 @@ class BaseAgent:
                         "target_agent": agent_name,
                         "error": str(e),
                     },
-                    exc_info=True
+                    exc_info=True,
                 )
 
                 # Create an AgentResponse with error information (imported at top)
@@ -358,7 +496,7 @@ class BaseAgent:
                     content=f"Error calling agent {agent_name}: {str(e)}",
                     error=str(e),
                     error_type=type(e).__name__,
-                    conversation_id=conversation_id # Pass back conversation_id
+                    conversation_id=conversation_id,  # Pass back conversation_id
                 )
 
                 return error_response
@@ -366,23 +504,23 @@ class BaseAgent:
     async def run(
         self,
         message: str,
-        history: Optional[List[Dict]] = None,
+        history: list[dict] | None = None,
         stream: bool = True,
-        parent_call_id: Optional[str] = None,
-        conversation_id: Optional[str] = None,
-        message_id: Optional[str] = None,
-    ) -> Union[AgentResponse, AsyncGenerator[Dict[str, Any], None]]:
+        parent_call_id: str | None = None,
+        conversation_id: str | None = None,
+        message_id: str | None = None,
+    ) -> AgentResponse | AsyncGenerator[dict[str, Any], None]:
         """
         Run the agent by delegating to the ConversationManager.
         """
         current_message_id = message_id or str(uuid.uuid4())
         call_id = self.call_tracker.start_call(
             call_type="agent_run",
-            parent_id=parent_call_id,
+            parent_execution_id=parent_call_id,
             agent_name=self.name,
-            message=message
+            message=message,
         )
-        
+
         with logger.with_context(
             conversation_id=conversation_id,
             message_id=current_message_id,
@@ -393,7 +531,7 @@ class BaseAgent:
                 "conversation_id": conversation_id,
                 "message_id": current_message_id,
                 "call_id": call_id,
-                "agent": self.name
+                "agent": self.name,
             }
             try:
                 messages = convert_to_openai_messages(history) if history else []
@@ -406,46 +544,47 @@ class BaseAgent:
                     response_gen = convo_manager.run_streaming(
                         messages=messages,
                         log_context_ids=log_context_ids,
-                        conversation_id=conversation_id
+                        conversation_id=conversation_id,
                     )
                     return response_gen
                 else:
-                    agent_response: AgentResponse = await convo_manager.run_non_streaming(
-                        messages=messages,
-                        log_context_ids=log_context_ids,
-                        conversation_id=conversation_id
+                    agent_response: AgentResponse = (
+                        await convo_manager.run_non_streaming(
+                            messages=messages,
+                            log_context_ids=log_context_ids,
+                            conversation_id=conversation_id,
+                        )
                     )
-                    self.call_tracker.end_call(call_id=call_id, result=agent_response)
+                    self.call_tracker.end_call(execution_id=call_id, result=agent_response)
                     logger.info(
                         "Agent run completion event (non-streaming)",
                         event=LogEventType.AGENT_END,
-                        data=agent_response.model_dump(exclude={'tool_results': {'__all__': {'result'}}})
+                        data=agent_response.model_dump(
+                            exclude={"tool_results": {"__all__": {"result"}}}
+                        ),
                     )
                     return agent_response
 
             except Exception as e:
-                self.call_tracker.end_call(
-                    call_id=call_id,
-                    error=str(e)
-                )
-                
+                self.call_tracker.end_call(execution_id=call_id, error=str(e))
+
                 logger.error(
                     f"Error in agent run: {str(e)}",
                     event=LogEventType.AGENT_ERROR,
                     data={
                         "error": str(e),
                     },
-                    exc_info=True
+                    exc_info=True,
                 )
-                
+
                 error_response = AgentResponse(
                     content=f"Error in agent run: {str(e)}",
                     error=str(e),
                     error_type=type(e).__name__,
                     conversation_id=conversation_id,
-                    message_id=current_message_id
+                    message_id=current_message_id,
                 )
-                
+
                 return error_response
 
     # --- Tool Cancellation ---
@@ -458,18 +597,26 @@ class BaseAgent:
         if task and not task.done():
             try:
                 task.cancel()
-                await task # Allow cancellation to propagate
+                await task  # Allow cancellation to propagate
                 logger.info(f"Agent '{self.name}' cancelled tool call {tool_call_id}")
                 return True
             except asyncio.CancelledError:
-                logger.info(f"Tool call {tool_call_id} cancellation confirmed for agent '{self.name}'.")
+                logger.info(
+                    f"Tool call {tool_call_id} cancellation confirmed for agent '{self.name}'."
+                )
                 return True
             except Exception as e:
-                logger.error(f"Error during cancellation of tool call {tool_call_id} for agent '{self.name}': {e}")
+                logger.error(
+                    f"Error during cancellation of tool call {tool_call_id} for agent '{self.name}': {e}"
+                )
                 return False
         elif task:
-            logger.warning(f"Agent '{self.name}' attempted to cancel tool call {tool_call_id} which was already done.")
+            logger.warning(
+                f"Agent '{self.name}' attempted to cancel tool call {tool_call_id} which was already done."
+            )
             return False
         else:
-            logger.warning(f"Agent '{self.name}' attempted to cancel unknown or already completed tool call ID: {tool_call_id}")
+            logger.warning(
+                f"Agent '{self.name}' attempted to cancel unknown or already completed tool call ID: {tool_call_id}"
+            )
             return False

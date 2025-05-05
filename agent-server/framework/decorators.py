@@ -1,112 +1,164 @@
-from typing import Optional, Dict, Any, Callable, List, TYPE_CHECKING, Union, Type
-import logging
+import ast
 import asyncio
 import inspect
+import json
+import logging
 import re
-from functools import wraps
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
+from functools import wraps
+from typing import TYPE_CHECKING, Any, Union, get_type_hints
+
+from pydantic import BaseModel, Field, ValidationError, create_model, field_validator
 
 # Use TYPE_CHECKING to avoid circular import issues with type hints
 if TYPE_CHECKING:
     from .base_agent import BaseAgent
 
 # Import framework registries/lists from the new location
-from .registry import agent_registry, deferred_registrations
 from prompts import get_system_prompt
+from .tool_manager import ToolManager
+
+from .call_tracker import CallTracker
+from .registry import deferred_registrations
+
+from .models import RetryStrategy, RetryConfig, ToolExample
+
+# --- ADD BaseAgent import ONLY for type hints if necessary ---
+# Or rely on TYPE_CHECKING block above
 
 logger = logging.getLogger(__name__)
 
-class RetryStrategy(str, Enum):
-    """Retry strategies for tools."""
-    NONE = "none"
-    SIMPLE = "simple"
-    EXPONENTIAL_BACKOFF = "exponential_backoff"
-    CONDITIONAL = "conditional"
 
 @dataclass
 class ToolMetadata:
-    agent: List[str]  # List of agent names this tool is registered with
+    agent: list[str]  # List of agent names this tool is registered with
     name: str
     description: str
-    tags: Optional[List[str]] = None
-    group: Optional[str] = None
+    args_schema: type[BaseModel] | None = None
+    tags: list[str] | None = None
+    group: str | None = None
+    icon: str | None = None
+    callable_type: str = "tool"
     
     # Retry configuration
-    max_retries: Optional[int] = None
-    retry_strategy: Optional[RetryStrategy] = None
-    retry_delay: Optional[float] = None
-    backoff_factor: Optional[float] = None
-    retry_on_exceptions: Optional[List[Type[Exception]]] = None
-    max_retry_time: Optional[float] = None
+    max_retries: int | None = None
+    retry_strategy: RetryStrategy | None = None
+    retry_delay: float | None = None
+    backoff_factor: float | None = None
+    retry_on_exceptions: list[type[Exception]] | None = None
+    max_retry_time: float | None = None
     
     # Examples and parameter descriptions
-    examples: Optional[List[Dict[str, Any]]] = None
-    param_descriptions: Optional[Dict[str, str]] = None
+    examples: list[ToolExample] | None = None
+    param_descriptions: dict[str, str] | None = None
 
-def extract_examples_from_docstring(docstring: str) -> List[Dict[str, Any]]:
+
+def extract_examples_from_docstring(docstring: str) -> list[ToolExample]:
     """
-    Extract examples from a docstring.
-    
-    Looks for sections marked with "Examples:" and parses the code blocks that follow.
+    Extract examples from a docstring and attempt to parse into ToolExample objects.
+    Looks for sections marked with "Examples:" and parses doctest-like format.
     """
     if not docstring:
         return []
     
-    examples = []
+    parsed_examples: list[ToolExample] = []
     # Find the Examples section
-    match = re.search(r'Examples?:(.*?)(?:$|(?:\n\s*\n)|\Z)', docstring, re.DOTALL)
+    match = re.search(
+        r"Examples?:(.*?)(?:$|(?:\\n\\s*\\n)|\\Z)", docstring, re.DOTALL | re.IGNORECASE
+    )
     if not match:
         return []
     
     examples_text = match.group(1).strip()
+    doctest_examples = re.findall(
+        r">>>(.+?)(?:\\n(?!>>>)(.+?))?(?=\\n>>>|\\Z)", examples_text, re.DOTALL
+    )
     
-    # Parse examples in doctest format (>>> followed by code)
-    doctest_examples = re.findall(r'>>>(.+?)\n(.+?)(?=\n>>>|\Z)', examples_text, re.DOTALL)
     for input_code, output_code in doctest_examples:
+        input_dict = None
+        output_val = None
+        example_desc = None  # Potential future enhancement: parse descriptions too
+
         try:
-            # Clean and parse the input
             input_code = input_code.strip()
-            func_match = re.match(r'([a-zA-Z0-9_]+)\((.*)\)', input_code)
+            # Focus on parsing key=value pairs for the input dictionary
+            func_match = re.match(
+                r"[a-zA-Z0-9_]+\((.*)\)", input_code
+            )  # Match func(...)
             if func_match:
-                func_name = func_match.group(1)
-                params_str = func_match.group(2)
-                
-                # Parse parameters
-                # This is a simplified parser and may not handle all cases correctly
-                # For complex parameter parsing, consider using ast.parse
+                params_str = func_match.group(1).strip()
                 params = {}
-                if params_str:
-                    # Handle keyword arguments
-                    if '=' in params_str:
-                        for param in params_str.split(','):
-                            if '=' in param:
-                                key, value = param.split('=', 1)
-                                params[key.strip()] = eval(value.strip())
-                            else:
-                                # Positional arguments not supported in this simple parser
-                                pass
+                # Simplified key=value parsing (adjust regex if needed)
+                kwarg_matches = re.findall(
+                    r"(\w+)\s*=\s*(\'.*?\'|\".*?\"|\[.*?\]|\{.*?\}|[^,]+)", params_str
+                )
+                for key, value_str in kwarg_matches:
+                    key = key.strip()
+                    value_str = value_str.strip()
+                    try:
+                        params[key] = ast.literal_eval(value_str)
+                    except (ValueError, SyntaxError) as parse_error:
+                        logger.warning(
+                            f"Could not parse example param value '{value_str}' for key '{key}' in '{input_code}': {parse_error}"
+                        )
+                        continue
+                input_dict = params
+            else:
+                # Maybe it's just a dictionary literal?
+                try:
+                    parsed_literal = ast.literal_eval(input_code)
+                    if isinstance(parsed_literal, dict):
+                        input_dict = parsed_literal
                     else:
-                        # Handle positional arguments (very simplified)
-                        # This doesn't handle complex types correctly
-                        args = params_str.split(',')
-                        for i, arg in enumerate(args):
-                            params[f"arg{i}"] = eval(arg.strip())
-            
-                # Parse the output
-                output = eval(output_code.strip())
-                
-                examples.append({
-                    "input": params,
-                    "output": output
-                })
+                        logger.warning(
+                            f"Docstring example input '{input_code}' is not a function call or dictionary literal."
+                        )
+                        continue  # Skip example
+                except (ValueError, SyntaxError):
+                    logger.warning(
+                        f"Could not parse docstring example input: '{input_code}'"
+                    )
+                    continue  # Skip example
+
+            # Parse output
+            if output_code:
+                output_code = output_code.strip()
+                try:
+                    output_val = ast.literal_eval(output_code)
+                except (ValueError, SyntaxError) as parse_error:
+                    logger.warning(
+                        f"Could not parse example output value '{output_code}': {parse_error}"
+                    )
+                    output_val = f"Error: Could not parse output ({parse_error})"
+
+            # Create ToolExample if input was successfully parsed as a dict
+            if input_dict is not None:
+                try:
+                    parsed_examples.append(
+                        ToolExample(
+                            input=input_dict,
+                            output=output_val,
+                            description=example_desc,
+                        )
+                    )
+                except ValidationError as e:
+                    logger.warning(
+                        f"Failed validation creating ToolExample from docstring ({input_dict=}, {output_val=}): {e}"
+                    )
+
         except Exception as e:
-            logger.warning(f"Failed to parse example: {e}")
+            logger.warning(
+                f"Failed to process example block: Input='{input_code}', Output='{output_code}'. Error: {e}",
+                exc_info=False,
+            )
             continue
     
-    return examples
+    return parsed_examples
 
-def extract_param_descriptions(docstring: str) -> Dict[str, str]:
+
+def extract_param_descriptions(docstring: str) -> dict[str, str]:
     """
     Extract parameter descriptions from a docstring.
     
@@ -118,194 +170,281 @@ def extract_param_descriptions(docstring: str) -> Dict[str, str]:
     param_descriptions = {}
     
     # Check for Google style docstrings
-    args_match = re.search(r'Args:(.*?)(?:$|(?:\n\s*\n)|\Z|Returns:|\n\s*Yields:|\n\s*Raises:)', docstring, re.DOTALL)
+    args_match = re.search(
+        r"Args:(.*?)(?:$|(?:\n\s*\n)|\Z|Returns:|\n\s*Yields:|\n\s*Raises:)",
+        docstring,
+        re.DOTALL,
+    )
     if args_match:
         args_text = args_match.group(1)
-        param_matches = re.findall(r'(\w+)(?:\s*\(.+?\))?:(.*?)(?=$|(?:\n\s+\w+(?:\s*\(.+?\))?:))', args_text, re.DOTALL)
+        # Regex to find 'param_name:' or 'param_name (type):' followed by description
+        param_matches = re.findall(
+            r"^\s*(\w+)(?:\s*\(.+?\))?:\s*(.*?)(?=\n\s*\w+(?:\s*\(.+?\))?:|\Z)",
+            args_text,
+            re.DOTALL | re.MULTILINE,
+        )
         for param_name, description in param_matches:
-            param_descriptions[param_name] = description.strip()
-        return param_descriptions
+            param_descriptions[param_name] = " ".join(
+                description.strip().split()
+            )  # Clean whitespace
+        if param_descriptions:
+            return param_descriptions  # Return if found to avoid mixing styles
     
     # Check for reST style docstrings
-    rest_matches = re.findall(r':param\s+(\w+):(.*?)(?=$|(?:\n\s*:param)|\n\s*:type|\n\s*:return:)', docstring, re.DOTALL)
+    rest_matches = re.findall(
+        r":param\s+(\w+):(.*?)(?=$|(?:\n\s*:param)|\n\s*:type|\n\s*:return|\n\s*:raises|\n\s*:rtype)",
+        docstring,
+        re.DOTALL,
+    )
     if rest_matches:
         for param_name, description in rest_matches:
-            param_descriptions[param_name] = description.strip()
-        return param_descriptions
+            param_descriptions[param_name] = " ".join(
+                description.strip().split()
+            )  # Clean whitespace
+        if param_descriptions:
+            return param_descriptions
     
     # Check for NumPy style docstrings
-    np_match = re.search(r'Parameters\n-+\n(.*?)(?:\n\n|\Z|Returns\n-+)', docstring, re.DOTALL)
+    np_match = re.search(
+        r"Parameters\n-+\n(.*?)(?:\n\n|\Z|Returns\n-+|Other Parameters\n-+|Raises\n-+|See Also\n-+|Notes\n-+|Examples\n-+)",
+        docstring,
+        re.DOTALL,
+    )
     if np_match:
-        params_text = np_match.group(1)
-        param_blocks = re.split(r'\n\s*', params_text)
-        current_param = None
-        current_desc = []
-        
+        params_text = np_match.group(1).strip()
+        # Split based on lines starting with a word character (potential param name)
+        # Lookbehind assertion ensures we split correctly even if description spans multiple lines
+        param_blocks = re.split(r"\n(?=\w)", params_text)
         for block in param_blocks:
-            param_match = re.match(r'(\w+)(?:\s*:\s*(.+))?', block)
-            if param_match:
-                # Save previous parameter if any
-                if current_param and current_desc:
-                    param_descriptions[current_param] = ' '.join(current_desc).strip()
-                
-                # Start new parameter
-                current_param = param_match.group(1)
-                current_desc = []
-                if param_match.group(2):
-                    current_desc.append(param_match.group(2))
-            elif current_param:
-                current_desc.append(block)
-        
-        # Save last parameter
-        if current_param and current_desc:
-            param_descriptions[current_param] = ' '.join(current_desc).strip()
+            block = block.strip()
+            if not block:
+                continue
+            # Match 'param_name : type' or 'param_name'
+            param_header_match = re.match(r"(\w+)(?:\s*:\s*.*)?", block)
+            if param_header_match:
+                param_name = param_header_match.group(1)
+                # The rest of the block is the description
+                description = (
+                    block[len(param_name) :].split(":", 1)[-1].strip()
+                )  # Get text after name and optional type
+                param_descriptions[param_name] = " ".join(
+                    description.split()
+                )  # Clean whitespace
     
     return param_descriptions
 
+
+def _generate_pydantic_model_from_signature(
+    func: Callable[..., Any], func_name: str, param_descriptions: dict[str, str]
+) -> type[BaseModel]:
+    """Dynamically creates a Pydantic model from a function signature."""
+    sig = inspect.signature(func)
+    fields = {}
+    try:
+        # Attempt to resolve forward references if any
+        type_hints = get_type_hints(func)
+    except Exception as e:
+        logger.warning(
+            f"Could not resolve type hints for {func_name}: {e}. Falling back to signature."
+        )
+        # Fallback: Use annotations directly, might contain strings (forward refs)
+        type_hints = {p.name: p.annotation for p in sig.parameters.values()}
+
+    for name, param in sig.parameters.items():
+        # Skip self/cls if it's a method (though tools are typically functions)
+        if name in ("self", "cls"):
+            continue
+
+        # Get type hint, default to Any if missing or unresolvable
+        param_type = type_hints.get(name, Any)
+        if (
+            param_type is inspect.Parameter.empty
+            or param_type is inspect.Signature.empty
+        ):
+            param_type = Any
+            logger.warning(
+                f"Missing type hint for parameter '{name}' in tool '{func_name}'. Defaulting to Any."
+            )
+
+        # Handle cases where get_type_hints fails but annotation exists (e.g., forward refs not resolved)
+        # Pydantic V2 often handles string annotations directly during model creation.
+        if isinstance(param_type, str):
+            logger.debug(
+                f"Parameter '{name}' in tool '{func_name}' has string annotation '{param_type}'. Pydantic will attempt resolution."
+            )
+            # Keep the string type, let Pydantic handle it
+
+        # Get default value
+        default_value = param.default
+
+        # Get description from parsed docstring
+        description = param_descriptions.get(name)
+
+        # Create Pydantic Field
+        if default_value is inspect.Parameter.empty:
+            # Required parameter
+            fields[name] = (param_type, Field(..., description=description))
+        else:
+            # Optional parameter with default value
+            fields[name] = (
+                param_type,
+                Field(default=default_value, description=description),
+            )
+
+    # Create the dynamic model
+    # Ensure the model name is a valid identifier
+    safe_model_name = re.sub(r"\W|^(?=\d)", "_", f"{func_name.capitalize()}InputModel")
+    if not safe_model_name[0].isalpha() and safe_model_name[0] != "_":
+        safe_model_name = (
+            "_" + safe_model_name
+        )  # Ensure starts with letter or underscore
+
+    dynamic_model = create_model(safe_model_name, **fields)
+    logger.debug(
+        f"Dynamically generated Pydantic model '{safe_model_name}' for tool '{func_name}'"
+    )
+    return dynamic_model
+
+
 def tool(
-    agent: Union['BaseAgent', str, None] = None, # Agent instance or agent name (string)
-    name: Optional[str] = None,
-    description: Optional[str] = None,
-    tags: Optional[List[str]] = None,
-    group: Optional[str] = None,
-    
-    # Retry configuration
-    max_retries: Optional[int] = None,
-    retry_strategy: Optional[Union[RetryStrategy, str]] = None,
-    retry_delay: Optional[float] = None,
-    backoff_factor: Optional[float] = None,
-    retry_on_exceptions: Optional[List[Type[Exception]]] = None,
-    max_retry_time: Optional[float] = None,
-    
-    # Examples
-    examples: Optional[List[Dict[str, Any]]] = None,
+    # Change type hint: agent should primarily be a string name now
+    agent: str | None = None, # Default target agent name (e.g., "MasterAgent") or None
+    name: str | None = None,
+    description: str | None = None,
+    args_schema: type[BaseModel] | None = None,
+    tags: list[str] | None = None,
+    group: str | None = None,
+    icon: str | None = None,
+    callable_type: str = "tool", # Keep this default
+    retry_config: RetryConfig | None = None,
+    examples: list[ToolExample] | None = None,
+    # examples_field: str | None = "Examples", # Can likely remove examples_field if parsing is always done
+    inject_context_on_error: bool = False,
 ) -> Callable:
     """
-    Decorator to register an async or sync function as a tool.
-    Registers directly if an agent instance is passed.
-    Defers registration if an agent name (string) is passed.
-    Raises error if agent type is invalid.
-    
-    Args:
-        agent: Agent instance or name to register the tool with
-        name: Custom name for the tool (defaults to function name)
-        description: Custom description (defaults to function docstring)
-        tags: List of tags for categorizing the tool
-        group: Group name for the tool
-        
-        # Retry configuration
-        max_retries: Maximum number of retry attempts (default: 1)
-        retry_strategy: Strategy for retries (none, simple, exponential_backoff, conditional)
-        retry_delay: Initial delay between retries in seconds (default: 0.5)
-        backoff_factor: Multiplier for increasing delay with each retry (default: 2.0)
-        retry_on_exceptions: List of exception types that should trigger retries
-        max_retry_time: Maximum total time to spend on retries in seconds
-        
-        # Examples
-        examples: List of example input/output pairs for the tool
-    
-    Returns:
-        Decorated function
+    Decorator factory to register a function as a callable tool for agents
+    using DEFERRED registration via bootstrap.py.
     """
-    # Convert string to enum if needed
-    if isinstance(retry_strategy, str):
-        try:
-            retry_strategy = RetryStrategy(retry_strategy.lower())
-        except ValueError:
-            logger.warning(f"Invalid retry_strategy '{retry_strategy}'. Using default.")
-            retry_strategy = None
+    if retry_config is None:
+        retry_config = RetryConfig()
 
     def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
+        # Remove BaseAgent import - no longer needed for instance check here
+        # from .base_agent import BaseAgent
+        nonlocal args_schema
+
         if not asyncio.iscoroutinefunction(func):
-            logger.warning(f"Tool function '{func.__name__}' is not async. Consider making it async.")
+            logger.warning(
+                f"Tool function '{func.__name__}' is not async. Consider making it async."
+            )
 
         tool_name = name or func.__name__
         docstring = inspect.getdoc(func) or ""
-        tool_description = description or docstring or f"Tool '{tool_name}'"
-        
-        # Extract examples from docstring if not provided explicitly
+        tool_description = (
+            description
+            or docstring.split("\n\n", 1)[0].strip()
+            or f"Tool '{tool_name}'"
+        )
+
+        # Example and param description extraction (keep as is)
         tool_examples = examples or []
         if not tool_examples and docstring:
             extracted_examples = extract_examples_from_docstring(docstring)
             if extracted_examples:
                 tool_examples = extracted_examples
-        
-        # Extract parameter descriptions from docstring
         param_descriptions = extract_param_descriptions(docstring)
-        
-        registration_args = {
-            "func": func,
+
+        # Dynamic Schema Generation (keep as is)
+        if args_schema is None:
+            try:
+                args_schema = _generate_pydantic_model_from_signature(
+                    func, tool_name, param_descriptions
+                )
+            except Exception as e:
+                logger.error(
+                    f"Failed to automatically generate Pydantic model for tool '{tool_name}': {e}",
+                    exc_info=True,
+                )
+                args_schema = None
+
+        # --- Store metadata on the function (optional but can be useful) ---
+        # agent_name_str = agent or "MasterAgent" # Determine target name string
+        # func.__tool_metadata__ = ToolMetadata(
+        #     agent=[agent_name_str], # Store target name
+        #     name=tool_name,
+        #     description=tool_description,
+        #     # ... rest of metadata ...
+        # )
+
+        # --- Prepare registration dictionary for DEFERRED processing ---
+        # This dictionary contains everything needed to create BaseTool later
+        registration_dict = {
+            "registration_type": "standard_tool", # <-- ADD TYPE MARKER
+            "func": func, # Store the actual function
             "name": tool_name,
             "description": tool_description,
+            "args_schema": args_schema, # Store the generated/provided schema
             "tags": tags,
             "group": group,
-            "max_retries": max_retries,
-            "retry_strategy": retry_strategy,
-            "retry_delay": retry_delay,
-            "backoff_factor": backoff_factor,
-            "retry_on_exceptions": retry_on_exceptions,
-            "max_retry_time": max_retry_time,
+            "icon": icon,
+            "callable_type": callable_type, # Pass the specified type
+            "max_retries": (
+                retry_config.max_retries
+                if retry_config.strategy != RetryStrategy.NONE
+                else None
+            ),
+            "retry_strategy": retry_config.strategy,
+            "retry_delay": retry_config.delay,
+            "backoff_factor": retry_config.backoff_factor,
+            "retry_on_exceptions": retry_config.retry_on_exceptions,
+            "max_retry_time": retry_config.max_retry_time,
             "examples": tool_examples,
             "param_descriptions": param_descriptions,
+            "inject_context_on_error": inject_context_on_error, # Store this flag too
+            # --- Store the target agent NAME ---
+            "target_agent_name": agent or "MasterAgent" # Default to MasterAgent if None
         }
 
-        target_agent_instance: Optional['BaseAgent'] = None
-
-        # Import BaseAgent locally for isinstance check
-        from .base_agent import BaseAgent 
-
-        # Store metadata on the function
-        agent_name = "MasterAgent" if agent is None else agent.name if isinstance(agent, BaseAgent) else agent
-        func.__tool_metadata__ = ToolMetadata(
-            agent=[agent_name],
-            name=tool_name,
-            description=tool_description,
-            tags=tags,
-            group=group,
-            max_retries=max_retries,
-            retry_strategy=retry_strategy,
-            retry_delay=retry_delay,
-            backoff_factor=backoff_factor,
-            retry_on_exceptions=retry_on_exceptions,
-            max_retry_time=max_retry_time,
-            examples=tool_examples,
-            param_descriptions=param_descriptions
+        # --- Add to deferred list ---
+        target_agent_name_log = registration_dict["target_agent_name"]
+        logger.debug(
+            f"Processing deferred registration for tool '{tool_name}' targeting agent name '{target_agent_name_log}'"
+        )
+        deferred_registrations.append(registration_dict)
+        logger.debug(
+            f"Added '{tool_name}' to deferred list for '{target_agent_name_log}'"
         )
 
-        if isinstance(agent, BaseAgent):
-            # Direct registration
-            target_agent_instance = agent
-            logger.debug(f"Processing direct registration for '{tool_name}' to agent '{target_agent_instance.name}'")
-            try:
-                target_agent_instance.register_tool(**registration_args)
-                logger.debug(f"Registered '{tool_name}' directly to agent '{target_agent_instance.name}'")
-            except Exception as e:
-                logger.error(f"Failed direct registration for tool '{tool_name}': {e}", exc_info=True)
-        
-        elif isinstance(agent, str):
-            # Deferred registration
-            target_agent_name = agent
-            logger.debug(f"Processing deferred registration for '{tool_name}' targeting agent name '{target_agent_name}'")
-            registration_args["target_agent_name"] = target_agent_name
-            deferred_registrations.append(registration_args)
-            logger.debug(f"Added '{tool_name}' to deferred list for '{target_agent_name}'")
-        
-        elif agent is not None: # Check if agent is provided but not instance or str
-            logger.error(f"Invalid type for 'agent' argument in @tool for '{tool_name}': {type(agent)}. Tool not registered.")
-            
-        # If agent is None, do nothing (tool is not registered by decorator)
-        # This requires manual registration elsewhere if needed.
-            
-        return func # Return original function
+        # --- REMOVE Direct Registration Block ---
+        # if isinstance(agent, BaseAgent): ... (delete this entire block)
+
+        # --- REMOVE elif isinstance(agent, str): ... (delete this block, logic moved above)
+
+        # --- REMOVE elif agent is not None: ... (delete this block)
+
+
+        # Keep the wrapper, it doesn't harm anything
+        @wraps(func)
+        async def wrapper(*args, **kwargs):
+            # This wrapper is less critical now but harmless
+            logger.debug(f"Executing tool '{tool_name}' via wrapper (raw call).")
+            if asyncio.iscoroutinefunction(func):
+                return await func(*args, **kwargs)
+            else:
+                return func(*args, **kwargs)
+
+        return wrapper
 
     return decorator
 
+
 def agent(
     name: str,
-    description: Optional[str] = None,
-    system_prompt: Optional[str] = None,
-    llm_config: Optional[Dict[str, Any]] = None,
-    examples: Optional[List[Dict[str, Any]]] = None,
+    description: str | None = None,
+    system_prompt: str | None = None,
+    llm_config: dict[str, Any] | None = None,
+    examples: list[dict[str, Any]] | None = None,
+    icon: str | None = None,
 ) -> Callable:
     """Decorator to configure an agent class.
     
@@ -322,8 +461,11 @@ def agent(
     Returns:
         Decorated class
     """
+
     def decorator(cls):
-        from .base_agent import BaseAgent # Local import for check
+        # Import BaseAgent locally ONLY for the issubclass check
+        from .base_agent import BaseAgent
+
         if not issubclass(cls, BaseAgent):
              raise TypeError(f"Class '{cls.__name__}' must inherit from BaseAgent.")
              
@@ -333,166 +475,71 @@ def agent(
             "system_prompt": system_prompt,
             "llm_config": llm_config,
             "examples": examples,
+            "icon": icon,
+            # Store the class itself for deferred instantiation
+            "agent_class": cls
         }
         logger.debug(f"Configured agent class '{cls.__name__}': {cls._agent_config}")
         return cls
+
     return decorator
 
-# Placeholder for @register_agent decorator
-def register_agent(master_agent: 'BaseAgent') -> Callable:
-    """Decorator to register a sub-agent class with a master agent.
-    
-    Instantiates the decorated class (which should inherit from BaseAgent
-    and be decorated with @agent) and registers it as a callable tool
-    on the master_agent.
+
+def register_agent(master_agent_instance: "BaseAgent") -> Callable:
     """
-    from .base_agent import BaseAgent # Import inside function for runtime check
-    import asyncio 
+    Decorator factory to mark a sub-agent class for deferred instantiation
+    and subsequent registration as a tool onto the specified master agent.
+    """
+    # Import BaseAgent locally ONLY for the isinstance check
+    from .base_agent import BaseAgent
+    import asyncio # Keep if needed by wrapper later, maybe remove
 
-    if not isinstance(master_agent, BaseAgent):
-         raise TypeError("The 'master_agent' argument must be an instance of BaseAgent.")
-         
-    # Get the llm_service from the master agent instance
-    llm_service_to_pass = master_agent.llm_service
-    if llm_service_to_pass is None:
-         # Handle case where master agent somehow doesn't have a service
-         # This shouldn't happen with current BaseAgent init, but defensive check
-         raise ValueError("Master agent provided to @register_agent does not have an llm_service initialized.")
-         
+    if not isinstance(master_agent_instance, BaseAgent):
+         raise TypeError("The 'master_agent_instance' argument must be an instance of BaseAgent.")
+
+    target_master_agent_name = master_agent_instance.name # Get the NAME
+
     def decorator(cls):
-        from .base_agent import BaseAgent # Import again inside inner function
+        # Import BaseAgent locally ONLY for the issubclass check
+        from .base_agent import BaseAgent
+
         # Check if the class has been configured by @agent
-        if not hasattr(cls, '_agent_config'):
-            raise TypeError(f"Class '{cls.__name__}' must be decorated with @agent before @register_agent.")
-        
-        # Check if it inherits from BaseAgent (redundant if @agent checked, but safe)
-        if not issubclass(cls, BaseAgent):
-             raise TypeError(f"Class '{cls.__name__}' must inherit from BaseAgent to be registered.")
-
-        # 1. Get config stored by @agent
-        config = cls._agent_config
-        sub_agent_name = config.get("name", cls.__name__)
-        
-        # 2. Instantiate the sub-agent
-        # Assuming the class __init__ doesn't require arguments beyond config, 
-        # or that BaseAgent.__init__ handles the config appropriately.
-        try:
-            # Only pass parameters that BaseAgent.__init__ accepts
-            # Generate system prompt if not provided explicitly
-            system_prompt = config.get("system_prompt")
-            if not system_prompt:
-                system_prompt = get_system_prompt(
-                    agent_type=config.get("name"),
-                    examples=config.get("examples")
-                )
-                logger.debug(f"Generated system prompt for agent '{sub_agent_name}'")
-                
-            sub_agent_instance = cls(
-                 name=config.get("name"), 
-                 system_prompt=system_prompt, 
-                 llm_config=config.get("llm_config"),
-                 examples=config.get("examples"),
-                 llm_service=llm_service_to_pass # Pass the service
+        if not hasattr(cls, "_agent_config"):
+            raise TypeError(
+                f"Class '{cls.__name__}' must be decorated with @agent before @register_agent."
             )
-            logger.info(f"Instantiated sub-agent '{sub_agent_name}' for registration.")
-            
-            # --- ADD SUB-AGENT TO REGISTRY - CORRECT LOCATION --- 
-            from .registry import agent_registry # Import registry locally
-            if sub_agent_name in agent_registry:
-                logger.warning(f"Agent '{sub_agent_name}' already exists in registry. Overwriting.")
-            agent_registry[sub_agent_name] = sub_agent_instance
-            logger.info(f"Added agent instance '{sub_agent_name}' to central agent_registry.")
-            # --- END REGISTRY ADDITION ---
-            
-        except Exception as e:
-            logger.error(f"Failed to instantiate sub-agent class '{cls.__name__}': {e}", exc_info=True)
-            raise # Fail registration if instantiation fails
-        
-        # 3. Create a wrapper function to make the sub-agent callable as a tool
-        # This assumes the sub-agent has a primary method, e.g., 'run' or 'process'
-        # We'll assume a standard method name like 'run' for now.
-        # This wrapper needs to be async.
-        async def sub_agent_tool_wrapper(message: str, **kwargs) -> Any:
-            if not hasattr(sub_agent_instance, "run") or not callable(getattr(sub_agent_instance, "run")):
-                raise NotImplementedError(f"Sub-agent '{sub_agent_name}' does not have a callable 'run' method.")
-            
-            # Extract context that needs to be passed down
-            conversation_id = kwargs.get('conversation_id')
-            parent_call_id = kwargs.get('parent_call_id') # Get parent call ID if provided
-
-            # Check if the master agent intends to stream (passed via kwargs perhaps, or implicitly?)
-            # For now, let's assume the 'run' method of the sub-agent handles the stream parameter
-            # based on its own internal logic or parameters passed down.
-            # The key is NOT to force stream=False here anymore.
-            
-            # We need to retrieve the stream preference from the master agent's current execution context
-            # This is tricky. How does the wrapper know if the master is streaming?
-            # Let's modify BaseAgent.call_tool to pass this information.
-            # For now, let the sub_agent.run decide based on its 'stream' default or arguments.
-            # We will modify call_tool later.
-            
-            # We *do* need to pass conversation_id and the current tool_call_id as the parent_call_id
-            
-            logger.info(f"Master agent '{master_agent.name}' calling sub-agent tool '{sub_agent_name}'...")
-
-            # Get the specific tool call ID for *this* invocation from kwargs
-            # This ID is generated by the master agent's LLM call or its loop.
-            # BaseAgent.call_tool will put this in kwargs if it receives it.
-            tool_call_id_for_sub_agent_parent = kwargs.get('tool_call_id') 
-
-            # Prepare arguments for the sub-agent's run method
-            run_args = {
-                "message": message,
-                # Pass the master agent's stream preference down if available in kwargs
-                "stream": kwargs.get('stream', True), # Default to True if not specified? Or get from master context?
-                "conversation_id": conversation_id,
-                # Pass the ID of the tool call *requesting* this sub-agent run as the parent_call_id
-                "parent_call_id": tool_call_id_for_sub_agent_parent 
-            }
-
-            if asyncio.iscoroutinefunction(sub_agent_instance.run):
-                # Call run, allowing it to stream if its internal logic dictates
-                result = await sub_agent_instance.run(**run_args)
-                return result
-            else:
-                # Handle synchronous case (less ideal for streaming)
-                logger.warning(f"Sub-agent '{sub_agent_name}'.run method is synchronous. Streaming may not work as expected.")
-                try:
-                    # Force non-streaming for sync methods as streaming requires async generator
-                    run_args["stream"] = False 
-                    result = await asyncio.to_thread(sub_agent_instance.run, **run_args)
-                    return result
-                except Exception as run_e:
-                    logger.error(f"Error executing synchronous run method for sub-agent '{sub_agent_name}': {run_e}", exc_info=True)
-                    # Return an error structure consistent with ToolResponse maybe?
-                    # Or let the exception propagate for BaseAgent.call_tool to handle?
-                    # Let's return an error dict for now.
-                    return {
-                        "error": f"Failed to run sync sub-agent {sub_agent_name}: {run_e}",
-                        "error_type": "SYNC_SUBAGENT_EXECUTION_ERROR"
-                     }
-
-        # Add metadata to the wrapper function to identify it later
-        setattr(sub_agent_tool_wrapper, '_is_sub_agent_wrapper', True)
-
-        # 4. Register the wrapper function as a tool on the master agent
-        sub_agent_tool_description = config.get("description") or f"Delegates tasks to the {sub_agent_name}. Use this for tasks related to {sub_agent_name}'s capabilities."
-        try:
-            master_agent.register_tool(
-                func=sub_agent_tool_wrapper,
-                name=sub_agent_name, 
-                description=sub_agent_tool_description,
-                group="SubAgents",
-                # Add param_descriptions for the wrapper
-                param_descriptions={
-                    "message": "The user's specific request, question, or task to be handled by the specialized sub-agent. Formulate the complete query or instruction for the sub-agent here."
-                    # Add other potential pass-through args if needed, though message is primary
-                }
+        if not issubclass(cls, BaseAgent): # Redundant check, but safe
+            raise TypeError(
+                f"Class '{cls.__name__}' must inherit from BaseAgent to be registered."
             )
-            logger.info(f"Registered sub-agent '{sub_agent_name}' as a tool on master agent '{master_agent.name}'")
-        except Exception as e:
-            logger.error(f"Failed to register sub-agent '{sub_agent_name}' as a tool: {e}", exc_info=True)
-            raise 
-            
-        return cls
+
+        # --- Add config to deferred list for BOTH instantiation AND tool registration ---
+        sub_agent_config = cls._agent_config # Get config stored by @agent
+
+        # Ensure agent_class is present (should be added by @agent now)
+        if "agent_class" not in sub_agent_config:
+             logger.error(f"Internal Error: agent_class missing in config for {cls.__name__}. Sub-agent cannot be registered.")
+             return cls # Return class unmodified
+
+        deferred_entry = {
+            "registration_type": "sub_agent", # Mark for special handling
+            "sub_agent_class": sub_agent_config["agent_class"],
+            "target_master_agent_name": target_master_agent_name,
+            "agent_config": sub_agent_config, # Pass the whole config dict
+        }
+        deferred_registrations.append(deferred_entry)
+        logger.debug(f"Added deferred registration entry for sub-agent '{sub_agent_config.get('name')}' targeting master '{target_master_agent_name}'.")
+
+
+        # --- REMOVE all the instantiation and direct registration logic below ---
+        # REMOVE: Get llm_service_to_pass = master_agent.llm_service
+        # REMOVE: Get call_tracker_to_pass = master_agent.call_tracker
+        # REMOVE: sub_agent_tool_manager = ToolManager(...)
+        # REMOVE: sub_agent_instance = cls(...) instantiation block
+        # REMOVE: Adding sub_agent_instance to agent_registry here
+        # REMOVE: sub_agent_tool_wrapper async function definition
+        # REMOVE: Programmatic call to @tool and tool_decorator(sub_agent_tool_wrapper)
+
+        return cls # Return the original class
+
     return decorator
