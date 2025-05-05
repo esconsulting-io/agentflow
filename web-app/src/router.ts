@@ -1,5 +1,5 @@
 import { createRouter, createWebHistory } from 'vue-router'
-import ChatInterface from './components/ChatInterface.vue'
+import ChatInterface from './components/chat/ChatInterface.vue'
 import Tools from './pages/Tools.vue'
 import Settings from './components/Settings.vue'
 
