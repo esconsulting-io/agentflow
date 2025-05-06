@@ -4,6 +4,8 @@ from typing import Any
 
 # Remove direct import to prevent circular imports
 # from core import llm_service_instance, master_agent
+# Import LLMService type hint
+from framework.llm_service import LLMService
 from framework import tool
 from pydantic import BaseModel
 
@@ -23,7 +25,9 @@ class StructuredDataInput(BaseModel):
     group="Data Processing",
 )
 async def convert_text_to_structured_data(
-    input_text: str, description_of_fields_and_attributes: str
+    llm_service: LLMService,
+    input_text: str,
+    description_of_fields_and_attributes: str
 ) -> dict[str, Any]:
     """
     Analyzes the input text and uses an LLM to convert it to a JSON structure. The attributes of the
@@ -31,6 +35,7 @@ async def convert_text_to_structured_data(
     data objects that may be needed by the user or another tool. Use this call once per input user request.
 
     Args:
+        llm_service: The LLM service instance to use for the conversion.
         input_text: The text from which data will be derived
         description_of_fields_and_attributes: User input of data to be extracted from the text block
 
@@ -38,12 +43,13 @@ async def convert_text_to_structured_data(
         dict: Structured data extracted from the text in JSON format
 
     Example:
-        >>> convert_text_to_structured_data("The weather was rainy with a high of 75", "Include a numeric temperature and one word description of the weather")
-        {"temperature": 75, "weather": "rainy"}
+        # Example usage would need modification to pass llm_service
+        # convert_text_to_structured_data(llm_service_instance, "The weather was rainy with a high of 75", "Include a numeric temperature and one word description of the weather")
+        # Expected Output: {"temperature": 75, "weather": "rainy"}
     """
 
-    # Import inside the function to avoid circular imports
-    from core import llm_service_instance
+    # Remove the local import
+    # from core import llm_service_instance
 
     # Create template for extraction
     template = f"""
@@ -70,8 +76,8 @@ async def convert_text_to_structured_data(
         {"role": "user", "content": template},
     ]
 
-    # Use the LLM service to get the completion with JSON response format
-    completion = await llm_service_instance.create_completion(
+    # Use the injected LLM service
+    completion = await llm_service.create_completion(
         messages=messages,
         model="gpt-4o-mini",
         temperature=0.0,  # Low temperature for consistent, deterministic output

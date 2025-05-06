@@ -6,6 +6,7 @@ from collections.abc import (
     AsyncGenerator as AsyncGeneratorABC,
 )
 from typing import Any, TypedDict
+import inspect
 
 from prompts import get_system_prompt
 from tenacity import (
@@ -263,6 +264,15 @@ class BaseAgent:
 
                     tool_kwargs = validated_args.copy()
 
+                    # --- Inject LLM Service for specific tools that need it ---
+                    # Check if the tool function signature expects 'llm_service'
+                    # This requires inspecting the tool function signature.
+                    tool_func_sig = inspect.signature(tool_instance.func)
+                    if "llm_service" in tool_func_sig.parameters:
+                         tool_kwargs["llm_service"] = self.llm_service
+                         logger.debug(f"Injecting self.llm_service into call for tool '{tool_name}'")
+
+
                     if is_sub_agent:
                         # Sub-agent wrappers *do* expect stream and kwargs which contain context
                         tool_kwargs["stream"] = stream
@@ -275,7 +285,8 @@ class BaseAgent:
                     # --- Execute Tool ---
                     # Now tool_kwargs only contains validated args for standard tools,
                     # but includes stream/conversation_id/execution_id for sub-agent wrappers
-                    result = await tool_instance(**tool_kwargs)
+                    # And potentially includes 'llm_service' if the tool needs it
+                    result = await tool_instance(**tool_kwargs) # <-- Call with potentially updated kwargs
 
 
                     # --- Logging TOOL_END / AGENT_CALL_END (Success) ---
