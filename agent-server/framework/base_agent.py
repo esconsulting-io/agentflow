@@ -22,7 +22,7 @@ from tenacity import (
 from error_handling import ToolExecutionError, ToolNotFoundError, ToolRetryFailedError
 from .base_tool import BaseTool
 from .call_tracker import CallTracker
-from .conversation.conversation_manager import ConversationManager
+from .conversation.conversation_manager import Conversation
 from .base_tool import BaseTool
 
 # Framework imports
@@ -169,10 +169,7 @@ class BaseAgent:
         validated_args: dict[str, Any],
         tool_call_id: str | None = None,  # This is the LLM's ID
         conversation_id: str | None = None,
-        # Add parent_execution_id here for clarity, it comes from ToolExecutor
         parent_execution_id: str | None = None,
-        # message_id: str | None = None, # Uncomment if needed later
-        # history: list[dict] | None = None, # Uncomment if needed later
         stream: bool = True,
     ) -> tuple[Any, str | None, str | None]:
         """
@@ -242,14 +239,17 @@ class BaseAgent:
 
         # --- Define the core execution logic (to be retried) ---
         async def attempt_tool_call():
+            # Always start a call tracking entry, but store the original OpenAI ID
             call_id = self.call_tracker.start_call(
                 call_type=callable_type,
                 parent_execution_id=parent_execution_id,
                 agent_name=self.name,
-                tool_name=tool_name
+                tool_name=tool_name,
+                # We don't need to pass external_id if call_tracker doesn't use it
             )
+            
             result = None
-            error = None # Define error here for clarity in except block
+            error = None
             try:
                 with logger.with_context(call_id=call_id, agent=self.name, tool=tool_name):
                     # --- Logging TOOL_START / AGENT_CALL_START ---
@@ -299,7 +299,7 @@ class BaseAgent:
 
                     # --- End Tracker Call (Success) ---
                     self.call_tracker.end_call(execution_id=call_id, result=result)
-                    return result, call_id # Return result and this attempt's execution_id
+                    return result, call_id
 
             except Exception as e:
                 error = e # Assign error for logging/tracking
@@ -338,13 +338,20 @@ class BaseAgent:
             final_result, execution_call_id = await decorated_attempt_call()
             # --- Process Successful Result ---
             if is_sub_agent and isinstance(final_result, AsyncGeneratorABC):
+                # Return the original OpenAI ID for external reference
                 return final_result, execution_call_id, callable_type
             else:
                 tool_response = ToolResponse(
-                    name=tool_name, result=final_result, call_id=execution_call_id,
-                    llm_tool_call_id=tool_call_id, conversation_id=conversation_id,
-                    error=None, error_type=None,
+                    name=tool_name,
+                    result=final_result,
+                    call_id=execution_call_id,  # Internal call tracking ID
+                    llm_tool_call_id=tool_call_id,  # Original OpenAI ID
+                    conversation_id=conversation_id,
+                    error=None,
+                    error_type=None,
                 )
+                # Return the execution_call_id for internal tracking
+                # But frontend will use tool_call_id from the ToolResponse
                 return tool_response, execution_call_id, callable_type
 
         except RetryError as e:
@@ -549,21 +556,33 @@ class BaseAgent:
                 messages.insert(0, {"role": "system", "content": self.system_prompt})
                 messages.append({"role": "user", "content": message})
 
-                convo_manager = ConversationManager(agent=self)
+                convo_manager = Conversation(
+                    agent_name=self.name,
+                    agent_id=call_id,  # Use the call_id as agent_id
+                    llm_service=self.llm_service,
+                    tool_manager=self.tool_manager,
+                    system_prompt=self.system_prompt,
+                    llm_config=self.llm_config,
+                    tool_executor=self.call_tool
+                )
 
                 if stream:
-                    response_gen = convo_manager.run_streaming(
-                        messages=messages,
-                        log_context_ids=log_context_ids,
+                    response_gen = await convo_manager.run(
+                        message=message,
+                        history=messages[1:],  # Skip system prompt
                         conversation_id=conversation_id,
+                        message_id=current_message_id,
+                        stream=True
                     )
                     return response_gen
                 else:
                     agent_response: AgentResponse = (
-                        await convo_manager.run_non_streaming(
-                            messages=messages,
-                            log_context_ids=log_context_ids,
+                        await convo_manager.run(
+                            message=message,
+                            history=messages[1:],  # Skip system prompt 
                             conversation_id=conversation_id,
+                            message_id=current_message_id,
+                            stream=False
                         )
                     )
                     self.call_tracker.end_call(execution_id=call_id, result=agent_response)

@@ -1,924 +1,1413 @@
-# agent-server/framework/conversation/conversation_manager.py
+"""
+agent-server/framework/conversation/conversation_manager.py
+
+This module contains the Conversation class, which serves as the central coordinator
+for agent-based conversations. It handles:
+
+1. LLM Interaction: Manages streaming and non-streaming communication with language models
+2. Message History: Tracks and validates conversation context
+3. Tool Execution: Coordinates tool calls with proper validation and error handling
+4. Response Streaming: Processes streaming results for real-time UI updates
+5. Tool Result Caching: Efficiently caches tool results to avoid redundant execution
+
+The Conversation class replaces the previous separate components (ConversationManager,
+HistoryManager, LLMProcessor) with a unified, more maintainable implementation that 
+preserves all original functionality while reducing complexity and improving performance.
+
+Key features:
+- Streaming support with clear chunk processing
+- Robust error handling and validation
+- Support for sub-agent interactions
+- Tool result caching for performance
+- Extensible for future enhancements like UI components
+"""
+
 import asyncio
 import json
 import uuid
 from asyncio import Queue
 from collections.abc import AsyncGenerator
 from datetime import datetime
-from typing import (
-    TYPE_CHECKING,
-    Any,
-)
+from typing import Any, Callable, Dict, List, Optional, Tuple, TypeVar, Union, cast
 
-# Framework imports
-from ..enhanced_logger import (
-    LogEventType,
-    call_id_var,
-    conversation_id_var,
-    get_logger,
-    message_id_var,
-)
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
+
+from ..enhanced_logger import get_logger, LogEventType
+from ..models import AgentResponse, ChunkType, ErrorOrigin, MessageRole, ToolResponse
 from ..llm_service import LLMService
-from ..models import (
-    AgentResponse,
-    CallableType,
-    ChunkType,
-    ErrorOrigin,
-    ToolResponse,
-)
-from ..openai_utils import convert_to_openai_messages, create_error_chunk
+from ..tool_manager import ToolManager
+from ..openai_utils import create_error_chunk, extract_tool_result
 from ..utils.serialization import serialize_tool_result
-from .history_manager import HistoryManager, InvalidMessageError
-from .llm_processor import LLMProcessor, StreamingTurnResult
 
-# Import the new processor class
-from .tool_executor import ToolExecutor
+logger = get_logger()
 
-# Import the error class
-from error_handling import FrameworkError
+T = TypeVar('T')  # For generic type annotations
 
-# Type checking to avoid circular import for BaseAgent hint
-if TYPE_CHECKING:
+# --- Message Validation Models ---
+class MessageModel(BaseModel):
+    """Base model for message validation."""
+    role: str
+    model_config = {"extra": "allow"}
 
-    from ..base_agent import BaseAgent
+class SystemMessageModel(MessageModel):
+    role: str = "system"
+    content: str
 
+class UserMessageModel(MessageModel):
+    role: str = "user"
+    content: str
 
-logger = get_logger()  # Get the shared enhanced logger
+class AssistantMessageModel(MessageModel):
+    role: str = "assistant"
+    content: Optional[str] = None
+    tool_calls: Optional[List[Dict[str, Any]]] = None
 
-# Constants
-MAX_DEPTH = 5
+    @model_validator(mode="after")
+    def validate_assistant_message(self) -> "AssistantMessageModel":
+        """Ensure assistant message has either content or tool_calls."""
+        if not self.content and not self.tool_calls:
+            raise ValueError("Assistant message must have either content or tool_calls")
+        return self
 
+class ToolMessageModel(MessageModel):
+    role: str = "tool"
+    tool_call_id: str
+    content: str
 
-class StreamingResultCollector:
+# --- LLM Configuration Model ---
+class LLMConfigModel(BaseModel):
+    """Validates LLM configuration."""
+    model: str
+    temperature: float = Field(default=0.7, ge=0.0, le=2.0)
+    model_config = {"extra": "allow"}
+
+class Conversation:
     """
-    Consumes the execution chunk queue, yields chunks for forwarding,
-    and collects final tool results/errors required for history.
+    Unified conversation handler that manages LLM interactions, tool execution,
+    and history management with optimized streaming support.
     """
-
-    # Consider making timeouts configurable if needed later
-    DEFAULT_ITEM_TIMEOUT = 60.0
-    DEFAULT_TOTAL_TIMEOUT = 120.0
-
+    
+    # Configuration constants
+    MAX_DEPTH = 5
+    DEFAULT_TIMEOUT = 60.0
+    QUEUE_TIMEOUT = 60.0  # Seconds to wait for queue items
+    TOOL_TIMEOUT = 30.0   # Seconds to wait for tool execution
+    BATCH_SIZE = 5  # Number of chunks to process in a batch
+    
+    # Add cache-related constants
+    CACHE_SIZE = 1000  # Maximum cache entries
+    CACHE_PURGE_PERCENTAGE = 20  # Percentage to remove when full (currently hardcoded to 50)
+    
     def __init__(
         self,
-        chunk_queue: Queue[dict | None],
-        expected_sentinels: int,
-        ids_requiring_history: set[str],
+        agent_name: str,
+        agent_id: str,
+        llm_service: LLMService, 
+        tool_manager: ToolManager,
+        system_prompt: str,
+        llm_config: Dict[str, Any],
+        tool_executor: Callable,
+        on_tool_start: Optional[Callable] = None,
+        on_tool_end: Optional[Callable] = None,
     ):
         """
-        Initializes the StreamingResultCollector.
-
+        Initialize the conversation manager with all required components.
+        
         Args:
-            chunk_queue: The queue to consume chunks from.
-            expected_sentinels: The number of None sentinels expected.
-            ids_requiring_history: Set of tool_call_ids whose results are needed.
+            agent_name: Name of the agent
+            agent_id: Unique ID for the agent
+            llm_service: Service for communicating with LLMs
+            tool_manager: Manager for tool registration and retrieval
+            system_prompt: System prompt for the agent
+            llm_config: Configuration for the LLM
+            tool_executor: Function to execute tools
+            on_tool_start: Optional callback for tool execution start
+            on_tool_end: Optional callback for tool execution end
         """
-        if not isinstance(chunk_queue, Queue):
-            raise TypeError("chunk_queue must be an asyncio.Queue")
-        if not isinstance(expected_sentinels, int) or expected_sentinels < 0:
-            raise ValueError("expected_sentinels must be a non-negative integer")
-        if not isinstance(ids_requiring_history, set):
-            raise TypeError("ids_requiring_history must be a set")
-
-        self._chunk_queue = chunk_queue
-        self._expected_sentinels = expected_sentinels
-        self._ids_requiring_history = ids_requiring_history
-        self._results_for_history: dict[str, str] = {}
-        self._processed_sentinels = 0
-        self._was_successful = False  # Track if processing completed normally
+        self.agent_name = agent_name
+        self.agent_id = agent_id
+        self.llm_service = llm_service
+        self.tool_manager = tool_manager
+        self.system_prompt = system_prompt
+        self.on_tool_start = on_tool_start
+        self.on_tool_end = on_tool_end
         self.logger = logger
-        self.logger.debug("StreamingResultCollector initialized.")
-
-    @property
-    def results(self) -> dict[str, str]:
-        """Returns the collected results suitable for history appending."""
-        if not self._was_successful:
-            self.logger.warning(
-                "Accessing results, but collector did not complete successfully."
-            )
-        return self._results_for_history
-
-    @property
-    def successful(self) -> bool:
-        """Indicates if the processing completed without timeouts or major errors."""
-        return self._was_successful
-
-    async def run(self) -> AsyncGenerator[dict[str, Any], None]:
-        """
-        Runs the consumption loop.
-
-        Yields:
-            Individual chunk dictionaries received from the queue (excluding sentinels).
-
-        Raises:
-            Exception: Propagates critical errors during queue processing.
-        """
-        self._results_for_history = {}  # Reset results for this run
-        self._processed_sentinels = 0
-        self._was_successful = False  # Reset success flag
-
-        self.logger.debug(
-            f"Collector: Starting run. Expecting {self._expected_sentinels} sentinel(s). Target IDs: {self._ids_requiring_history}"
-        )
-        loop = asyncio.get_running_loop()
-        start_time = loop.time()
-
+        
+        # Validate init parameters
+        if not isinstance(llm_service, LLMService):
+            raise ValueError("llm_service must implement the LLMService protocol")
+        if not callable(tool_executor):
+            raise ValueError("tool_executor must be callable")
+            
+        # Validate and store LLM config
         try:
-            while True:
-                # --- Termination Condition Check ---
-                if self._processed_sentinels >= self._expected_sentinels:
-                    if self._chunk_queue.empty():
-                        self.logger.debug("Collector loop exiting: Conditions met.")
-                        self._was_successful = True  # Mark successful completion
-                        break
-                    else:
-                        self.logger.debug(
-                            "All sentinels received, but queue not empty. Continuing."
-                        )
-
-                # --- Timeout Calculation ---
-                elapsed_time = loop.time() - start_time
-                if elapsed_time > self.DEFAULT_TOTAL_TIMEOUT:
-                    self.logger.warning(
-                        f"Collector: Total processing time exceeded {self.DEFAULT_TOTAL_TIMEOUT:.1f}s. Breaking loop."
-                    )
-                    break  # Mark as unsuccessful
-
-                remaining_item_timeout = max(0.1, self.DEFAULT_ITEM_TIMEOUT)
-                remaining_total_timeout = max(
-                    0.1, self.DEFAULT_TOTAL_TIMEOUT - elapsed_time
-                )
-                current_timeout = min(remaining_item_timeout, remaining_total_timeout)
-
-                # --- Get Item from Queue ---
-                try:
-                    item = await asyncio.wait_for(
-                        self._chunk_queue.get(), timeout=current_timeout
-                    )
-
-                    if item is None:
-                        # --- Process Sentinel ---
-                        self._processed_sentinels += 1
-                        self.logger.debug(
-                            f"Collector: Received sentinel ({self._processed_sentinels}/{self._expected_sentinels})."
-                        )
-                    elif isinstance(item, dict):
-                        # --- Process Chunk ---
-                        self._collect_result_if_needed(item)
-                        # Yield the chunk to the ConversationManager
-                        yield item
-                    else:
-                        self.logger.warning(
-                            f"Collector: Received unexpected item type from queue: {type(item)}. Skipping."
-                        )
-
-                    # Mark item as processed regardless of type
-                    self._chunk_queue.task_done()
-
-                except asyncio.TimeoutError:
-                    self.logger.warning(
-                        f"Collector: Timed out after {current_timeout:.1f}s waiting for next item. Received {self._processed_sentinels}/{self._expected_sentinels} sentinels."
-                    )
-                    break  # Mark as unsuccessful
-
-                except Exception as inner_e:
-                    # Catch error during queue.get or _collect_result_if_needed
-                    self.logger.error(
-                        f"Collector: Exception during item processing: {inner_e}",
-                        exc_info=True,
-                    )
-                    # Yield an error chunk to notify the caller
-                    yield create_error_chunk(
-                        error_message=f"Collector error: {inner_e}"
-                    )
-                    # Depending on policy, might break or continue
-                    break  # Break on internal processing error
-
-        except Exception as outer_e:
-            # Catch unexpected errors in the loop logic itself
-            self.logger.error(
-                f"Collector: Unhandled exception in run loop: {outer_e}", exc_info=True
-            )
-            raise  # Propagate critical errors
-
-        finally:
-            # --- Loop Finished ---
-            if not self._was_successful:
-                self.logger.warning(
-                    "Collector run finished unsuccessfully (timeout or error)."
-                )
-            elif self._processed_sentinels < self._expected_sentinels:
-                self.logger.warning(
-                    f"Collector run finished, but received only {self._processed_sentinels}/{self._expected_sentinels} expected sentinels."
-                )
-            else:
-                self.logger.debug(
-                    f"Collector run finished successfully. Received all {self._expected_sentinels} expected sentinels."
-                )
-
-    def _collect_result_if_needed(self, chunk: dict[str, Any]):
-        """Checks a chunk and stores its content if it's a final result/error needed for history."""
-        chunk_type = chunk.get("type")
-        tool_call_id = chunk.get("tool_call_id")
-
-        if tool_call_id and tool_call_id in self._ids_requiring_history:
-            if chunk_type == "tool_end":
-                self.logger.debug(
-                    f"Collector: Capturing tool_end content for history (ID: {tool_call_id})."
-                )
-                content = chunk.get(
-                    "content",
-                    json.dumps(
-                        {
-                            "error": "Missing content in tool_end chunk",
-                            "error_type": "INTERNAL_CHUNK_ERROR",
-                        }
-                    ),
-                )
-                if not isinstance(content, str):  # Ensure content is stringified
-                    content = json.dumps(content)
-                self._results_for_history[tool_call_id] = content
-            elif chunk_type == "error":
-                self.logger.debug(
-                    f"Collector: Capturing error chunk content for history (ID: {tool_call_id})."
-                )
-                error_payload = chunk.get(
-                    "error", {"message": "Unknown error occurred in chunk"}
-                )
-                if not isinstance(error_payload, dict):
-                    error_payload = {"message": str(error_payload)}
-                # Store the JSON string representation of the error details
-                self._results_for_history[tool_call_id] = json.dumps(
-                    {
-                        "error": error_payload.get("message", "Unknown error"),
-                        "error_type": error_payload.get("type", "PROCESSING_ERROR"),
-                    }
-                )
-
-
-# --- ConversationManager Class ---
-class ConversationManager:
-    """Manages the execution flow of an agent's conversation."""
-
-    def __init__(self, agent: "BaseAgent"):
-        """
-        Initializes the ConversationManager.
-
-        Args:
-            agent: The BaseAgent instance this manager is serving.
-        """
-        self.agent = agent
-        self.logger = logger
-
-        # Validate agent components needed for helpers
-        if not hasattr(agent, "llm_service") or not isinstance(
-            agent.llm_service, LLMService
-        ):
-            raise ValueError("Agent must have a valid LLMService instance.")
-        if not hasattr(agent, "llm_config") or not isinstance(agent.llm_config, dict):
-            raise ValueError("Agent must have an llm_config dictionary.")
-        if not hasattr(agent, "tool_manager") or not hasattr(
-            agent.tool_manager, "get_openai_tools"
-        ):
-            raise ValueError(
-                "Agent must have a ToolManager with get_openai_tools method."
-            )
-
-        # Instantiate LLMProcessor (can be shared across runs for this manager instance)
-        try:
-            self.llm_processor = LLMProcessor(
-                llm_service=agent.llm_service,
-                llm_config=agent.llm_config,
-                agent_tool_getter=agent.tool_manager.get_openai_tools,  # Pass the method itself
-                context_creator=self._create_execution_context,  # Pass instance method
-            )
-        except (TypeError, ValueError) as e:
-            self.logger.error(f"Failed to initialize LLMProcessor: {e}", exc_info=True)
-            # Propagate initialization error
-            raise ValueError(
-                f"Failed to initialize LLMProcessor for agent '{agent.name}': {e}"
-            ) from e
-
-        self.logger.debug(f"ConversationManager initialized for agent '{agent.name}'.")
-
-    # --- Phase 3: General Improvements Helpers ---
-
-    def _create_execution_context(
+            self.llm_config = LLMConfigModel.model_validate(llm_config).model_dump()
+        except ValidationError as e:
+            raise ValueError(f"Invalid llm_config: {e}")
+            
+        # Store the tool executor function
+        self.tool_executor = tool_executor
+            
+        # State for tracking LLM streaming chunks
+        self._current_stream_state = {}
+        
+        # Add to class initialization
+        self._result_cache = {}
+        self._cache_hits = set()
+        self._cache_misses = set()
+        
+        # Use the class constant instead of hardcoded value
+        self._MAX_CACHE_SIZE = self.CACHE_SIZE
+        
+        self.logger.info(f"AgentConversation initialized for agent '{agent_name}'")
+    
+    async def run(
         self,
-        parent_execution_id: str | None = None,
-        chunk_type: str | None = None,
-        callable_type: str | CallableType | None = None,
-        tool_name: str | None = None,
-        llm_tool_call_id: str | None = None,
-        execution_id: str | None = None,
-        error_origin: ErrorOrigin | None = None,
-        sub_agent_name: str | None = None,
-        sub_agent_execution_id: str | None = None,
-    ) -> dict[str, Any]:
-        """Creates a standardized execution_context dictionary for chunks."""
-
-        # Start with base context (master agent, timestamp)
-        context = {
-            "master_agent_name": self.agent.name,
-            "timestamp": datetime.utcnow().isoformat(),
-        }
-
-        # Determine the agent_name for this chunk
-        context["agent_name"] = sub_agent_name if sub_agent_name else self.agent.name
-
-        # Set the execution_id for this specific chunk/event
-        # Use sub_agent_execution_id if provided (from processor), otherwise use execution_id arg, fallback to None
-        context["execution_id"] = sub_agent_execution_id if sub_agent_execution_id else execution_id
-
-        # Set the PARENT execution ID (which should now be correctly passed)
-        if parent_execution_id:
-            context["parent_execution_id"] = parent_execution_id
-
-        # Add other standard context fields
-        if callable_type:
-            context["callable_type"] = callable_type.value if isinstance(callable_type, CallableType) else callable_type
-        if tool_name:
-            context["tool_name"] = tool_name
-        if llm_tool_call_id:
-            context["llm_tool_call_id"] = llm_tool_call_id
-        if error_origin:
-            context["error_origin"] = error_origin.value
-
-        # Clean up None values
-        return {k: v for k, v in context.items() if v is not None}
-
-    # --- Phase 1 & 2 Helpers ---
-
-    # --- UPDATED Run Methods ---
-
-    async def run_streaming(
-        self,
-        messages: list[dict[str, Any]],
-        log_context_ids: dict[str, str],
+        message: str,
+        history: List[Dict[str, Any]],
         conversation_id: str,
-    ) -> AsyncGenerator[dict[str, Any], None]:
+        message_id: str,
+        parent_call_id: Optional[str] = None,
+        stream: bool = True,
+    ) -> Union[AgentResponse, AsyncGenerator[Dict[str, Any], None]]:
         """
-        Run a conversation with streaming responses using helper methods for each stage.
+        Process a user message with streaming or non-streaming response.
+        
+        Args:
+            message: The user's message
+            history: Conversation history
+            conversation_id: Unique ID for the conversation
+            message_id: Unique ID for this message
+            parent_call_id: Optional ID of the parent call
+            stream: Whether to stream the response
+            
+        Returns:
+            Either an AgentResponse object (non-streaming) or an
+            async generator yielding response chunks (streaming)
         """
-        message_id = log_context_ids.get("message_id", f"msg_{uuid.uuid4().hex[:8]}")
-        # 'call_id' from log_context_ids IS the master agent's execution ID for this run
-        master_agent_execution_id = log_context_ids.get(
-            "call_id", f"run_{uuid.uuid4().hex[:8]}"
+        run_id = f"run_{uuid.uuid4().hex[:8]}"
+        
+        # Set up the execution context with BOTH run_id AND execution_id
+        execution_context = self._create_execution_context(
+            conversation_id=conversation_id,
+            message_id=message_id,
+            run_id=run_id,
+            execution_id=run_id,  # Explicitly set execution_id equal to run_id
+            parent_call_id=parent_call_id
         )
-
-        cv_token_conv = conversation_id_var.set(conversation_id)
-        cv_token_msg = message_id_var.set(message_id)
-        # Ensure the contextvar for call_id uses the correct master execution ID
-        cv_token_call = call_id_var.set(master_agent_execution_id)
-
-        log_context = {
-            "conversation_id": conversation_id,
-            "message_id": message_id,
-            "call_id": master_agent_execution_id,  # Use the correct ID here for logging context
-            "agent": self.agent.name,
-        }
-        depth = 0
-        chunk_queue: Queue[dict | None] = Queue()
-        ids_requiring_history = set()
-
-        yield {"type": "stream_start", "role": "assistant"}
-        self.logger.info("Stream started.")
-
-        master_agent_name = self.agent.name
-
-        try:
-            with self.logger.with_context(**log_context):
-                self.logger.info(
-                    f"Starting agent streaming run (max_depth={MAX_DEPTH})"
-                )
-
-            # Ensure system prompt is present initially
-            if not any(m.get("role") == "system" for m in messages):
-                messages.insert(
-                    0, {"role": "system", "content": self.agent.system_prompt}
-                )
-
-            # *** Initialize HistoryManager ***
-            history_manager = HistoryManager(messages, self.agent.system_prompt)
-
-            # Instantiate ToolExecutor per run (needs conversation_id)
-            tool_executor = ToolExecutor(
-                self.agent, conversation_id, self._create_execution_context
+        
+        # Prepare history with system prompt
+        formatted_history = self._prepare_history(history)
+        
+        if stream:
+            return self._run_streaming(
+                message=message,
+                history=formatted_history,
+                execution_context=execution_context
             )
-
-            # *** Instantiate StreamingResultCollector ***
-            collector = StreamingResultCollector(
-                chunk_queue, 0, set()
-            )  # Initial values, updated later
-
-            tasks_requiring_final_await: list[asyncio.Task] = []
-
-            while depth < MAX_DEPTH:
+        else:
+            return await self._run_non_streaming(
+                message=message,
+                history=formatted_history,
+                execution_context=execution_context
+            )
+    
+    async def _run_streaming(
+        self,
+        message: str,
+        history: List[Dict[str, Any]],
+        execution_context: Dict[str, Any]
+    ) -> AsyncGenerator[Dict[str, Any], None]:
+        """
+        Process a conversation with streaming response.
+        
+        Args:
+            message: User message
+            history: Formatted conversation history
+            execution_context: Execution context dictionary
+            
+        Yields:
+            Response chunks for streaming to client
+        """
+        # Initialize state for this conversation
+        depth = 0
+        chunk_queue: Queue[Dict[str, Any]] = Queue()
+        executor_tasks: List[asyncio.Task] = []
+        conversation_id = execution_context['conversation_id']
+        run_id = execution_context['run_id']
+        
+        # Reset stream state for this run
+        self._current_stream_state = {
+            "pending_tool_calls": {},
+            "aggregated_content": "",
+            "finish_reason": None
+        }
+        
+        # Start the stream
+        yield {"type": "stream_start", "role": "assistant"}
+        self.logger.info(f"Initiating the agent streaming run (run_id={run_id})")
+        
+        try:
+            # Setup cancellation handling
+            cancel_event = asyncio.Event()
+            
+            # Add the user message to history
+            current_messages = history + [{"role": "user", "content": message}]
+            
+            # Main conversation loop
+            while depth < self.MAX_DEPTH:
                 depth += 1
-                self.logger.info(f"--- Starting conversation depth {depth} ---")
-                current_messages = history_manager.get_openai_messages()
-
-                # --- Stage 1: Process LLM Turn using LLMProcessor ---
-                llm_turn_result: StreamingTurnResult | None = None
-                llm_stream_failed = False
-                self.logger.debug("Processing LLM turn...")
-                try:
-                    llm_stream_gen = self.llm_processor.process_turn_streaming(
-                        current_messages,
-                        log_context=log_context_ids,
-                        master_agent_name=master_agent_name,
-                        master_agent_execution_id=master_agent_execution_id,
-                    )
-                    async for item in llm_stream_gen:
-                        if isinstance(item, StreamingTurnResult):
-                            llm_turn_result = item
-                        elif isinstance(item, dict):
-                            yield item
-                        else:
-                            self.logger.error(
-                                f"Unexpected result type from LLM stream: {type(item)}"
-                            )
-
-                    if llm_turn_result is None:
-                        self.logger.error(
-                            "LLM stream finished unexpectedly without final result."
-                        )
-                        llm_stream_failed = True
-                        yield create_error_chunk(
-                            error_message="LLM stream processing failed internally.",
-                            execution_context=self._create_execution_context(
-                                parent_execution_id=master_agent_execution_id,
-                                chunk_type=ChunkType.ERROR,
-                                error_origin=ErrorOrigin.LLM_STREAM,
-                            ),
-                        )
-
-                except Exception as llm_e:
-                    self.logger.error(
-                        f"Aborting depth {depth} due to LLM processing error: {llm_e}",
-                        exc_info=False,
-                    )
-                    yield create_error_chunk(
-                        error_message=f"LLM processing failed: {llm_e}",
-                        execution_context=self._create_execution_context(
-                            parent_execution_id=master_agent_execution_id,
-                            chunk_type=ChunkType.ERROR,
-                            error_origin=ErrorOrigin.LLM_STREAM,
-                        ),
-                    )
-                    llm_stream_failed = True
-
-                if llm_stream_failed or llm_turn_result is None:
+                self.logger.info(f"Starting conversation with depth {depth} (run_id={run_id})")
+                
+                # --- Stage 1: Process LLM turn ---
+                llm_result = await self._process_llm_turn(
+                    messages=current_messages,
+                    execution_context=execution_context,
+                    chunk_queue=chunk_queue
+                )
+                
+                # Check if LLM processing failed
+                if not llm_result:
+                    self.logger.warning("LLM processing failed or returned no result")
                     break
-
-                self.logger.debug("LLM turn processing completed.")
-
-                # --- Extract results ---
-                aggregated_content = llm_turn_result.aggregated_content
-                parsed_tool_calls = llm_turn_result.tool_calls
-                final_finish_reason = llm_turn_result.finish_reason
-                parsing_errors = llm_turn_result.parsing_errors
-
-                # --- Stage 2: Append Assistant Message ---
-                self.logger.debug("Appending assistant message to history...")
+                                
+                # Extract results
+                assistant_content = llm_result["content"] or ""  # Ensure content is never None
+                tool_calls = llm_result["tool_calls"]
+                finish_reason = llm_result["finish_reason"]
+                
+                # --- Stage 2: Append assistant message to history ---
                 try:
-                    assistant_tool_calls = None
-                    if parsed_tool_calls:
-                        assistant_tool_calls = [
+                    # Validate assistant message
+                    AssistantMessageModel(
+                        role="assistant",
+                        content=assistant_content, 
+                        tool_calls=list(tool_calls.values()) if tool_calls else None
+                    )
+                    
+                    current_messages.append({
+                        "role": "assistant", 
+                        "content": assistant_content,
+                        "tool_calls": [
                             {
-                                "id": t_id,
+                                "id": tool_call_id,
                                 "type": "function",
                                 "function": {
-                                    "name": t_info["name"],
-                                    "arguments": t_info["args_str"],
-                                },
-                            }
-                            for t_id, t_info in parsed_tool_calls.items()
-                        ]
-                    history_manager.append_assistant_message(
-                        content=aggregated_content, tool_calls=assistant_tool_calls
-                    )
-                except InvalidMessageError as e:
-                    self.logger.error(
-                        f"Failed to append assistant message: {e}", exc_info=True
-                    )
-                    # Add context to the error chunk
-                    error_context = self._create_execution_context(
-                        parent_execution_id=master_agent_execution_id,
-                        chunk_type=ChunkType.ERROR,
-                        error_origin=ErrorOrigin.HISTORY_APPEND,  # Specific origin
-                    )
+                                    "name": tool_info["name"],
+                                    "arguments": tool_info["args_str"]
+                                }
+                            } for tool_call_id, tool_info in tool_calls.items()
+                        ] if tool_calls else None
+                    })
+                except ValidationError as e:
+                    self.logger.error(f"Invalid assistant message: {e}")
                     yield create_error_chunk(
-                        error_message=f"Internal error appending assistant message: {e}",
-                        execution_context=error_context,  # Pass the context
+                        error_message=f"Invalid assistant message format: {e}",
+                        execution_context=execution_context
                     )
                     break
-
-                # --- Stage 3: Launch Tool Tasks ---
-                launched_tasks: list[asyncio.Task] = []
-                if parsed_tool_calls:
-                    try:
-                        # Launch tasks, returns immediately
-                        launched_tasks = await tool_executor.execute_tools_streaming(
-                            tool_calls=parsed_tool_calls,
-                            chunk_queue=chunk_queue,
-                            parent_run_execution_id=master_agent_execution_id,
-                        )
-                        # Keep track of tasks that need awaiting later
-                        tasks_requiring_final_await.extend(launched_tasks)
-
-                    except Exception as tool_launch_err:
-                         # Handle errors during the *launching* phase (less likely now)
-                         self.logger.error(f"Error launching tool tasks: {tool_launch_err}", exc_info=True)
-                         yield create_error_chunk(
-                             error_message=f"Error launching tool tasks: {tool_launch_err}",
-                             execution_context=self._create_execution_context(
-                                 parent_execution_id=master_agent_execution_id,
-                                 chunk_type=ChunkType.ERROR,
-                                 error_origin=ErrorOrigin.TOOL_EXECUTOR_STREAMING_UNEXPECTED
-                             )
-                         )
-                         break
-
-                else:
-                    self.logger.debug("No valid tool calls to launch.")
-                    num_tasks = 0 # Ensure num_tasks is 0 if no tool calls
-
-                # --- Stage 4: Process Execution Queue ---
-                self.logger.debug("Processing execution queue via StreamingResultCollector...")
-                ids_requiring_history = set(parsed_tool_calls.keys()) if parsed_tool_calls else set()
-                # Calculate expected sentinels based on *launched* tasks + validation/creation failures
-                # (Need a way for executor to signal expected sentinel count if tasks fail creation)
-                # Simplification: Assume sentinel count matches launched tasks for now.
-                # A more robust solution might involve the executor returning expected count.
-                expected_sentinels = len(launched_tasks)
-
-                processed_results_for_history: dict[str, str] = {}
-                collector_failed = False
-                if expected_sentinels > 0: # Only run collector if tasks were launched
-                    collector = StreamingResultCollector(
+                
+                # --- Stage 3: Execute tools and process content ---
+                tool_results = {}
+                if tool_calls:
+                    # Execute tools once with the proper context - not repeatedly in a loop
+                    executor_tasks = await self._execute_tools_streaming(
+                        tool_calls=tool_calls,
                         chunk_queue=chunk_queue,
-                        expected_sentinels=expected_sentinels,
-                        ids_requiring_history=ids_requiring_history,
+                        # Pass the original execution context 
+                        execution_context=execution_context  # This should already have the execution_id from run()
                     )
-                    try:
-                        async for chunk in collector.run(): # Consume queue immediately
-                            yield chunk # Yield tool/sub-agent chunks
-
-                        if not collector.successful:
-                            self.logger.warning("StreamingResultCollector did not complete successfully.")
-                            collector_failed = True # Mark failure but potentially continue
-
-                        processed_results_for_history = collector.results
-
-                    except Exception as queue_e:
-                        self.logger.error(f"Error running StreamingResultCollector: {queue_e}", exc_info=True)
-                        yield create_error_chunk(
-                            error_message=f"Error running StreamingResultCollector: {queue_e}",
-                            execution_context=self._create_execution_context(
-                                parent_execution_id=master_agent_execution_id,
-                                chunk_type=ChunkType.ERROR,
-                                error_origin=ErrorOrigin.STREAMING_RESULT_COLLECTOR_ERROR
+                    
+                    # Consume and forward chunks from the queue
+                    async for chunk in self._process_streaming_queue(
+                        queue=chunk_queue,
+                        expected_task_count=len(executor_tasks)
+                    ):
+                        # Forward chunk to client
+                        yield chunk
+                        
+                        # Collect tool results for history
+                        if chunk["type"] == "tool_end" and "tool_call_id" in chunk:
+                            tool_results[chunk["tool_call_id"]] = chunk.get("content", json.dumps(None))
+                    
+                    # Ensure all tasks complete
+                    if executor_tasks:
+                        # Add a timeout to asyncio.gather to prevent indefinite waiting
+                        try:
+                            await asyncio.wait_for(
+                                asyncio.gather(*executor_tasks, return_exceptions=True),
+                                timeout=self.TOOL_TIMEOUT
                             )
+                        except asyncio.TimeoutError:
+                            self.logger.warning("Tool execution timed out, but will continue conversation")
+                            # Send a recovery signal
+                            yield {
+                                "type": "timeout_recovery",
+                                "message": "Tool execution took longer than expected"
+                            }
+                else:
+                    # No tool calls, but still process queue for content chunks
+                    async for chunk in self._process_streaming_queue(
+                        queue=chunk_queue,
+                        expected_task_count=0  # No tool tasks expected
+                    ):
+                        yield chunk
+                
+                # --- Stage 4: Append tool results to history ---
+                for tool_call_id, tool_info in tool_calls.items():
+                    tool_name = tool_info.get("name", "unknown_tool")
+                    
+                    # Check if we have a result or if there was an error
+                    if tool_call_id in tool_results:
+                        result = tool_results[tool_call_id]
+                    else:
+                        # Format error message with proper spacing
+                        error_message = f"Tool '{tool_name}' execution failed or returned no result."  # Add period
+                        result = json.dumps({
+                            "error": error_message,
+                            "tool_name": tool_name,
+                            "error_type": "EXECUTION_ERROR"
+                        })
+                    
+                    try:
+                        # Validate tool message
+                        ToolMessageModel(
+                            role="tool",
+                            tool_call_id=tool_call_id,
+                            content=result
                         )
-                        break # Critical error processing queue
-
-                self.logger.debug("Finished processing execution queue for this depth.")
-
-                # --- Await Background Tasks *AFTER* Processing Queue ---
-                if launched_tasks: # Only await if tasks were launched
-                    self.logger.debug(f"Awaiting completion of {len(launched_tasks)} background tool tasks...")
-                    gather_results = await asyncio.gather(*launched_tasks, return_exceptions=True)
-                    self.logger.debug("Background tool tasks completed.")
-                    # Process gather_results for any exceptions *not* already handled via queue
-                    for i, gather_result in enumerate(gather_results):
-                        if isinstance(gather_result, Exception):
-                            # TODO: Correlate this error back to a specific tool_call_id
-                            # This is complex as gather preserves order but we need the ID.
-                            # Maybe store task-to-id mapping when launching?
-                            # For now, just log the unhandled background error.
-                             self.logger.error(f"Unhandled exception from background tool task {i}: {gather_result}", exc_info=gather_result)
-                             # Avoid yielding duplicate errors if possible.
-
-                # Combine results (parsing errors from LLM + collected tool results)
-                combined_results_for_history = {
-                    **parsing_errors,
-                    **processed_results_for_history,
+                        
+                        current_messages.append({
+                            "role": "tool",
+                            "tool_call_id": tool_call_id,
+                            "content": result
+                        })
+                    except ValidationError as e:
+                        self.logger.error(f"Invalid tool message for {tool_call_id}: {e}")
+                        # Add it anyway to satisfy OpenAI's requirement, but log the error
+                        current_messages.append({
+                            "role": "tool",
+                            "tool_call_id": tool_call_id,
+                            "content": json.dumps({"error": f"Invalid tool result format: {str(e)}"})
+                        })
+                
+                # --- Stage 5: Loop continuation decision ---
+                if finish_reason != "tool_calls" or not tool_calls:
+                    self.logger.info(f"Ending conversation loop: finish_reason={finish_reason}")
+                    break
+                
+                # The agent is continuing after executing tools - yield a turn boundary marker
+                # to signal the frontend to add appropriate spacing
+                yield {
+                    "type": "turn_boundary",
+                    "role": "assistant"
                 }
-
-                # --- Stage 5: Append Tool Results ---
-                if combined_results_for_history: # Check if there's anything to append
-                    self.logger.debug("Appending tool responses to history...")
-                    try:
-                        history_manager.append_tool_responses(
-                            results_for_history=combined_results_for_history
-                        )
-                    except InvalidMessageError as e:
-                        self.logger.error(
-                            f"Failed to append tool responses: {e}", exc_info=True
-                        )
-                        # Add context to the error chunk
-                        error_context = self._create_execution_context(
-                            parent_execution_id=master_agent_execution_id,
-                            chunk_type=ChunkType.ERROR,
-                            error_origin=ErrorOrigin.HISTORY_APPEND,  # Specific origin
-                        )
-                        yield create_error_chunk(
-                            error_message=f"Internal error appending tool results: {e}",
-                            execution_context=error_context,  # Pass the context
-                        )
-                        break
-
-                # --- Stage 6: Loop Continuation/Break Logic ---
-                if final_finish_reason != "tool_calls" and not parsing_errors:
-                    self.logger.info(
-                        f"LLM finish reason was '{final_finish_reason}' and no parsing errors. Ending loop at depth {depth}."
-                    )
-                    break
-                if (
-                    final_finish_reason == "tool_calls"
-                    and not parsed_tool_calls
-                    and not parsing_errors
-                ):
-                    self.logger.info(
-                        "LLM indicated tool calls, but none were successfully parsed. Ending loop."
-                    )
-                    break
-
-                self.logger.info(
-                    f"--- Completed depth {depth}, continuing conversation ---"
-                )
-
-            # --- End of while loop ---
-            if depth >= MAX_DEPTH:
-                self.logger.warning(
-                    f"Maximum conversation depth ({MAX_DEPTH}) reached."
-                )
+                
+                self.logger.info(f"Completed depth {depth}, continuing conversation")
+            
+            # Check if we hit MAX_DEPTH
+            if depth >= self.MAX_DEPTH:
+                self.logger.warning(f"Maximum conversation depth ({self.MAX_DEPTH}) reached")
                 yield create_error_chunk(
-                    error_message=f"Maximum conversation depth ({MAX_DEPTH}) reached.",
-                    # Add context
-                    execution_context=self._create_execution_context(
-                        parent_execution_id=master_agent_execution_id,
-                        chunk_type=ChunkType.ERROR,
-                        error_origin=ErrorOrigin.MAX_DEPTH,
-                    ),
+                    error_message=f"Maximum conversation depth ({self.MAX_DEPTH}) reached",
+                    execution_context=execution_context
                 )
-            self.logger.info("Exited main conversation loop.")
-
-        except Exception as outer_e:
-            self.logger.error(
-                f"Unhandled error in streaming conversation loop: {outer_e}",
-                exc_info=True,
+            
+            # First send sentinel if needed
+            if chunk_queue and executor_tasks == []:
+                await self._safe_put_queue(chunk_queue, None)
+            # Then signal stream end
+            yield {"type": "stream_end", "role": "assistant"}
+            
+        except asyncio.CancelledError:
+            # Clean shutdown on cancellation
+            self.logger.info("Conversation processing cancelled")
+            for task in executor_tasks:
+                task.cancel()
+            raise
+        except Exception as e:
+            self.logger.error(f"Error in streaming conversation: {e}", exc_info=True)
+            yield create_error_chunk(
+                error_message=f"Conversation error: {str(e)}",
+                execution_context=execution_context
             )
-            try:
-                error_chunk = create_error_chunk(
-                    error_message=f"Conversation loop error: {outer_e}"
-                )
-                # Use the execution context creator for consistency
-                error_chunk["execution_context"] = self._create_execution_context(
-                    parent_execution_id=master_agent_execution_id,  # Pass correct ID
-                    chunk_type=ChunkType.ERROR,
-                    error_origin=ErrorOrigin.UNKNOWN,
-                )
-                yield error_chunk
-            except Exception as yield_e:
-                self.logger.error(
-                    f"Failed to yield final error chunk after loop error: {yield_e}"
-                )
-            return
-
+            yield {"type": "stream_end", "role": "assistant"}
+            for task in executor_tasks:
+                if not task.done():
+                    task.cancel()
         finally:
-            self.logger.debug("Entering finally block of run_streaming.")
-            # Check if loop exited due to MAX_DEPTH
-            final_ids_requiring_history = (
-                ids_requiring_history  # Capture state from last iteration
-            )
-            if depth >= MAX_DEPTH:
-                self.logger.warning(
-                    f"Maximum conversation depth ({MAX_DEPTH}) reached."
-                )
-                # Check if tools were attempted in the final turn
-                if final_ids_requiring_history:
-                    try:
-                        error_chunk = create_error_chunk(
-                            error_message=f"Maximum conversation depth ({MAX_DEPTH}) exceeded."
-                        )
-                        error_chunk["execution_context"] = (
-                            self._create_execution_context(
-                                parent_execution_id=master_agent_execution_id,
-                                chunk_type=ChunkType.ERROR,
-                                error_origin=ErrorOrigin.MAX_DEPTH,
-                            )
-                        )
-                        yield error_chunk
-                    except Exception:
-                        self.logger.warning("Failed to yield max depth error chunk.")
-
-            # --- Final Cleanup ---
-            with self.logger.with_context(**log_context):
-                self.logger.info(
-                    "Agent streaming run completed.",
-                    event=LogEventType.AGENT_END,
-                    data={"final_depth": depth},
-                )
-            stream_end = {"type": "stream_end", "role": "assistant"}
+            # Clean up any lingering state
+            self._current_stream_state = {}
+    
+    async def _process_streaming_queue(
+        self, 
+        queue: Queue,
+        expected_task_count: int
+    ) -> AsyncGenerator[Dict[str, Any], None]:
+        """
+        Process a queue of streaming chunks, forwarding them to the client.
+        
+        Args:
+            queue: Queue of chunks
+            expected_task_count: Number of tasks that will send to the queue
+            
+        Yields:
+            Chunks from the queue
+        """
+        sentinel_count = 0
+        # Use the class constant instead of hardcoded value
+        batch_size = self.BATCH_SIZE
+        
+        while True:
+            # Check termination condition - only when ALL sentinels received
+            if sentinel_count >= expected_task_count and queue.empty():
+                self.logger.debug(f"Queue processing complete: received all {expected_task_count} sentinels")
+                break
+            
             try:
-                self.logger.debug("Yielding final stream_end chunk.")
-                yield stream_end
-            except Exception as final_yield_e:
-                self.logger.warning(
-                    f"Could not yield stream_end chunk: {final_yield_e}"
+                # Much simpler and safer timeout logic:
+                timeout = self.QUEUE_TIMEOUT  # Always use full timeout (30 seconds)
+                
+                # Get at least one item with timeout
+                first_item = await asyncio.wait_for(queue.get(), timeout=timeout)
+                
+                # Process the first item
+                if first_item is None:
+                    # This is a sentinel value
+                    sentinel_count += 1
+                    self.logger.debug(f"Received sentinel ({sentinel_count}/{expected_task_count})")
+                    queue.task_done()
+                else:
+                    # Collect first item plus any additional available items (up to batch_size)
+                    chunks = [first_item]
+                    queue.task_done()
+                    
+                    # Try to get more items without blocking (batch processing)
+                    for _ in range(batch_size - 1):
+                        try:
+                            item = queue.get_nowait()
+                            if item is None:
+                                sentinel_count += 1
+                                self.logger.debug(f"Received sentinel ({sentinel_count}/{expected_task_count})")
+                            else:
+                                chunks.append(item)
+                            queue.task_done()
+                        except asyncio.QueueEmpty:
+                            break
+                    
+                    # Yield all collected chunks
+                    for chunk in chunks:
+                        if chunk is not None:  # Just to be safe
+                            yield chunk
+                
+                self.logger.debug(f"Queue stats: size={queue.qsize()}, expected_tasks={expected_task_count}, sentinels={sentinel_count}")
+            
+            except asyncio.TimeoutError:
+                self.logger.warning(f"Timeout waiting for queue item after {timeout}s")
+                # Yield a special chunk to signal frontend to update UI state
+                yield {
+                    "type": "status",
+                    "content": "Some operations took longer than expected",
+                    "role": "system",
+                    "level": "warning"
+                }
+                break
+            except Exception as e:
+                self.logger.error(f"Error processing queue item: {e}", exc_info=True)
+                yield create_error_chunk(
+                    error_message=f"Queue processing error: {str(e)}",
                 )
-
-            # Reset context vars
-            for var, token in zip(
-                [conversation_id_var, message_id_var, call_id_var],
-                [cv_token_conv, cv_token_msg, cv_token_call],
-                strict=False,
-            ):
-                var.reset(token)
-            self.logger.debug("Exiting finally block of run_streaming.")
-
-            # Ensure any remaining tasks in tasks_requiring_final_await are cancelled or awaited?
-            # This might be complex if the loop breaks early.
-            # Simplest is to rely on gather after the collector loop.
-            if tasks_requiring_final_await:
-                self.logger.debug(f"Awaiting completion of {len(tasks_requiring_final_await)} background tool tasks...")
-                gather_results = await asyncio.gather(*tasks_requiring_final_await, return_exceptions=True)
-                self.logger.debug("Background tool tasks completed.")
-                # Process gather_results for any exceptions *not* already handled via queue
-                for i, gather_result in enumerate(gather_results):
-                    if isinstance(gather_result, Exception):
-                        # TODO: Correlate this error back to a specific tool_call_id
-                        # This is complex as gather preserves order but we need the ID.
-                        # Maybe store task-to-id mapping when launching?
-                        # For now, just log the unhandled background error.
-                         self.logger.error(f"Unhandled exception from background tool task {i}: {gather_result}", exc_info=gather_result)
-                         # Avoid yielding duplicate errors if possible.
-
-    async def run_non_streaming(
+                break
+    
+    async def _process_llm_turn(
         self,
-        messages: list[dict],
-        log_context_ids: dict[str, Any],
-        conversation_id: str,
+        messages: List[Dict[str, Any]],
+        execution_context: Dict[str, Any],
+        chunk_queue: Optional[Queue] = None
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Process a single LLM turn, with streaming if a queue is provided.
+        
+        Args:
+            messages: Formatted conversation messages
+            execution_context: Execution context dictionary
+            chunk_queue: Optional queue for streaming chunks
+            
+        Returns:
+            Dictionary with LLM response content, tool calls, and finish reason,
+            or None if processing failed
+        """
+        run_id = execution_context.get('run_id')
+        streaming = chunk_queue is not None
+        
+        try:
+            if streaming:
+                # Reset stream state for this turn
+                self._current_stream_state = {
+                    "pending_tool_calls": {},  # Indexed by call index
+                    "aggregated_content": "",
+                    "finish_reason": None
+                }
+                
+                # Process streaming LLM turn
+                async for chunk in self.llm_service.create_stream(
+                    messages=messages,
+                    model=self.llm_config.get("model"),
+                    temperature=self.llm_config.get("temperature", 0.7),
+                    tools=self.tool_manager.get_openai_tools(),
+                    tool_choice="auto" if self.tool_manager.get_openai_tools() else None
+                ):
+                    # Process the chunk and update stream state
+                    processed_chunk = self._process_llm_chunk(chunk, execution_context)
+                    if processed_chunk and chunk_queue:
+                        await self._safe_put_queue(chunk_queue, processed_chunk)
+                
+                # Finalize and return the aggregated response
+                return self._finalize_llm_response()
+            else:
+                # Process non-streaming LLM turn
+                completion = await self.llm_service.create_completion(
+                    messages=messages,
+                    model=self.llm_config.get("model"),
+                    temperature=self.llm_config.get("temperature", 0.7),
+                    tools=self.tool_manager.get_openai_tools(),
+                    tool_choice="auto" if self.tool_manager.get_openai_tools() else None
+                )
+                
+                # Parse the result
+                assistant_message = completion.choices[0].message
+                
+                # Return structured result
+                return {
+                    "content": assistant_message.content or "",
+                    "tool_calls": self._parse_tool_calls(assistant_message.tool_calls),
+                    "finish_reason": completion.choices[0].finish_reason
+                }
+                
+        except Exception as e:
+            self.logger.error(f"Error processing LLM turn: {e}", exc_info=True)
+            error_chunk = create_error_chunk(
+                error_message=f"LLM processing error: {str(e)}",
+                execution_context=execution_context
+            )
+            
+            if streaming and chunk_queue:
+                await self._safe_put_queue(chunk_queue, error_chunk)
+            
+            return None
+    
+    def _process_llm_chunk(
+        self, 
+        chunk: Any, 
+        execution_context: Dict[str, Any]
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Process a single LLM chunk, updating the stream state.
+        
+        Args:
+            chunk: Raw chunk from LLM service
+            execution_context: Execution context
+            
+        Returns:
+            Processed chunk for forwarding to client, or None if not needed
+        """
+        if not hasattr(chunk, "choices") or not chunk.choices:
+            return None
+            
+        choice = chunk.choices[0]
+        delta = choice.delta
+        
+        # Update finish reason if present
+        if choice.finish_reason:
+            self._current_stream_state["finish_reason"] = choice.finish_reason
+            
+        # Process content if present
+        if delta.content:
+            self._current_stream_state["aggregated_content"] += delta.content
+            return {
+                "type": "content",
+                "content": delta.content,
+                "role": "assistant",
+                "execution_context": execution_context
+            }
+            
+        # Process tool calls if present
+        if delta.tool_calls:
+            for tool_call in delta.tool_calls:
+                index = tool_call.index
+                
+                # Initialize this tool call if needed
+                if index not in self._current_stream_state["pending_tool_calls"]:
+                    self._current_stream_state["pending_tool_calls"][index] = {
+                        "id": None,
+                        "name": None,
+                        "args_chunks": []
+                    }
+                
+                pending_call = self._current_stream_state["pending_tool_calls"][index]
+                
+                # Update ID if received
+                if hasattr(tool_call, "id") and tool_call.id:
+                    pending_call["id"] = tool_call.id
+                    
+                # Update name if received
+                if (hasattr(tool_call, "function") and 
+                    tool_call.function and 
+                    hasattr(tool_call.function, "name") and
+                    tool_call.function.name):
+                    pending_call["name"] = tool_call.function.name
+                    
+                # Update arguments if received
+                if (hasattr(tool_call, "function") and 
+                    tool_call.function and 
+                    hasattr(tool_call.function, "arguments") and
+                    tool_call.function.arguments):
+                    pending_call["args_chunks"].append(tool_call.function.arguments)
+            
+            # No chunk to forward for tool calls during accumulation
+            return None
+            
+        return None
+    
+    def _finalize_llm_response(self) -> Dict[str, Any]:
+        """
+        Finalize the LLM response from the accumulated stream state.
+        
+        Returns:
+            Dictionary with content, tool calls, and finish reason
+        """
+        # Extract the aggregated content
+        content = self._current_stream_state.get("aggregated_content", "")
+        finish_reason = self._current_stream_state.get("finish_reason")
+        
+        # Process pending tool calls
+        tool_calls = {}
+        for index, pending_call in self._current_stream_state.get("pending_tool_calls", {}).items():
+            call_id = pending_call.get("id")
+            tool_name = pending_call.get("name")
+            
+            # Skip invalid tool calls
+            if not call_id or not tool_name:
+                self.logger.warning(f"Skipping invalid tool call at index {index}: missing ID or name")
+                continue
+                
+            # Combine argument chunks
+            args_str = "".join(pending_call.get("args_chunks", []))
+            
+            # Add to final tool calls
+            tool_calls[call_id] = {
+                "name": tool_name,
+                "args_str": args_str
+            }
+            
+        return {
+            "content": content,
+            "tool_calls": tool_calls,
+            "finish_reason": finish_reason
+        }
+    
+    async def _execute_tools_streaming(
+        self,
+        tool_calls: Dict[str, Dict[str, Any]],
+        chunk_queue: Queue,
+        execution_context: Dict[str, Any]
+    ) -> List[asyncio.Task]:
+        """
+        Launch tool execution tasks and return immediately.
+        
+        Args:
+            tool_calls: Parsed tool calls from LLM
+            chunk_queue: Queue for streaming results
+            execution_context: Execution context dictionary
+            
+        Returns:
+            List of launched asyncio tasks
+        """
+        tasks = []
+        run_id = execution_context.get('run_id')
+        
+        for tool_call_id, tool_info in tool_calls.items():
+            tool_name = tool_info.get("name")
+            args_str = tool_info.get("args_str", "{}")
+            
+            # Validate the tool exists
+            if not self.tool_manager.get_tool(tool_name):
+                await self._handle_tool_error(
+                    tool_name=tool_name,
+                    tool_call_id=tool_call_id,
+                    error=f"Tool '{tool_name}' not found",
+                    error_type="ToolNotFoundError",
+                    chunk_queue=chunk_queue,
+                    execution_context=execution_context
+                )
+                continue
+            
+            # Parse and validate arguments
+            try:
+                args = json.loads(args_str) if args_str else {}
+                validated_args = self._validate_tool_args(tool_name, args)
+            except (json.JSONDecodeError, ValidationError) as e:
+                await self._handle_tool_error(
+                    tool_name=tool_name,
+                    tool_call_id=tool_call_id,
+                    error=f"Invalid arguments: {str(e)}",
+                    error_type=type(e).__name__,
+                    chunk_queue=chunk_queue,
+                    execution_context=execution_context
+                )
+                continue
+                
+            # Create the tool execution task
+            task = asyncio.create_task(
+                self._execute_single_tool_streaming(
+                    tool_name=tool_name,
+                    tool_call_id=tool_call_id,
+                    validated_args=validated_args,
+                    chunk_queue=chunk_queue,
+                    execution_context=execution_context
+                ),
+                name=f"tool_{tool_call_id}"
+            )
+            tasks.append(task)
+        
+        return tasks
+    
+    async def _execute_single_tool_streaming(
+        self,
+        tool_name: str,
+        tool_call_id: str,
+        validated_args: Dict[str, Any],
+        chunk_queue: Queue,
+        execution_context: Dict[str, Any]
+    ) -> None:
+        """
+        Execute a single tool and put results on the chunk queue.
+        
+        Args:
+            tool_name: Name of the tool to execute
+            tool_call_id: ID of the tool call
+            validated_args: Validated tool arguments
+            chunk_queue: Queue for streaming results
+            execution_context: Execution context dictionary
+        """
+        # Extract and validate required fields
+        execution_id = execution_context.get("execution_id")
+        if not execution_id:
+            self.logger.error(f"Missing required execution_id in context when executing tool {tool_name}")
+            # Return a proper error to the frontend instead of hanging
+            error_message = f"Missing execution ID for tool {tool_name}. This is a system error."
+            
+            # Create a placeholder ID to allow error reporting to continue
+            temp_id = f"emergency_tool_{uuid.uuid4().hex[:8]}"
+            
+            # Send error directly to the queue
+            await self._safe_put_queue(chunk_queue, {
+                "type": "error",
+                "tool_call_id": tool_call_id,
+                "name": tool_name,
+                "error": {
+                    "message": error_message,
+                    "type": "SYSTEM_ERROR"
+                },
+                "execution_context": {
+                    "execution_id": temp_id,
+                    "tool_call_id": tool_call_id,
+                    "tool_name": tool_name,
+                    "callable_type": "tool",
+                    "agent_name": self.agent_name
+                }
+            })
+            
+            # Always send sentinel to mark completion
+            await self._safe_put_queue(chunk_queue, None)
+            return  # Exit the function early
+
+        tool_context = {
+            "execution_id": execution_id,  # Will raise if missing
+            "conversation_id": execution_context.get("conversation_id"),
+            "message_id": execution_context.get("message_id"),
+            "tool_name": tool_name,
+            "tool_call_id": tool_call_id,
+            "callable_type": "tool",
+            "agent_name": execution_context.get("agent_name", self.agent_name)
+        }
+        
+        try:
+            # Get the tool icon from the tool instance
+            tool_instance = self.tool_manager.get_tool(tool_name)
+            tool_icon = None
+            if tool_instance:
+                tool_icon = tool_instance.icon
+
+            # Check cache first
+            cache_hit = False
+            cached_entry = None
+            try:
+                # Calculate args hash
+                args_hash = self._get_args_hash(validated_args)
+                cache_key = f"tool:{tool_name}:{args_hash}"
+                
+                if cache_key in self._result_cache:
+                    cache_hit = True
+                    self._cache_hits.add(tool_call_id)
+                    self.logger.debug(f"Cache HIT for tool '{tool_name}' (call_id: {tool_call_id})")
+                    cached_entry = self._result_cache[cache_key]
+                else:
+                    self._cache_misses.add(tool_call_id)
+                    self.logger.debug(f"Cache MISS for tool '{tool_name}' (call_id: {tool_call_id})")
+            except Exception as cache_err:
+                self.logger.warning(f"Cache lookup failed for tool '{tool_name}': {cache_err}")
+            
+            # Send start notification
+            start_chunk = {
+                "type": ChunkType.TOOL_START,
+                "role": MessageRole.TOOL,
+                "tool_call_id": tool_call_id,
+                "name": tool_name,
+                "arguments": validated_args,
+                "content": None,
+                "icon": tool_icon,
+                "execution_context": tool_context,
+            }
+            await self._safe_put_queue(chunk_queue, start_chunk)
+            
+            # Execute from cache or live
+            if cache_hit and cached_entry:
+                # Use cached result
+                end_chunk = {
+                    "type": "tool_end",
+                    "tool_call_id": tool_call_id,
+                    "name": tool_name,
+                    "content": cached_entry["serialized_result"],
+                    "execution_context": tool_context,
+                    "cached": True
+                }
+                await self._safe_put_queue(chunk_queue, end_chunk)
+                # Send sentinel for cached result too
+                await self._safe_put_queue(chunk_queue, None)
+            else:
+                # Call the on_tool_start callback
+                if self.on_tool_start:
+                    self.on_tool_start(tool_name, tool_call_id, validated_args)
+                
+                # Execute the tool normally
+                result = await self.tool_executor(
+                    tool_name=tool_name,
+                    validated_args=validated_args,
+                    tool_call_id=tool_call_id
+                )
+                
+                # Process the result
+                if isinstance(result, AsyncGenerator):
+                    try:
+                        async for chunk in result:
+                            processed_chunk = {**chunk, "tool_call_id": tool_call_id, "parent_execution_context": tool_context}
+                            await self._safe_put_queue(chunk_queue, processed_chunk)
+                        
+                        # Send tool end chunk for sub-agent (success case)
+                        end_chunk = {
+                            "type": "tool_end",
+                            "tool_call_id": tool_call_id,
+                            "name": tool_name,
+                            "content": json.dumps({"status": "success", "type": "sub_agent"}),
+                            "execution_context": tool_context
+                        }
+                    except Exception as e:
+                        self.logger.error(f"Error processing sub-agent stream: {e}", exc_info=True)
+                        # Send error chunk for the failed sub-agent
+                        error_chunk = create_error_chunk(
+                            tool_call_id=tool_call_id,
+                            error_message=f"Sub-agent stream processing error: {str(e)}",
+                            execution_context=tool_context
+                        )
+                        await self._safe_put_queue(chunk_queue, error_chunk)
+                        
+                        # Create end chunk with error info for history
+                        end_chunk = {
+                            "type": "tool_end",
+                            "tool_call_id": tool_call_id,
+                            "name": tool_name,
+                            "content": json.dumps({"status": "error", "error": str(e), "type": "sub_agent"}),
+                            "execution_context": tool_context
+                        }
+                else:
+                    # Standard tool result
+                    # Extract just the result from the tuple if applicable
+                    tool_result = result
+                    if isinstance(result, tuple) and len(result) >= 1:
+                        # BaseAgent.call_tool returns (result, execution_id, callable_type)
+                        tool_result = result[0]
+                    
+                    serialized_result = serialize_tool_result(tool_result)
+                    end_chunk = {
+                        "type": "tool_end",
+                        "tool_call_id": tool_call_id,
+                        "name": tool_name,
+                        "content": serialized_result,
+                        "execution_context": tool_context
+                    }
+                
+                # Send the end chunk
+                await self._safe_put_queue(chunk_queue, end_chunk)
+                
+                # Call the on_tool_end callback
+                if self.on_tool_end:
+                    self.on_tool_end(tool_name, tool_call_id, result)
+                
+                # Store in cache if successful
+                if result is not None:  # Only cache non-None results
+                    try:
+                        if not cache_hit:  # Don't re-cache if it was a hit
+                            args_hash = self._get_args_hash(validated_args)
+                            cache_key = f"tool:{tool_name}:{args_hash}"
+                            
+                            self._result_cache[cache_key] = {
+                                "tool_name": tool_name,
+                                "tool_call_id": tool_call_id, 
+                                "args": validated_args,
+                                "result": result,
+                                "serialized_result": serialized_result,
+                                "timestamp": datetime.utcnow().isoformat(),
+                                "metadata": {}
+                            }
+                    except Exception as cache_store_err:
+                        self.logger.warning(f"Failed to cache result for tool '{tool_name}': {cache_store_err}")
+            
+            # Simple LRU-like behavior by checking size
+            if len(self._result_cache) >= self._MAX_CACHE_SIZE:
+                self._purge_oldest_cache_entries(50)
+    
+        except Exception as e:
+            # Handle tool execution error
+            await self._handle_tool_error(
+                tool_name=tool_name,
+                tool_call_id=tool_call_id,
+                error=str(e),
+                error_type=type(e).__name__,
+                chunk_queue=chunk_queue,
+                execution_context=tool_context,
+                validated_args=validated_args
+            )
+        finally:
+            # Always send a sentinel value
+            await self._safe_put_queue(chunk_queue, None)
+    
+    async def _handle_tool_error(
+        self,
+        tool_name: str,
+        tool_call_id: str,
+        error: str,
+        error_type: str,
+        chunk_queue: Queue,
+        execution_context: Dict[str, Any],
+        validated_args: Optional[Dict[str, Any]] = None
+    ) -> None:
+        """
+        Handle tool execution errors by creating and queuing error chunks.
+        
+        Args:
+            tool_name: Name of the tool
+            tool_call_id: ID of the tool call
+            error: Error message
+            error_type: Type of error
+            chunk_queue: Queue for streaming results
+            execution_context: Execution context dictionary
+        """
+        self.logger.error(f"Tool '{tool_name}' execution error: {error}")
+        
+        # Get the tool icon from the tool instance
+        tool_instance = self.tool_manager.get_tool(tool_name)
+        tool_icon = None
+        if tool_instance:
+            tool_icon = tool_instance.icon
+        
+        # First send a tool_start notification
+        execution_id = execution_context.get("execution_id")
+        if not execution_id:
+            self.logger.error(f"Missing required execution_id in context when handling error for tool {tool_name}")
+            raise ValueError(f"Missing required execution_id in execution context for tool error {tool_name}")
+
+        error_tool_context = {
+            "execution_id": execution_id,
+            "conversation_id": execution_context.get("conversation_id"),
+            "message_id": execution_context.get("message_id"),
+            "tool_name": tool_name,
+            "tool_call_id": tool_call_id,
+            "callable_type": "tool",
+            "agent_name": execution_context.get("agent_name", self.agent_name)
+        }
+        
+        # Use empty dict if validated_args is None
+        arguments = validated_args or {}
+        
+        # Use the same context for both chunks for consistency
+        start_chunk = {
+            "type": "tool_start",
+            "tool_call_id": tool_call_id,
+            "name": tool_name,
+            "arguments": arguments,  # Include arguments
+            "content": None,
+            "icon": tool_icon,       # Include icon
+            "execution_context": error_tool_context,
+            "error_pending": True
+        }
+        
+        # Create and queue error chunk
+        error_chunk = create_error_chunk(
+            tool_call_id=tool_call_id,
+            error_message=error,
+            name=tool_name,
+            execution_context=execution_context
+        )
+        error_chunk["error"]["type"] = error_type
+        
+        await self._safe_put_queue(chunk_queue, start_chunk)
+        
+        # Send a tool_end with the error information for history tracking
+        end_chunk = {
+            "type": "tool_end",
+            "tool_call_id": tool_call_id,
+            "name": tool_name,
+            "content": json.dumps({"error": error, "error_type": error_type}),
+            "execution_context": error_tool_context,  # Reuse the same validated context
+            "has_error": True
+        }
+        await self._safe_put_queue(chunk_queue, end_chunk)
+        
+        # Always send sentinel to mark completion
+        await self._safe_put_queue(chunk_queue, None)
+    
+    async def _run_non_streaming(
+        self, 
+        message: str,
+        history: List[Dict[str, Any]],
+        execution_context: Dict[str, Any]
     ) -> AgentResponse:
         """
-        Handles the conversation loop for non-streaming responses.
+        Process a conversation with non-streaming response.
+        
+        Args:
+            message: User message
+            history: Formatted conversation history
+            execution_context: Execution context dictionary
+            
+        Returns:
+            AgentResponse with the final response and tool results
         """
-        tool_results_history: list[ToolResponse] = []
         depth = 0
-        log_context = log_context_ids
-        final_content = "No response generated."
-        message_id = log_context_ids.get("message_id", f"msg_{uuid.uuid4().hex[:8]}")
-        call_id = log_context_ids.get("call_id", f"run_{uuid.uuid4().hex[:8]}")
-        last_llm_message = None  # Keep track of the last message from LLM
-
-        # Set context vars for non-streaming run
-        cv_token_conv = conversation_id_var.set(conversation_id)
-        cv_token_msg = message_id_var.set(message_id)
-        cv_token_call = call_id_var.set(call_id)
-
-        # *** Initialize HistoryManager ***
-        HistoryManager(messages, self.agent.system_prompt)
-
-        with self.logger.with_context(**log_context):
-            self.logger.info(
-                f"Starting agent non-streaming run (max_depth={MAX_DEPTH})"
-            )
-
+        final_content = ""
+        tool_results = []
+        run_id = execution_context.get('run_id')
+        conversation_id = execution_context.get('conversation_id')
+        message_id = execution_context.get('message_id')
+        
         try:
-            # Ensure system prompt is present initially
-            if not any(m.get("role") == "system" for m in messages):
-                messages.insert(
-                    0, {"role": "system", "content": self.agent.system_prompt}
-                )
-
-            while depth < MAX_DEPTH:
+            # Add the user message to history
+            current_messages = history + [{"role": "user", "content": message}]
+            
+            while depth < self.MAX_DEPTH:
                 depth += 1
-
-                openai_tools = self.agent.tool_manager.get_openai_tools()
-                openai_messages = convert_to_openai_messages(messages)
-
-                try:  # LLM Call block
-                    self.logger.info(
-                        f"LLM request depth {depth} (non-streaming)",
-                        data={"num_tools": len(openai_tools)},
-                    )
-                    completion = await self.agent.llm_service.create_completion(
-                        messages=openai_messages,
-                        model=self.agent.llm_config.get("model"),
-                        temperature=self.agent.llm_config.get("temperature", 0.2),
-                        tools=openai_tools,
-                        tool_choice="auto" if openai_tools else None,
-                    )
-                    if not completion.choices:
-                        raise ValueError("LLM completion response missing 'choices'.")
-                    llm_message = completion.choices[0].message
-                    last_llm_message = llm_message
-                    usage_info = (
-                        completion.usage.model_dump() if completion.usage else None
-                    )
-                    self.logger.debug(
-                        "LLM completion received",
-                        data={
-                            "finish_reason": completion.choices[0].finish_reason,
-                            "usage": usage_info,
-                        },
-                    )
-                except Exception as e:
-                    self.logger.error(
-                        f"LLM communication error (non-streaming): {e}", exc_info=True
-                    )
-                    return AgentResponse(
-                        content=f"LLM communication error: {e}",
-                        message_id=message_id,
-                        conversation_id=conversation_id,
-                        error=str(e),
-                        error_type=type(e).__name__,
-                        tool_results=tool_results_history,
-                    )
-
-                messages.append(llm_message.model_dump(exclude_unset=True))
-
-                if not llm_message.tool_calls:
-                    final_content = (
-                        llm_message.content or "Completed without text response."
-                    )
-                    self.logger.info("LLM finished without tool calls.")
-                    break
-
-                self.logger.info(
-                    f"LLM requested {len(llm_message.tool_calls)} tool call(s)."
+                self.logger.info(f"Starting non-streaming conversation depth {depth} (run_id={run_id})")
+                
+                # Process LLM turn (non-streaming)
+                llm_result = await self._process_llm_turn(
+                    messages=current_messages,
+                    execution_context=execution_context
                 )
-
-                current_turn_results_list, any_tool_succeeded = (
-                    await self._execute_tools_non_streaming(
-                        llm_message.tool_calls, conversation_id
-                    )
-                )
-                tool_results_history.extend(current_turn_results_list)
-
-                for tool_response in current_turn_results_list:
-                    messages.append(
+                
+                if not llm_result:
+                    raise ValueError("Failed to get response from LLM")
+                
+                assistant_content = llm_result.get("content", "")
+                tool_calls = llm_result.get("tool_calls", {})
+                finish_reason = llm_result.get("finish_reason")
+                
+                # Add assistant message to history
+                current_messages.append({
+                    "role": "assistant", 
+                    "content": assistant_content,
+                    "tool_calls": [
                         {
+                            "id": tool_call_id,
+                            "type": "function",
+                            "function": {
+                                "name": tool_info["name"],
+                                "arguments": tool_info["args_str"]
+                            }
+                        } for tool_call_id, tool_info in tool_calls.items()
+                    ] if tool_calls else None
+                })
+                
+                # Set as final content (will be overwritten if loop continues)
+                final_content = assistant_content
+                
+                # Execute tools if present
+                if tool_calls and finish_reason == "tool_calls":
+                    # Execute tools synchronously
+                    current_tool_results = await self._execute_tools_non_streaming(
+                        tool_calls=tool_calls,
+                        execution_context=execution_context
+                    )
+                    
+                    # Add results to the list
+                    tool_results.extend(current_tool_results)
+                    
+                    # Add tool responses to history
+                    for tool_result in current_tool_results:
+                        current_messages.append({
                             "role": "tool",
-                            "tool_call_id": tool_response.parent_call_id,
-                            "content": serialize_tool_result(tool_response),
-                        }
-                    )
-
-                self.logger.info(
-                    f"Completed non-streaming depth {depth}. Any tool success: {any_tool_succeeded}. Continuing loop."
-                )
-
-            if depth >= MAX_DEPTH:
-                if last_llm_message and last_llm_message.tool_calls:
-                    self.logger.warning(
-                        f"Maximum conversation depth ({MAX_DEPTH}) reached in non-streaming mode."
-                    )
-                    final_content = (
-                        last_llm_message.content
-                        or "Maximum conversation depth reached."
-                    )
-
-            agent_response = AgentResponse(
+                            "tool_call_id": tool_result.llm_tool_call_id,
+                            "content": serialize_tool_result(tool_result)
+                        })
+                    
+                    # Continue loop if tools were called
+                    continue
+                
+                # Break if no tools called
+                break
+            
+            # Check if we hit MAX_DEPTH
+            if depth >= self.MAX_DEPTH:
+                self.logger.warning(f"Maximum conversation depth ({self.MAX_DEPTH}) reached")
+            
+            # Create and return the final response
+            return AgentResponse(
                 content=final_content,
                 message_id=message_id,
-                tool_results=tool_results_history,
                 conversation_id=conversation_id,
+                tool_results=tool_results,
                 error=None,
-                error_type=None,
+                error_type=None
             )
-            self.logger.info(
-                "Agent non-streaming conversation completed.",
-                data={
-                    "final_content_length": len(final_content),
-                    "total_tool_calls": len(tool_results_history),
-                },
-            )
-            return agent_response
-
+            
         except Exception as e:
-            self.logger.exception(
-                f"Error processing non-streaming turn for conversation {conversation_id}",
-                exc_info=e,
-                extra={
-                    "conversation_id": conversation_id,
-                    "master_agent_call_id": call_id,
-                    "error_type": type(e).__name__,
-                },
+            self.logger.error(f"Error in non-streaming conversation: {e}", exc_info=True)
+            return AgentResponse(
+                content=f"Error: {str(e)}",
+                message_id=message_id,
+                conversation_id=conversation_id,
+                tool_results=tool_results,
+                error=str(e),
+                error_type=type(e).__name__
             )
-            # Re-raise the exception, possibly wrapped for context
-            raise FrameworkError(
-                f"Failed to process non-streaming turn: {e}"
-            ) from e
-        finally:
-            conversation_id_var.reset(cv_token_conv)
-            message_id_var.reset(cv_token_msg)
-            call_id_var.reset(cv_token_call)
-            self.logger.debug("Exiting non-streaming finally block.")
-
-
-# Optional: Register ConversationManager if needed by a framework registry
-# from .registry import manager_registry # Example import
-# manager_registry.register(ConversationManager)
+    
+    async def _execute_tools_non_streaming(
+        self,
+        tool_calls: Dict[str, Dict[str, Any]],
+        execution_context: Dict[str, Any]
+    ) -> List[ToolResponse]:
+        """
+        Execute tools synchronously for non-streaming mode.
+        
+        Args:
+            tool_calls: Parsed tool calls from LLM
+            execution_context: Execution context dictionary
+            
+        Returns:
+            List of ToolResponse objects
+        """
+        results = []
+        
+        for tool_call_id, tool_info in tool_calls.items():
+            tool_name = tool_info.get("name", "unknown_tool")
+            
+            # Validate the tool exists
+            if not self.tool_manager.get_tool(tool_name):
+                results.append(ToolResponse(
+                    name=tool_name,
+                    llm_tool_call_id=tool_call_id,
+                    error=f"Tool '{tool_name}' not found",
+                    error_type="ToolNotFoundError"
+                ))
+                continue
+            
+            # Parse and validate arguments
+            try:
+                args_str = tool_info.get("args_str", "{}")
+                args = json.loads(args_str) if args_str else {}
+                validated_args = self._validate_tool_args(tool_name, args)
+            except (json.JSONDecodeError, ValidationError) as e:
+                results.append(ToolResponse(
+                    name=tool_name,
+                    llm_tool_call_id=tool_call_id,
+                    error=f"Invalid arguments: {str(e)}",
+                    error_type=type(e).__name__
+                ))
+                continue
+            
+            # Execute the tool
+            try:
+                # Call the on_tool_start callback if provided
+                if self.on_tool_start:
+                    self.on_tool_start(tool_name, tool_call_id, validated_args)
+                
+                # Tool context for execution
+                tool_context = {
+                    "execution_id": execution_context.get("execution_id") or f"tool_{uuid.uuid4().hex[:8]}",
+                    "conversation_id": execution_context.get("conversation_id"),
+                    "message_id": execution_context.get("message_id"),
+                    "tool_name": tool_name,
+                    "tool_call_id": tool_call_id,
+                    "callable_type": "tool",
+                    "agent_name": execution_context.get("agent_name", self.agent_name)
+                }
+                
+                # Execute the tool
+                result = await self.tool_executor(
+                    tool_name=tool_name,
+                    validated_args=validated_args,
+                    tool_call_id=tool_call_id
+                )
+                
+                # Call the on_tool_end callback if provided
+                if self.on_tool_end:
+                    self.on_tool_end(tool_name, tool_call_id, result)
+                
+                # Create successful response
+                results.append(ToolResponse(
+                    name=tool_name,
+                    result=result,
+                    llm_tool_call_id=tool_call_id
+                ))
+                
+            except Exception as e:
+                self.logger.error(f"Tool '{tool_name}' execution error: {e}", exc_info=True)
+                results.append(ToolResponse(
+                    name=tool_name,
+                    llm_tool_call_id=tool_call_id,
+                    error=str(e),
+                    error_type=type(e).__name__
+                ))
+        
+        return results
+    
+    # Utility methods
+    
+    def _prepare_history(self, history: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """
+        Prepare history by ensuring system prompt is present.
+        
+        Args:
+            history: Raw conversation history
+            
+        Returns:
+            Formatted history with system prompt
+        """
+        formatted_history = list(history) if history else []
+        
+        # Ensure system prompt is present
+        if not any(msg.get("role") == "system" for msg in formatted_history):
+            formatted_history.insert(0, {"role": "system", "content": self.system_prompt})
+        
+        return formatted_history
+    
+    def _create_execution_context(self, **kwargs) -> Dict[str, Any]:
+        """
+        Create execution context dictionary with standard fields.
+        """
+        # Validate execution_id is present instead of creating one
+        if "execution_id" not in kwargs and "run_id" not in kwargs:
+            self.logger.warning("No execution_id or run_id provided to create_execution_context")
+        
+        context = {
+            "timestamp": datetime.utcnow().isoformat(),
+            "agent_name": self.agent_name,
+            "agent_id": self.agent_id
+        }
+        
+        # Add any additional context
+        context.update(kwargs)
+        
+        return context
+    
+    def _validate_tool_args(self, tool_name: str, args: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        Validate tool arguments against its schema.
+        
+        Args:
+            tool_name: Name of the tool
+            args: Arguments to validate
+            
+        Returns:
+            Validated arguments
+            
+        Raises:
+            ValidationError: If arguments don't match the schema
+            ValueError: If the tool doesn't exist or other validation fails
+        """
+        tool = self.tool_manager.get_tool(tool_name)
+        if not tool:
+            raise ValueError(f"Tool '{tool_name}' not found")
+        
+        if hasattr(tool, 'args_schema') and tool.args_schema:
+            # Use Pydantic validation
+            validated_model = tool.args_schema.model_validate(args)
+            return validated_model.model_dump()
+        
+        # No schema, return args as-is
+        return args
+    
+    def _parse_tool_calls(self, openai_tool_calls: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+        """
+        Parse OpenAI tool calls into a more usable format.
+        
+        Args:
+            openai_tool_calls: Raw tool calls from OpenAI
+            
+        Returns:
+            Dictionary of tool calls indexed by ID
+        """
+        if not openai_tool_calls:
+            return {}
+        
+        parsed_calls = {}
+        for tc in openai_tool_calls:
+            if not hasattr(tc, 'id') or not hasattr(tc, 'function'):
+                continue
+                
+            # Use the original ID without modifying it
+            parsed_calls[tc.id] = {
+                "name": tc.function.name,
+                "args_str": tc.function.arguments
+            }
+        
+        return parsed_calls
+    
+    async def _safe_put_queue(self, queue: Queue, item: Any) -> None:
+        """
+        Safely put an item in the queue with exception handling.
+        
+        Args:
+            queue: Queue to put item in
+            item: Item to put in queue
+        """
+        try:
+            await queue.put(item)
+        except Exception as e:
+            self.logger.error(f"Error putting item in queue: {e}", exc_info=True)
+    
+    def _get_args_hash(self, args: Dict[str, Any]) -> str:
+        """Create a stable hash for the arguments"""
+        try:
+            # Convert to sorted json string for stable hash
+            args_str = json.dumps(args, sort_keys=True)
+            return str(hash(args_str))
+        except:
+            # Fallback for non-serializable arguments
+            return str(hash(str(args)))
+    
+    def _purge_oldest_cache_entries(self, count: int = None) -> None:
+        """Remove oldest cache entries to prevent unlimited growth."""
+        # If count is provided, use it, otherwise calculate based on percentage
+        purge_count = count if count is not None else int(self._MAX_CACHE_SIZE * (self.CACHE_PURGE_PERCENTAGE / 100))
+        
+        # Skip if cache is less than half full
+        if len(self._result_cache) < self._MAX_CACHE_SIZE / 2:
+            return
+        
+        oldest_keys = sorted(
+            self._result_cache.keys(),
+            key=lambda k: self._result_cache[k].get("timestamp", "")
+        )[:purge_count]
+        for key in oldest_keys:
+            del self._result_cache[key]

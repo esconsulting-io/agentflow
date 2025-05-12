@@ -16,6 +16,7 @@ const props = defineProps<{
   expandedTools: { [key: string]: boolean };
   subAgentTimelines: Record<string, Array<{ type: 'thought' | 'tool'; data: any; id: string }>>;
   prettyPrintFn: (data: any) => string;
+  hasFinalContentStarted: boolean; // Pass this down from the parent
 }>();
 
 // --- Emits ---
@@ -99,10 +100,20 @@ watch(() => props.messages[props.messages.length - 1]?.toolResponses?.length, as
 // Lifecycle hook if initial scroll is needed (e.g., on page load/reload)
 // onMounted(scrollToBottom); // Optional: Depends if initial scroll is desired
 
+// <<< Computed property to check if a message *has content or tools* >>>
+// Renaming slightly for clarity, but logic is the same
+const messageHasRenderableContent = (message: Message): boolean => {
+  const hasContent = message.content && message.content.trim() !== '';
+  const hasTools = !!(message.groupedToolResponses && message.groupedToolResponses.length > 0);
+  return hasContent || hasTools;
+};
+
 </script>
 
 <template>
   <div ref="messageContainer" class="flex-1 overflow-y-auto p-4 space-y-4">
+    <!-- Removed Indicator from here -->
+
     <template v-for="(message, messageIndex) in messages" :key="messageIndex">
       <!-- User Message -->
       <div v-if="message.role === 'user'" class="flex justify-end">
@@ -118,46 +129,51 @@ watch(() => props.messages[props.messages.length - 1]?.toolResponses?.length, as
         </div>
       </div>
 
-      <!-- Assistant Message -->
-      <div v-else class="flex flex-col space-y-2">
+      <!-- Assistant Message Slot -->
+      <!-- Render a container for *every* assistant message -->
+      <div v-else-if="message.role === 'assistant'" class="flex flex-col space-y-2">
 
-        <!-- Loading/Tool Indicator -->
-        <div v-if="messageIndex === messages.length - 1 && message.role === 'assistant' && activeToolCallInfo"
-             class="flex items-center justify-start pl-0 p-2 text-sm text-gray-500 h-8">
-             <div class="flex items-center space-x-1.5">
-                 <!-- Icon Rendering -->
-                 <component
-                   v-if="activeToolCallInfo.iconComponent"
-                   :is="activeToolCallInfo.iconComponent"
-                   :class="['h-5 w-5', activeToolCallInfo.name === 'Thinking...' ? 'text-blue-500 animate-pulse' : 'text-gray-400']"
-                   aria-hidden="true"
-                 />
-                 <!-- Text (NOW ALWAYS uses character highlight) -->
-                 <span class="character-highlight-text">
-                     <span v-for="(char, index) in activeToolCallInfo.name.split('')" :key="index" :style="{ animationDelay: `${index * 0.08}s` }">
-                         {{ char === ' ' ? '&nbsp;' : char }}
-                     </span>
-                 </span>
-              </div>
-        </div>
+         <!-- 1. Display Indicator (if applicable) -->
+         <!-- Show ONLY if it's the last message AND activeToolCallInfo is set -->
+         <div v-if="messageIndex === messages.length - 1 && activeToolCallInfo"
+              class="flex items-center justify-start pl-0 p-2 text-sm text-gray-500 h-8 bg-white">
+              <div class="flex items-center space-x-1.5">
+                  <!-- Icon Rendering -->
+                  <component
+                    v-if="activeToolCallInfo.iconComponent"
+                    :is="activeToolCallInfo.iconComponent"
+                    :class="['h-5 w-5', activeToolCallInfo.name === 'Thinking...' ? 'text-blue-500 animate-pulse' : 'text-gray-400']"
+                    aria-hidden="true"
+                  />
+                  <!-- Text -->
+                  <span class="character-highlight-text">
+                      <span v-for="(char, index) in activeToolCallInfo.name.split('')" :key="index" :style="{ animationDelay: `${index * 0.08}s` }">
+                          {{ char === ' ' ? '&nbsp;' : char }}
+                      </span>
+                  </span>
+               </div>
+         </div>
 
-        <!-- Assistant Text Content -->
-        <div v-if="message.content" class="bg-gray-100 rounded-lg px-4 py-2 max-w-3xl">
-          <!-- Use local getMarkedContent -->
-          <div v-html="getMarkedContent(message.content)" class="prose"></div>
-        </div>
+         <!-- 2. Display Content/Tools (if applicable) -->
+         <!-- Use a <template> tag to group these, conditioned on having content/tools -->
+         <template v-if="messageHasRenderableContent(message)">
+            <!-- Assistant Text Content -->
+            <div v-if="message.content && message.content.trim() !== ''" class="bg-gray-100 rounded-lg px-4 py-2 max-w-3xl">
+              <div v-html="getMarkedContent(message.content)" class="prose"></div>
+            </div>
 
-        <!-- Tool Display Area -->
-        <ToolDisplay
-          v-if="message.role === 'assistant' && message.groupedToolResponses && message.groupedToolResponses.length > 0"
-          :grouped-tool-responses="message.groupedToolResponses"
-          :expanded-tools="props.expandedTools"
-          :sub-agent-timelines="props.subAgentTimelines"
-          :pretty-print-fn="props.prettyPrintFn"
-          @toggle-tool-expansion="(groupId) => emit('toggleToolExpansion', groupId)"
-          @copy-to-clipboard="(text) => emit('copyToClipboard', text)"
-          @retry-tool-call="(toolCall) => emit('retryToolCall', toolCall)"
-        />
+            <!-- Tool Display Area -->
+            <ToolDisplay
+              v-if="message.groupedToolResponses && message.groupedToolResponses.length > 0"
+              :grouped-tool-responses="message.groupedToolResponses"
+              :expanded-tools="props.expandedTools"
+              :sub-agent-timelines="props.subAgentTimelines"
+              :pretty-print-fn="props.prettyPrintFn"
+              @toggle-tool-expansion="(groupId) => emit('toggleToolExpansion', groupId)"
+              @copy-to-clipboard="(text) => emit('copyToClipboard', text)"
+              @retry-tool-call="(toolCall) => emit('retryToolCall', toolCall)"
+            />
+         </template>
 
       </div>
     </template>

@@ -128,7 +128,7 @@ export function useToolStateAndLogic(messages: Ref<Message[]>) { // Accept messa
       const placeholderId = chunk.tool_call_id;
       const toolName = chunk.name;
       const callableType = context?.callable_type;
-      const toolArguments = chunk.arguments;
+      const toolArguments = chunk.arguments || {};
       const executionId = context?.execution_id;
       const parentExecutionId = context?.parent_execution_id;
 

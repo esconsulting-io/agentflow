@@ -220,32 +220,43 @@ export function useChatApiAndStream({
 
       if (data.type === 'content') {
           if (context?.agent_name && context.agent_name !== PRIMARY_AGENT_NAME) {
-              updateSubAgentContent(targetMessage, data); // Call function passed from useToolStateAndLogic
+              updateSubAgentContent(targetMessage, data);
           } else {
+              // --- Handle Primary Agent Content ---
               if (!hasFinalContentStarted.value) {
-                  setIndicator(null, null); // Clear any previous tool/thinking indicator
+                  setIndicator(null, null); // Clear indicator when content starts
                   hasFinalContentStarted.value = true;
+                   DEBUG && console.log('[Stream] First primary content received, clearing indicator.');
               }
-              targetMessage.content += data.content || "";
-              // Scrolling handled in display component
+              targetMessage.content += data.content || ""; // Append content
           }
       } else if (data.type === 'tool_start') {
-          addToolCallPlaceholder(targetMessage, data); // Call function passed from useToolStateAndLogic
+          DEBUG && console.log('[Stream] Received tool_start:', data);
+          addToolCallPlaceholder(targetMessage, data);
           if (data.name) {
               setIndicator(`Running ${data.name}...`, data.icon ?? null);
           }
-      } else if (data.type === 'tool_end' || data.type === 'error') {
-          updateToolResponse(targetMessage, data); // Call function passed from useToolStateAndLogic
+      } else if (data.type === 'tool_end') {
+          DEBUG && console.log('[Stream] Received tool_end:', data);
+          updateToolResponse(targetMessage, data);
+          setIndicator('Thinking...', 'thinking');
+      } else if (data.type === 'error') {
+          DEBUG && console.error('[Stream] Received error chunk:', data);
+          updateToolResponse(targetMessage, data);
           setIndicator('Thinking...', 'thinking');
       } else if (data.type === 'stream_end') {
-           DEBUG && console.log('Stream ended.');
+          DEBUG && console.log('Stream ended.');
           if (!hasFinalContentStarted.value) {
-              setIndicator(null, null);
+               DEBUG && console.log('[Stream] Stream ended before primary content started, clearing indicator.');
+              setIndicator(null, null); // Fallback clear
           }
       } else if (data.type === 'stream_start') {
-           DEBUG && console.log('Stream started.');
+          DEBUG && console.log('Stream started.');
+      } else if (data.type === 'turn_boundary') {
+           DEBUG && console.log('[Stream] Received turn_boundary.');
+          targetMessage.content += '\n\n';
       } else {
-           DEBUG && console.warn("Received unknown chunk type:", data);
+          DEBUG && console.warn("Received unknown chunk type:", data);
       }
   };
 
@@ -315,7 +326,7 @@ export function useChatApiAndStream({
 
               if (toolStore.streamingEnabled) { // Use local toolStore
                   const assistantMessage: Message = reactive({ role: 'assistant', content: '', toolResponses: [] });
-                  messages.value.push(assistantMessage); // Mutate ref passed in
+                  messages.value.push(assistantMessage); // <<< PUSH EARLY <<<
 
                   const reader = response.body?.getReader();
                   if (!reader) throw new Error('Response body is null');
@@ -399,6 +410,10 @@ export function useChatApiAndStream({
       // --- End fetchWithRetry internal function ---
 
       await fetchWithRetry(); // Initial call
+
+      if (isLoading.value) {
+          isLoading.value = false; // Ensure loading is off at end of stream
+      }
   };
 
   // --- Tool Retry API Call ---
@@ -493,4 +508,4 @@ export function useChatApiAndStream({
         }
     }
   };
-} 
+}

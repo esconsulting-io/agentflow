@@ -7,7 +7,8 @@ import httpx  # Add this import for httpx.ReadTimeout
 import pytest
 import pytest_asyncio
 from fastapi.testclient import TestClient
-from framework.base_tool import BaseTool, ToolError
+from framework.base_tool import BaseTool
+from error_handling import ToolError
 from framework.decorators import tool
 from httpx import AsyncClient
 from main import app
