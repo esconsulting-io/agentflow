@@ -183,8 +183,3 @@ tracer = RequestTracer()
 def get_tracer() -> RequestTracer:
     """Get the global request tracer instance."""
     return tracer
-
-
-# Remove the old RequestLogFormatter class definition as it's now in logging_config.py
-# class RequestLogFormatter(logging.Formatter):
-#     ...

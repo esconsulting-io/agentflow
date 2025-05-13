@@ -74,12 +74,14 @@ class ToolResponse(BaseModel):
     name: str
     result: Any
     call_id: str | None = None
+    llm_tool_call_id: str | None = None
     parent_call_id: str | None = None
     call_depth: int | None = 0
     timestamp: datetime | None = Field(default_factory=datetime.now)
     error: str | None = None
     error_type: str | None = None
-    conversation_id: str | None = None  # Link to the parent conversation
+    conversation_id: str | None = None
+    details: dict[str, Any] | None = None
 
 
 # --- Tooling & Retry Models (ADD THESE) ---
@@ -191,6 +193,7 @@ class ErrorOrigin(str, Enum):
     LLM_STREAM = "llm_stream"  # Error during LLM stream iteration/API call
     SUBAGENT_ITERATION = "iteration"  # Error iterating sub-agent stream in processor
     UNKNOWN = "unknown"  # Generic fallback
+    TOOL_TASK_INSTANTIATION_ERROR = "tool_task_instantiation_error"
 
 
 class CallableType(str, Enum):
