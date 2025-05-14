@@ -163,9 +163,15 @@ class OpenAICompletionService:
             tool_choice=tool_choice,
         )
         
-        logger.debug(f"Creating completion with params: {params}")
+        api_call_params = params.model_dump(exclude_none=True)
+
+        if "tools" not in api_call_params or api_call_params["tools"] is None:
+            api_call_params.pop("tool_choice", None)
+            api_call_params.pop("tools", None)
+
+        logger.debug(f"Creating completion with API call params: {api_call_params}")
         try:
-            completion = await self.client.chat.completions.create(**params.__dict__)
+            completion = await self.client.chat.completions.create(**api_call_params)
             logger.debug("Successfully created completion")
             return completion
         except (APIConnectionError, APITimeoutError) as e:
@@ -189,10 +195,16 @@ class OpenAICompletionService:
             tools=tools,
             tool_choice=tool_choice,
         )
+
+        api_call_params = params.model_dump(exclude_none=True)
+
+        if "tools" not in api_call_params or api_call_params["tools"] is None:
+            api_call_params.pop("tool_choice", None)
+            api_call_params.pop("tools", None)
         
-        logger.debug(f"Creating stream with params: {params}")
+        logger.debug(f"Creating stream with API call params: {api_call_params}")
         try:
-            stream = await self.client.chat.completions.create(**params.__dict__)
+            stream = await self.client.chat.completions.create(**api_call_params)
             logger.debug("Successfully created stream")
             async for chunk in stream:
                 yield chunk

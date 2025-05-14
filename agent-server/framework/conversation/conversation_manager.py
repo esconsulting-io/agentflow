@@ -33,10 +33,10 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, TypeVar, Union, c
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
 from ..enhanced_logger import get_logger, LogEventType
-from ..models import AgentResponse, ChunkType, ErrorOrigin, MessageRole, ToolResponse
+from ..models import AgentResponse, ChunkType, ErrorOrigin, MessageRole, ToolResponse, create_error_chunk
 from ..llm_service import LLMService
 from ..tool_manager import ToolManager
-from ..openai_utils import create_error_chunk, extract_tool_result
+from ..openai_utils import extract_tool_result
 from ..utils.serialization import serialize_tool_result
 
 logger = get_logger()
@@ -1412,23 +1412,24 @@ class Conversation:
         for key in oldest_keys:
             del self._result_cache[key]
 
-    async def _run_llm_with_fallback(self, messages, model, temperature, tools, tool_choice):
-        errors = []
-        for attempt, (model_name, prompt_modifier) in enumerate([
-            (model, lambda m: m),  # First try: original model and message
-            ("gpt-4o", lambda m: self._add_more_context(m)),  # Fallback: bigger model, more context
-        ]):
-            try:
-                result = await self.llm_service.create_completion(
-                    messages=prompt_modifier(messages),
-                    model=model_name,
-                    temperature=temperature,
-                    tools=tools,
-                    tool_choice=tool_choice,
-                )
-                return result
-            except SomeLLMError as e:
-                errors.append(e)
-                # Optionally log, update state, etc.
-        # If all attempts fail, raise or handle as needed
-        raise RuntimeError(f"All LLM attempts failed: {errors}")
+    # To do later on
+    # async def _run_llm_with_fallback(self, messages, model, temperature, tools, tool_choice):
+    #     errors = []
+    #     for attempt, (model_name, prompt_modifier) in enumerate([
+    #         (model, lambda m: m),  # First try: original model and message
+    #         ("gpt-4o", lambda m: self._add_more_context(m)),  # Fallback: bigger model, more context
+    #     ]):
+    #         try:
+    #             result = await self.llm_service.create_completion(
+    #                 messages=prompt_modifier(messages),
+    #                 model=model_name,
+    #                 temperature=temperature,
+    #                 tools=tools,
+    #                 tool_choice=tool_choice,
+    #             )
+    #             return result
+    #         except SomeLLMError as e:
+    #             errors.append(e)
+    #             # Optionally log, update state, etc.
+    #     # If all attempts fail, raise or handle as needed
+    #     raise RuntimeError(f"All LLM attempts failed: {errors}")

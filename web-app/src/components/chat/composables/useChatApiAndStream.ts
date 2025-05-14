@@ -1,7 +1,18 @@
 import { ref, reactive, type Ref, type UnwrapNestedRefs } from 'vue';
 // Import types
 import type { Message, DisplayToolResponse, GroupedToolResponse } from './useChatState';
-import type { StreamChunk, AgentResponse } from '@/types/api';
+import type { 
+  StreamChunk, 
+  AgentResponse,
+  PlannerStartChunk, 
+  PlannerContentChunk, 
+  PlannerErrorChunk, 
+  PlannerEndChunk,
+  ContentChunk,
+  ToolStartChunk,
+  ToolEndChunk,
+  ErrorChunk
+} from '@/types/api';
 // Import other composables or stores if needed directly (e.g., toolStore)
 import { useToolStore } from '@/stores/tools'; // Assuming toolStore is needed for fetch
 // *** Import SparklesIcon ***
@@ -159,6 +170,15 @@ export function useChatApiAndStream({
   const hasFinalContentStarted = ref(false); // Tracks if final text response has begun streaming
   const retryCount = ref(0); // Tracks retries for the main API call
 
+  // --- SIMPLIFIED plannerState ---
+  const plannerState = reactive({
+    isPlanning: false,
+    accumulatedPlanText: "", // To store the textual plan
+    error: null as string | { message: string; type?: string; details?: any } | null,
+  });
+  // You might want to return plannerState from this composable if the parent component needs to observe it for rendering.
+  // For example: add `plannerState` to the return object at the end of this function.
+
   // --- Constants moved from ChatInterface ---
   const MIN_INDICATOR_DISPLAY_MS = 1000;
   const MAX_BUFFER_SIZE = 1024 * 1024;
@@ -219,8 +239,9 @@ export function useChatApiAndStream({
       const context = data.execution_context;
 
       if (data.type === 'content') {
-          if (context?.agent_name && context.agent_name !== PRIMARY_AGENT_NAME) {
-              updateSubAgentContent(targetMessage, data);
+          const contentChunk = data as ContentChunk;
+          if (context?.agent_name && context.agent_name !== PRIMARY_AGENT_NAME && !plannerState.isPlanning) { // Also check not during planning
+              updateSubAgentContent(targetMessage, contentChunk); // Pass contentChunk
           } else {
               // --- Handle Primary Agent Content ---
               if (!hasFinalContentStarted.value) {
@@ -228,35 +249,96 @@ export function useChatApiAndStream({
                   hasFinalContentStarted.value = true;
                    DEBUG && console.log('[Stream] First primary content received, clearing indicator.');
               }
-              targetMessage.content += data.content || ""; // Append content
+              targetMessage.content += contentChunk.content || ""; // Append content
           }
       } else if (data.type === 'tool_start') {
-          DEBUG && console.log('[Stream] Received tool_start:', data);
-          addToolCallPlaceholder(targetMessage, data);
-          if (data.name) {
-              setIndicator(`Running ${data.name}...`, data.icon ?? null);
+          const toolStartChunk = data as ToolStartChunk;
+          DEBUG && console.log('[Stream] Received tool_start:', toolStartChunk);
+          addToolCallPlaceholder(targetMessage, toolStartChunk);
+          if (toolStartChunk.name) {
+              setIndicator(`Running ${toolStartChunk.name}...`, toolStartChunk.icon ?? null);
           }
       } else if (data.type === 'tool_end') {
-          DEBUG && console.log('[Stream] Received tool_end:', data);
-          updateToolResponse(targetMessage, data);
-          setIndicator('Thinking...', 'thinking');
-      } else if (data.type === 'error') {
-          DEBUG && console.error('[Stream] Received error chunk:', data);
-          updateToolResponse(targetMessage, data);
-          setIndicator('Thinking...', 'thinking');
-      } else if (data.type === 'stream_end') {
-          DEBUG && console.log('Stream ended.');
-          if (!hasFinalContentStarted.value) {
-               DEBUG && console.log('[Stream] Stream ended before primary content started, clearing indicator.');
-              setIndicator(null, null); // Fallback clear
-          }
+          const toolEndChunk = data as ToolEndChunk;
+          DEBUG && console.log('[Stream] Received tool_end:', toolEndChunk);
+          updateToolResponse(targetMessage, toolEndChunk);
+          // If planning was active and just ended, the next phase is the main agent thinking
+          // If not planning, it's just regular tool use by main agent.
+          setIndicator('Thinking...', 'thinking'); 
+      } else if (data.type === 'error' || data.type === 'error_chunk') { // Handle both error types
+          const errorChunk = data as ErrorChunk;
+          DEBUG && console.error('[Stream] Received error chunk:', errorChunk);
+          // If this error is tied to a tool, updateToolResponse might handle displaying it.
+          // Otherwise, or additionally, display a general error.
+          updateToolResponse(targetMessage, errorChunk); 
+          // targetMessage.content += `\n\nError: ${errorChunk.error.message}\n`; // Example of general display
+          setIndicator('Error occurred', 'thinking'); // Or a specific error icon
+      
+      // Planner Chunks
+      } else if (data.type === 'planner_start') {
+        const plannerStartChunk = data as PlannerStartChunk;
+        DEBUG && console.log("Planner phase started:", plannerStartChunk);
+        setIndicator('Planning...', 'thinking');
+        plannerState.isPlanning = true;
+        plannerState.accumulatedPlanText = ""; // Reset
+        plannerState.error = null;
+        // Optionally add a placeholder message in the chat:
+        // targetMessage.content = "The planning assistant is generating a plan...\n";
+      } else if (data.type === 'planner_content_chunk') {
+        const plannerContentChunk = data as PlannerContentChunk;
+        DEBUG && console.log("Planner content chunk:", plannerContentChunk.content);
+        plannerState.accumulatedPlanText += plannerContentChunk.content;
+        // UI Update: Display this accumulated textual plan directly,
+        // e.g., by binding a div to plannerState.accumulatedPlanText in ChatInterface.vue
+        // Or, you could append it to targetMessage.content if you want it inline.
+        // For example: if (targetMessage.plannerPlanDisplay) targetMessage.plannerPlanDisplay.text = plannerState.accumulatedPlanText;
+      } else if (data.type === 'planner_error') {
+        const plannerErrorChunk = data as PlannerErrorChunk;
+        DEBUG && console.error("Planner phase error:", plannerErrorChunk.error, plannerErrorChunk.details);
+        plannerState.error = typeof plannerErrorChunk.error === 'string' ? { message: plannerErrorChunk.error } : plannerErrorChunk.error;
+        if (plannerErrorChunk.details && typeof plannerState.error === 'object' && plannerState.error !== null) {
+            (plannerState.error as any).details = plannerErrorChunk.details;
+        }
+        // isPlanning might remain true until planner_end, but an error is shown.
+        // Or set isPlanning to false here. Let's assume planner_end handles it.
+        setIndicator('Planning Error', 'thinking'); // Or error icon
+      } else if (data.type === 'planner_end') {
+        const plannerEndChunk = data as PlannerEndChunk;
+        DEBUG && console.log("Planner phase ended.", plannerEndChunk);
+        if (plannerEndChunk.full_plan_text && !plannerState.accumulatedPlanText) { // If backend sends full plan at end
+            plannerState.accumulatedPlanText = plannerEndChunk.full_plan_text;
+        }
+        // UI: Final display of plannerState.accumulatedPlanText (if not already live updated)
+        //     or show a "Plan generated:" message.
+        // The actual content from the main agent (solver) will start streaming shortly.
+        plannerState.isPlanning = false; 
+        if (!plannerState.error) {
+          setIndicator('Thinking...', 'thinking'); // Main agent starts processing
+        } else {
+          setIndicator(null, null); // Clear indicator if planning errored and stops.
+        }
+      
+      // Other Stream Control Chunks
       } else if (data.type === 'stream_start') {
           DEBUG && console.log('Stream started.');
+          hasFinalContentStarted.value = false; // Reset for each new message stream
+          // Ensure planner state is reset for a new message if not already.
+          plannerState.isPlanning = false;
+          plannerState.accumulatedPlanText = "";
+          plannerState.error = null;
+      } else if (data.type === 'stream_end') {
+          DEBUG && console.log('Stream ended.');
+          if (!hasFinalContentStarted.value && !plannerState.isPlanning && !activeToolCallInfo.value) { // More robust check
+               DEBUG && console.log('[Stream] Stream ended before any primary content, planning, or tool activity. Clearing indicator.');
+              setIndicator(null, null);
+          }
+          // Final cleanup of planner state just in case, though planner_end should handle it.
+          plannerState.isPlanning = false; 
       } else if (data.type === 'turn_boundary') {
            DEBUG && console.log('[Stream] Received turn_boundary.');
           targetMessage.content += '\n\n';
       } else {
-          DEBUG && console.warn("Received unknown chunk type:", data);
+          DEBUG && console.warn("Received unknown chunk type in handleStreamChunk:", data);
       }
   };
 
@@ -494,6 +576,8 @@ export function useChatApiAndStream({
     // Indicator state (read-only needed by display)
     activeToolCallInfo,
     hasFinalContentStarted,
+    // --- EXPOSE plannerState if needed by the component using this composable ---
+    plannerState,
     // Functions
     sendMessage, // Main function to trigger API call
     retryToolCall,

@@ -897,17 +897,15 @@ class ToolExecutor:
             error_origin=error_origin,
         )
 
-        error_chunk_dict = create_error_chunk( 
+        error_chunk_dict = create_error_chunk(
+            error_message=getattr(error_obj, 'message', str(error_obj)),
+            error_type=type(error_obj).__name__,
             tool_call_id=llm_tool_call_id,
-            error_message=error_message,
             name=actual_tool_name,
+            details=getattr(error_obj, 'details', None),
             execution_context=error_chunk_exec_context
         )
         
-        if "error" not in error_chunk_dict: 
-             error_chunk_dict["error"] = {"message": error_message}
-        error_chunk_dict["error"]["type"] = type(error_obj).__name__
-
         await self._safe_put_queue(chunk_queue, error_chunk_dict)
         await self._safe_put_queue(chunk_queue, None) 
 

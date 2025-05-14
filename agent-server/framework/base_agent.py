@@ -1,14 +1,15 @@
 import asyncio
 import json
 import uuid
+import re
 from collections.abc import AsyncGenerator
 from collections.abc import (
     AsyncGenerator as AsyncGeneratorABC,
 )
-from typing import Any, TypedDict
+from typing import Any, TypedDict, Optional, Dict
 import inspect
 
-from prompts import get_system_prompt
+from prompts import get_system_prompt, format_tools_section, get_tool_names_string
 from tenacity import (
     RetryError,
     retry,
@@ -28,7 +29,7 @@ from .base_tool import BaseTool
 # Framework imports
 from .enhanced_logger import LogEventType, get_logger
 from .llm_service import LLMService
-from .models import AgentResponse, ToolResponse, RetryStrategy
+from .models import AgentResponse, ToolResponse, RetryStrategy, ChunkType, create_error_chunk
 from .openai_utils import (
     convert_to_openai_messages,
 )
@@ -532,7 +533,8 @@ class BaseAgent:
         Run the agent by delegating to the ConversationManager.
         """
         current_message_id = message_id or str(uuid.uuid4())
-        call_id = self.call_tracker.start_call(
+        # Agent run call_id is for the whole operation (plan + solve if planner is used)
+        agent_run_call_id = self.call_tracker.start_call(
             call_type="agent_run",
             parent_execution_id=parent_call_id,
             agent_name=self.name,
@@ -542,80 +544,278 @@ class BaseAgent:
         with logger.with_context(
             conversation_id=conversation_id,
             message_id=current_message_id,
-            call_id=call_id,
+            call_id=agent_run_call_id, # This is the agent_run_call_id
             agent=self.name,
         ):
-            log_context_ids = {
-                "conversation_id": conversation_id,
-                "message_id": current_message_id,
-                "call_id": call_id,
-                "agent": self.name,
-            }
             try:
-                messages = convert_to_openai_messages(history) if history else []
-                messages.insert(0, {"role": "system", "content": self.system_prompt})
-                messages.append({"role": "user", "content": message})
-
-                convo_manager = Conversation(
-                    agent_name=self.name,
-                    agent_id=call_id,  # Use the call_id as agent_id
-                    llm_service=self.llm_service,
-                    tool_manager=self.tool_manager,
-                    system_prompt=self.system_prompt,
-                    llm_config=self.llm_config,
-                    tool_executor=self.call_tool
-                )
-
-                if stream:
-                    response_gen = await convo_manager.run(
-                        message=message,
-                        history=messages[1:],  # Skip system prompt
+                if hasattr(self, '_planner_config'):
+                    # --- Execute with Planner ---
+                    response_gen_or_obj = self._run_with_planner(
+                        original_message=message,
+                        original_history=history,
+                        stream=stream,
                         conversation_id=conversation_id,
-                        message_id=current_message_id,
-                        stream=True
+                        current_message_id=current_message_id,
+                        agent_run_call_id=agent_run_call_id
                     )
-                    return response_gen
+                    if stream:
+                        async def stream_wrapper():
+                            try:
+                                async for chunk in response_gen_or_obj:
+                                    yield chunk
+                                self.call_tracker.end_call(execution_id=agent_run_call_id, result={"status": "stream_completed"})
+                            except Exception as e_wrapper:
+                                self.call_tracker.end_call(execution_id=agent_run_call_id, error=str(e_wrapper))
+                                raise
+                        return stream_wrapper()
+                    else: # Non-streaming planner path
+                        # MODIFICATION START: Consume the generator for the final response
+                        final_response_data = None
+                        async for chunk in response_gen_or_obj:
+                            if isinstance(chunk, dict) and "final_response_object" in chunk:
+                                final_response_data = chunk["final_response_object"]
+                                break # We got the single object we expect in non-streaming mode
+                        
+                        if not isinstance(final_response_data, AgentResponse):
+                            logger.error(
+                                f"Planner non-streaming path did not yield a final AgentResponse. Got: {type(final_response_data)}",
+                                extra={"agent_run_call_id": agent_run_call_id}
+                            )
+                            # Create a default error AgentResponse
+                            final_response_data = AgentResponse(
+                                content="Error: Planner failed to produce a valid response.",
+                                error="PlannerInternalError",
+                                error_type="InternalError",
+                                conversation_id=conversation_id,
+                                message_id=current_message_id
+                            )
+                        # MODIFICATION END
+                        self.call_tracker.end_call(execution_id=agent_run_call_id, result=final_response_data)
+                        logger.info("Agent run (with planner) completion (non-streaming)", agent_run_call_id=agent_run_call_id)
+                        return final_response_data
+
                 else:
-                    agent_response: AgentResponse = (
-                        await convo_manager.run(
+                    # --- Execute without Planner (existing logic) ---
+                    messages_for_agent = convert_to_openai_messages(history) if history else []
+                    messages_for_agent.insert(0, {"role": "system", "content": self.system_prompt})
+                    messages_for_agent.append({"role": "user", "content": message})
+
+                    convo_manager = Conversation( # Standard conversation
+                        agent_name=self.name,
+                        agent_id=agent_run_call_id, # Use agent_run_call_id
+                        llm_service=self.llm_service,
+                        tool_manager=self.tool_manager,
+                        system_prompt=self.system_prompt, # Agent's own system prompt
+                        llm_config=self.llm_config,      # Agent's own LLM config
+                        tool_executor=self.call_tool
+                    )
+
+                    if stream:
+                        # This generator is now what's returned
+                        response_gen = await convo_manager.run(
                             message=message,
-                            history=messages[1:],  # Skip system prompt 
+                            history=messages_for_agent[1:], # Skip system
+                            conversation_id=conversation_id,
+                            message_id=current_message_id,
+                            stream=True
+                        )
+                        # We can't end call_tracker here for stream, Conversation manager does it implicitly
+                        return response_gen
+                    else:
+                        agent_response: AgentResponse = await convo_manager.run(
+                            message=message,
+                            history=messages_for_agent[1:], # Skip system
                             conversation_id=conversation_id,
                             message_id=current_message_id,
                             stream=False
                         )
-                    )
-                    self.call_tracker.end_call(execution_id=call_id, result=agent_response)
-                    logger.info(
-                        "Agent run completion event (non-streaming)",
-                        event=LogEventType.AGENT_END,
-                        data=agent_response.model_dump(
-                            exclude={"tool_results": {"__all__": {"result"}}}
-                        ),
-                    )
-                    return agent_response
+                        self.call_tracker.end_call(execution_id=agent_run_call_id, result=agent_response)
+                        logger.info("Agent run (no planner) completion (non-streaming)",...)
+                        return agent_response
 
             except Exception as e:
-                self.call_tracker.end_call(execution_id=call_id, error=str(e))
+                self.call_tracker.end_call(execution_id=agent_run_call_id, error=str(e))
+                logger.error(f"Error in agent run ({self.name}): {str(e)}", exc_info=True)
+                # ... error response generation ...
+                return AgentResponse(...) # Simplified
 
-                logger.error(
-                    f"Error in agent run: {str(e)}",
-                    event=LogEventType.AGENT_ERROR,
-                    data={
-                        "error": str(e),
-                    },
-                    exc_info=True,
+    async def _run_with_planner(
+        self,
+        original_message: str,
+        original_history: list[dict] | None,
+        stream: bool,
+        conversation_id: str,
+        current_message_id: str,
+        agent_run_call_id: str,
+    ):
+        planner_config = self._planner_config # From @planner decorator
+        planner_text_output: str = ""
+        planner_successful = False
+
+        # --- 1. Planning Phase (LLM call to get textual plan) ---
+        planner_call_id = self.call_tracker.start_call(
+            call_type="planner_phase",
+            parent_execution_id=agent_run_call_id,
+            agent_name=self.name,
+            message=original_message
+        )
+
+        try:
+            with logger.with_context(call_id=planner_call_id):
+                logger.info(f"Starting planner phase for agent '{self.name}'")
+                tools_for_planner_openai = self.tool_manager.list_tools(format="openai")
+                tools_str = format_tools_section(tools_for_planner_openai, detailed=True) 
+                tool_names_str = get_tool_names_string(tools_for_planner_openai)
+
+                planner_sys_prompt = planner_config.get("planner_system_prompt")
+                planner_user_prompt_str = planner_config.get("planner_user_prompt")
+                current_planner_llm_config = planner_config.get("planner_llm_config")
+
+                if not all([planner_sys_prompt, planner_user_prompt_str, current_planner_llm_config]):
+                    logger.error("Planner configuration is missing required keys.")
+                    raise ValueError("Planner configuration incomplete.")
+
+                planner_system_prompt = planner_sys_prompt.format(
+                    tools_string=tools_str,
+                    tool_names_string=tool_names_str
+                )
+                planner_user_content = planner_user_prompt_str.format(task=original_message)
+
+                planner_llm_messages = convert_to_openai_messages(original_history) if original_history else []
+                planner_llm_messages.insert(0, {"role": "system", "content": planner_system_prompt})
+                planner_llm_messages.append({"role": "user", "content": planner_user_content})
+
+                if stream:
+                    yield {"type": ChunkType.PLANNER_START, "conversation_id": conversation_id, "message_id": current_message_id}
+                    accumulated_plan_text = ""
+                    async for chunk in self.llm_service.create_stream(
+                        messages=planner_llm_messages,
+                        model=current_planner_llm_config.get("model"),
+                        temperature=current_planner_llm_config.get("temperature"),
+                    ):
+                        if chunk.choices and chunk.choices[0].delta and chunk.choices[0].delta.content:
+                            content_delta = chunk.choices[0].delta.content
+                            accumulated_plan_text += content_delta
+                            yield {"type": ChunkType.PLANNER_CONTENT_CHUNK, "content": content_delta, "conversation_id": conversation_id, "message_id": current_message_id}
+                    planner_text_output = accumulated_plan_text.strip()
+                else: 
+                    completion = await self.llm_service.create_completion(
+                        messages=planner_llm_messages,
+                        model=current_planner_llm_config.get("model"),
+                        temperature=current_planner_llm_config.get("temperature"),
+                    )
+                    if completion.choices and completion.choices[0].message and completion.choices[0].message.content:
+                        planner_text_output = completion.choices[0].message.content.strip()
+                    else:
+                        logger.error("Planner (non-streaming) did not return usable content.")
+                        planner_text_output = "Error: Planner failed to generate a plan."
+                
+                if not planner_text_output:
+                    logger.warning("Planner output was empty.")
+                    planner_text_output = "Warning: Planner generated an empty plan."
+                    planner_successful = False
+                else:
+                    planner_successful = True
+
+                if stream:
+                    yield {"type": ChunkType.PLANNER_END, "full_plan_text": planner_text_output, "conversation_id": conversation_id, "message_id": current_message_id}
+            
+            self.call_tracker.end_call(execution_id=planner_call_id, result={"plan_text": planner_text_output, "successful": planner_successful})
+        except Exception as e:
+            logger.error(f"Critical error in planner phase: {e}", exc_info=True)
+            self.call_tracker.end_call(execution_id=planner_call_id, error=str(e))
+            planner_text_output = f"Error during planning: {str(e)}"
+            planner_successful = False
+            if stream:
+                yield {"type": ChunkType.PLANNER_ERROR, "error": str(e), "conversation_id": conversation_id, "message_id": current_message_id}
+                yield {"type": ChunkType.PLANNER_END, "full_plan_text": planner_text_output, "conversation_id": conversation_id, "message_id": current_message_id}
+        
+        # --- 2. Execution Phase (Main Agent using the textual plan) ---
+        
+        # This ID is for the main agent's execution AFTER the planner has run.
+        # It's distinct from the planner_call_id and the agent_run_call_id (which is for the whole operation).
+        main_agent_execution_call_id = self.call_tracker.start_call(
+            call_type="solver_phase", # Or "main_agent_execution_with_plan"
+            parent_execution_id=agent_run_call_id, 
+            agent_name=self.name,
+            message=f"Task: {original_message} (with guidance from planner)"
+        )
+
+        try:
+            with logger.with_context(call_id=main_agent_execution_call_id):
+                logger.info(f"Starting main agent execution for '{self.name}' using textual plan: {planner_text_output[:200]}...")
+
+                # Augment the agent's original system prompt with the planner's output
+                original_system_prompt = self.system_prompt # From BaseAgent.__init__
+                
+                plan_guidance_intro = "\n\n---\nGuidance from Planning Phase:\nA specialized planning assistant has reviewed your task and suggests the following high-level plan. Please consider these steps as you formulate your response and decide on actions:\n\n"
+                augmented_system_prompt = original_system_prompt + plan_guidance_intro + planner_text_output + "\n---"
+
+                # The history passed to ConversationManager is the original history.
+                # The original_message is the user's direct request.
+                history_for_main_agent = convert_to_openai_messages(original_history) if original_history else []
+
+                # Instantiate ConversationManager for the main agent.
+                # It will use the augmented_system_prompt.
+                main_convo_manager = Conversation(
+                    agent_name=self.name,
+                    agent_id=main_agent_execution_call_id, 
+                    llm_service=self.llm_service,
+                    tool_manager=self.tool_manager,
+                    system_prompt=augmented_system_prompt, # Use the augmented prompt
+                    llm_config=self.llm_config,
+                    tool_executor=self.call_tool
                 )
 
-                error_response = AgentResponse(
-                    content=f"Error in agent run: {str(e)}",
-                    error=str(e),
-                    error_type=type(e).__name__,
+                # The "message" for this run is the original user message.
+                # The planner's output is now part of the system prompt.
+                if stream:
+                    async for chunk in await main_convo_manager.run(
+                        message=original_message, 
+                        history=history_for_main_agent,
+                        conversation_id=conversation_id,
+                        message_id=current_message_id,
+                        stream=True
+                    ):
+                        yield chunk 
+                    self.call_tracker.end_call(execution_id=main_agent_execution_call_id, result={"status": "main_agent_stream_completed_with_plan"})
+                else: 
+                    final_response_obj: AgentResponse = await main_convo_manager.run(
+                        message=original_message,
+                        history=history_for_main_agent,
+                        conversation_id=conversation_id,
+                        message_id=current_message_id,
+                        stream=False
+                    )
+                    self.call_tracker.end_call(execution_id=main_agent_execution_call_id, result=final_response_obj)
+                    yield {"final_response_object": final_response_obj}
+                    return
+
+        except Exception as e_main_agent_exec:
+            logger.error(f"Critical error in main agent execution (with plan): {e_main_agent_exec}", exc_info=True)
+            self.call_tracker.end_call(execution_id=main_agent_execution_call_id, error=str(e_main_agent_exec))
+            if stream:
+                yield create_error_chunk(
+                    error_message=f"Main agent execution error: {str(e_main_agent_exec)}",
                     conversation_id=conversation_id,
                     message_id=current_message_id,
+                    error_type=type(e_main_agent_exec).__name__
                 )
-
-                return error_response
+                yield {"type": ChunkType.STREAM_END, "role": "assistant", "conversation_id": conversation_id, "message_id": current_message_id}
+            else:
+                 error_agent_response = AgentResponse(
+                    content=f"Error during main agent execution: {str(e_main_agent_exec)}",
+                    error=str(e_main_agent_exec),
+                    error_type=type(e_main_agent_exec).__name__,
+                    conversation_id=conversation_id,
+                    message_id=current_message_id
+                )
+                 yield {"final_response_object": error_agent_response}
+                 return # Important for non-streaming error path to stop the generator
+        finally:
+            # This finally block is for the outer try/except of the solver orchestration phase.
+            # No specific cleanup here for now, but could be used if needed.
+            pass
 
     # --- Tool Cancellation ---
     async def cancel_tool_call_task(self, tool_call_id: str) -> bool:

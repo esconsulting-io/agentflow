@@ -168,14 +168,26 @@ class MessageRole(str, Enum):
 class ChunkType(str, Enum):
     """Types of chunks in the streaming protocol."""
 
-    CONTENT = "content"
-    TOOL_START = "tool_start"
-    TOOL_END = "tool_end"
-    ERROR = "error"
-    STREAM_START = "stream_start"
-    STREAM_END = "stream_end"
-    SUB_AGENT_RAW_CHUNK = "sub_agent_raw_chunk"  # From stream_processor - Verify if still used
-    # Add others if discovered, e.g., stream_start/end if we decide to use them
+    STREAM_START = "stream_start"          # General stream start
+    CONTENT = "content"                    # LLM generated text content delta
+    TOOL_CALL_CHUNK = "tool_call_chunk"    # LLM is signaling a tool call (streaming parts of it)
+    TOOL_START = "tool_start"              # Tool execution is beginning
+    TOOL_END = "tool_end"                  # Tool execution has finished (successfully or with error data in content)
+    TOOL_RESULT_CHUNK = "tool_result_chunk" # Partial result from a tool (less common, for complex tools)
+    PLANNER_START = "planner_start"
+    PLANNER_CONTENT_CHUNK = "planner_content_chunk" # Text delta from the planner LLM
+    PLANNER_STEP = "planner_step"          # A single structured step from the planner
+    PLANNER_ERROR = "planner_error"        # An error occurred specifically during the planning phase
+    PLANNER_END = "planner_end"
+    ERROR_CHUNK = "error_chunk"            # Standardized error chunk from any part of the system
+    STREAM_END = "stream_end"              # General stream end
+    SOLVER_STEP_START = "solver_step_start"
+    SOLVER_STEP_RESULT = "solver_step_result"
+    SOLVER_STEP_ERROR = "solver_step_error"
+    SOLVER_STEP_END = "solver_step_end"
+    # Add any other types like "status" or "turn_boundary" if you use them, e.g., from ConversationManager
+    # STATUS = "status" # Example: if you have status update chunks
+    # TURN_BOUNDARY = "turn_boundary" # Example: if you signal UI for new turns
 
 
 class ErrorOrigin(str, Enum):
@@ -227,3 +239,40 @@ class LLMParams(BaseModel):  # Use Pydantic instead of dataclass for consistency
             tools=config.get("tools"),
             tool_choice=config.get("tool_choice", "auto")
         )
+
+def create_error_chunk(
+    error_message: str,
+    error_type: str = "Error",  # Default error type
+    tool_call_id: Optional[str] = None,
+    name: Optional[str] = None,  # Represents the tool name or relevant component name
+    details: Optional[Any] = None,
+    conversation_id: Optional[str] = None,
+    message_id: Optional[str] = None,
+    execution_context: Optional[dict] = None, # Allow passing the full context if needed
+) -> dict:
+    """
+    Creates a standardized error chunk for streaming.
+    """
+    error_content = {"message": error_message, "type": error_type}
+    if details:
+        error_content["details"] = details
+
+    chunk = {
+        "type": ChunkType.ERROR_CHUNK,  # Ensure this matches your enum
+        "error": error_content,
+    }
+
+    # Add optional fields if they are provided
+    if tool_call_id:
+        chunk["tool_call_id"] = tool_call_id
+    if name:
+        chunk["name"] = name
+    if conversation_id:
+        chunk["conversation_id"] = conversation_id
+    if message_id:
+        chunk["message_id"] = message_id
+    if execution_context:
+        # Be selective if execution_context is very large, or pass as is
+        chunk["execution_context"] = execution_context
+    
+    return chunk

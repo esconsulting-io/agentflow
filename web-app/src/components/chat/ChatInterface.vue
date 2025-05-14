@@ -27,6 +27,7 @@ const {
 const {
   activeToolCallInfo,
   hasFinalContentStarted,
+  plannerState,
   sendMessage,
   retryToolCall,
   prettyPrint,
@@ -70,6 +71,7 @@ onUnmounted(() => {
       @toggle-tool-expansion="toggleToolResult"
       @retry-tool-call="retryToolCall"
       :pretty-print-fn="prettyPrint"
+      :planner-state="plannerState"
     />
 
     <ChatInput
@@ -77,6 +79,15 @@ onUnmounted(() => {
       :is-loading="isLoading"
       @submit-message="debouncedSubmit?.()"
     />
+
+    <div v-if="plannerState.isPlanning && !plannerState.error" class="p-2 text-sm text-gray-600 border-t">
+      <i>Planning...</i>
+      <pre v-if="plannerState.accumulatedPlanText" class="mt-1 text-xs whitespace-pre-wrap bg-gray-50 p-1 rounded">{{ plannerState.accumulatedPlanText }}</pre>
+    </div>
+    <div v-if="plannerState.error" class="p-2 text-sm text-red-600 border-t">
+      <p><b>Planner Error:</b> {{ typeof plannerState.error === 'string' ? plannerState.error : plannerState.error.message }}</p>
+      <pre v-if="typeof plannerState.error === 'object' && plannerState.error.details" class="mt-1 text-xs whitespace-pre-wrap bg-red-50 p-1 rounded">{{ plannerState.error.details }}</pre>
+    </div>
   </div>
 </template>
 

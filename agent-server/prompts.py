@@ -6,7 +6,11 @@ from typing import Any, List, Dict
 
 logger = logging.getLogger(__name__)
 
+# Import ONLY the specific constants needed from config.py for get_system_prompt logic
+# The main planner/solver prompt defaults are now defined in config.py and imported by decorators.py
+from core.config import DEFAULT_BASE_SYSTEM_PROMPT
 
+# --- Agent Roles and General Templates (Code-defined) ---
 class AgentRole(str, Enum):
     """Predefined roles that agents can adopt"""
 
@@ -33,37 +37,7 @@ AGENT_TEMPLATES = {
     # Add more specialized agents as needed
 }
 
-DEFAULT_PLANNER_SYSTEM_PROMPT = """For the following task, make plans that can solve the problem step by step. For each plan, indicate which external tool together with tool input to retrieve evidence. You can store the evidence into a placeholder #E that can be called by later tools. (Plan, #E1, Plan, #E2, Plan, ...)
-
-You have access to the following tools:
-{tools_string}
-
-The tools should be one of the following: [{tool_names_string}]
-
-Your output must be a JSON array where each element represents one planning step. Each step must be an object with exactly two keys:
-1. "plan": A string that describes in detail the action or reasoning for that step.
-2. "evidence": An object representing the external tool call associated with that plan step. This object must have the following keys:
-   -"placeholder": A string that identifies the evidence placeholder (e.g., "#E1", "#E2", etc.). The numbering should be sequential based on the order of steps.
-   -"tool": A string specifying the name of the external tool used.
-   -"tool_input": The input to the tool. This can be a string, array, or object, depending on the requirements of the tool.
-Do not include any additional keys or characters in your output, and do not wrap your response with markdown formatting. Your output must be strictly valid JSON.
-Begin!
-"""
-
-DEFAULT_PLANNER_USER_PROMPT_TEMPLATE = "task: {task}"
-
-DEFAULT_SOLVER_SYSTEM_PROMPT = """Solve the following task or problem. To solve the problem, we have made step-by-step Plan and retrieved corresponding Evidence to each Plan. Use them with caution since long evidence might contain irrelevant information.
-Now solve the question or task according to provided Evidence above. Respond with the answer directly with no extra words.
-"""
-DEFAULT_SOLVER_USER_PROMPT_TEMPLATE = """
-plan:
-{plan_json}
-
-task: {task}
-
-Response:
-"""
-
+# --- Utility Functions for Prompt Construction ---
 
 def get_current_time_info() -> dict[str, str]:
     """Get current date and time information"""
@@ -77,7 +51,6 @@ def get_current_time_info() -> dict[str, str]:
         "iso_datetime": now.isoformat(),
     }
 
-
 def get_system_info() -> dict[str, str]:
     """Get basic system information"""
     return {
@@ -86,7 +59,6 @@ def get_system_info() -> dict[str, str]:
         "architecture": platform.machine(),
         "python_version": platform.python_version(),
     }
-
 
 def format_examples(examples: list[dict[str, Any]]) -> str:
     """Format examples for inclusion in the system prompt"""
@@ -123,7 +95,6 @@ def format_examples(examples: list[dict[str, Any]]) -> str:
 
     return examples_text
 
-
 def _format_value_for_prompt(value: Any, indent_level: int = 0) -> str:
     """Helper to format individual values for the context section."""
     indent = "  " * indent_level
@@ -136,7 +107,6 @@ def _format_value_for_prompt(value: Any, indent_level: int = 0) -> str:
     else:
         # For simple types, just return the string representation
         return str(value)
-
 
 def format_context_section(context: dict[str, Any]) -> str:
     """Format the context section of the prompt"""
@@ -152,7 +122,6 @@ def format_context_section(context: dict[str, Any]) -> str:
             context_section += f"  {key}: {formatted_value}\n"
             
     return context_section
-
 
 def format_tools_section(
     tools_data: List[str] | List[Dict[str, Any]],
@@ -192,6 +161,27 @@ def format_tools_section(
 
     return tools_section
 
+def get_tool_names_string(tools_openai_format: list[dict[str, Any]]) -> str:
+    """
+    Extracts tool names from a list of OpenAI tool definitions and formats them
+    as a string representation of a list, e.g., "'tool1', 'tool2'".
+    """
+    if not tools_openai_format:
+        return "[]"
+    
+    tool_names = []
+    for tool_def_outer in tools_openai_format:
+        if tool_def_outer.get("type") == "function":
+            tool_def = tool_def_outer.get("function")
+            if isinstance(tool_def, dict):
+                name = tool_def.get("name")
+                if name:
+                    tool_names.append(name)
+    
+    if not tool_names:
+        return "[]"
+        
+    return ", ".join([f"'{n}'" for n in tool_names])
 
 def get_system_prompt(
     agent_type: str | None = None,
@@ -230,25 +220,24 @@ def get_system_prompt(
             logger.warning(f"Invalid role '{role}'. Using default.")
             role = AgentRole.ASSISTANT
 
-    # Start with base template based on role or agent type
+    # Use the imported constant from config.py as the ultimate base
+    base_prompt = DEFAULT_BASE_SYSTEM_PROMPT
+
     if agent_type and agent_type in AGENT_TEMPLATES:
-        base_prompt_template = AGENT_TEMPLATES[agent_type]
+        base_prompt = AGENT_TEMPLATES[agent_type]
         # If application_info is provided, try to format it into the template
         # This assumes placeholders like {application_name} in the template
         if application_info:
             try:
-                base_prompt = base_prompt_template.format(**application_info)
+                base_prompt = base_prompt.format(**application_info)
             except KeyError:
                 logger.warning(f"Application info placeholders not found in template for {agent_type}. Using raw template.")
-                base_prompt = base_prompt_template
-        else:
-            base_prompt = base_prompt_template
+        # # Application info can also be added generally if not formatted into the base_prompt template
+        # if application_info and not (agent_type and agent_type in AGENT_TEMPLATES and any("{" + k + "}" in AGENT_TEMPLATES[agent_type] for k in application_info.keys())) :
+        #     base_prompt += format_context_section(application_info)
 
     elif role and role in ROLE_TEMPLATES:
         base_prompt = ROLE_TEMPLATES[role]
-    else:
-        # Default prompt
-        base_prompt = "You are a helpful AI assistant that can use tools to help users accomplish tasks."
 
     # Combine all context sources
     full_context = {}

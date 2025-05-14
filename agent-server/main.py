@@ -2,16 +2,17 @@ import json
 import logging
 import uuid
 from contextlib import asynccontextmanager
-from typing import Any, List
+from typing import List
 from collections.abc import AsyncGenerator
 
 # Import core components
-from core import bootstrap
+import core.bootstrap # Try this more direct import as well
 from core.bootstrap import agent_registry
-from core.config import master_agent, settings
+from core.config import settings
+from core import settings, MASTER_AGENT_NAME
 
 # Import framework components needed by endpoints
-from fastapi import FastAPI, HTTPException, Path
+from fastapi import FastAPI, HTTPException, Path, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 
@@ -50,22 +51,23 @@ else:
     logger.set_verbosity(logging.INFO)  # Default if not set in config
     logging.info("Log level not found in settings, defaulting to INFO.")
 
+logger.info(f"MAIN.PY TOP LEVEL: 'core' module ID: {id(core)}")
+logger.info(f"MAIN.PY TOP LEVEL: initial core.master_agent value: {getattr(core, 'master_agent', 'AttributeNotSetYet')} (id: {id(getattr(core, 'master_agent', None))})")
+
 # --- Lifespan Event Handler ---
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Bootstrap is run upon initial import. Wait here ensures it's done.
-    logger.info("Lifespan: Waiting for bootstrap completion...", event=LogEventType.SYSTEM_INFO)
-    from core.bootstrap import get_registered_agents
-    await get_registered_agents()
-    logger.info("Lifespan: Bootstrap complete.", event=LogEventType.SYSTEM_INFO)
+    logger.info("Lifespan event: STARTUP", event=LogEventType.SYSTEM_INFO)
+    # Bootstrap runs when core.bootstrap is imported.
+    # Await the bootstrap task to ensure all async parts are done before serving.
+    await core.bootstrap.get_registered_agents()
+    logger.info(f"Lifespan: Bootstrap task awaited. core.master_agent: {core.master_agent} (id: {id(core.master_agent)})")
 
-    # Disable logger's startup mode only AFTER bootstrap/setup is done
-    logger.disable_startup_mode()
-
-    logger.info("Lifespan startup complete", event=LogEventType.SYSTEM_INFO)
-    yield  # Application runs after yield
-    # Code to run on shutdown (if any)
-    logger.info("Lifespan shutdown: Cleaning up...", event=LogEventType.SYSTEM_INFO)
+    if hasattr(logger, 'disable_startup_mode'): # If your logger has this
+        logger.disable_startup_mode()
+    logger.info("Lifespan startup complete.", event=LogEventType.SYSTEM_INFO)
+    yield
+    logger.info("Lifespan event: SHUTDOWN", event=LogEventType.SYSTEM_INFO)
 
 
 # Initialize FastAPI app WITH the lifespan handler
@@ -174,9 +176,9 @@ async def list_agent_tools_endpoint(
 async def list_master_tools_endpoint():
     """DEPRECATED: List tools registered ONLY with the master agent. Use /agents/MasterAgent/tools instead."""
     logger.warning("Deprecated /tools endpoint called. Use /agents/MasterAgent/tools instead.")
-    if not master_agent:
+    if not core.master_agent:
         raise HTTPException(status_code=503, detail="Master agent not initialized")
-    return await list_agent_tools_endpoint(agent_name=master_agent.name)
+    return await list_agent_tools_endpoint(agent_name=core.master_agent.name)
 
 
 @app.post("/agent", response_model=None)
@@ -184,9 +186,15 @@ async def agent_interaction(
     request: AgentRequest,
 ) -> StreamingResponse | AgentResponse:
     """Handles agent interactions."""
-    if not master_agent:
-        logger.error("/agent endpoint called but master agent not initialized.")
+    logger.info("AGENT_INTERACTION_ENTRY_POINT")
+    logger.info(f"AGENT_INTERACTION: 'core' module ID: {id(core)}")
+    logger.info(f"AGENT_INTERACTION: current core.master_agent value: {getattr(core, 'master_agent', 'AttributeNotSetYet')} (id: {id(getattr(core, 'master_agent', None))})")
+
+    if core.master_agent is None: 
+        logger.error("/agent endpoint called but master agent is None.") 
         raise HTTPException(status_code=503, detail="Master agent not initialized")
+    else:
+        logger.info("AGENT_INTERACTION: core.master_agent is NOT None.") 
 
     # Setup Context
     conversation_id = request.conversation_id or f"conv_{uuid.uuid4().hex[:8]}"
@@ -198,11 +206,11 @@ async def agent_interaction(
         # Prepare History
         history_for_agent = request.history
         if not any(getattr(msg, "role", None) == "system" for msg in history_for_agent):
-            system_prompt = get_system_prompt(agent_type=master_agent.name)
+            system_prompt = get_system_prompt(agent_type=core.master_agent.name)
             history_for_agent.insert(0, HistoryMessage(role=MessageRole.SYSTEM, content=system_prompt))
 
         # Call Agent
-        agent_result = await master_agent.run(
+        agent_result = await core.master_agent.run(
             message=request.message,
             history=history_for_agent,
             stream=request.stream,
@@ -244,7 +252,7 @@ async def agent_interaction(
 
     except Exception as e:
         logger.exception(f"Error during agent interaction: {e}")
-        raise HTTPException(status_code=500, detail=f"Agent interaction failed: {e}")
+        raise HTTPException(status_code=500, detail=f"Agent interaction failed: {str(e)}")
     finally:
         conversation_id_var.reset(cv_token_conv)
         message_id_var.reset(cv_token_msg)

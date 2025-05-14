@@ -104,33 +104,6 @@ def extract_tool_result(result: Any) -> str:
     return str(result)
 
 
-def create_error_chunk(
-    error_message: str,
-    tool_call_id: str | None = None,
-    name: str | None = None,
-    error_type: str | None = None,
-    execution_context: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Creates a standardized error chunk for the streaming protocol."""
-    error_payload = {"message": error_message}
-    if error_type:
-        error_payload["type"] = error_type
-
-    chunk = {
-        "type": ChunkType.ERROR,  # Use Enum value
-        "role": MessageRole.TOOL,  # Use Enum value (Error relates to tool execution context)
-        "content": None,
-        "error": error_payload,
-        # Include tool_call_id and name if available, matching tool_end structure
-        "tool_call_id": tool_call_id,
-        "name": name,
-        "execution_context": execution_context or {},
-    }
-    # Remove None values for cleaner output
-    chunk = {k: v for k, v in chunk.items() if v is not None}
-    return chunk
-
-
 # These Pydantic model generation functions might be less necessary now
 # if BaseTool handles its own validation internally.
 # Keeping them for now in case they are useful elsewhere.

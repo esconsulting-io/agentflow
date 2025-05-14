@@ -8,7 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
 from functools import wraps
-from typing import TYPE_CHECKING, Any, Union, get_type_hints
+from typing import TYPE_CHECKING, Any, Union, get_type_hints, Optional, Dict, List
 
 from pydantic import BaseModel, Field, ValidationError, create_model, field_validator
 
@@ -16,8 +16,6 @@ from pydantic import BaseModel, Field, ValidationError, create_model, field_vali
 if TYPE_CHECKING:
     from .base_agent import BaseAgent
 
-# Import framework registries/lists from the new location
-from prompts import get_system_prompt
 from .tool_manager import ToolManager
 
 from .call_tracker import CallTracker
@@ -25,11 +23,18 @@ from .registry import deferred_registrations
 
 from .models import RetryStrategy, RetryConfig, ToolExample
 
+# Import specific constants directly from config.py
+from core.config import (
+    DEFAULT_PLANNER_SYSTEM_PROMPT,
+    DEFAULT_PLANNER_USER_PROMPT,
+    DEFAULT_PLANNER_LLM_CONFIG,
+    DEFAULT_AGENT_LLM_CONFIG,
+)
+
 # --- ADD BaseAgent import ONLY for type hints if necessary ---
 # Or rely on TYPE_CHECKING block above
 
 logger = logging.getLogger(__name__)
-
 
 @dataclass
 class ToolMetadata:
@@ -43,7 +48,7 @@ class ToolMetadata:
     callable_type: str = "tool"
     
     # Retry configuration
-    max_retries: int | None = None
+    max_retries: int | None = 3
     retry_strategy: RetryStrategy | None = None
     retry_delay: float | None = None
     backoff_factor: float | None = None
@@ -440,11 +445,11 @@ def tool(
 
 def agent(
     name: str,
-    description: str | None = None,
-    system_prompt: str | None = None,
-    llm_config: dict[str, Any] | None = None,
-    examples: list[dict[str, Any]] | None = None,
-    icon: str | None = None,
+    description: Optional[str] = None,
+    system_prompt: Optional[str] = None, # If None, BaseAgent/MasterAgent __init__ handles default
+    llm_config: Dict[str, Any] = DEFAULT_AGENT_LLM_CONFIG, # Use the imported dict constant as default
+    examples: Optional[List[Dict[str, Any]]] = None, # Use List for type hint consistency
+    icon: Optional[str] = None,
 ) -> Callable:
     """Decorator to configure an agent class.
     
@@ -461,85 +466,81 @@ def agent(
     Returns:
         Decorated class
     """
-
+    
     def decorator(cls):
-        # Import BaseAgent locally ONLY for the issubclass check
-        from .base_agent import BaseAgent
-
+        from .base_agent import BaseAgent # Local import
         if not issubclass(cls, BaseAgent):
-             raise TypeError(f"Class '{cls.__name__}' must inherit from BaseAgent.")
-             
+            raise TypeError(f"Class '{cls.__name__}' must inherit from BaseAgent to use @agent.")
+
+        # Arguments to @agent already have their defaults resolved by Python.
         cls._agent_config = {
             "name": name,
             "description": description,
-            "system_prompt": system_prompt,
-            "llm_config": llm_config,
+            "system_prompt": system_prompt, # Stored as is; resolution happens at instantiation
+            "llm_config": llm_config, # Directly use the argument
             "examples": examples,
             "icon": icon,
-            # Store the class itself for deferred instantiation
             "agent_class": cls
         }
         logger.debug(f"Configured agent class '{cls.__name__}': {cls._agent_config}")
         return cls
-
     return decorator
 
 
-def register_agent(master_agent_instance: "BaseAgent") -> Callable:
+def register_agent(master_agent: str) -> Callable:
     """
     Decorator factory to mark a sub-agent class for deferred instantiation
-    and subsequent registration as a tool onto the specified master agent.
+    and subsequent registration as a tool onto the specified master agent (by name).
+    
+    Args:
+        master_agent: The NAME of the master agent instance to which this
+                      sub-agent (as a tool) will be registered.
     """
-    # Import BaseAgent locally ONLY for the isinstance check
-    from .base_agent import BaseAgent
-    import asyncio # Keep if needed by wrapper later, maybe remove
-
-    if not isinstance(master_agent_instance, BaseAgent):
-         raise TypeError("The 'master_agent_instance' argument must be an instance of BaseAgent.")
-
-    target_master_agent_name = master_agent_instance.name # Get the NAME
-
     def decorator(cls):
-        # Import BaseAgent locally ONLY for the issubclass check
-        from .base_agent import BaseAgent
-
-        # Check if the class has been configured by @agent
+        from .base_agent import BaseAgent # Local import
         if not hasattr(cls, "_agent_config"):
             raise TypeError(
                 f"Class '{cls.__name__}' must be decorated with @agent before @register_agent."
             )
-        if not issubclass(cls, BaseAgent): # Redundant check, but safe
+        if not issubclass(cls, BaseAgent):
             raise TypeError(
                 f"Class '{cls.__name__}' must inherit from BaseAgent to be registered."
             )
 
-        # --- Add config to deferred list for BOTH instantiation AND tool registration ---
-        sub_agent_config = cls._agent_config # Get config stored by @agent
-
-        # Ensure agent_class is present (should be added by @agent now)
+        sub_agent_config = cls._agent_config
         if "agent_class" not in sub_agent_config:
              logger.error(f"Internal Error: agent_class missing in config for {cls.__name__}. Sub-agent cannot be registered.")
-             return cls # Return class unmodified
+             return cls 
 
         deferred_entry = {
-            "registration_type": "sub_agent", # Mark for special handling
+            "registration_type": "sub_agent",
             "sub_agent_class": sub_agent_config["agent_class"],
-            "target_master_agent_name": target_master_agent_name,
-            "agent_config": sub_agent_config, # Pass the whole config dict
+            "target_master_agent_name": master_agent,
+            "agent_config": sub_agent_config,
         }
         deferred_registrations.append(deferred_entry)
-        logger.debug(f"Added deferred registration entry for sub-agent '{sub_agent_config.get('name')}' targeting master '{target_master_agent_name}'.")
+        logger.debug(f"Deferred sub-agent registration for '{sub_agent_config.get('name')}' targeting master agent name '{master_agent}'.")
+        return cls
+    return decorator
 
 
-        # --- REMOVE all the instantiation and direct registration logic below ---
-        # REMOVE: Get llm_service_to_pass = master_agent.llm_service
-        # REMOVE: Get call_tracker_to_pass = master_agent.call_tracker
-        # REMOVE: sub_agent_tool_manager = ToolManager(...)
-        # REMOVE: sub_agent_instance = cls(...) instantiation block
-        # REMOVE: Adding sub_agent_instance to agent_registry here
-        # REMOVE: sub_agent_tool_wrapper async function definition
-        # REMOVE: Programmatic call to @tool and tool_decorator(sub_agent_tool_wrapper)
-
-        return cls # Return the original class
-
+def planner(
+    planner_system_prompt: str = DEFAULT_PLANNER_SYSTEM_PROMPT,
+    planner_user_prompt: str = DEFAULT_PLANNER_USER_PROMPT,
+    planner_llm_config: Dict[str, Any] = DEFAULT_PLANNER_LLM_CONFIG,
+):
+    def decorator(cls):
+        from .base_agent import BaseAgent # Local import for type check
+        if not issubclass(cls, BaseAgent):
+            raise TypeError(f"Class '{cls.__name__}' must inherit from BaseAgent to use @planner.")
+        if not hasattr(cls, "_agent_config"):
+            raise TypeError(f"Class '{cls.__name__}' must be decorated with @agent before @planner.")
+        
+        cls._planner_config = {
+            "planner_system_prompt": planner_system_prompt,
+            "planner_user_prompt": planner_user_prompt,
+            "planner_llm_config": planner_llm_config,
+        }
+        logger.debug(f"Configured planner for agent class '{cls.__name__}': {cls._planner_config}")
+        return cls
     return decorator
