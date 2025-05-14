@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 from enum import Enum
-from typing import Any, Type
+from typing import Any, Type, Optional
 import json
 
 from pydantic import BaseModel, Field, field_validator, ValidationError
@@ -205,3 +205,25 @@ class CallableType(str, Enum):
     AGENT_RUN = "agent_run"  # Top-level agent execution
     SUB_AGENT_META = "sub_agent_meta"
     UNKNOWN = "unknown"  # Fallback
+
+
+class LLMParams(BaseModel):  # Use Pydantic instead of dataclass for consistency
+    """Configuration for LLM requests."""
+    model: str
+    temperature: float
+    messages: list[dict]
+    stream: bool
+    tools: Optional[list[dict]] = None
+    tool_choice: str = "auto"
+
+    @classmethod
+    def from_config(cls, config: dict, messages: list[dict], stream: bool = False) -> "LLMParams":
+        """Create LLMParams from a config dictionary."""
+        return cls(
+            model=config.get("model", "gpt-4o-mini"),
+            temperature=config.get("temperature", 0.2),
+            messages=messages,
+            stream=stream,
+            tools=config.get("tools"),
+            tool_choice=config.get("tool_choice", "auto")
+        )

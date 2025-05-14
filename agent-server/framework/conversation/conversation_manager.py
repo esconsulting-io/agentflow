@@ -1411,3 +1411,24 @@ class Conversation:
         )[:purge_count]
         for key in oldest_keys:
             del self._result_cache[key]
+
+    async def _run_llm_with_fallback(self, messages, model, temperature, tools, tool_choice):
+        errors = []
+        for attempt, (model_name, prompt_modifier) in enumerate([
+            (model, lambda m: m),  # First try: original model and message
+            ("gpt-4o", lambda m: self._add_more_context(m)),  # Fallback: bigger model, more context
+        ]):
+            try:
+                result = await self.llm_service.create_completion(
+                    messages=prompt_modifier(messages),
+                    model=model_name,
+                    temperature=temperature,
+                    tools=tools,
+                    tool_choice=tool_choice,
+                )
+                return result
+            except SomeLLMError as e:
+                errors.append(e)
+                # Optionally log, update state, etc.
+        # If all attempts fail, raise or handle as needed
+        raise RuntimeError(f"All LLM attempts failed: {errors}")
