@@ -30,6 +30,7 @@ from typing import (
     runtime_checkable,
     Any,
     Optional,
+    Dict,
 )
 
 from openai import APIConnectionError, APITimeoutError, AsyncOpenAI
@@ -67,6 +68,7 @@ class LLMService(Protocol):
         temperature: float,
         tools: list[dict] | None = None,
         tool_choice: str = "auto",
+        response_format: Optional[Dict[str, str]] = None,
     ) -> ChatCompletion:
         """Create a non-streaming completion."""
         pass
@@ -79,6 +81,7 @@ class LLMService(Protocol):
         temperature: float,
         tools: list[dict] | None = None,
         tool_choice: str = "auto",
+        response_format: Optional[Dict[str, str]] = None,
     ) -> AsyncGenerator[ChatCompletionChunk, None]:
         """Create a streaming completion."""
         pass
@@ -125,6 +128,7 @@ class OpenAICompletionService:
         stream: bool,
         tools: Optional[list[dict]] = None,
         tool_choice: str = "auto",
+        response_format: Optional[Dict[str, str]] = None,
     ) -> LLMParams:
         """Prepare parameters for LLM request."""
         return LLMParams(
@@ -134,6 +138,7 @@ class OpenAICompletionService:
             stream=stream,
             tools=tools,
             tool_choice=tool_choice,
+            response_format=response_format,
         )
 
     def _handle_llm_error(self, operation: str, error: Exception) -> None:
@@ -152,6 +157,7 @@ class OpenAICompletionService:
         temperature: float,
         tools: Optional[list[dict]] = None,
         tool_choice: str = "auto",
+        response_format: Optional[Dict[str, str]] = None,
     ) -> ChatCompletion:
         """Initiates a non-streaming chat completion request."""
         params = self._prepare_llm_params(
@@ -161,6 +167,7 @@ class OpenAICompletionService:
             stream=False,
             tools=tools,
             tool_choice=tool_choice,
+            response_format=response_format,
         )
         
         api_call_params = params.model_dump(exclude_none=True)
@@ -185,6 +192,7 @@ class OpenAICompletionService:
         temperature: float,
         tools: Optional[list[dict]] = None,
         tool_choice: str = "auto",
+        response_format: Optional[Dict[str, str]] = None,
     ) -> AsyncGenerator[ChatCompletionChunk, None]:
         """Initiates a streaming chat completion request."""
         params = self._prepare_llm_params(
@@ -194,6 +202,7 @@ class OpenAICompletionService:
             stream=True,
             tools=tools,
             tool_choice=tool_choice,
+            response_format=response_format,
         )
 
         api_call_params = params.model_dump(exclude_none=True)

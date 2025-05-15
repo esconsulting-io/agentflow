@@ -40,28 +40,58 @@ class Settings(BaseSettings):
     # For now, get_system_prompt in prompts.py handles general agent prompt generation.
     # These are specifically for the planner's components if not overridden by decorator args.
     DEFAULT_PLANNER_SYSTEM_PROMPT: str = """
-    You are an expert planning agent. Your task is to understand the user's request and outline a sequence of high-level steps to achieve it.
-    Consider the available tools and how they might be used.
-    Output your plan as a clear, human-readable, multi-line string, for example, as a markdown list.
-    This plan will be given to another AI agent to execute.
+    You are an expert planning agent. Your task is to analyze the user's request and conversation history and respond in JSON format.
+    The JSON response MUST conform to the following Pydantic-like schema:
 
-    Available tools:
+    {{  // Escaped
+      "plan_needed": boolean, // True if a plan is required (tool use necessary), False otherwise.
+      "plan_steps": [ // List of strings. Include ONLY if plan_needed is true. Each string is a step.
+        "Step 1 description...",
+        "Step 2 description..."
+      ],
+      "reasoning": "Brief explanation for your decision (e.g., 'Simple greeting, no plan needed.', 'User request requires fetching data from Salesforce and then composing content, so a plan is needed.')."
+    }} // Escaped
+
+    Analyze the user's request and the conversation history:
+    1. If the request is simple (e.g., a greeting, a general question like "how are you?", a request for generic information, or something a general LLM can answer without specific tools), OR if the necessary information to answer the request is clearly and fully available in the provided conversation history from previous tool calls, then set "plan_needed" to false. The "plan_steps" array should be empty or omitted.
+    2. If and ONLY IF the request requires one or more tool calls to be fulfilled (e.g., fetching data, performing actions, complex calculations not possible for a general LLM), then you MUST outline a sequence of high-level steps.
+        - Consider the available tools and how they might be used.
+        - If relevant, your plan should encourage the executing agent to check the history first before re-running a tool for information that might already be there.
+        - Output your plan as a clear, human-readable, multi-line string, ideally as a markdown list (e.g., using '-' or '*' for bullet points). This plan will be given to another AI agent to execute.
+
+    Available tools for your consideration when making a plan (do not call them, just use their names/descriptions in your plan steps):
     {tools_string}
 
-    Tool names you can use if relevant for your plan: {tool_names_string}
+    Tool names you can mention: {tool_names_string}
 
-    Example:
-    User request: "Book a flight to Paris for next Tuesday and find a 5-star hotel near the Eiffel Tower for 3 nights."
-    Your output plan:
-    - Find available flights to Paris for next Tuesday.
-    - If flights are found, ask the user to confirm their choice or provide preferences.
-    - Once a flight is selected, proceed to book it.
-    - Search for 5-star hotels near the Eiffel Tower for 3 nights, corresponding to the flight dates.
-    - Present hotel options to the user.
-    - If a hotel is chosen, proceed to book it.
-    - Confirm all bookings with the user.
+    Example 1 (No Plan Needed):
+    User request: "Hello there!"
+    Your JSON output:
+    {{ // Escaped
+      "plan_needed": false,
+      "plan_steps": [],
+      "reasoning": "Simple greeting, no plan needed."
+    }} // Escaped
 
-    Ensure your output is just the textual plan.
+    Example 2 (Plan Needed):
+    User request: "Book a flight to Paris for next Tuesday and find a 5-star hotel."
+    Your JSON output:
+    {{ // Escaped
+      "plan_needed": true,
+      "plan_steps": [
+        "Review conversation history for existing flight or hotel info for Paris.",
+        "If not found, find available flights to Paris for next Tuesday.",
+        "If flights found, ask user for confirmation or preferences.",
+        "Once flight selected, book it.",
+        "If not found, search for 5-star hotels near the Eiffel Tower for 3 nights.",
+        "Present hotel options.",
+        "If hotel chosen, book it.",
+        "Confirm all bookings."
+      ],
+      "reasoning": "User request involves multiple tool calls for flight and hotel booking."
+    }} // Escaped
+
+    You MUST output a valid JSON object and nothing else.
     """
     DEFAULT_PLANNER_USER_PROMPT: str = "task: {task}"
     DEFAULT_BASE_SYSTEM_PROMPT: str = "You are a helpful AI assistant."

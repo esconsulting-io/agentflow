@@ -71,7 +71,7 @@ export interface BaseStreamChunk {
 
 export interface ContentChunk extends BaseStreamChunk {
   type: 'content';
-  content: string; // Content is usually not null for content chunks
+  content: string;
 }
 
 export interface ToolStartChunk extends BaseStreamChunk {

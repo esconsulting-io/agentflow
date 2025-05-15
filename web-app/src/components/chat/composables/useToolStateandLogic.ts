@@ -76,7 +76,7 @@ export function useToolStateAndLogic(messages: Ref<Message[]>) { // Accept messa
         // This is a tool started *by* the sub-agent.
         // The sub-agent's internal tool_call_id for *this specific tool execution* is in its own context.
         const internalToolCallId = toolStartChunk.execution_context?.tool_call_id || 
-                                   toolStartChunk.id; // Fallback to chunk.id (which might be Master's tool_call_id, less ideal)
+                                   toolStartChunk.tool_call_id; // Fallback to the chunk's own tool_call_id
 
         if (!internalToolCallId) {
             console.warn('[SubAgentTimeline] Tool_start chunk from sub-agent missing internalToolCallId:', toolStartChunk);
@@ -108,7 +108,7 @@ export function useToolStateAndLogic(messages: Ref<Message[]>) { // Accept messa
     } else if (subAgentOriginalChunkType === 'tool_end') {
         const toolEndChunk = chunk as import('@/types/api').ToolEndChunk;
         const internalToolCallId = toolEndChunk.execution_context?.tool_call_id || 
-                                   toolEndChunk.id; // Fallback
+                                   toolEndChunk.tool_call_id; // Fallback to the chunk's own tool_call_id
 
         if (!internalToolCallId) {
             console.warn('[SubAgentTimeline] Tool_end chunk from sub-agent missing internalToolCallId:', toolEndChunk);

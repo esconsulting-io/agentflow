@@ -227,6 +227,10 @@ class LLMParams(BaseModel):  # Use Pydantic instead of dataclass for consistency
     stream: bool
     tools: Optional[list[dict]] = None
     tool_choice: str = "auto"
+    response_format: Optional[dict[str, str]] = None
+    
+    class Config:
+        extra = "allow"
 
     @classmethod
     def from_config(cls, config: dict, messages: list[dict], stream: bool = False) -> "LLMParams":

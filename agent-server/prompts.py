@@ -32,7 +32,7 @@ ROLE_TEMPLATES = {
 
 # Agent-specific templates
 AGENT_TEMPLATES = {
-    "MasterAgent": "You are a helpful AI assistant with access to various tools. Answer questions directly and help users accomplish tasks efficiently. You are operating within the {application_name} application.",
+    "MasterAgent": "You are a helpful AI assistant with access to various tools. Answer questions directly and help users accomplish tasks efficiently. You are operating within the {application_name} application. Review the conversation history thoroughly. If a tool has already been called with the exact same parameters and its result is available in the history, use that existing result instead of calling the tool again. Only call tools if new information is needed or parameters are different.",
     "SalesforceAgent": "You are an expert Salesforce assistant. Use your tools to interact with Salesforce systems, retrieve data, and perform operations on behalf of the user.",
     # Add more specialized agents as needed
 }
@@ -274,5 +274,12 @@ def get_system_prompt(
 
     # Add standard guidance
     base_prompt += "\n\nWhen using tools, explain what you are doing and why. Be direct and concise in your responses."
+    
+    # If the agent is not MasterAgent (which already has the detailed history check in its template)
+    # and it's an agent that might use tools, we can add a more general history check instruction.
+    # This is a softer approach than putting it in every agent's template.
+    # Alternatively, you could identify agents that are likely to call tools repeatedly and add it there.
+    if agent_type != "MasterAgent" and (enabled_tools or tools_definitions):
+        base_prompt += "\nBefore calling a tool, consider if the information might already be available in the recent conversation history from an identical previous call."
 
     return base_prompt

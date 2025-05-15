@@ -906,6 +906,7 @@ class Conversation:
                 tool_context["callable_type"] = callable_type_from_tool # Update tool_context
 
                 if callable_type_from_tool == "sub_agent" and isinstance(result_data, AsyncGenerator):
+                    sub_agent_final_content_parts = [] # To collect sub-agent's own textual output
                     try:
                         async for sub_agent_chunk in result_data:
                             # Forward chunks from the sub-agent, associating them with the parent tool_call_id
@@ -915,13 +916,29 @@ class Conversation:
                                 "parent_execution_context": tool_context 
                             }
                             await self._safe_put_queue(chunk_queue, forward_chunk)
+
+                            # Capture content from the sub-agent's 'assistant' role,
+                            # ensuring it's from the sub-agent itself and not one of its tools.
+                            if sub_agent_chunk.get("type") == "content" and \
+                               sub_agent_chunk.get("role") == "assistant" and \
+                               sub_agent_chunk.get("execution_context") and \
+                               sub_agent_chunk["execution_context"].get("agent_name") == tool_name and \
+                               not sub_agent_chunk["execution_context"].get("tool_name"): # Ensure it's agent content, not tool content being mislabelled
+                                if isinstance(sub_agent_chunk.get("content"), str):
+                                    sub_agent_final_content_parts.append(sub_agent_chunk["content"])
                         
                         # After sub-agent stream finishes, create its tool_end chunk
+                        final_sub_agent_output = "".join(sub_agent_final_content_parts)
+                        tool_end_payload = {
+                            "status": "success", 
+                            "type": "sub_agent_stream_completed",
+                            "sub_agent_output": final_sub_agent_output
+                        }
                         end_chunk = {
                             "type": ChunkType.TOOL_END,
                             "tool_call_id": tool_call_id,
                             "name": tool_name,
-                            "content": json.dumps({"status": "success", "type": "sub_agent_stream_completed"}),
+                            "content": json.dumps(tool_end_payload), # Include the summary
                             "execution_context": tool_context,
                             "cached": False 
                         }
