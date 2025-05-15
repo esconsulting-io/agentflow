@@ -1,7 +1,18 @@
 import { ref, reactive, type Ref, type UnwrapNestedRefs } from 'vue';
 // Import types
 import type { Message, DisplayToolResponse, GroupedToolResponse } from './useChatState';
-import type { StreamChunk, AgentResponse } from '@/types/api';
+import type { 
+  StreamChunk, 
+  AgentResponse,
+  PlannerStartChunk, 
+  PlannerContentChunk, 
+  PlannerErrorChunk, 
+  PlannerEndChunk,
+  ContentChunk,
+  ToolStartChunk,
+  ToolEndChunk,
+  ErrorChunk
+} from '@/types/api';
 // Import other composables or stores if needed directly (e.g., toolStore)
 import { useToolStore } from '@/stores/tools'; // Assuming toolStore is needed for fetch
 // *** Import SparklesIcon ***
@@ -159,6 +170,15 @@ export function useChatApiAndStream({
   const hasFinalContentStarted = ref(false); // Tracks if final text response has begun streaming
   const retryCount = ref(0); // Tracks retries for the main API call
 
+  // --- SIMPLIFIED plannerState ---
+  const plannerState = reactive({
+    isPlanning: false,
+    accumulatedPlanText: "", // To store the textual plan
+    error: null as string | { message: string; type?: string; details?: any } | null,
+  });
+  // You might want to return plannerState from this composable if the parent component needs to observe it for rendering.
+  // For example: add `plannerState` to the return object at the end of this function.
+
   // --- Constants moved from ChatInterface ---
   const MIN_INDICATOR_DISPLAY_MS = 1000;
   const MAX_BUFFER_SIZE = 1024 * 1024;
@@ -216,47 +236,121 @@ export function useChatApiAndStream({
 
   // --- Stream Processing Logic ---
   const handleStreamChunk = (data: StreamChunk, targetMessage: Message) => {
-      const context = data.execution_context;
+      const originalContext = data.execution_context; // Context from the originating agent (e.g., SalesforceAgent)
+      // parent_execution_context is added by the MasterAgent's ConversationManager when forwarding sub-agent chunks
+      const parentContext = (data as any).parent_execution_context; 
 
-      if (data.type === 'content') {
-          if (context?.agent_name && context.agent_name !== PRIMARY_AGENT_NAME) {
-              updateSubAgentContent(targetMessage, data);
-          } else {
-              // --- Handle Primary Agent Content ---
-              if (!hasFinalContentStarted.value) {
-                  setIndicator(null, null); // Clear indicator when content starts
-                  hasFinalContentStarted.value = true;
-                   DEBUG && console.log('[Stream] First primary content received, clearing indicator.');
-              }
-              targetMessage.content += data.content || ""; // Append content
-          }
-      } else if (data.type === 'tool_start') {
-          DEBUG && console.log('[Stream] Received tool_start:', data);
-          addToolCallPlaceholder(targetMessage, data);
-          if (data.name) {
-              setIndicator(`Running ${data.name}...`, data.icon ?? null);
-          }
-      } else if (data.type === 'tool_end') {
-          DEBUG && console.log('[Stream] Received tool_end:', data);
-          updateToolResponse(targetMessage, data);
-          setIndicator('Thinking...', 'thinking');
-      } else if (data.type === 'error') {
-          DEBUG && console.error('[Stream] Received error chunk:', data);
-          updateToolResponse(targetMessage, data);
-          setIndicator('Thinking...', 'thinking');
-      } else if (data.type === 'stream_end') {
-          DEBUG && console.log('Stream ended.');
-          if (!hasFinalContentStarted.value) {
-               DEBUG && console.log('[Stream] Stream ended before primary content started, clearing indicator.');
-              setIndicator(null, null); // Fallback clear
-          }
-      } else if (data.type === 'stream_start') {
-          DEBUG && console.log('Stream started.');
-      } else if (data.type === 'turn_boundary') {
-           DEBUG && console.log('[Stream] Received turn_boundary.');
-          targetMessage.content += '\n\n';
+      // Determine if this chunk is for a sub-agent's activity being forwarded
+      const isForwardedSubAgentChunk = originalContext?.agent_name &&
+                                   originalContext.agent_name !== PRIMARY_AGENT_NAME &&
+                                   parentContext;
+                                   // parentContext.agent_name === PRIMARY_AGENT_NAME // Also useful check
+
+      if (isForwardedSubAgentChunk) {
+          // This chunk (content, tool_start, tool_end from sub-agent) belongs to a sub-agent's timeline.
+          // 'data.tool_call_id' on this chunk is the MasterAgent's tool_call_id for invoking the sub-agent.
+          // This is used by updateSubAgentContent to find the correct timeline.
+          // The actual sub-agent's internal tool_call_id (if any) is inside data.execution_context.tool_call_id
+          DEBUG && console.log('[Stream] Forwarded sub-agent chunk received:', data);
+          updateSubAgentContent(targetMessage, data); // Pass the whole 'data' chunk
       } else {
-          DEBUG && console.warn("Received unknown chunk type:", data);
+          // This chunk is for the Primary Agent, a planner chunk, or a direct stream control chunk.
+          if (data.type === 'content') {
+              const contentChunk = data as ContentChunk;
+              // Ensure it's primary agent content and not during planning
+              if ((!originalContext || originalContext.agent_name === PRIMARY_AGENT_NAME) && !plannerState.isPlanning) {
+                  if (!hasFinalContentStarted.value) {
+                      setIndicator(null, null); // Clear indicator when primary content starts
+                      hasFinalContentStarted.value = true;
+                      DEBUG && console.log('[Stream] First primary content received, clearing indicator.');
+                  }
+                  targetMessage.content += contentChunk.content || "";
+              } else if (originalContext?.agent_name !== PRIMARY_AGENT_NAME && !parentContext) {
+                  // This case should ideally not happen if sub-agent chunks are always forwarded with parent_context.
+                  // However, if it does, it means updateSubAgentContent might need to be called here too.
+                  // For now, let's log it.
+                  DEBUG && console.warn('[Stream] Content chunk from non-primary agent without parent_context:', data);
+                  // Fallback: treat as primary content or call updateSubAgentContent based on more conditions.
+                  // updateSubAgentContent(targetMessage, data); // Tentative: might be too broad
+              }
+          } else if (data.type === 'tool_start') {
+              const toolStartChunk = data as ToolStartChunk;
+              DEBUG && console.log('[Stream] Primary agent received tool_start:', toolStartChunk);
+              addToolCallPlaceholder(targetMessage, toolStartChunk); // For primary agent's tools
+              if (toolStartChunk.name) {
+                  setIndicator(`Running ${toolStartChunk.name}...`, toolStartChunk.icon ?? null);
+              }
+          } else if (data.type === 'tool_end') {
+              const toolEndChunk = data as ToolEndChunk;
+              DEBUG && console.log('[Stream] Primary agent received tool_end:', toolEndChunk);
+              updateToolResponse(targetMessage, toolEndChunk); // For primary agent's tools
+              
+              // If this tool_end is for the sub-agent tool call itself (e.g. "SalesforceAgent" finishing)
+              if (activeToolCallInfo.value && toolEndChunk.name === activeToolCallInfo.value.name) {
+                  setIndicator('Thinking...', 'thinking');
+              } else if (!activeToolCallInfo.value && !hasFinalContentStarted.value && !plannerState.isPlanning) {
+                  // If no specific tool was active, but we haven't started final content or planning, still show thinking.
+                  setIndicator('Thinking...', 'thinking');
+              }
+          } else if (data.type === 'error' || data.type === 'error_chunk') {
+              const errorChunk = data as ErrorChunk;
+              DEBUG && console.error('[Stream] Primary agent received error chunk:', errorChunk);
+              updateToolResponse(targetMessage, errorChunk);
+              setIndicator('Error occurred', 'thinking');
+          } else if (data.type === 'planner_start') {
+            const plannerStartChunk = data as PlannerStartChunk;
+            DEBUG && console.log("Planner phase started:", plannerStartChunk);
+            setIndicator('Planning...', 'thinking');
+            plannerState.isPlanning = true;
+            plannerState.accumulatedPlanText = "";
+            plannerState.error = null;
+          } else if (data.type === 'planner_content_chunk') {
+            const plannerContentChunk = data as PlannerContentChunk;
+            DEBUG && console.log("Planner content chunk:", plannerContentChunk.content);
+            plannerState.accumulatedPlanText += plannerContentChunk.content;
+          } else if (data.type === 'planner_error') {
+            const plannerErrorChunk = data as PlannerErrorChunk;
+            DEBUG && console.error("Planner phase error:", plannerErrorChunk.error, plannerErrorChunk.details);
+            plannerState.error = typeof plannerErrorChunk.error === 'string' ? { message: plannerErrorChunk.error } : plannerErrorChunk.error;
+            if (plannerErrorChunk.details && typeof plannerState.error === 'object' && plannerState.error !== null) {
+                (plannerState.error as any).details = plannerErrorChunk.details;
+            }
+            setIndicator('Planning Error', 'thinking');
+          } else if (data.type === 'planner_end') {
+            const plannerEndChunk = data as PlannerEndChunk;
+            DEBUG && console.log("Planner phase ended.", plannerEndChunk);
+            if (plannerEndChunk.full_plan_text && !plannerState.accumulatedPlanText) {
+                plannerState.accumulatedPlanText = plannerEndChunk.full_plan_text;
+            }
+            plannerState.isPlanning = false; 
+            if (!plannerState.error) {
+              setIndicator('Thinking...', 'thinking');
+            } else {
+              setIndicator(null, null);
+            }
+          } else if (data.type === 'stream_start') {
+              DEBUG && console.log('Stream started.');
+              hasFinalContentStarted.value = false;
+              plannerState.isPlanning = false;
+              plannerState.accumulatedPlanText = "";
+              plannerState.error = null;
+          } else if (data.type === 'stream_end') {
+              DEBUG && console.log('Stream ended.');
+              if (!hasFinalContentStarted.value && !plannerState.isPlanning && !activeToolCallInfo.value) {
+                  DEBUG && console.log('[Stream] Stream ended without primary output, planning, or tool activity for primary agent. Clearing indicator.');
+                  setIndicator(null, null);
+              }
+              plannerState.isPlanning = false;
+          } else if (data.type === 'turn_boundary') {
+              DEBUG && console.log('[Stream] Received turn_boundary.');
+              // Only add for primary agent content turns, or if it's a general turn boundary
+              // not specific to a sub-agent's internal dialogue that is already formatted.
+              if (!isForwardedSubAgentChunk) { // Check if it's not a sub-agent chunk that might handle its own formatting
+                   targetMessage.content += '\n\n';
+              }
+          } else {
+              DEBUG && console.warn("Received unknown chunk type in handleStreamChunk:", data);
+          }
       }
   };
 
@@ -494,6 +588,8 @@ export function useChatApiAndStream({
     // Indicator state (read-only needed by display)
     activeToolCallInfo,
     hasFinalContentStarted,
+    // --- EXPOSE plannerState if needed by the component using this composable ---
+    plannerState,
     // Functions
     sendMessage, // Main function to trigger API call
     retryToolCall,

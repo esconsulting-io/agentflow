@@ -52,22 +52,120 @@ export interface ExecutionContext {
   parent_execution_id?: string | null;
 }
 
-export interface StreamChunk {
-  type: 'content' | 'tool_start' | 'tool_end' | 'error' | 'stream_end' | 'sub_agent_content' | 'sub_agent_raw_chunk' | string; // Allow other potential types like sub_agent_content
-  content?: string | null;
-  tool_call_id?: string | null; // Specific ID for tool_* chunks or parent ID for sub-agent chunks
-  role?: 'user' | 'assistant' | 'tool' | 'error';
-  name?: string | null; // Tool/Sub-agent name associated with the chunk
-  tool_calls?: ToolCall[] | null; // For LLM initial tool planning (usually only on first assistant message)
-  error?: {
-    message: string;
-    type?: string;
-  } | null;
-  parent_tool_call_id?: string | null; // DEPRECATED by execution_context, but keep for now? Or remove? Let's remove for clarity.
-  sub_agent_context?: string | null; // DEPRECATED by execution_context, remove for clarity.
+// Add new specific string literal types for planner chunks
+export type PlannerChunkType = 
+  | 'planner_start'
+  | 'planner_content_chunk'
+  | 'planner_step'
+  | 'planner_error'
+  | 'planner_end';
 
-  // Add the new structured context field
+export interface BaseStreamChunk {
+  type: string; // Base type, will be narrowed by specific interfaces
+  conversation_id?: string; // Often included, add if necessary
+  message_id?: string;      // Often included, add if necessary
   execution_context?: ExecutionContext | null;
+  role?: 'user' | 'assistant' | 'tool' | 'error' | 'system'; // Add system if used for status/error
+  tool_call_id?: string | null;
+}
+
+export interface ContentChunk extends BaseStreamChunk {
+  type: 'content';
+  content: string;
+}
+
+export interface ToolStartChunk extends BaseStreamChunk {
+  type: 'tool_start';
+  name: string;
+  tool_call_id: string;
   arguments?: any;
   icon?: string | null;
-} 
+}
+
+export interface ToolEndChunk extends BaseStreamChunk {
+  type: 'tool_end';
+  name: string;
+  tool_call_id: string;
+  content?: string | null; // Tool result, often serialized JSON
+  icon?: string | null;
+  has_error?: boolean;
+}
+
+export interface ErrorChunk extends BaseStreamChunk {
+  type: 'error' | 'error_chunk'; // 'error' seems to be used, 'error_chunk' is from Python
+  error: {
+    message: string;
+    type?: string;
+    details?: any; // Based on Python create_error_chunk
+  };
+  name?: string; // Tool name if error is tool-related
+}
+
+export interface StreamStartChunk extends BaseStreamChunk {
+  type: 'stream_start';
+}
+
+export interface StreamEndChunk extends BaseStreamChunk {
+  type: 'stream_end';
+}
+
+// --- Planner Chunk Interfaces (Simplified) ---
+export interface PlannerStartChunk extends BaseStreamChunk {
+  type: 'planner_start';
+}
+
+export interface PlannerContentChunk extends BaseStreamChunk {
+  type: 'planner_content_chunk';
+  content: string; // This is the raw text delta of the plan
+}
+
+export interface PlannerErrorChunk extends BaseStreamChunk {
+  type: 'planner_error';
+  error: string | { message: string; type?: string; details?: any };
+  details?: string; 
+}
+
+export interface PlannerEndChunk extends BaseStreamChunk {
+  type: 'planner_end';
+  full_plan_text?: string; // Optional: if backend sends the full plan text at the end
+}
+
+// Existing types from your file, ensure they align or adapt
+export interface SubAgentContentChunk extends BaseStreamChunk {
+  type: 'sub_agent_content';
+  content?: string | null;
+}
+
+export interface SubAgentRawChunk extends BaseStreamChunk {
+  type: 'sub_agent_raw_chunk';
+  content?: string | null; // Or 'chunk: any;' if it's truly raw
+}
+
+export interface TurnBoundaryChunk extends BaseStreamChunk {
+  type: 'turn_boundary';
+}
+// Keep ToolCall if it's used for the initial assistant message with tool plans
+export interface ToolCall {
+  id: string;
+  type: 'function';
+  function: {
+    name: string;
+    arguments: string; // JSON string
+  };
+}
+
+// Update the main StreamChunk union type
+export type StreamChunk =
+  | ContentChunk
+  | ToolStartChunk
+  | ToolEndChunk
+  | ErrorChunk
+  | StreamStartChunk
+  | StreamEndChunk
+  | SubAgentContentChunk
+  | SubAgentRawChunk
+  | PlannerStartChunk
+  | PlannerContentChunk
+  | PlannerErrorChunk
+  | PlannerEndChunk
+  | TurnBoundaryChunk; 

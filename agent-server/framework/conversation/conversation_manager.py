@@ -33,10 +33,10 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, TypeVar, Union, c
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
 from ..enhanced_logger import get_logger, LogEventType
-from ..models import AgentResponse, ChunkType, ErrorOrigin, MessageRole, ToolResponse
+from ..models import AgentResponse, ChunkType, ErrorOrigin, MessageRole, ToolResponse, create_error_chunk
 from ..llm_service import LLMService
 from ..tool_manager import ToolManager
-from ..openai_utils import create_error_chunk, extract_tool_result
+from ..openai_utils import extract_tool_result
 from ..utils.serialization import serialize_tool_result
 
 logger = get_logger()
@@ -871,125 +871,166 @@ class Conversation:
             }
             await self._safe_put_queue(chunk_queue, start_chunk)
             
+            end_chunk = None # Initialize end_chunk
+
             # Execute from cache or live
             if cache_hit and cached_entry:
                 # Use cached result
                 end_chunk = {
-                    "type": "tool_end",
+                    "type": ChunkType.TOOL_END,
                     "tool_call_id": tool_call_id,
                     "name": tool_name,
                     "content": cached_entry["serialized_result"],
                     "execution_context": tool_context,
                     "cached": True
                 }
-                await self._safe_put_queue(chunk_queue, end_chunk)
-                # Send sentinel for cached result too
-                await self._safe_put_queue(chunk_queue, None)
+                # No on_tool_start/on_tool_end for cached results directly here
+                # tool_executor isn't called.
             else:
                 # Call the on_tool_start callback
                 if self.on_tool_start:
                     self.on_tool_start(tool_name, tool_call_id, validated_args)
                 
-                # Execute the tool normally
+                # Execute the tool, passing conversation_id and parent_execution_id
                 result = await self.tool_executor(
                     tool_name=tool_name,
                     validated_args=validated_args,
-                    tool_call_id=tool_call_id
+                    tool_call_id=tool_call_id,
+                    conversation_id=tool_context.get("conversation_id"),
+                    parent_execution_id=tool_context.get("execution_id")
                 )
                 
-                # Process the result
-                if isinstance(result, AsyncGenerator):
+                # Extract from tuple: result_data (ToolResponse or AsyncGenerator), 
+                # internal_tool_execution_id (from call_tracker), callable_type
+                result_data, _, callable_type_from_tool = result
+                tool_context["callable_type"] = callable_type_from_tool # Update tool_context
+
+                if callable_type_from_tool == "sub_agent" and isinstance(result_data, AsyncGenerator):
+                    sub_agent_final_content_parts = [] # To collect sub-agent's own textual output
                     try:
-                        async for chunk in result:
-                            processed_chunk = {**chunk, "tool_call_id": tool_call_id, "parent_execution_context": tool_context}
-                            await self._safe_put_queue(chunk_queue, processed_chunk)
+                        async for sub_agent_chunk in result_data:
+                            # Forward chunks from the sub-agent, associating them with the parent tool_call_id
+                            forward_chunk = {
+                                **sub_agent_chunk,
+                                "tool_call_id": tool_call_id, 
+                                "parent_execution_context": tool_context 
+                            }
+                            await self._safe_put_queue(chunk_queue, forward_chunk)
+
+                            # Capture content from the sub-agent's 'assistant' role,
+                            # ensuring it's from the sub-agent itself and not one of its tools.
+                            if sub_agent_chunk.get("type") == "content" and \
+                               sub_agent_chunk.get("role") == "assistant" and \
+                               sub_agent_chunk.get("execution_context") and \
+                               sub_agent_chunk["execution_context"].get("agent_name") == tool_name and \
+                               not sub_agent_chunk["execution_context"].get("tool_name"): # Ensure it's agent content, not tool content being mislabelled
+                                if isinstance(sub_agent_chunk.get("content"), str):
+                                    sub_agent_final_content_parts.append(sub_agent_chunk["content"])
                         
-                        # Send tool end chunk for sub-agent (success case)
+                        # After sub-agent stream finishes, create its tool_end chunk
+                        final_sub_agent_output = "".join(sub_agent_final_content_parts)
+                        tool_end_payload = {
+                            "status": "success", 
+                            "type": "sub_agent_stream_completed",
+                            "sub_agent_output": final_sub_agent_output
+                        }
                         end_chunk = {
-                            "type": "tool_end",
+                            "type": ChunkType.TOOL_END,
                             "tool_call_id": tool_call_id,
                             "name": tool_name,
-                            "content": json.dumps({"status": "success", "type": "sub_agent"}),
-                            "execution_context": tool_context
+                            "content": json.dumps(tool_end_payload), # Include the summary
+                            "execution_context": tool_context,
+                            "cached": False 
                         }
-                    except Exception as e:
-                        self.logger.error(f"Error processing sub-agent stream: {e}", exc_info=True)
-                        # Send error chunk for the failed sub-agent
-                        error_chunk = create_error_chunk(
+                    except Exception as e_sub_stream:
+                        self.logger.error(f"Error processing sub-agent stream for {tool_name} ({tool_call_id}): {e_sub_stream}", exc_info=True)
+                        error_info_content = json.dumps({"status": "error", "error": str(e_sub_stream), "type": "sub_agent_stream_error"})
+                        # Send error chunk specifically for this tool call
+                        await self._safe_put_queue(chunk_queue, create_error_chunk(
                             tool_call_id=tool_call_id,
-                            error_message=f"Sub-agent stream processing error: {str(e)}",
+                            error_message=f"Sub-agent stream processing error: {str(e_sub_stream)}",
+                            name=tool_name,
                             execution_context=tool_context
-                        )
-                        await self._safe_put_queue(chunk_queue, error_chunk)
-                        
-                        # Create end chunk with error info for history
+                        ))
                         end_chunk = {
-                            "type": "tool_end",
+                            "type": ChunkType.TOOL_END,
                             "tool_call_id": tool_call_id,
                             "name": tool_name,
-                            "content": json.dumps({"status": "error", "error": str(e), "type": "sub_agent"}),
-                            "execution_context": tool_context
+                            "content": error_info_content,
+                            "execution_context": tool_context,
+                            "has_error": True
                         }
-                else:
-                    # Standard tool result
-                    # Extract just the result from the tuple if applicable
-                    tool_result = result
-                    if isinstance(result, tuple) and len(result) >= 1:
-                        # BaseAgent.call_tool returns (result, execution_id, callable_type)
-                        tool_result = result[0]
+                else: # Standard tool (ToolResponse) or non-streaming sub-agent
+                    # result_data is a ToolResponse object in this case
+                    tool_result_content = result_data.result if isinstance(result_data, ToolResponse) else result_data # Should be ToolResponse
+                    serialized_tool_result = serialize_tool_result(tool_result_content)
                     
-                    serialized_result = serialize_tool_result(tool_result)
                     end_chunk = {
-                        "type": "tool_end",
+                        "type": ChunkType.TOOL_END,
                         "tool_call_id": tool_call_id,
                         "name": tool_name,
-                        "content": serialized_result,
-                        "execution_context": tool_context
+                        "content": serialized_tool_result,
+                        "execution_context": tool_context,
+                        # Heuristic for cached: if call_id on ToolResponse is None, it might be a sign it wasn't executed live
+                        # However, BaseAgent.call_tool always assigns a call_id. This 'cached' flag might need refinement
+                        # or rely on the 'cache_hit' flag from earlier. For now, assume not cached if executed live.
+                        "cached": False 
                     }
-                
-                # Send the end chunk
-                await self._safe_put_queue(chunk_queue, end_chunk)
-                
+                    if isinstance(result_data, ToolResponse) and result_data.error:
+                        end_chunk["has_error"] = True
+                        end_chunk["content"] = json.dumps({"error": result_data.error, "error_type": result_data.error_type})
+
                 # Call the on_tool_end callback
                 if self.on_tool_end:
-                    self.on_tool_end(tool_name, tool_call_id, result)
+                    # For sub-agent stream, result_data is the generator. Pass a summary.
+                    # For others, result_data is ToolResponse.
+                    on_end_payload = {"status": "sub_agent_stream_completed_or_errored"} if (callable_type_from_tool == "sub_agent" and isinstance(result_data, AsyncGenerator)) else result_data
+                    self.on_tool_end(tool_name, tool_call_id, on_end_payload)
                 
-                # Store in cache if successful
-                if result is not None:  # Only cache non-None results
-                    try:
-                        if not cache_hit:  # Don't re-cache if it was a hit
-                            args_hash = self._get_args_hash(validated_args)
-                            cache_key = f"tool:{tool_name}:{args_hash}"
-                            
-                            self._result_cache[cache_key] = {
-                                "tool_name": tool_name,
-                                "tool_call_id": tool_call_id, 
-                                "args": validated_args,
-                                "result": result,
-                                "serialized_result": serialized_result,
-                                "timestamp": datetime.utcnow().isoformat(),
-                                "metadata": {}
-                            }
-                    except Exception as cache_store_err:
-                        self.logger.warning(f"Failed to cache result for tool '{tool_name}': {cache_store_err}")
+                # Store in cache if successful (standard tools, or sub-agents that returned a single ToolResponse)
+                # And not a streaming sub-agent that just finished.
+                if not (callable_type_from_tool == "sub_agent" and isinstance(result_data, AsyncGenerator)):
+                    if isinstance(result_data, ToolResponse) and result_data.result is not None and result_data.error is None:
+                        if not cache_hit: # Don't re-cache if it was a hit
+                            try:
+                                args_hash = self._get_args_hash(validated_args)
+                                cache_key = f"tool:{tool_name}:{args_hash}"
+                                self._result_cache[cache_key] = {
+                                    "tool_name": tool_name,
+                                    "tool_call_id": tool_call_id, 
+                                    "args": validated_args,
+                                    "result": result_data.result, # Store the actual result from ToolResponse
+                                    "serialized_result": end_chunk["content"], # Store the serialized form used in end_chunk
+                                    "timestamp": datetime.utcnow().isoformat(),
+                                    "metadata": {}
+                                }
+                            except Exception as cache_store_err:
+                                self.logger.warning(f"Failed to cache result for tool '{tool_name}': {cache_store_err}")
             
+            # Send the determined end_chunk
+            if end_chunk: # Ensure end_chunk is defined
+                await self._safe_put_queue(chunk_queue, end_chunk)
+            else: # Should not happen if logic is correct
+                self.logger.error(f"end_chunk was not defined for tool {tool_name} ({tool_call_id})")
+    
             # Simple LRU-like behavior by checking size
             if len(self._result_cache) >= self._MAX_CACHE_SIZE:
-                self._purge_oldest_cache_entries(50)
+                self._purge_oldest_cache_entries(50) # Default purge count if not specified
     
         except Exception as e:
-            # Handle tool execution error
-            await self._handle_tool_error(
+            # Handle tool execution error (errors arising before or outside specific tool_executor logic)
+            self.logger.error(f"Unhandled error in _execute_single_tool_streaming for {tool_name} ({tool_call_id}): {e}", exc_info=True)
+            await self._handle_tool_error( # _handle_tool_error sends start, error, and end chunks
                 tool_name=tool_name,
                 tool_call_id=tool_call_id,
                 error=str(e),
                 error_type=type(e).__name__,
                 chunk_queue=chunk_queue,
-                execution_context=tool_context,
+                execution_context=tool_context, # Pass the already created tool_context
                 validated_args=validated_args
             )
         finally:
-            # Always send a sentinel value
+            # Always send a sentinel value to signal completion of this tool's processing pipeline
             await self._safe_put_queue(chunk_queue, None)
     
     async def _handle_tool_error(
@@ -1411,3 +1452,25 @@ class Conversation:
         )[:purge_count]
         for key in oldest_keys:
             del self._result_cache[key]
+
+    # To do later on
+    # async def _run_llm_with_fallback(self, messages, model, temperature, tools, tool_choice):
+    #     errors = []
+    #     for attempt, (model_name, prompt_modifier) in enumerate([
+    #         (model, lambda m: m),  # First try: original model and message
+    #         ("gpt-4o", lambda m: self._add_more_context(m)),  # Fallback: bigger model, more context
+    #     ]):
+    #         try:
+    #             result = await self.llm_service.create_completion(
+    #                 messages=prompt_modifier(messages),
+    #                 model=model_name,
+    #                 temperature=temperature,
+    #                 tools=tools,
+    #                 tool_choice=tool_choice,
+    #             )
+    #             return result
+    #         except SomeLLMError as e:
+    #             errors.append(e)
+    #             # Optionally log, update state, etc.
+    #     # If all attempts fail, raise or handle as needed
+    #     raise RuntimeError(f"All LLM attempts failed: {errors}")

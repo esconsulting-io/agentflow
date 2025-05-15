@@ -8,27 +8,44 @@ from typing import Any, Optional
 
 # Import necessary components from framework and registry
 from framework.registry import agent_registry, deferred_registrations
+from framework import BaseAgent # For type hinting
+from framework import ToolManager
 from framework.base_agent import BaseAgent
 from framework.base_tool import BaseTool
 from framework.call_tracker import CallTracker
-from framework.tool_manager import ToolManager
 from framework.llm_service import LLMService
 from prompts import get_system_prompt
 
-# Import master_agent to ensure it's created before agent imports
-from .config import master_agent, llm_service, call_tracker
+# Import foundational instances and names directly from .config
+from .config import (
+    settings,
+    master_agent,          # Import directly
+    llm_service,           # Import directly
+    call_tracker,          # Import directly
+    MASTER_AGENT_NAME,     # Import directly
+    # DEFAULT_AGENT_LLM_CONFIG, # If needed for sub-agents, import directly
+)
 
 # Import Pydantic components needed for dynamic schema
 from pydantic import BaseModel, Field, create_model
 
-logger = logging.getLogger(__name__)
+from framework.enhanced_logger import get_logger # ADD THIS IMPORT
 
-# Master agent registration remains here as it's created in config
+# logger = logging.getLogger(__name__) # REPLACE THIS
+logger = get_logger() # WITH THIS, to use the enhanced logger
+
+# --- Master Agent Registration (using instance from core.config) ---
 if master_agent:
-    agent_registry[master_agent.name] = master_agent
-    logger.info(f"Registered master agent '{master_agent.name}' in registry.")
+    # The name of master_agent instance is set during its __init__ based on @agent decorator
+    # which uses MASTER_AGENT_NAME from config.
+    # We confirm it's the one we expect.
+    if master_agent.name == MASTER_AGENT_NAME:
+        agent_registry[master_agent.name] = master_agent
+        logger.info(f"Registered master agent '{master_agent.name}' (from core.config) into agent_registry.")
+    else:
+        logger.error(f"Master agent name mismatch! Instance has name '{master_agent.name}', config expects '{MASTER_AGENT_NAME}'. NOT REGISTERING.")
 else:
-    logger.warning("Master agent is None at bootstrap time, cannot register.")
+    logger.critical("Master agent (from core.config) is None at bootstrap time. Cannot register master agent.")
 
 
 def load_agents():
@@ -43,14 +60,14 @@ def load_agents():
 
         # Iterate through modules in the agents directory
         for _, name, _ in pkgutil.iter_modules([agents_path]):
-            if name not in ["__init__"]:  # Skip init
+            if name not in ["__init__", "master_agent"]:  # Skip init AND master_agent module itself
                 try:
                     module_name = f"agents.{name}"
                     logger.debug(f"Attempting to import agent module: {module_name}")
                     importlib.import_module(module_name)
                     logger.info(f"Loaded agent module: {module_name}")
                 except Exception as e:
-                    logger.error(f"Failed to load agent module {module_name}: {e}")
+                    logger.error(f"Failed to load agent module {module_name}: {e}", exc_info=True)
 
     except ImportError:
         logger.warning("'agents' package not found or error during import.")
@@ -155,7 +172,7 @@ def process_deferred_registrations():
     3. Register instantiated Sub-Agents AS Tools onto their target master agent.
     Performs uniqueness checks at appropriate stages.
     """
-    logger.info(f"Processing {len(deferred_registrations)} deferred registrations...")
+    logger.info(f"Processing {len(deferred_registrations)} deferred registrations (bootstrap)...")
 
     # Lists to hold intermediate data
     sub_agents_to_register_as_tools = []
@@ -330,7 +347,6 @@ def process_deferred_registrations():
 
 
         # Create the wrapper function dynamically
-        # This needs access to the instantiated sub_agent_instance
         async def sub_agent_tool_wrapper(
             task_description: str,
             relevant_context: str | None = None,
@@ -399,53 +415,42 @@ def process_deferred_registrations():
 
 async def bootstrap_app_async():
     """Async version of bootstrap process."""
-    # 1. Load Agents dynamically (populates deferred_registrations for agents)
-    logger.info("Loading agents dynamically...")
-    load_agents()
-    logger.info("Agent loading complete.")
+    logger.info("Loading agent modules (bootstrap_app_async)...")
+    load_agents() # Loads sub-agents
+    
+    if not master_agent:
+        logger.critical("MasterAgent (from core.config) not available. Halting tool/sub-agent processing.")
+        return []
 
-    # 2. Load Tools (populates deferred_registrations for tools)
-    logger.info("Loading tools...")
-    load_tools()
-    logger.info("Tool loading complete.")
-
-    # --- Process all deferred registrations ---
-    process_deferred_registrations()
-
-    # 3. Initialize clients
-    logger.info("Initializing clients...")
+    logger.info("Loading tool modules (bootstrap_app_async)...")
+    load_tools() 
+    
+    logger.info("Processing deferred registrations (bootstrap_app_async)...")
+    process_deferred_registrations() 
+    
     await initialize_clients()
-    logger.info("Client initialization complete.")
-
-    # Return registered agents (now includes dynamically loaded ones)
+    logger.info(f"Bootstrap async complete. Registry has {len(agent_registry.values())} agents.")
     return list(agent_registry.values())
 
 
 def bootstrap_app():
     """Synchronous bootstrap function that runs the async bootstrap."""
-    logger.info("--- Starting Application Bootstrap --- ")
-
-    # Create and run the event loop for the async bootstrap
+    logger.info("--- Starting Application Bootstrap (via bootstrap.py module end) --- ")
+    global _bootstrap_task
     try:
-        # Get or create an event loop
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(loop)
+        loop = asyncio.get_event_loop() # Changed from get_running_loop to handle no loop case
+    except RuntimeError:
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+    
+    if loop.is_closed(): # If got a closed loop, make a new one
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
 
-        # Create a task for the bootstrap process
-        global _bootstrap_task
-        _bootstrap_task = loop.create_task(bootstrap_app_async())
-
-        # Run the task to completion
-        agents = loop.run_until_complete(_bootstrap_task)
-
-        logger.info("--- Application Bootstrap Complete --- ")
-        return agents
-    except Exception as e:
-        logger.exception(f"Error during bootstrap: {e}")
-        raise
+    _bootstrap_task = loop.create_task(bootstrap_app_async())
+    agents = loop.run_until_complete(_bootstrap_task)
+    logger.info("--- Application Bootstrap Complete (via bootstrap.py module end) --- ")
+    return agents
 
 
 # Create a reference to the bootstrap task
@@ -466,5 +471,5 @@ async def get_registered_agents():
     return list(agent_registry.values())
 
 
-# Execute bootstrap process when this module is imported
+# Initial call to start the bootstrap process when bootstrap.py is imported
 bootstrap_app()
