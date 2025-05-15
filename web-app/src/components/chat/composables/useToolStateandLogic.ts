@@ -32,61 +32,150 @@ export function useToolStateAndLogic(messages: Ref<Message[]>) { // Accept messa
   // --- Logic Functions (Moved from ChatInterface) ---
 
   const updateSubAgentContent = (message: Message, chunk: StreamChunk) => {
-    // This function expects chunks carrying textual content for a sub-agent.
-    if (chunk.type !== 'content' && chunk.type !== 'sub_agent_content' && chunk.type !== 'planner_content_chunk') {
-      // console.warn("updateSubAgentContent: Received unsuitable chunk type:", chunk.type);
-      return;
+    // chunk.tool_call_id here is the Master Agent's tool_call_id for the sub-agent invocation.
+    const parentToolCallId = chunk.tool_call_id;
+
+    if (!parentToolCallId) {
+        console.warn('updateSubAgentContent: parentToolCallId missing in chunk', chunk);
+        return;
     }
 
-    // After this check, TypeScript knows chunk is one of the above, which should have 'content'.
-    // Explicitly cast if necessary for clarity or if union is too broad for TS to infer directly.
-    const contentCarryingChunk = chunk as ContentChunk | SubAgentContentChunk | PlannerContentChunk;
-    
-    const context = contentCarryingChunk.execution_context;
-    const parentExecutionId = context?.parent_execution_id;
-    const content = contentCarryingChunk.content; // Now safe to access
-
-    if (!parentExecutionId || typeof content !== 'string' || !context) {
-      console.warn("updateSubAgentContent missing data, content is not a string, or no context", chunk);
-      return;
+    // Ensure the timeline for this sub-agent call exists in subAgentTimelines
+    if (!subAgentTimelines[parentToolCallId]) {
+        // Initialize if not present. Ensure it's reactive if subAgentTimelines is a reactive object.
+        // If subAgentTimelines is a plain object managed by Vue's reactivity system (e.g., from reactive()),
+        // direct assignment like this should be fine.
+        subAgentTimelines[parentToolCallId] = []; // Or reactive([]) if needed and not already handled
     }
+    const timeline = subAgentTimelines[parentToolCallId];
 
-    const parentToolResponse = message.toolResponses?.find(tr =>
-      tr.execution_id === parentExecutionId && tr.execution_context?.callable_type === 'sub_agent'
-    );
-    const parentTimelineKey = parentToolResponse?.tool_call_id;
+    // Extract the sub-agent's original execution context and chunk type
+    const subAgentOriginalChunkType = chunk.type;
+    const subAgentExecutionContext = chunk.execution_context; // Context of the agent that *produced* this event (e.g., SalesforceAgent)
 
-    if (!parentTimelineKey) {
-      const bufferKey = getBufferKey(parentExecutionId);
-      if (!subAgentContentBuffer[bufferKey]) subAgentContentBuffer[bufferKey] = "";
-      subAgentContentBuffer[bufferKey] += content;
-      return;
+    // Log for debugging what kind of chunk is being processed for the sub-agent
+    // console.log(`[SubAgentTimeline:${parentToolCallId}] Processing chunk:`, chunk);
+
+    if (subAgentOriginalChunkType === 'content') {
+        const contentChunk = chunk as import('@/types/api').ContentChunk; // Use correct type
+        if (typeof contentChunk.content === 'string' && subAgentExecutionContext) {
+            timeline.push({
+                type: 'thought', // Representing LLM output from the sub-agent
+                id: `${parentToolCallId}_thought_${Date.now()}_${Math.random()}`, // Unique ID for this thought
+                data: {
+                    text: contentChunk.content,
+                    agent: subAgentExecutionContext.agent_name || 'SubAgent',
+                    timestamp: new Date().toISOString(),
+                },
+            });
+        } else {
+            console.warn('[SubAgentTimeline] Content chunk missing content or context:', chunk);
+        }
+    } else if (subAgentOriginalChunkType === 'tool_start') {
+        const toolStartChunk = chunk as import('@/types/api').ToolStartChunk;
+        // This is a tool started *by* the sub-agent.
+        // The sub-agent's internal tool_call_id for *this specific tool execution* is in its own context.
+        const internalToolCallId = toolStartChunk.execution_context?.tool_call_id || 
+                                   toolStartChunk.id; // Fallback to chunk.id (which might be Master's tool_call_id, less ideal)
+
+        if (!internalToolCallId) {
+            console.warn('[SubAgentTimeline] Tool_start chunk from sub-agent missing internalToolCallId:', toolStartChunk);
+            return;
+        }
+        
+        const existingToolEntry = timeline.find(event => event.type === 'tool' && event.id === internalToolCallId);
+        if (!existingToolEntry) {
+            timeline.push({
+                type: 'tool',
+                id: internalToolCallId, // ID of the tool call *within* the sub-agent
+                data: {
+                    tool_call_id: internalToolCallId, // Redundant but good for consistency
+                    name: toolStartChunk.name || 'Unnamed SubTool',
+                    arguments: toolStartChunk.arguments,
+                    status: 'processing',
+                    result: 'Executing...',
+                    icon: toolStartChunk.icon || null,
+                    agent_name: toolStartChunk.execution_context?.agent_name, // Should be sub-agent's name
+                    parent_tool_call_id: parentToolCallId, // Link back to the master agent's call that initiated this sub-agent
+                    timestamp: new Date().toISOString(),
+                },
+            });
+        } else {
+            // console.warn(`[SubAgentTimeline] Duplicate tool_start for internalToolCallId: ${internalToolCallId}`);
+             // Optionally update if needed, though tool_start should ideally only appear once.
+        }
+
+    } else if (subAgentOriginalChunkType === 'tool_end') {
+        const toolEndChunk = chunk as import('@/types/api').ToolEndChunk;
+        const internalToolCallId = toolEndChunk.execution_context?.tool_call_id || 
+                                   toolEndChunk.id; // Fallback
+
+        if (!internalToolCallId) {
+            console.warn('[SubAgentTimeline] Tool_end chunk from sub-agent missing internalToolCallId:', toolEndChunk);
+            return;
+        }
+
+        const toolEvent = timeline.find(event => event.type === 'tool' && event.id === internalToolCallId);
+        if (toolEvent && toolEvent.type === 'tool') { // Type guard
+            toolEvent.data.result = toolEndChunk.content;
+            toolEvent.data.status = toolEndChunk.has_error ? 'error' : 'completed';
+             if (toolEndChunk.has_error && typeof toolEndChunk.content === 'string') {
+                 try {
+                    const parsedError = JSON.parse(toolEndChunk.content);
+                    toolEvent.data.error_type = parsedError.error_type;
+                    toolEvent.data.error_message = parsedError.error;
+                } catch (e) {
+                    // If content is not a JSON string, assign it directly as error message
+                    toolEvent.data.error_message = toolEndChunk.content;
+                }
+            }
+        } else {
+            console.warn(`[SubAgentTimeline] No matching tool_start found for internalToolCallId: ${internalToolCallId} in timeline:`, timeline);
+            // Optionally, create a tool entry if a start was missed, though this indicates a stream issue.
+            // For now, we'll just log. If tool_end arrives before tool_start, the timeline might look incomplete.
+        }
+    } else if (subAgentOriginalChunkType === 'error' || subAgentOriginalChunkType === 'error_chunk') {
+        const errorChunk = chunk as import('@/types/api').ErrorChunk;
+        const internalToolCallId = errorChunk.tool_call_id || // This ID on the error chunk itself
+                                   errorChunk.execution_context?.tool_call_id; // Or from its context
+
+        if (internalToolCallId) { // If error is associated with a specific sub-agent tool call
+            const toolEvent = timeline.find(event => event.type === 'tool' && event.id === internalToolCallId);
+            if (toolEvent && toolEvent.type === 'tool') {
+                toolEvent.data.result = errorChunk.error?.message || JSON.stringify(errorChunk.error);
+                toolEvent.data.status = 'error';
+                toolEvent.data.error_type = errorChunk.error?.type;
+                toolEvent.data.error_message = errorChunk.error?.message;
+            } else {
+                // Error is from sub-agent but not tied to a specific known tool call in its timeline
+                timeline.push({
+                    type: 'thought', // General error log for the sub-agent
+                    id: `${parentToolCallId}_error_${Date.now()}_${Math.random()}`,
+                    data: {
+                        text: `Error from ${subAgentExecutionContext?.agent_name || 'SubAgent'}: ${errorChunk.error?.message || JSON.stringify(errorChunk.error)}`,
+                        agent: subAgentExecutionContext?.agent_name || 'SubAgent',
+                        isError: true,
+                        errorDetails: errorChunk.error,
+                        timestamp: new Date().toISOString(),
+                    }
+                });
+            }
+        } else { // General error from the sub-agent, not tied to a specific tool it called
+            timeline.push({
+                type: 'thought',
+                id: `${parentToolCallId}_general_error_${Date.now()}_${Math.random()}`,
+                data: {
+                    text: `General error from ${subAgentExecutionContext?.agent_name || 'SubAgent'}: ${errorChunk.error?.message || JSON.stringify(errorChunk.error)}`,
+                    agent: subAgentExecutionContext?.agent_name || 'SubAgent',
+                    isError: true,
+                    errorDetails: errorChunk.error,
+                    timestamp: new Date().toISOString(),
+                }
+            });
+        }
     }
-
-    if (!subAgentTimelines[parentTimelineKey]) {
-      subAgentTimelines[parentTimelineKey] = [];
-      const bufferKey = getBufferKey(parentExecutionId);
-      if (subAgentContentBuffer[bufferKey]) {
-        const bufferedContent = subAgentContentBuffer[bufferKey];
-        const thoughtBlockId = `${parentTimelineKey}_thought_buffered_${Date.now()}`;
-        subAgentTimelines[parentTimelineKey].push({
-          type: 'thought', data: { content: bufferedContent }, id: thoughtBlockId
-        });
-        delete subAgentContentBuffer[bufferKey];
-      }
-    }
-
-    const timeline = subAgentTimelines[parentTimelineKey];
-    const lastEvent = timeline.length > 0 ? timeline[timeline.length - 1] : null;
-
-    if (lastEvent && lastEvent.type === 'thought') {
-      lastEvent.data.content += content;
-    } else {
-      if (content.trim()) {
-        const thoughtBlockId = `${parentTimelineKey}_thought_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-        timeline.push({ type: 'thought', data: { content: content }, id: thoughtBlockId });
-      }
-    }
+    // Add more handlers if sub-agents can emit other chunk types that need to be in their timeline
+    // e.g., if a sub-agent directly signals its own 'stream_end', though this is usually handled by the parent.
   };
 
   const updateToolResponse = (message: Message, chunk: StreamChunk) => {

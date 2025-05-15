@@ -66,6 +66,7 @@ export interface BaseStreamChunk {
   message_id?: string;      // Often included, add if necessary
   execution_context?: ExecutionContext | null;
   role?: 'user' | 'assistant' | 'tool' | 'error' | 'system'; // Add system if used for status/error
+  tool_call_id?: string | null;
 }
 
 export interface ContentChunk extends BaseStreamChunk {
@@ -87,6 +88,7 @@ export interface ToolEndChunk extends BaseStreamChunk {
   tool_call_id: string;
   content?: string | null; // Tool result, often serialized JSON
   icon?: string | null;
+  has_error?: boolean;
 }
 
 export interface ErrorChunk extends BaseStreamChunk {
@@ -97,7 +99,6 @@ export interface ErrorChunk extends BaseStreamChunk {
     details?: any; // Based on Python create_error_chunk
   };
   name?: string; // Tool name if error is tool-related
-  tool_call_id?: string; // if error is tool-related
 }
 
 export interface StreamStartChunk extends BaseStreamChunk {
