@@ -1,3 +1,42 @@
+"""
+This module defines the BaseAgent class, the foundational building block for
+all autonomous agents within the framework. It orchestrates core agent behaviors,
+including:
+
+1.  Initialization: Sets up agent properties, including name, LLM service,
+    tool manager, call tracker, system prompts, and LLM configurations.
+2.  Tool Management: Delegates tool registration and listing to an injected
+    ToolManager instance. Provides a robust `call_tool` method for executing
+    tools (including sub-agents) with argument validation, retry logic (based on
+    tool-specific configuration), and comprehensive call tracking.
+3.  Agent Interaction: Facilitates calling other registered agents via `call_agent`,
+    ensuring interactions are tracked.
+4.  Planner-Solver Execution Model: Implements an optional two-phase execution
+    flow (`_run_with_planner`) if an agent is decorated with `@planner`:
+    a.  Planning Phase: Invokes a specialized LLM call (the "planner") to analyze
+        the user's request and conversation history. The planner determines if
+        tool use is necessary and, if so, generates a structured plan (JSON output).
+        If no plan/tool use is needed, it indicates this to bypass plan execution.
+    b.  Solver Phase: If a plan is generated, the BaseAgent (the "solver") uses
+        this plan to augment its system prompt, guiding its subsequent LLM calls
+        and tool executions to fulfill the user's request. If no plan was needed,
+        the agent proceeds with a standard execution turn.
+5.  Standard Execution: If no planner is configured, or if the planner determines
+    no plan is needed for a given turn, the agent executes a standard
+    conversation turn using the ConversationManager.
+6.  Conversation Management: Delegates the turn-by-turn conversation flow
+    (LLM calls, tool execution, history updates) to the `Conversation` class,
+    configuring it appropriately based on whether a planner-generated plan is active.
+7.  History Management for Planner/Solver: Ensures that conversation history
+    is correctly passed and utilized by both the planner and the solver,
+    filtering out system messages where appropriate to allow dynamic system
+    prompt injection (e.g., inserting the current plan).
+
+The BaseAgent is designed to be subclassed for specific agent implementations
+(e.g., MasterAgent, specialized sub-agents) and configured using decorators
+like `@agent` and `@planner` for defining their unique behaviors and properties.
+"""
+
 import asyncio
 import json
 import uuid

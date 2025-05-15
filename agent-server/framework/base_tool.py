@@ -1,3 +1,46 @@
+"""
+agent-server/framework/base_tool.py
+
+This module defines the BaseTool class, which encapsulates a function
+to be used as a tool by an agent. It standardizes the representation of tools,
+making them discoverable and executable within the agent framework.
+
+The BaseTool class is responsible for:
+
+1.  Metadata Storage: Holding essential information about the tool, including:
+    - The actual callable function (`func`).
+    - A unique `name` and a human-readable `description`.
+    - An optional Pydantic `args_schema` for input validation and generating
+      OpenAI-compatible schemas.
+    - `param_descriptions` extracted or provided for arguments.
+    - `examples` illustrating tool usage.
+    - Categorization metadata like `tags`, `group`, and `icon`.
+    - `callable_type` (e.g., "tool", "sub_agent") to indicate its nature.
+
+2.  Configuration Storage: Storing operational configurations such as:
+    - Retry behavior: `max_retries`, `retry_strategy`, `retry_delay`,
+      `backoff_factor`, `retry_on_exceptions`, and `max_retry_time`.
+    - `inject_context_on_error` flag for error handling.
+
+3.  Schema Generation:
+    - Dynamically generating an `input_schema_openai` (JSON schema) from the
+      `args_schema` for compatibility with OpenAI's function/tool calling.
+    - Creating a complete `function_schema` that includes the name, description,
+      and parameters in the format expected by OpenAI.
+
+4.  Callable Interface:
+    - Implementing the `__call__` method, allowing an instance of BaseTool
+      to be invoked directly. This call executes the underlying tool function.
+    - Note: Argument validation, retry logic, and detailed error handling
+      during execution are typically managed by higher-level components
+      (e.g., BaseAgent, ConversationManager, or a dedicated ToolExecutor)
+      which use the metadata and configuration stored in the BaseTool instance.
+
+Instances of BaseTool are typically created and registered with an agent's
+ToolManager, often via the `@tool` decorator, which facilitates the collection
+of metadata and instantiation of the BaseTool object.
+"""
+
 import asyncio
 import inspect
 import json
