@@ -27,6 +27,13 @@ export interface Message {
   toolResponses?: DisplayToolResponse[];
   isRetryMessage?: boolean;
   groupedToolResponses?: GroupedToolResponse[];
+  id: string;
+  planDetails?: {
+    text: string;
+    isExpanded: boolean;
+    error?: string | { message: string; type?: string; details?: any } | null;
+    status: 'completed' | 'error' | 'pending';
+  };
 }
 
 export interface GroupedToolResponse {

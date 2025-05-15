@@ -62,8 +62,8 @@ export type PlannerChunkType =
 
 export interface BaseStreamChunk {
   type: string; // Base type, will be narrowed by specific interfaces
-  conversation_id?: string; // Often included, add if necessary
-  message_id?: string;      // Often included, add if necessary
+  conversation_id?: string;
+  message_id?: string;
   execution_context?: ExecutionContext | null;
   role?: 'user' | 'assistant' | 'tool' | 'error' | 'system'; // Add system if used for status/error
   tool_call_id?: string | null;
@@ -127,7 +127,10 @@ export interface PlannerErrorChunk extends BaseStreamChunk {
 
 export interface PlannerEndChunk extends BaseStreamChunk {
   type: 'planner_end';
-  full_plan_text?: string; // Optional: if backend sends the full plan text at the end
+  full_plan_text?: string;    // If backend might send a pre-formatted full string
+  plan_needed?: boolean;      // From your log
+  plan_steps?: string[];      // From your log (array of strings)
+  reasoning?: string;         // From your log
 }
 
 // Existing types from your file, ensure they align or adapt
