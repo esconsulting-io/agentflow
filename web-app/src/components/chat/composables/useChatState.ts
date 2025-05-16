@@ -46,6 +46,7 @@ export interface GroupedToolResponse {
   calls: DisplayToolResponse[];
   subAgentCall?: DisplayToolResponse;
   nestedToolCallCount?: number;
+  subAgentContent?: string;
 }
 
 // --- Composable Function ---

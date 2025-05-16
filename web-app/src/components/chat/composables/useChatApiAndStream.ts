@@ -247,12 +247,18 @@ export function useChatApiAndStream({
                                    // parentContext.agent_name === PRIMARY_AGENT_NAME // Also useful check
 
       if (isForwardedSubAgentChunk) {
-          // This chunk (content, tool_start, tool_end from sub-agent) belongs to a sub-agent's timeline.
-          // 'data.tool_call_id' on this chunk is the MasterAgent's tool_call_id for invoking the sub-agent.
-          // This is used by updateSubAgentContent to find the correct timeline.
-          // The actual sub-agent's internal tool_call_id (if any) is inside data.execution_context.tool_call_id
-          DEBUG && console.log('[Stream] Forwarded sub-agent chunk received:', data);
-          updateSubAgentContent(targetMessage, data); // Pass the whole 'data' chunk
+          // Retrieve sub-agent name from context
+          const subAgentName = originalContext?.agent_name || 'unknown';
+          console.log(`Handling chunk from sub-agent: ${subAgentName}`, data);
+          
+          // If this is content between tool calls, we need to display it
+          if (data.type === 'content') {
+              // Update the sub-agent timeline with this intermediate thinking
+              updateSubAgentContent(targetMessage, data);
+          } else if (data.type === 'tool_start' || data.type === 'tool_end') {
+              // Process tool calls within the sub-agent
+              updateSubAgentContent(targetMessage, data);
+          }
       } else {
           // This chunk is for the Primary Agent, a planner chunk, or a direct stream control chunk.
           if (data.type === 'content') {
@@ -264,7 +270,14 @@ export function useChatApiAndStream({
                       hasFinalContentStarted.value = true;
                       DEBUG && console.log('[Stream] First primary content received, clearing indicator.');
                   }
-                  targetMessage.content += contentChunk.content || "";
+                  // Look for duplicates before adding content
+                  const isDuplicate = subAgentTimelines[data.execution_context?.agent_name || '']?.some(item => 
+                    item.type === 'thought' && item.data.text === contentChunk.content
+                  );
+
+                  if (!isDuplicate) {
+                    targetMessage.content += contentChunk.content || "";
+                  }
               } else if (originalContext?.agent_name !== PRIMARY_AGENT_NAME && !parentContext) {
                   // This case should ideally not happen if sub-agent chunks are always forwarded with parent_context.
                   // However, if it does, it means updateSubAgentContent might need to be called here too.
@@ -328,13 +341,19 @@ export function useChatApiAndStream({
 
             if (!planTextToDisplay && plannerEndChunk.full_plan_text) {
                 planTextToDisplay = plannerEndChunk.full_plan_text;
+                DEBUG && console.log("Using full_plan_text from planner_end chunk.");
             }
             
             if (!planTextToDisplay && plannerEndChunk.plan_steps && Array.isArray(plannerEndChunk.plan_steps) && plannerEndChunk.plan_steps.length > 0) {
-                DEBUG && console.log("Formatting plan_steps from planner_end chunk for display.");
-                planTextToDisplay = plannerEndChunk.plan_steps.map(step => `- ${step}`).join('\n');
+                DEBUG && console.log("Formatting plan_steps from planner_end chunk for display (steps only).");
+                planTextToDisplay = plannerEndChunk.plan_steps.map(step => `- ${step}`).join('\n'); 
             } else if (!planTextToDisplay && planWasNeededAccordingToChunk && plannerEndChunk.reasoning && !(plannerEndChunk.plan_steps && plannerEndChunk.plan_steps.length > 0) ) {
                 planTextToDisplay = `Agent Reasoning: ${plannerEndChunk.reasoning}\n\n(No specific plan steps were detailed further by the planner).`;
+            } else if (!planTextToDisplay && plannerEndChunk.plan_needed === false) {
+                DEBUG && console.log("Planner indicated no plan was needed.");
+                planTextToDisplay = "No specific plan steps were deemed necessary for this request.";
+            } else if (!planTextToDisplay && planWasNeededAccordingToChunk) {
+                 planTextToDisplay = "A plan was intended, but no steps were provided in the final planner output.";
             }
 
             if (hasErrorToDisplay || (planWasNeededAccordingToChunk && planTextToDisplay && planTextToDisplay.trim() !== "")) {

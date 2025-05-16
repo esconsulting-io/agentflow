@@ -161,7 +161,7 @@ const messageHasRenderableContent = (message: Message): boolean => {
          </div>
 
          <!-- 2. Display Planner Output -->
-         <div v-if="message.planDetails" 
+         <div v-if="message.planDetails"
               class="my-1 p-0">
             <div class="bg-gray-50 rounded-lg shadow-sm border border-gray-200">
                 <button @click="message.planDetails && (message.planDetails.isExpanded = !message.planDetails.isExpanded)" class="flex items-center justify-between w-full text-left px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-100 focus:outline-none rounded-t-lg">

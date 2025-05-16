@@ -50,6 +50,7 @@ export interface ExecutionContext {
   execution_call_id?: string | null; // ID of the call that invoked a sub-agent
   execution_id?: string;
   parent_execution_id?: string | null;
+  master_invoking_tool_call_id?: string;
 }
 
 // Add new specific string literal types for planner chunks
@@ -65,7 +66,8 @@ export interface BaseStreamChunk {
   conversation_id?: string;
   message_id?: string;
   execution_context?: ExecutionContext | null;
-  role?: 'user' | 'assistant' | 'tool' | 'error' | 'system'; // Add system if used for status/error
+  parent_execution_context?: ExecutionContext | null; // Add parent context for sub-agent forwarding
+  role?: 'user' | 'assistant' | 'tool' | 'error' | 'system'; 
   tool_call_id?: string | null;
 }
 
