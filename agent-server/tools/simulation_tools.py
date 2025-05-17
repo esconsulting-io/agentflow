@@ -63,34 +63,3 @@ async def fetch_user_data(user_id: str, delay: float = 0.0) -> dict[str, Any]:
         )
 
     return {"user_id": user_id, "data": TEST_USERS[user_id]}
-
-
-# Register with the master agent
-@tool(agent="MasterAgent", tags=["test", "math", "calculation"], group="Testing")
-async def test_math(operation: str, value: float, delay: float = 0.0) -> dict[str, Any]:
-    """
-    A test tool that performs simple math operations with predictable results.
-    Useful for testing parallel and serial execution.
-
-    Args:
-        operation (str): The operation to perform ('double', 'triple', 'add_10').
-        value (float): The input value.
-        delay (float): Optional delay in seconds to simulate processing time.
-
-    Returns:
-        dict: Result of the operation.
-    """
-    if delay > 0:
-        await asyncio.sleep(delay)
-
-    result = value
-    if operation == "double":
-        result = value * 2
-    elif operation == "triple":
-        result = value * 3
-    elif operation == "add_10":
-        result = value + 10
-    else:
-        raise ValueError(f"Unknown operation: {operation}")
-
-    return {"input": value, "operation": operation, "result": result}

@@ -654,8 +654,9 @@ class ToolExecutor:
         final_chunk: dict[str, Any]
         if final_status.success:
             final_content_obj = {
-                "result": final_status.aggregated_content,
-                "status": "sub_agent_completed",
+                "status": "success", 
+                "type": "sub_agent_stream_completed",
+                "sub_agent_output": ""  # Empty since it was already forwarded chunk by chunk
             }
             content_str = serialize_tool_result(final_content_obj, tool_name)
             final_chunk = {

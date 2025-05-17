@@ -50,6 +50,7 @@ export interface ExecutionContext {
   execution_call_id?: string | null; // ID of the call that invoked a sub-agent
   execution_id?: string;
   parent_execution_id?: string | null;
+  master_invoking_tool_call_id?: string;
 }
 
 // Add new specific string literal types for planner chunks
@@ -62,10 +63,11 @@ export type PlannerChunkType =
 
 export interface BaseStreamChunk {
   type: string; // Base type, will be narrowed by specific interfaces
-  conversation_id?: string; // Often included, add if necessary
-  message_id?: string;      // Often included, add if necessary
+  conversation_id?: string;
+  message_id?: string;
   execution_context?: ExecutionContext | null;
-  role?: 'user' | 'assistant' | 'tool' | 'error' | 'system'; // Add system if used for status/error
+  parent_execution_context?: ExecutionContext | null; // Add parent context for sub-agent forwarding
+  role?: 'user' | 'assistant' | 'tool' | 'error' | 'system'; 
   tool_call_id?: string | null;
 }
 
@@ -127,7 +129,10 @@ export interface PlannerErrorChunk extends BaseStreamChunk {
 
 export interface PlannerEndChunk extends BaseStreamChunk {
   type: 'planner_end';
-  full_plan_text?: string; // Optional: if backend sends the full plan text at the end
+  full_plan_text?: string;    // If backend might send a pre-formatted full string
+  plan_needed?: boolean;      // From your log
+  plan_steps?: string[];      // From your log (array of strings)
+  reasoning?: string;         // From your log
 }
 
 // Existing types from your file, ensure they align or adapt

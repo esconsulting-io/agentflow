@@ -10,14 +10,10 @@ for agent-based conversations. It handles:
 4. Response Streaming: Processes streaming results for real-time UI updates
 5. Tool Result Caching: Efficiently caches tool results to avoid redundant execution
 
-The Conversation class replaces the previous separate components (ConversationManager,
-HistoryManager, LLMProcessor) with a unified, more maintainable implementation that 
-preserves all original functionality while reducing complexity and improving performance.
-
 Key features:
 - Streaming support with clear chunk processing
 - Robust error handling and validation
-- Support for sub-agent interactions
+- Robust support for sub-agent interactions, including streamed output processing and result aggregation.
 - Tool result caching for performance
 - Extensible for future enhancements like UI components
 """

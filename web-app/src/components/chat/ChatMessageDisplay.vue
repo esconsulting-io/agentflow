@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { ref, computed, watch, nextTick } from 'vue';
 import type { Message, DisplayToolResponse, GroupedToolResponse } from './composables/useChatState'; // Import shared types
-import { ChevronDownIcon, ChevronRightIcon, ArrowPathIcon, XCircleIcon, CalculatorIcon, CloudIcon, SparklesIcon } from '@heroicons/vue/24/outline'; // Use outline or solid as needed
+import { ChevronDownIcon, ChevronRightIcon, ArrowPathIcon, XCircleIcon, CalculatorIcon, CloudIcon, SparklesIcon } from '@heroicons/vue/24/outline'; // Keep outline icons here
+import { SparklesIcon as SparklesIconSolid } from '@heroicons/vue/24/solid'; // Import solid version separately
 import { marked } from 'marked'; // Needed for getMarkedContent
 import hljs from 'highlight.js'; // Needed for getMarkedContent
 
@@ -97,6 +98,13 @@ watch(() => props.messages[props.messages.length - 1]?.toolResponses?.length, as
     await scrollToBottom();
 }, { flush: 'post' });
 
+// Watch for planDetails appearing or changing status in the last message
+watch(() => props.messages[props.messages.length - 1]?.planDetails?.status, async (newStatus, oldStatus) => {
+    if (newStatus && newStatus !== 'pending') { // Scroll when plan is completed or errored
+        await scrollToBottom();
+    }
+}, { flush: 'post', deep: true });
+
 // Lifecycle hook if initial scroll is needed (e.g., on page load/reload)
 // onMounted(scrollToBottom); // Optional: Depends if initial scroll is desired
 
@@ -114,7 +122,7 @@ const messageHasRenderableContent = (message: Message): boolean => {
   <div ref="messageContainer" class="flex-1 overflow-y-auto p-4 space-y-4">
     <!-- Removed Indicator from here -->
 
-    <template v-for="(message, messageIndex) in messages" :key="messageIndex">
+    <template v-for="(message, messageIndex) in messages" :key="message.id">
       <!-- User Message -->
       <div v-if="message.role === 'user'" class="flex justify-end">
         <div class="bg-blue-600 text-white rounded-lg px-4 py-2 max-w-3xl">
@@ -130,11 +138,9 @@ const messageHasRenderableContent = (message: Message): boolean => {
       </div>
 
       <!-- Assistant Message Slot -->
-      <!-- Render a container for *every* assistant message -->
       <div v-else-if="message.role === 'assistant'" class="flex flex-col space-y-2">
 
          <!-- 1. Display Indicator (if applicable) -->
-         <!-- Show ONLY if it's the last message AND activeToolCallInfo is set -->
          <div v-if="messageIndex === messages.length - 1 && activeToolCallInfo"
               class="flex items-center justify-start pl-0 p-2 text-sm text-gray-500 h-8 bg-white">
               <div class="flex items-center space-x-1.5">
@@ -142,7 +148,7 @@ const messageHasRenderableContent = (message: Message): boolean => {
                   <component
                     v-if="activeToolCallInfo.iconComponent"
                     :is="activeToolCallInfo.iconComponent"
-                    :class="['h-5 w-5', activeToolCallInfo.name === 'Thinking...' ? 'text-blue-500 animate-pulse' : 'text-gray-400']"
+                    :class="['h-5 w-5', activeToolCallInfo.name && activeToolCallInfo.name.toLowerCase().includes('planning') ? 'text-purple-500 animate-pulse' : activeToolCallInfo.name && activeToolCallInfo.name.toLowerCase().includes('thinking') ? 'text-blue-500 animate-pulse' : 'text-gray-400']"
                     aria-hidden="true"
                   />
                   <!-- Text -->
@@ -154,16 +160,37 @@ const messageHasRenderableContent = (message: Message): boolean => {
                </div>
          </div>
 
-         <!-- 2. Display Content/Tools (if applicable) -->
-         <!-- Use a <template> tag to group these, conditioned on having content/tools -->
-         <template v-if="messageHasRenderableContent(message)">
-            <!-- Assistant Text Content -->
-            <div v-if="message.content && message.content.trim() !== ''" class="bg-gray-100 rounded-lg px-4 py-2 max-w-3xl">
-              <div v-html="getMarkedContent(message.content)" class="prose"></div>
+         <!-- 2. Display Planner Output -->
+         <div v-if="message.planDetails"
+              class="my-1 p-0">
+            <div class="bg-gray-50 rounded-lg shadow-sm border border-gray-200">
+                <button @click="message.planDetails && (message.planDetails.isExpanded = !message.planDetails.isExpanded)" class="flex items-center justify-between w-full text-left px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-100 focus:outline-none rounded-t-lg">
+                <span class="flex items-center">
+                    <SparklesIconSolid class="h-4 w-4 inline-block mr-2 text-purple-600" />
+                    Agent Plan {{ message.planDetails.status === 'error' ? '(Error Finalizing Plan)' : '' }}
+                </span>
+                <ChevronDownIcon v-if="message.planDetails" :class="{'transform rotate-180': message.planDetails.isExpanded, 'h-5 w-5 text-gray-500 transition-transform duration-200': true}" />
+                </button>
+                <div v-if="message.planDetails && message.planDetails.isExpanded" class="px-3 pb-2 pt-1 border-t border-gray-200">
+                    <div v-if="message.planDetails.error" class="mt-2 text-red-600 prose prose-sm max-w-none">
+                        <p><strong>Planner Error:</strong> {{ typeof message.planDetails.error === 'string' ? message.planDetails.error : message.planDetails.error.message }}</p>
+                        <pre v-if="typeof message.planDetails.error === 'object' && message.planDetails.error.details" class="mt-1 text-xs whitespace-pre-wrap bg-red-50 p-1 rounded">{{ prettyPrintFn(message.planDetails.error.details) }}</pre>
+                    </div>
+                    <pre v-else-if="message.planDetails.text && message.planDetails.text.trim() !== ''" class="mt-2 text-xs whitespace-pre-wrap bg-white p-2 rounded border border-gray-200 max-h-60 overflow-y-auto">{{ message.planDetails.text }}</pre>
+                    <p v-else-if="!message.planDetails.error" class="mt-2 text-xs text-gray-500"><em>The planner ran but did not produce specific steps for this phase.</em></p>
+                </div>
             </div>
+         </div>
 
-            <!-- Tool Display Area -->
-            <ToolDisplay
+         <!-- 3. Assistant Text Content (Now after plan) -->
+         <!-- Only render this div if there's actual content OR if there's no plan and no tools (to avoid empty assistant bubbles) -->
+         <div v-if="message.content && message.content.trim() !== ''" 
+              class="bg-gray-100 rounded-lg px-4 py-2 max-w-3xl">
+              <div v-html="getMarkedContent(message.content)" class="prose prose-sm"></div>
+         </div>
+
+         <!-- 4. Tool Display Area (Now after plan and content) -->
+         <ToolDisplay
               v-if="message.groupedToolResponses && message.groupedToolResponses.length > 0"
               :grouped-tool-responses="message.groupedToolResponses"
               :expanded-tools="props.expandedTools"
@@ -173,7 +200,13 @@ const messageHasRenderableContent = (message: Message): boolean => {
               @copy-to-clipboard="(text) => emit('copyToClipboard', text)"
               @retry-tool-call="(toolCall) => emit('retryToolCall', toolCall)"
             />
-         </template>
+            
+         <!-- Fallback for an assistant message that has no plan, no content, and no tools -->
+         <!-- This can happen if the stream ends prematurely or if an error occurs before any output -->
+         <div v-if="!message.planDetails && (!message.content || message.content.trim() === '') && (!message.groupedToolResponses || message.groupedToolResponses.length === 0) && messageIndex === messages.length - 1 && !isLoading && !activeToolCallInfo"
+              class="text-sm text-gray-500 italic ml-0 md:ml-8">
+           Assistant is finalizing...
+         </div>
 
       </div>
     </template>

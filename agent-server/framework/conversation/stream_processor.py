@@ -58,6 +58,7 @@ class SubAgentStreamProcessor:
         self.internal_error_encountered: bool = False
         self.internal_error_details: dict[str, Any] | None = None
         self.stream_processed_successfully: bool = False
+        self.forwarded_content_chunks = set()  # Track content we've already forwarded
         # ---------------------------------------------------
 
     async def process_stream(
@@ -78,131 +79,119 @@ class SubAgentStreamProcessor:
 
         try:
             self.logger.debug(
-                f"SP[{self.parent_llm_tool_call_id}]: Starting stream processing for {self.sub_agent_name} ({self.sub_agent_execution_id})"
+                f"SP[{self.parent_llm_tool_call_id}]: Starting stream processing for sub-agent '{self.sub_agent_name}' (SubAgentExecID: {self.sub_agent_execution_id})"
             )
-            # Define ONLY the keys accepted by _create_execution_context for base context
-            sub_agent_base_context_info = {
-                "sub_agent_name": self.sub_agent_name,
-                "execution_id": self.sub_agent_execution_id, # This is accepted, might be overridden by sub_agent_execution_id param later
-            }
 
-            async for chunk in gen:
+            async for sub_agent_original_chunk in gen:
+                if isinstance(sub_agent_original_chunk, dict) and sub_agent_original_chunk.get("type") in ["tool_start", "tool_end"]:
+                    self.logger.info(f"RAW SUB_AGENT_CHUNK received by StreamProcessor: {sub_agent_original_chunk}")
                 forward_chunk = None
 
-                if not isinstance(chunk, dict):
+                if not isinstance(sub_agent_original_chunk, dict):
                     self.logger.warning(
-                        f"[Processor] Received non-dict chunk from {self.sub_agent_name}: {chunk}"
+                        f"[Processor] Received non-dict chunk from {self.sub_agent_name}: {sub_agent_original_chunk}"
                     )
+                    # Create a simple context for this raw chunk
                     raw_chunk_context = self._create_execution_context(
-                        parent_execution_id=self.master_agent_execution_id,
+                        parent_execution_id=self.sub_agent_execution_id,
                         chunk_type=ChunkType.SUB_AGENT_RAW_CHUNK,
-                        **sub_agent_base_context_info,
+                        callable_type=CallableType.UNKNOWN,
+                        sub_agent_name=self.sub_agent_name,
+                        sub_agent_execution_id=self.sub_agent_execution_id, # Overall execution ID of the sub-agent
                     )
                     forward_chunk = {
-                        "type": ChunkType.SUB_AGENT_RAW_CHUNK,  # Use Enum
-                        "role": MessageRole.ASSISTANT,  # Or derive if possible? Defaulting to assistant
-                        "chunk": chunk,
+                        "type": ChunkType.SUB_AGENT_RAW_CHUNK,
+                        "role": MessageRole.ASSISTANT,
+                        "chunk": sub_agent_original_chunk,
                         "execution_context": raw_chunk_context,
                     }
                 else:
-                    chunk_type = chunk.get("type")
+                    original_chunk_type_str = sub_agent_original_chunk.get("type")
+                    try:
+                        original_chunk_type = ChunkType(original_chunk_type_str) if original_chunk_type_str else None
+                    except ValueError:
+                        original_chunk_type = None # Unknown to our Enum
 
-                    # Explicitly handle known chunk types
-                    if chunk_type in [
-                        ChunkType.CONTENT.value,
-                        ChunkType.TOOL_START.value,
-                        ChunkType.TOOL_END.value,
-                        ChunkType.ERROR.value,
-                    ]:
-                        forward_chunk = chunk.copy()
+                    forward_chunk = sub_agent_original_chunk.copy()
 
-                        # --- Update internal state ---
-                        if chunk_type == ChunkType.CONTENT.value:
-                            self.aggregated_content += chunk.get("content", "")
-                        elif chunk_type == ChunkType.ERROR.value:
-                            self.internal_error_encountered = True
-                            if self.internal_error_details is None:
-                                self.internal_error_details = chunk.get(
-                                    "error", {"message": "Unknown sub-agent error"}
-                                )
+                    # This is the context *as yielded by the sub-agent for its own event*
+                    sub_agent_event_context = sub_agent_original_chunk.get("execution_context") if isinstance(sub_agent_original_chunk.get("execution_context"), dict) else {}
 
-                        # --- Create context for forwarded chunk ---
-                        # Determine nested type based on Enum values
-                        nested_callable_type_str = chunk.get(
-                            "execution_context", {}
-                        ).get("callable_type")
-                        try:
-                            nested_callable_type_enum = (
-                                CallableType(nested_callable_type_str)
-                                if nested_callable_type_str
-                                else CallableType.TOOL # Default for tool chunks
-                            )
-                        except ValueError:
-                            nested_callable_type_enum = CallableType.UNKNOWN
+                    # Prepare the new execution_context for the FORWARDED chunk
+                    new_forwarded_execution_context = {}
 
-                        nested_tool_name = None
-                        nested_llm_tool_call_id = None
-                        if chunk_type in [
-                            ChunkType.TOOL_START.value,
-                            ChunkType.TOOL_END.value,
-                            ChunkType.ERROR.value,
-                        ]:
-                            nested_tool_name = chunk.get("name")
-                            nested_llm_tool_call_id = chunk.get("tool_call_id") # Use tool_call_id for llm_tool_call_id context
-                        elif chunk_type == ChunkType.CONTENT.value:
-                            nested_callable_type_enum = (
-                                CallableType.LLM_CONTENT # Specific type for sub-agent content
-                            )
+                    # 1. Populate with details from the sub-agent's own event context
+                    # This is where the sub-agent's internal IDs are preserved
+                    new_forwarded_execution_context["agent_name"] = sub_agent_event_context.get("agent_name", self.sub_agent_name)
+                    original_tool_name = sub_agent_event_context.get("tool_name", sub_agent_original_chunk.get("name"))
+                    new_forwarded_execution_context["tool_name"] = original_tool_name
+                    
+                    # --- Enhanced Logging for ID sourcing ---
+                    id_from_sub_context = sub_agent_event_context.get("tool_call_id")
+                    id_from_chunk_top_level = sub_agent_original_chunk.get("tool_call_id")
+                    
+                    chosen_sub_internal_tool_call_id = id_from_sub_context if id_from_sub_context is not None else id_from_chunk_top_level
 
-                        forward_chunk["execution_context"] = (
-                            self._create_execution_context(
-                                parent_execution_id=self.sub_agent_execution_id,
-                                chunk_type=chunk_type,
-                                tool_name=nested_tool_name,
-                                llm_tool_call_id=nested_llm_tool_call_id,
-                                callable_type=nested_callable_type_enum,
-                                sub_agent_name=self.sub_agent_name,
-                                sub_agent_execution_id=self.sub_agent_execution_id,
-                            )
+                    if original_chunk_type_str in ["tool_start", "tool_end"]:
+                        self.logger.info(
+                            f"SubAgentStreamProcessor - ID Sourcing for sub-tool '{original_tool_name}':\n"
+                            f"  ID from sub_agent_event_context.tool_call_id: {id_from_sub_context}\n"
+                            f"  ID from sub_agent_original_chunk.tool_call_id (top-level): {id_from_chunk_top_level}\n"
+                            f"  ==> Chosen sub_internal_tool_call_id for context: {chosen_sub_internal_tool_call_id}"
                         )
-                    # Add specific handling for stream_start
-                    elif chunk_type == ChunkType.STREAM_START.value:
-                        self.logger.debug(f"Forwarding stream_start chunk from sub-agent {self.sub_agent_name}")
-                        forward_chunk = chunk.copy()
-                        forward_chunk["execution_context"] = (
-                            self._create_execution_context(
-                                parent_execution_id=self.sub_agent_execution_id,
-                                chunk_type=chunk_type,
-                                callable_type=CallableType.SUB_AGENT_META,
-                                sub_agent_name=self.sub_agent_name,
-                                sub_agent_execution_id=self.sub_agent_execution_id,
-                            )
-                        )
-                    else:
-                        # Handle unknown chunk types (keep the warning for truly unknown types)
-                        self.logger.warning(
-                            f"Forwarding unknown chunk type '{chunk_type}' from sub-agent {self.sub_agent_name}"
-                        )
-                        forward_chunk = chunk.copy()  # Forward as-is for now
-                        forward_chunk["execution_context"] = (
-                            self._create_execution_context(
-                                parent_execution_id=self.master_agent_execution_id,
-                                chunk_type=chunk_type,
-                                callable_type=CallableType.UNKNOWN,
-                                **sub_agent_base_context_info, # Now safe
-                            )
-                        )
+                    # --- End Enhanced Logging ---
+
+                    new_forwarded_execution_context["tool_call_id"] = chosen_sub_internal_tool_call_id
+                    
+                    new_forwarded_execution_context["execution_id"] = sub_agent_event_context.get("execution_id") # Sub-agent's internal CallTracker ID for its tool
+                    new_forwarded_execution_context["callable_type"] = sub_agent_event_context.get("callable_type")
+                    # Preserve any other relevant fields from sub_agent_event_context if needed by frontend
+
+                    # 2. Augment with Master Agent / Parent Invocation details
+                    new_forwarded_execution_context["master_invoking_tool_call_id"] = self.parent_llm_tool_call_id # Master's ID for calling THIS sub-agent
+                    new_forwarded_execution_context["master_invoking_agent_name"] = self.master_agent_name
+                    new_forwarded_execution_context["sub_agent_tool_name_as_called_by_master"] = self.sub_agent_name # e.g. "SalesforceAgent"
+                    new_forwarded_execution_context["sub_agent_overall_execution_id"] = self.sub_agent_execution_id # Master's CallTracker ID for running this sub-agent
+
+                    forward_chunk["execution_context"] = new_forwarded_execution_context
+
+                    # Logging to verify context being sent
+                    # if original_chunk_type_str in ["tool_start", "tool_end"]:
+                    #    self.logger.info(f"FORWARDING SUB_AGENT CHUNK: type={original_chunk_type_str}, name={forward_chunk.get('name')}, master_tool_call_id_for_sub_agent={self.parent_llm_tool_call_id}, context_being_sent={new_forwarded_execution_context}")
+
+                    # Update processor's internal state based on original chunk type
+                    if original_chunk_type == ChunkType.CONTENT:
+                        content = sub_agent_original_chunk.get("content", "")
+                        content_hash = hash(content)  # Simple hash to identify duplicates
+                        
+                        # Only process and forward if we haven't seen this exact content
+                        if content_hash not in self.forwarded_content_chunks:
+                            # Add to set of forwarded chunks to avoid duplicates
+                            self.forwarded_content_chunks.add(content_hash)
+                            
+                            # Still aggregate for use in tracker, but DON'T use this 
+                            # for the final tool_end response
+                            self.aggregated_content += content
+                            
+                            # Forward the chunk as-is, keeping each thought separate
+                            if forward_chunk:
+                                await self.queue.put(forward_chunk)
+                    elif original_chunk_type == ChunkType.ERROR:
+                        self.internal_error_encountered = True
+                        if self.internal_error_details is None:
+                            self.internal_error_details = sub_agent_original_chunk.get("error", {"message": "Unknown sub-agent error"})
+                    
+                    # No specific handling needed for sub-agent's stream_start/end here for forwarding,
+                    # as the parent ToolExecutor handles the overall stream lifecycle for the sub-agent *tool call*.
+                    # If a sub-agent itself yields these, they will be forwarded with the modified context.
 
                 if forward_chunk:
                     try:
-                        await self.queue.put(forward_chunk)  # Use self.queue set in __init__
+                        await self.queue.put(forward_chunk)
                     except Exception as q_e:
-                        self.logger.error(
-                            f"[Processor] Failed to put intermediate chunk on queue: {q_e}"
-                        )
-                        # Decide if this should stop processing? For now, log and continue.
-
-            self.stream_processed_successfully = True  # Mark as successful iteration
+                        self.logger.error(f"[Processor] Failed to put intermediate chunk on queue: {q_e}")
+            
+            self.stream_processed_successfully = True
 
         except Exception as stream_e:
             # Handle stream iteration error
@@ -267,7 +256,9 @@ class SubAgentStreamProcessor:
                 else:
                     # Iteration succeeded, no internal errors reported
                     final_status = SubAgentFinalStatus(
-                        success=True, aggregated_content=self.aggregated_content
+                        success=True,
+                        # Only include an empty string since we've already forwarded all content chunks
+                        aggregated_content=""
                     )
                     self.logger.debug(
                         f"SP[{self.parent_llm_tool_call_id}]: Sub-agent {self.sub_agent_name} finished: Iteration SUCCESSFUL."
