@@ -3,14 +3,13 @@ import logging
 from framework import BaseAgent, LLMService, ToolManager, CallTracker
 from framework.decorators import agent, planner
 from prompts import get_system_prompt # For MasterAgent.__init__
-# from core.config import settings # Only needed if you explicitly use settings for decorator args
 from core.config import MASTER_AGENT_NAME
 
 logger = logging.getLogger(__name__)
 
 @planner()
 @agent(
-    name=MASTER_AGENT_NAME, # Name from config.py
+    name=MASTER_AGENT_NAME,
     description="The primary orchestrating agent capable of planning complex tasks.",
     # system_prompt is not set here; MasterAgent.__init__ will handle it.
     # llm_config is not set here; @agent will use DEFAULT_AGENT_LLM_CONFIG from config.py.
@@ -26,13 +25,6 @@ class MasterAgent(BaseAgent):
         
         # Priority: kwargs to __init__ > @agent's system_prompt > get_system_prompt()
         effective_system_prompt = kwargs.get('system_prompt', agent_class_config.get('system_prompt'))
-        if not effective_system_prompt:
-            effective_system_prompt = get_system_prompt(
-                agent_type=name,
-                examples=kwargs.get('examples', agent_class_config.get('examples'))
-                # You might want to pass tools_definitions here if get_system_prompt uses it
-                # tools_definitions=tool_manager.list_tools(format="openai") # Example
-            )
         
         # Priority: kwargs to __init__ > @agent's llm_config
         effective_llm_config = kwargs.get('llm_config', agent_class_config.get('llm_config'))

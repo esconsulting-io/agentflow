@@ -78,13 +78,13 @@ from .tool_manager import ToolManager
 
 # Import specific retryable exceptions
 from openai import APIConnectionError, APITimeoutError, RateLimitError
-import httpx # Assuming httpx is used by openai client or other tools
+import httpx
 
 # Get the enhanced logger
 logger = get_logger()
 
 # Constants
-MAX_DEPTH = 5
+MAX_DEPTH = 10
 
 
 # Define the structure for pending tool call data
@@ -129,6 +129,7 @@ class BaseAgent:
         self.description = ""
         self.history = []
         self.stream_depth = 0
+        self.icon = icon
 
         logger.info(
             f"Initializing agent: {name}", event=LogEventType.SYSTEM_INFO, agent=name
@@ -162,7 +163,9 @@ class BaseAgent:
 
         # --- System Prompt ---
         self.system_prompt = system_prompt or get_system_prompt(
-            agent_type=self.name, examples=examples
+            agent_type=self.name, 
+            examples=examples,
+            tools_definitions=self.tool_manager.list_tools(format="openai")
         )
 
         # --- Other Initialization ---
@@ -197,7 +200,6 @@ class BaseAgent:
 
         # If check passes, delegate to ToolManager's registration
         self.tool_manager.register_tool(tool_instance)
-        # Logging moved inside ToolManager.register_tool for consistency
 
     def list_tools(self, format: str = "openai") -> list[Any]:
         """Lists available tools by delegating to the ToolManager."""
@@ -207,33 +209,31 @@ class BaseAgent:
         self,
         tool_name: str,
         validated_args: dict[str, Any],
-        tool_call_id: str | None = None,  # This is the LLM's ID
-        conversation_id: str | None = None,
+        tool_call_id: str | None = None,  # ID assigned by OpenAI
         parent_execution_id: str | None = None,
+        conversation_id: str | None = None,
         stream: bool = True,
     ) -> tuple[Any, str | None, str | None]:
         """
-        Call a tool using pre-validated arguments, track interaction, handle retries,
-        inject error context, and return result, execution ID, and callable type.
+        Call a tool with validated arguments and handle retries and errors.
 
         Args:
-            tool_name: The name of the tool to call.
-            validated_args: A dictionary of arguments already validated against the tool's schema.
-            tool_call_id: The original tool_call_id from the LLM requesting this execution.
-            conversation_id: The ID of the current conversation.
-            parent_execution_id: The framework execution ID of the calling context (e.g., master agent run).
-            stream: Boolean indicating streaming preference (primarily for sub-agents).
+            tool_name: Name of the tool to call
+            validated_args: Pre-validated arguments dict
+            tool_call_id: LLM's original call ID
+            parent_execution_id: Calling context execution ID
+            conversation_id: Current conversation ID
+            stream: Whether to stream responses
 
         Returns:
-            Tuple containing:
-            - Result (ToolResponse for sync tools/errors, AsyncGenerator for streaming sub-agents).
-            - Execution Call ID (from CallTracker for the successful/last failed attempt).
-            - Callable Type ('tool' or 'sub_agent').
+            tuple: (tool_result, execution_id, callable_type)
+                - tool_result: ToolResponse object or AsyncGenerator for subAgents
+                - execution_id: CallTracker ID for this execution
+                - callable_type: 'tool' or 'sub_agent'
 
         Raises:
-            ToolNotFoundError: If the tool is not found.
-            ToolExecutionError: If execution fails after retries or is not retryable.
-            ToolRetryFailedError: If all retry attempts fail (wrapped in RetryError).
+            ToolNotFoundError: If tool doesn't exist
+            ToolExecutionError: On execution failure
         """
         tool_instance = self.tool_manager.get_tool(tool_name)
 
@@ -279,13 +279,14 @@ class BaseAgent:
 
         # --- Define the core execution logic (to be retried) ---
         async def attempt_tool_call():
+            nonlocal conversation_id
+            
             # Always start a call tracking entry, but store the original OpenAI ID
             call_id = self.call_tracker.start_call(
                 call_type=callable_type,
                 parent_execution_id=parent_execution_id,
                 agent_name=self.name,
                 tool_name=tool_name,
-                # We don't need to pass external_id if call_tracker doesn't use it
             )
             
             result = None
@@ -311,7 +312,6 @@ class BaseAgent:
                     if "llm_service" in tool_func_sig.parameters:
                          tool_kwargs["llm_service"] = self.llm_service
                          logger.debug(f"Injecting self.llm_service into call for tool '{tool_name}'")
-
 
                     if is_sub_agent:
                         # Sub-agent wrappers *do* expect stream and kwargs which contain context
@@ -342,7 +342,7 @@ class BaseAgent:
                     return result, call_id
 
             except Exception as e:
-                error = e # Assign error for logging/tracking
+                error = eg
                 # --- Logging TOOL_ERROR / AGENT_ERROR ---
                 logger.warning(
                     f"Attempt {attempt_tool_call.retry.statistics['attempt_number'] if retry_enabled else 1} for tool '{tool_name}' failed: {e}",
@@ -375,7 +375,11 @@ class BaseAgent:
         final_error = None
 
         try:
+            # First try-except handles retry logic
             final_result, execution_call_id = await decorated_attempt_call()
+            
+            # Inner attempt_tool_call function has its own try-except for each individual attempt
+
             # --- Process Successful Result ---
             if is_sub_agent and isinstance(final_result, AsyncGeneratorABC):
                 # Return the original OpenAI ID for external reference
@@ -430,10 +434,8 @@ class BaseAgent:
             # Try to find last attempt ID if retries were enabled
             if retry_enabled and parent_execution_id: # Check parent_execution_id exists
                  try:
-                    # --- FIX 3 (Applied Here Too): Use correct parent ID ---
                     last_exec_id = self.call_tracker.get_last_id_for_parent(
                         parent_execution_id=parent_execution_id
-                        # Do NOT pass llm_tool_call_id here
                     )
                  except Exception as lookup_err:
                      logger.error(f"Error looking up last execution ID during unexpected error handling: {lookup_err}")
@@ -608,7 +610,6 @@ class BaseAgent:
                                 raise
                         return stream_wrapper()
                     else: # Non-streaming planner path
-                        # MODIFICATION START: Consume the generator for the final response
                         final_response_data = None
                         async for chunk in response_gen_or_obj:
                             if isinstance(chunk, dict) and "final_response_object" in chunk:
@@ -687,6 +688,25 @@ class BaseAgent:
         current_message_id: str,
         agent_run_call_id: str,
     ):
+        """
+        Execute agent with the planner-solver pattern.
+
+        This method:
+        1. Runs a planning phase to determine if tools are needed
+        2. If plan is needed, runs solver phase with the plan
+        3. If no plan is needed, runs standard execution
+
+        Args:
+            original_message: User's message
+            original_history: Conversation history
+            stream: Whether to stream responses
+            conversation_id: Current conversation ID
+            current_message_id: Message identifier
+            agent_run_call_id: Parent execution ID
+
+        Returns:
+            AsyncGenerator yielding response chunks
+        """
         planner_config = self._planner_config
         parsed_planner_output: Dict = None
         planner_text_output_for_solver: str = ""
@@ -810,7 +830,7 @@ class BaseAgent:
                     "conversation_id": conversation_id, "message_id": current_message_id
                 }
         
-        # --- Decision block is NOW CORRECTLY OUTSIDE the planner's try/except ---
+        # DECISION POINT: Based on planner output, choose execution path
         if not parsed_planner_output or not parsed_planner_output.get("plan_needed"):
             logger.info(f"DECISION: No plan needed. Reason: {parsed_planner_output.get('reasoning', 'N/A') if parsed_planner_output else 'N/A'}")
             
