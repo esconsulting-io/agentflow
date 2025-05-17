@@ -255,9 +255,24 @@ export function useChatApiAndStream({
           if (data.type === 'content') {
               // Update the sub-agent timeline with this intermediate thinking
               updateSubAgentContent(targetMessage, data);
-          } else if (data.type === 'tool_start' || data.type === 'tool_end') {
+          } else if (data.type === 'tool_start') {
               // Process tool calls within the sub-agent
               updateSubAgentContent(targetMessage, data);
+              
+              // Show the specific tool being run by the subAgent in the indicator
+              const toolStartChunk = data as ToolStartChunk;
+              if (toolStartChunk.name) {
+                  setIndicator(`Running ${toolStartChunk.name}...`, toolStartChunk.icon ?? null);
+              }
+          } else if (data.type === 'tool_end') {
+              // Process tool call results within the sub-agent
+              updateSubAgentContent(targetMessage, data);
+              
+              // Reset indicator back to show the parent subAgent after tool completes
+              const toolEndChunk = data as ToolEndChunk;
+              if (parentContext?.agent_name) {
+                  setIndicator(`Running ${parentContext.agent_name}...`, 'sub_agent_icon');
+              }
           }
       } else {
           // This chunk is for the Primary Agent, a planner chunk, or a direct stream control chunk.
