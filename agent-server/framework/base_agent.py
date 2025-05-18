@@ -49,21 +49,14 @@ from typing import Any, TypedDict, Optional, Dict
 import inspect
 
 from prompts import get_system_prompt, format_tools_section, get_tool_names_string
-from tenacity import (
-    RetryError,
-    retry,
-    retry_if_exception_type,
-    stop_after_attempt,
-    wait_exponential,
-    wait_fixed,
-)
+
 
 # Use direct import from the top-level package ('agent-server')
 from error_handling import ToolExecutionError, ToolNotFoundError, ToolRetryFailedError
 from .base_tool import BaseTool
 from .call_tracker import CallTracker
 from .conversation.conversation_manager import Conversation
-from .base_tool import BaseTool
+# from .base_tool import BaseTool
 
 # Framework imports
 from .enhanced_logger import LogEventType, get_logger
@@ -75,6 +68,7 @@ from .openai_utils import (
 from .registry import agent_registry
 from .request_tracer import tracer
 from .tool_manager import ToolManager
+from .retry_manager import RetryManager
 
 # Import specific retryable exceptions
 from openai import APIConnectionError, APITimeoutError, RateLimitError
@@ -215,7 +209,7 @@ class BaseAgent:
         stream: bool = True,
     ) -> tuple[Any, str | None, str | None]:
         """
-        Call a tool with validated arguments and handle retries and errors.
+        Call a tool with validated arguments and handle retries and errors using RetryManager.
 
         Args:
             tool_name: Name of the tool to call
@@ -246,59 +240,55 @@ class BaseAgent:
         callable_type = tool_instance.callable_type
         is_sub_agent = callable_type == "sub_agent"
 
-        # --- Prepare Retry Configuration ---
-        retry_enabled = (
-            tool_instance.retry_strategy
-            and tool_instance.retry_strategy != RetryStrategy.NONE
-        )
-        max_attempts = (
-            (tool_instance.max_retries or 0) + 1 if retry_enabled else 1
-        )
-        retry_kwargs = {"stop": stop_after_attempt(max_attempts)}
-        if retry_enabled:
-            # Define wait strategy
-            if tool_instance.retry_strategy == RetryStrategy.EXPONENTIAL_BACKOFF:
-                retry_kwargs["wait"] = wait_exponential(
-                    multiplier=(tool_instance.backoff_factor or 1),
-                    min=(tool_instance.retry_delay or 0.1), max=10,
-                )
-            else: # Simple or Conditional (use fixed delay for now)
-                retry_kwargs["wait"] = wait_fixed(tool_instance.retry_delay or 0.5)
-            # Define exceptions to retry on
-            if tool_instance.retry_on_exceptions:
-                retry_kwargs["retry"] = retry_if_exception_type(tuple(tool_instance.retry_on_exceptions))
-            else: # Default transient errors
-                default_retry_exceptions = (
-                    APIConnectionError, APITimeoutError, RateLimitError,
-                    httpx.TimeoutException, httpx.NetworkError,
-                    asyncio.TimeoutError, IOError
-                 )
-                retry_kwargs["retry"] = retry_if_exception_type(default_retry_exceptions)
-            logger.debug(f"Retry enabled for tool '{tool_name}': Strategy={tool_instance.retry_strategy}, MaxAttempts={max_attempts}")
+        # 1. Prepare parameters for RetryManager.configure_retry
+        retry_params_from_tool = {
+            "strategy": tool_instance.retry_strategy,
+            "max_retries": tool_instance.max_retries,
+            "retry_delay": tool_instance.retry_delay,
+            "backoff_factor": tool_instance.backoff_factor,
+            "retry_on_exceptions": tool_instance.retry_on_exceptions,
+            "max_retry_time": tool_instance.max_retry_time,
+        }
+        active_retry_params = {k: v for k, v in retry_params_from_tool.items() if v is not None}
+        
+        retry_config = RetryManager.configure_retry(**active_retry_params)
 
+        attempt_details_wrapper = {"current_attempt_number": 0, "last_attempt_call_id": None}
 
-        # --- Define the core execution logic (to be retried) ---
+        # 2. Define the core execution logic for a single attempt
         async def attempt_tool_call():
-            nonlocal conversation_id
+            """
+            Executes a single attempt to call the tool.
+
+            This function handles:
+            - Incrementing the attempt counter.
+            - Starting a new call tracking entry for this attempt.
+            - Logging the start of the attempt.
+            - Preparing arguments and invoking the tool instance.
+            - Logging the end of the attempt (success or failure).
+            - Ending the call tracking entry.
+            - Returning the tool's output and the attempt's call ID on success.
+            - Raising an exception on failure for the RetryManager to handle.
+            """
+            attempt_details_wrapper["current_attempt_number"] += 1
+            current_attempt_no = attempt_details_wrapper["current_attempt_number"]
             
-            # Always start a call tracking entry, but store the original OpenAI ID
-            call_id = self.call_tracker.start_call(
-                call_type=callable_type,
-                parent_execution_id=parent_execution_id,
+            attempt_call_id = self.call_tracker.start_call(
+                call_type=callable_type, 
+                parent_execution_id=parent_execution_id, 
                 agent_name=self.name,
-                tool_name=tool_name,
+                tool_name=tool_name
             )
-            
-            result = None
-            error = None
+            attempt_details_wrapper["last_attempt_call_id"] = attempt_call_id
+
             try:
-                with logger.with_context(call_id=call_id, agent=self.name, tool=tool_name):
-                    # --- Logging TOOL_START / AGENT_CALL_START ---
+                with logger.with_context(call_id=attempt_call_id, agent=self.name, tool=tool_name):
                     tracer.log(
                         (LogEventType.TOOL_START if callable_type == "tool" else LogEventType.AGENT_CALL_START),
                         {
                             "tool_name": tool_name, "arguments": validated_args, "is_sub_agent": is_sub_agent,
-                            "attempt": attempt_tool_call.retry.statistics["attempt_number"] if retry_enabled else 1,
+                            "attempt": current_attempt_no,
+                            **({"llm_tool_call_id": tool_call_id} if tool_call_id else {})
                         },
                         agent=self.name, tool=tool_name,
                     )
@@ -318,142 +308,120 @@ class BaseAgent:
                         tool_kwargs["stream"] = stream
                         # Pass necessary context *within* kwargs for sub-agent wrapper
                         if conversation_id is not None:
-                           tool_kwargs["conversation_id"] = conversation_id # Re-add specifically for sub-agent wrapper
-                        tool_kwargs["execution_id"] = call_id # Re-add specifically for sub-agent wrapper
-                        logger.debug(f"Calling sub-agent wrapper '{tool_name}' with stream={stream}...")
+                           tool_kwargs["conversation_id"] = conversation_id
+                        tool_kwargs["execution_id"] = attempt_call_id 
+                    
+                    tool_output = await tool_instance(**tool_kwargs)
 
-                    # --- Execute Tool ---
-                    # Now tool_kwargs only contains validated args for standard tools,
-                    # but includes stream/conversation_id/execution_id for sub-agent wrappers
-                    # And potentially includes 'llm_service' if the tool needs it
-                    result = await tool_instance(**tool_kwargs) # <-- Call with potentially updated kwargs
-
-
-                    # --- Logging TOOL_END / AGENT_CALL_END (Success) ---
                     log_event = (LogEventType.TOOL_END if callable_type == "tool" else LogEventType.AGENT_CALL_END)
                     log_data = {"tool_name": tool_name, "status": "success"}
-                    if not (is_sub_agent and isinstance(result, AsyncGeneratorABC)):
-                        res_str = str(result) if result is not None else "None"
+                    if not (is_sub_agent and isinstance(tool_output, AsyncGeneratorABC)):
+                        res_str = str(tool_output) if tool_output is not None else "None"
                         log_data["result_preview"] = res_str[:100] + ("..." if len(res_str) > 100 else "")
                     tracer.log(log_event, log_data, agent=self.name, tool=tool_name)
-
-                    # --- End Tracker Call (Success) ---
-                    self.call_tracker.end_call(execution_id=call_id, result=result)
-                    return result, call_id
+                    
+                    self.call_tracker.end_call(execution_id=attempt_call_id, result=tool_output)
+                    return tool_output, attempt_call_id 
 
             except Exception as e:
-                error = e
-                # --- Logging TOOL_ERROR / AGENT_ERROR ---
                 logger.warning(
-                    f"Attempt {attempt_tool_call.retry.statistics['attempt_number'] if retry_enabled else 1} for tool '{tool_name}' failed: {e}",
-                    exc_info=False, # Keep exc_info=False unless needed for deep debug
+                    f"Attempt {current_attempt_no} for tool '{tool_name}' (CallID: {attempt_call_id}, LLM ID: {tool_call_id}) failed: {type(e).__name__}: {e}",
+                    exc_info=False, 
                 )
                 log_event = (LogEventType.TOOL_ERROR if callable_type == "tool" else LogEventType.AGENT_ERROR)
                 tracer.log(
                     log_event,
                     {
                         "tool_name": tool_name, "error": str(e), "error_type": type(e).__name__,
-                        "attempt": attempt_tool_call.retry.statistics["attempt_number"] if retry_enabled else 1,
+                        "attempt": current_attempt_no,
+                        **({"llm_tool_call_id": tool_call_id} if tool_call_id else {})
                     },
                     agent=self.name, tool=tool_name,
                 )
+                self.call_tracker.end_call(execution_id=attempt_call_id, error=e)
+                raise e
 
-                # --- End Tracker Call (Error) ---
-                self.call_tracker.end_call(execution_id=call_id, error=error)
-                raise e  # Re-raise exception for tenacity
-
-        # --- Apply the retry decorator ---
-        if retry_enabled:
-            retry_decorator = retry(**retry_kwargs)
-            decorated_attempt_call = retry_decorator(attempt_tool_call)
-        else:
-            decorated_attempt_call = attempt_tool_call
-
-        # --- Execute the (potentially retried) call ---
-        final_result = None
-        execution_call_id = None # Holds ID of final attempt
-        final_error = None
+        # --- Execute with RetryManager ---
+        final_tool_output = None
+        successful_attempt_call_id = None
 
         try:
-            # First try-except handles retry logic
-            final_result, execution_call_id = await decorated_attempt_call()
+            # RetryManager.execute_with_retry will call attempt_tool_call.
+            # If attempt_tool_call succeeds, its return value ((tool_output, attempt_call_id)) is returned.
+            final_tool_output, successful_attempt_call_id = await RetryManager.execute_with_retry(
+                attempt_tool_call, 
+                retry_config,
+            )
             
-            # Inner attempt_tool_call function has its own try-except for each individual attempt
-
             # --- Process Successful Result ---
-            if is_sub_agent and isinstance(final_result, AsyncGeneratorABC):
-                # Return the original OpenAI ID for external reference
-                return final_result, execution_call_id, callable_type
+            if is_sub_agent and isinstance(final_tool_output, AsyncGeneratorABC):
+                return final_tool_output, successful_attempt_call_id, callable_type
             else:
                 tool_response = ToolResponse(
                     name=tool_name,
-                    result=final_result,
-                    call_id=execution_call_id,  # Internal call tracking ID
-                    llm_tool_call_id=tool_call_id,  # Original OpenAI ID
+                    result=final_tool_output,
+                    call_id=successful_attempt_call_id, 
+                    llm_tool_call_id=tool_call_id,
                     conversation_id=conversation_id,
                     error=None,
                     error_type=None,
                 )
-                # Return the execution_call_id for internal tracking
-                # But frontend will use tool_call_id from the ToolResponse
-                return tool_response, execution_call_id, callable_type
+                return tool_response, successful_attempt_call_id, callable_type
 
-        except RetryError as e:
-            final_error = e.last_attempt.exception() if e.last_attempt else ToolExecutionError(
-                "RetryError with no last attempt info", tool_name=tool_name
+        except ToolRetryFailedError as e_retry_failed:
+            last_attempt_id_from_wrapper = attempt_details_wrapper["last_attempt_call_id"]
+            logger.error(
+                f"Tool '{tool_name}' (LLM ID: {tool_call_id}) definitively failed after {e_retry_failed.attempts} attempts. "
+                f"The CallID of the last attempt was: {last_attempt_id_from_wrapper}. "
+                f"The final error encountered was: {type(e_retry_failed.last_exception).__name__}: {e_retry_failed.last_exception}",
+                exc_info=False 
             )
-            logger.error(f"Tool call '{tool_name}' failed after all retry attempts: {final_error}")
-            # --- FIX 3: Use correct parent ID for lookup ---
-            last_attempt_execution_id = self.call_tracker.get_last_id_for_parent(
-                parent_execution_id=parent_execution_id # Use the actual parent ID
-                # Do NOT pass llm_tool_call_id here
-            )
-            if not last_attempt_execution_id:
-                logger.error(f"Could not retrieve last execution ID for failed tool call '{tool_name}' (Parent: {parent_execution_id}). Error response will lack specific execution ID.")
-                execution_call_id_for_response = None
-            else:
-                 execution_call_id_for_response = last_attempt_execution_id
 
-            # --- Create ToolResponse for RetryError ---
-            error_type_str = type(final_error).__name__
-            error_message = str(final_error)
-            if isinstance(final_error, ToolExecutionError) and not final_error.execution_id:
-                 final_error.execution_id = execution_call_id_for_response
+            error_message = str(e_retry_failed.last_exception) if e_retry_failed.last_exception else e_retry_failed.message
+            error_type_str = type(e_retry_failed.last_exception).__name__ if e_retry_failed.last_exception else "ToolRetryFailedError"
+            
+            error_details_for_response = {"attempts": e_retry_failed.attempts}
+            if hasattr(e_retry_failed.last_exception, 'details') and e_retry_failed.last_exception.details:
+                if isinstance(e_retry_failed.last_exception.details, dict):
+                    error_details_for_response.update(e_retry_failed.last_exception.details)
+                else:
+                    error_details_for_response['original_exception_details'] = str(e_retry_failed.last_exception.details)
+
             tool_response = ToolResponse(
-                name=tool_name, result=None, call_id=execution_call_id_for_response,
-                llm_tool_call_id=tool_call_id, conversation_id=conversation_id,
-                error=error_message, error_type=error_type_str,
+                name=tool_name, 
+                result=None, 
+                call_id=last_attempt_id_from_wrapper,
+                llm_tool_call_id=tool_call_id, 
+                conversation_id=conversation_id,
+                error=error_message, 
+                error_type=error_type_str,
+                details=error_details_for_response
             )
-            # Note: call_tracker.end_call was already called inside the failed attempt's except block
-            return tool_response, execution_call_id_for_response, callable_type
+            return tool_response, last_attempt_id_from_wrapper, callable_type
 
-        except Exception as e:
-             # --- Handle unexpected errors outside the retry loop ---
-            logger.exception(f"Unexpected error during call_tool for '{tool_name}': {e}")
-            last_exec_id = None
-            # Try to find last attempt ID if retries were enabled
-            if retry_enabled and parent_execution_id: # Check parent_execution_id exists
-                 try:
-                    last_exec_id = self.call_tracker.get_last_id_for_parent(
-                        parent_execution_id=parent_execution_id
-                    )
-                 except Exception as lookup_err:
-                     logger.error(f"Error looking up last execution ID during unexpected error handling: {lookup_err}")
-
-            # --- Create ToolResponse for unexpected error ---
-            error_response = ToolResponse(
-                 name=tool_name, result=None, call_id=last_exec_id, # Use looked-up ID or None
-                 llm_tool_call_id=tool_call_id, conversation_id=conversation_id,
-                 error=str(e), error_type=type(e).__name__
+        except Exception as e_unexpected:
+            last_attempt_id_unexpected = attempt_details_wrapper["last_attempt_call_id"]
+            logger.error(
+                f"Unexpected error related to tool '{tool_name}' (LLM ID: {tool_call_id}, Last Known Attempt CallID: {last_attempt_id_unexpected}): {type(e_unexpected).__name__}: {e_unexpected}",
+                exc_info=True 
             )
-             # If an execution ID was found, ensure its call record is ended
-            if last_exec_id:
-                 # Check if it's still active before ending (might have ended in a failed attempt)
-                 if self.call_tracker.get_call_by_id(last_exec_id): # Assumes get_call_by_id checks active_calls
-                      logger.warning(f"Ending call record {last_exec_id} due to unexpected error outside retry loop.")
-                      self.call_tracker.end_call(execution_id=last_exec_id, error=e)
-
-            return error_response, last_exec_id, callable_type
+            
+            if last_attempt_id_unexpected:
+                call_entry = self.call_tracker.get_call_by_id(last_attempt_id_unexpected)
+                if call_entry and not call_entry.get('end_time'): 
+                     logger.warning(f"Safeguard: Ending call_tracker entry {last_attempt_id_unexpected} due to unexpected error in call_tool's outer scope.")
+                     self.call_tracker.end_call(execution_id=last_attempt_id_unexpected, error=e_unexpected)
+            
+            tool_response = ToolResponse(
+                 name=tool_name, 
+                 result=None, 
+                 call_id=last_attempt_id_unexpected,
+                 llm_tool_call_id=tool_call_id, 
+                 conversation_id=conversation_id,
+                 error=str(e_unexpected), 
+                 error_type=type(e_unexpected).__name__
+            )
+            return tool_response, last_attempt_id_unexpected, callable_type
 
     # --- Core Agent Logic ---
 
