@@ -6,9 +6,9 @@ including:
 1.  Initialization: Sets up agent properties, including name, LLM service,
     tool manager, call tracker, system prompts, and LLM configurations.
 2.  Tool Management: Delegates tool registration and listing to an injected
-    ToolManager instance. Provides a robust `call_tool` method for executing
-    tools (including sub-agents) with argument validation, retry logic (based on
-    tool-specific configuration), and comprehensive call tracking.
+    `ToolManager` instance. Provides a robust `call_tool` method for executing
+    tools (including sub-agents) using pre-validated arguments, with retry logic
+    (based on tool-specific configuration), and comprehensive call tracking.
 3.  Agent Interaction: Facilitates calling other registered agents via `call_agent`,
     ensuring interactions are tracked.
 4.  Planner-Solver Execution Model: Implements an optional two-phase execution
@@ -41,7 +41,6 @@ import asyncio
 import json
 import uuid
 import re
-from collections.abc import AsyncGenerator
 from collections.abc import (
     AsyncGenerator as AsyncGeneratorABC,
 )

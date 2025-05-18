@@ -4,7 +4,6 @@ from pydantic import BaseModel, Field
 
 # --- Standard Exception Classes ---
 
-
 class FrameworkError(Exception):
     """Base class for framework-specific exceptions."""
 

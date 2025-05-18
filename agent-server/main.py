@@ -173,13 +173,13 @@ async def list_agent_tools_endpoint(
         raise HTTPException(status_code=500, detail=f"Error listing tools for agent '{agent_name}': {e}")
 
 
-@app.get("/tools", response_model=list[ToolAPIResponse], deprecated=True)
-async def list_master_tools_endpoint():
-    """DEPRECATED: List tools registered ONLY with the master agent. Use /agents/MasterAgent/tools instead."""
-    logger.warning("Deprecated /tools endpoint called. Use /agents/MasterAgent/tools instead.")
-    if not core.master_agent:
-        raise HTTPException(status_code=503, detail="Master agent not initialized")
-    return await list_agent_tools_endpoint(agent_name=core.master_agent.name)
+# @app.get("/tools", response_model=list[ToolAPIResponse], deprecated=True)
+# async def list_master_tools_endpoint():
+#     """DEPRECATED: List tools registered ONLY with the master agent. Use /agents/MasterAgent/tools instead."""
+#     logger.warning("Deprecated /tools endpoint called. Use /agents/MasterAgent/tools instead.")
+#     if not core.master_agent:
+#         raise HTTPException(status_code=503, detail="Master agent not initialized")
+#     return await list_agent_tools_endpoint(agent_name=core.master_agent.name)
 
 
 @app.post("/agent", response_model=None)

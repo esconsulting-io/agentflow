@@ -330,19 +330,18 @@ class ToolExecutor:
                 - A boolean indicating if at least one tool execution was successful.
         """
         processed_responses: list[ToolResponse] = []
-        any_tool_succeeded_in_gather = False # Renamed for clarity within this scope
+        any_tool_succeeded_in_gather = False
 
         for llm_tool_call_id, gather_result in zip(task_llm_ids, gathered_task_results):
             tool_name = llm_tool_call_details[llm_tool_call_id].function.name
-            tool_response: ToolResponse | None = None # Initialize here
-            # execution_id might be extracted from successful results or errors if they carry it
+            tool_response: ToolResponse | None = None
             current_execution_id: str | None = None 
 
             try:
                 if isinstance(gather_result, Exception):
                     self.logger.error(
                         f"Tool '{tool_name}' (LLM ID: {llm_tool_call_id}) execution failed with exception: {gather_result}",
-                        exc_info=isinstance(gather_result, Exception), # Log stack trace if it's an exception
+                        exc_info=isinstance(gather_result, Exception),
                     )
                     error_message = str(gather_result)
                     error_type_str = type(gather_result).__name__
@@ -361,7 +360,7 @@ class ToolExecutor:
                         result=None, # Explicitly None for error cases
                         error=error_message,
                         error_type=error_type_str,
-                        execution_id=current_execution_id, # Include if found
+                        execution_id=current_execution_id,
                         llm_tool_call_id=llm_tool_call_id,
                         conversation_id=self.conversation_id,
                         details=error_details,
@@ -398,7 +397,7 @@ class ToolExecutor:
                         name=tool_name,
                         result=None,
                         error=err_msg,
-                        error_type="InternalGatherResultError", # More specific error type
+                        error_type="InternalGatherResultError",
                         execution_id=current_execution_id, # May or may not be available
                         llm_tool_call_id=llm_tool_call_id,
                         conversation_id=self.conversation_id,
@@ -419,7 +418,7 @@ class ToolExecutor:
                             result=None,
                             error=f"Result processing error: {processing_e}",
                             error_type="ResultProcessingLoopError",
-                            execution_id=current_execution_id, # May or may not be available
+                            execution_id=current_execution_id,
                             llm_tool_call_id=llm_tool_call_id,
                             conversation_id=self.conversation_id,
                         )
@@ -648,8 +647,8 @@ class ToolExecutor:
             tool_name=tool_name,
             llm_tool_call_id=llm_tool_call_id,
             execution_id=execution_id,
-            sub_agent_name=tool_name, # Relevant for sub-agent context
-            sub_agent_execution_id=execution_id, # Relevant for sub-agent context
+            sub_agent_name=tool_name,
+            sub_agent_execution_id=execution_id,
         )
 
         final_chunk: dict[str, Any]
