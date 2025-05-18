@@ -244,6 +244,19 @@ class LLMParams(BaseModel):  # Use Pydantic instead of dataclass for consistency
             tool_choice=config.get("tool_choice", "auto")
         )
 
+
+# --- LLM Configuration Model ---
+class LLMConfig(BaseModel): # Renaming slightly for clarity if preferred, or keep LLMConfigModel
+    """Defines the static LLM configuration for an agent or conversation."""
+    model: str = Field(default="gpt-4o-mini", description="The default LLM model to use.")
+    temperature: float = Field(default=0.2, ge=0.0, le=2.0, description="Sampling temperature for the LLM.")
+    # Add other static LLM parameters an agent might have here, e.g., max_tokens, top_p
+    # For now, keeping it aligned with the original LLMConfigModel
+    
+    class Config:
+        extra = "allow" # Or "ignore" if no other params should be passed
+
+
 def create_error_chunk(
     error_message: str,
     error_type: str = "Error",  # Default error type

@@ -26,56 +26,20 @@ from collections.abc import AsyncGenerator
 from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Tuple, TypeVar, Union, cast
 
-from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator, ValidationError
+from openai.types.chat.chat_completion_chunk import ChatCompletionChunk
 
 from ..enhanced_logger import get_logger, LogEventType
-from ..models import AgentResponse, ChunkType, ErrorOrigin, MessageRole, ToolResponse, create_error_chunk
+from ..models import (
+    AgentResponse, ChunkType, ErrorOrigin, MessageRole, ToolResponse, create_error_chunk, LLMConfig
+)
 from ..llm_service import LLMService
 from ..tool_manager import ToolManager
-from ..openai_utils import extract_tool_result
 from ..utils.serialization import serialize_tool_result
 
 logger = get_logger()
 
 T = TypeVar('T')  # For generic type annotations
-
-# --- Message Validation Models ---
-class MessageModel(BaseModel):
-    """Base model for message validation."""
-    role: str
-    model_config = {"extra": "allow"}
-
-class SystemMessageModel(MessageModel):
-    role: str = "system"
-    content: str
-
-class UserMessageModel(MessageModel):
-    role: str = "user"
-    content: str
-
-class AssistantMessageModel(MessageModel):
-    role: str = "assistant"
-    content: Optional[str] = None
-    tool_calls: Optional[List[Dict[str, Any]]] = None
-
-    @model_validator(mode="after")
-    def validate_assistant_message(self) -> "AssistantMessageModel":
-        """Ensure assistant message has either content or tool_calls."""
-        if not self.content and not self.tool_calls:
-            raise ValueError("Assistant message must have either content or tool_calls")
-        return self
-
-class ToolMessageModel(MessageModel):
-    role: str = "tool"
-    tool_call_id: str
-    content: str
-
-# --- LLM Configuration Model ---
-class LLMConfigModel(BaseModel):
-    """Validates LLM configuration."""
-    model: str
-    temperature: float = Field(default=0.7, ge=0.0, le=2.0)
-    model_config = {"extra": "allow"}
 
 class Conversation:
     """
@@ -84,10 +48,10 @@ class Conversation:
     """
     
     # Configuration constants
-    MAX_DEPTH = 5
+    MAX_DEPTH = 10
     DEFAULT_TIMEOUT = 60.0
     QUEUE_TIMEOUT = 60.0  # Seconds to wait for queue items
-    TOOL_TIMEOUT = 30.0   # Seconds to wait for tool execution
+    TOOL_TIMEOUT = 60.0   # Seconds to wait for tool execution
     BATCH_SIZE = 5  # Number of chunks to process in a batch
     
     # Add cache-related constants
@@ -137,7 +101,7 @@ class Conversation:
             
         # Validate and store LLM config
         try:
-            self.llm_config = LLMConfigModel.model_validate(llm_config).model_dump()
+            self.llm_config = LLMConfig.model_validate(llm_config).model_dump()
         except ValidationError as e:
             raise ValueError(f"Invalid llm_config: {e}")
             
@@ -227,7 +191,7 @@ class Conversation:
         """
         # Initialize state for this conversation
         depth = 0
-        chunk_queue: Queue[Dict[str, Any]] = Queue()
+        chunk_queue: Queue[Optional[Dict[str, Any]]] = Queue()
         executor_tasks: List[asyncio.Task] = []
         conversation_id = execution_context['conversation_id']
         run_id = execution_context['run_id']
@@ -240,7 +204,7 @@ class Conversation:
         }
         
         # Start the stream
-        yield {"type": "stream_start", "role": "assistant"}
+        yield {"type": ChunkType.STREAM_START, "role": MessageRole.ASSISTANT}
         self.logger.info(f"Initiating the agent streaming run (run_id={run_id})")
         
         try:
@@ -276,35 +240,20 @@ class Conversation:
                 finish_reason = llm_result["finish_reason"]
                 
                 # --- Stage 2: Append assistant message to history ---
-                try:
-                    # Validate assistant message
-                    AssistantMessageModel(
-                        role="assistant",
-                        content=assistant_content, 
-                        tool_calls=list(tool_calls.values()) if tool_calls else None
-                    )
-                    
-                    current_messages.append({
-                        "role": "assistant", 
-                        "content": assistant_content,
-                        "tool_calls": [
-                            {
-                                "id": tool_call_id,
-                                "type": "function",
-                                "function": {
-                                    "name": tool_info["name"],
-                                    "arguments": tool_info["args_str"]
-                                }
-                            } for tool_call_id, tool_info in tool_calls.items()
-                        ] if tool_calls else None
-                    })
-                except ValidationError as e:
-                    self.logger.error(f"Invalid assistant message: {e}")
-                    yield create_error_chunk(
-                        error_message=f"Invalid assistant message format: {e}",
-                        execution_context=execution_context
-                    )
-                    break
+                current_messages.append({
+                    "role": MessageRole.ASSISTANT,
+                    "content": assistant_content,
+                    "tool_calls": [
+                        {
+                            "id": tool_call_id,
+                            "type": "function",
+                            "function": {
+                                "name": tool_info["name"],
+                                "arguments": tool_info["args_str"]
+                            }
+                        } for tool_call_id, tool_info in tool_calls.items()
+                    ] if tool_calls else None
+                })
                 
                 # --- Stage 3: Execute tools and process content ---
                 tool_results = {}
@@ -313,8 +262,7 @@ class Conversation:
                     executor_tasks = await self._execute_tools_streaming(
                         tool_calls=tool_calls,
                         chunk_queue=chunk_queue,
-                        # Pass the original execution context 
-                        execution_context=execution_context  # This should already have the execution_id from run()
+                        execution_context=execution_context
                     )
                     
                     # Consume and forward chunks from the queue
@@ -322,11 +270,10 @@ class Conversation:
                         queue=chunk_queue,
                         expected_task_count=len(executor_tasks)
                     ):
-                        # Forward chunk to client
                         yield chunk
                         
                         # Collect tool results for history
-                        if chunk["type"] == "tool_end" and "tool_call_id" in chunk:
+                        if chunk.get("type") == ChunkType.TOOL_END and "tool_call_id" in chunk:
                             tool_results[chunk["tool_call_id"]] = chunk.get("content", json.dumps(None))
                     
                     # Ensure all tasks complete
@@ -341,14 +288,14 @@ class Conversation:
                             self.logger.warning("Tool execution timed out, but will continue conversation")
                             # Send a recovery signal
                             yield {
-                                "type": "timeout_recovery",
+                                "type": ChunkType.TIMEOUT_RECOVERY if hasattr(ChunkType, 'TIMEOUT_RECOVERY') else "timeout_recovery",
                                 "message": "Tool execution took longer than expected"
                             }
                 else:
                     # No tool calls, but still process queue for content chunks
                     async for chunk in self._process_streaming_queue(
                         queue=chunk_queue,
-                        expected_task_count=0  # No tool tasks expected
+                        expected_task_count=0,
                     ):
                         yield chunk
                 
@@ -368,27 +315,12 @@ class Conversation:
                             "error_type": "EXECUTION_ERROR"
                         })
                     
-                    try:
-                        # Validate tool message
-                        ToolMessageModel(
-                            role="tool",
-                            tool_call_id=tool_call_id,
-                            content=result
-                        )
-                        
-                        current_messages.append({
-                            "role": "tool",
-                            "tool_call_id": tool_call_id,
-                            "content": result
-                        })
-                    except ValidationError as e:
-                        self.logger.error(f"Invalid tool message for {tool_call_id}: {e}")
-                        # Add it anyway to satisfy OpenAI's requirement, but log the error
-                        current_messages.append({
-                            "role": "tool",
-                            "tool_call_id": tool_call_id,
-                            "content": json.dumps({"error": f"Invalid tool result format: {str(e)}"})
-                        })
+                    current_messages.append({
+                        "role": MessageRole.TOOL,
+                        "tool_call_id": tool_call_id,
+                        "name": tool_name,
+                        "content": result
+                    })
                 
                 # --- Stage 5: Loop continuation decision ---
                 if finish_reason != "tool_calls" or not tool_calls:
@@ -396,10 +328,9 @@ class Conversation:
                     break
                 
                 # The agent is continuing after executing tools - yield a turn boundary marker
-                # to signal the frontend to add appropriate spacing
                 yield {
-                    "type": "turn_boundary",
-                    "role": "assistant"
+                    "type": ChunkType.TURN_BOUNDARY if hasattr(ChunkType, 'TURN_BOUNDARY') else "turn_boundary",
+                    "role": MessageRole.ASSISTANT
                 }
                 
                 self.logger.info(f"Completed depth {depth}, continuing conversation")
@@ -416,7 +347,7 @@ class Conversation:
             if chunk_queue and executor_tasks == []:
                 await self._safe_put_queue(chunk_queue, None)
             # Then signal stream end
-            yield {"type": "stream_end", "role": "assistant"}
+            yield {"type": ChunkType.STREAM_END, "role": MessageRole.ASSISTANT}
             
         except asyncio.CancelledError:
             # Clean shutdown on cancellation
@@ -430,7 +361,7 @@ class Conversation:
                 error_message=f"Conversation error: {str(e)}",
                 execution_context=execution_context
             )
-            yield {"type": "stream_end", "role": "assistant"}
+            yield {"type": ChunkType.STREAM_END, "role": MessageRole.ASSISTANT}
             for task in executor_tasks:
                 if not task.done():
                     task.cancel()
@@ -489,7 +420,7 @@ class Conversation:
                 
                 # Add assistant message to history
                 current_messages.append({
-                    "role": "assistant", 
+                    "role": MessageRole.ASSISTANT, 
                     "content": assistant_content,
                     "tool_calls": [
                         {
@@ -520,7 +451,7 @@ class Conversation:
                     # Add tool responses to history
                     for tool_result in current_tool_results:
                         current_messages.append({
-                            "role": "tool",
+                            "role": MessageRole.TOOL,
                             "tool_call_id": tool_result.llm_tool_call_id,
                             "content": serialize_tool_result(tool_result)
                         })
@@ -560,7 +491,7 @@ class Conversation:
         self,
         messages: List[Dict[str, Any]],
         execution_context: Dict[str, Any],
-        chunk_queue: Optional[Queue] = None
+        chunk_queue: Optional[Queue[Optional[Dict[str, Any]]]] = None
     ) -> Optional[Dict[str, Any]]:
         """
         Process a single LLM turn, with streaming if a queue is provided.
@@ -651,7 +582,7 @@ class Conversation:
     
     def _process_llm_chunk(
         self, 
-        chunk: Any, 
+        chunk: ChatCompletionChunk, 
         execution_context: Dict[str, Any]
     ) -> Optional[Dict[str, Any]]:
         """
@@ -664,7 +595,7 @@ class Conversation:
         Returns:
             Processed chunk for forwarding to client, or None if not needed
         """
-        if not hasattr(chunk, "choices") or not chunk.choices:
+        if not chunk.choices:
             return None
             
         choice = chunk.choices[0]
@@ -678,9 +609,9 @@ class Conversation:
         if delta.content:
             self._current_stream_state["aggregated_content"] += delta.content
             return {
-                "type": "content",
+                "type": ChunkType.CONTENT,
                 "content": delta.content,
-                "role": "assistant",
+                "role": MessageRole.ASSISTANT,
                 "execution_context": execution_context
             }
             
@@ -761,8 +692,8 @@ class Conversation:
     
     async def _execute_tools_streaming(
         self,
-        tool_calls: Dict[str, Dict[str, Any]],
-        chunk_queue: Queue,
+        tool_calls: Dict[str, Dict[str, str]], # args_str is str
+        chunk_queue: Queue[Optional[Dict[str, Any]]],
         execution_context: Dict[str, Any]
     ) -> List[asyncio.Task]:
         """
@@ -786,12 +717,9 @@ class Conversation:
             # Validate the tool exists
             if not self.tool_manager.get_tool(tool_name):
                 await self._handle_tool_error(
-                    tool_name=tool_name,
-                    tool_call_id=tool_call_id,
-                    error=f"Tool '{tool_name}' not found",
-                    error_type="ToolNotFoundError",
-                    chunk_queue=chunk_queue,
-                    execution_context=execution_context
+                    tool_name=tool_name or "unknown_tool", # Provide a fallback if tool_name is None
+                    tool_call_id=tool_call_id, error=f"Tool '{tool_name}' not found",
+                    error_type="ToolNotFoundError", chunk_queue=chunk_queue, execution_context=execution_context
                 )
                 continue
             
@@ -801,23 +729,16 @@ class Conversation:
                 validated_args = self._validate_tool_args(tool_name, args)
             except (json.JSONDecodeError, ValidationError) as e:
                 await self._handle_tool_error(
-                    tool_name=tool_name,
-                    tool_call_id=tool_call_id,
-                    error=f"Invalid arguments: {str(e)}",
-                    error_type=type(e).__name__,
-                    chunk_queue=chunk_queue,
-                    execution_context=execution_context
+                    tool_name=tool_name, tool_call_id=tool_call_id, error=f"Invalid arguments: {str(e)}",
+                    error_type=type(e).__name__, chunk_queue=chunk_queue, execution_context=execution_context
                 )
                 continue
                 
             # Create the tool execution task
             task = asyncio.create_task(
                 self._execute_single_tool_streaming(
-                    tool_name=tool_name,
-                    tool_call_id=tool_call_id,
-                    validated_args=validated_args,
-                    chunk_queue=chunk_queue,
-                    execution_context=execution_context
+                    tool_name=tool_name, tool_call_id=tool_call_id, validated_args=validated_args,
+                    chunk_queue=chunk_queue, execution_context=execution_context
                 ),
                 name=f"tool_{tool_call_id}"
             )
@@ -830,7 +751,7 @@ class Conversation:
         tool_name: str,
         tool_call_id: str,
         validated_args: Dict[str, Any],
-        chunk_queue: Queue,
+        chunk_queue: Queue[Optional[Dict[str, Any]]],
         execution_context: Dict[str, Any]
     ) -> None:
         """
@@ -1088,7 +1009,7 @@ class Conversation:
         tool_call_id: str,
         error: str,
         error_type: str,
-        chunk_queue: Queue,
+        chunk_queue: Queue[Optional[Dict[str, Any]]],
         execution_context: Dict[str, Any],
         validated_args: Optional[Dict[str, Any]] = None
     ) -> None:
@@ -1390,7 +1311,7 @@ class Conversation:
 
     async def _process_streaming_queue(
         self, 
-        queue: Queue,
+        queue: Queue[Optional[Dict[str, Any]]],
         expected_task_count: int
     ) -> AsyncGenerator[Dict[str, Any], None]:
         """
@@ -1404,7 +1325,7 @@ class Conversation:
             Chunks from the queue
         """
         sentinel_count = 0
-        batch_size = self.BATCH_SIZE # Assuming BATCH_SIZE is a class constant
+        batch_size = self.BATCH_SIZE
         
         while True:
             if sentinel_count >= expected_task_count and queue.empty():
@@ -1412,7 +1333,7 @@ class Conversation:
                 break
             
             try:
-                timeout = self.QUEUE_TIMEOUT # Assuming QUEUE_TIMEOUT is a class constant
+                timeout = self.QUEUE_TIMEOUT
                 first_item = await asyncio.wait_for(queue.get(), timeout=timeout)
                 
                 if first_item is None:
@@ -1428,7 +1349,7 @@ class Conversation:
                             item = queue.get_nowait()
                             if item is None:
                                 sentinel_count += 1
-                                self.logger.debug(f"Received sentinel ({sentinel_count}/{expected_task_count})")
+                                self.logger.debug(f"Received sentinel ({sentinel_count}/{expected_task_count}) from get_nowait")
                             else:
                                 chunks.append(item)
                             queue.task_done()
@@ -1439,47 +1360,15 @@ class Conversation:
                         if chunk is not None:
                             yield chunk
                 
-                # Optional: More detailed logging if needed
-                # self.logger.debug(f"Queue stats: size={queue.qsize()}, expected_tasks={expected_task_count}, sentinels={sentinel_count}")
-            
             except asyncio.TimeoutError:
                 self.logger.warning(f"Timeout waiting for queue item after {timeout}s")
                 yield {
-                    "type": "status",
+                    "type": ChunkType.STATUS if hasattr(ChunkType, 'STATUS') else "status",
                     "content": "Some operations took longer than expected",
-                    "role": "system",
+                    "role": MessageRole.SYSTEM,
                     "level": "warning"
                 }
                 break # Important to break on timeout to prevent indefinite loop
             except Exception as e:
                 self.logger.error(f"Error processing queue item: {e}", exc_info=True)
-                # Ensure an error chunk is yielded if something goes wrong in queue processing
-                # This create_error_chunk might need execution_context, or be a simpler error structure
-                yield create_error_chunk( 
-                    error_message=f"Queue processing error: {str(e)}",
-                    # execution_context=execution_context # execution_context is not available here
-                                                          # Pass a generic context or simplify error chunk
-                )
-                break # Break on other exceptions too
-
-    # To do later on
-    # async def _run_llm_with_fallback(self, messages, model, temperature, tools, tool_choice):
-    #     errors = []
-    #     for attempt, (model_name, prompt_modifier) in enumerate([
-    #         (model, lambda m: m),  # First try: original model and message
-    #         ("gpt-4o", lambda m: self._add_more_context(m)),  # Fallback: bigger model, more context
-    #     ]):
-    #         try:
-    #             result = await self.llm_service.create_completion(
-    #                 messages=prompt_modifier(messages),
-    #                 model=model_name,
-    #                 temperature=temperature,
-    #                 tools=tools,
-    #                 tool_choice=tool_choice,
-    #             )
-    #             return result
-    #         except SomeLLMError as e:
-    #             errors.append(e)
-    #             # Optionally log, update state, etc.
-    #     # If all attempts fail, raise or handle as needed
-    #     raise RuntimeError(f"All LLM attempts failed: {errors}")
+                raise
