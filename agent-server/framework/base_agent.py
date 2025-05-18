@@ -342,7 +342,7 @@ class BaseAgent:
                     return result, call_id
 
             except Exception as e:
-                error = eg
+                error = e
                 # --- Logging TOOL_ERROR / AGENT_ERROR ---
                 logger.warning(
                     f"Attempt {attempt_tool_call.retry.statistics['attempt_number'] if retry_enabled else 1} for tool '{tool_name}' failed: {e}",

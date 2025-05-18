@@ -22,11 +22,14 @@ class ToolError(FrameworkError):
         message: str,
         tool_name: str | None = None,
         details: dict[str, Any] | None = None,
-        is_retryable: bool | None = None,  # Optional hint
+        is_retryable: bool | None = None,
+        error_type: str | None = None,
+        inputs: dict[str, Any] | None = None,
     ):
         super().__init__(message, details)
         self.tool_name = tool_name
-        # Store retryable hint directly on the exception instance
+        self.error_type = error_type
+        self.inputs = inputs
         self._is_retryable = is_retryable
 
     @property
@@ -63,12 +66,16 @@ class ToolExecutionError(ToolError):
         details: dict[str, Any] | None = None,
         is_retryable: bool | None = None,
         execution_id: str | None = None,
+        error_type: str | None = None,
+        inputs: dict[str, Any] | None = None,
     ):
         super().__init__(
             message=message,
             tool_name=tool_name,
             details=details,
             is_retryable=is_retryable,
+            error_type=error_type,
+            inputs=inputs,
         )
         self.execution_id = execution_id
 
@@ -84,18 +91,30 @@ class ToolRetryFailedError(ToolExecutionError):
         last_exception: Exception | None = None,
         details: dict[str, Any] | None = None,
         execution_id: str | None = None,
+        error_type: str | None = None,
+        inputs: dict[str, Any] | None = None,
     ):
         final_message = f"Tool '{tool_name}' failed after {attempts} attempt(s). Last error: {last_exception}. Original Message: {message}"
         base_details = {"attempts": attempts, "last_exception": str(last_exception)}
         if details:
             base_details.update(details)
-        # Final retry failure is not retryable
+        
+        final_inputs = inputs
+        if final_inputs is None and hasattr(last_exception, 'inputs'):
+            final_inputs = getattr(last_exception, 'inputs', None)
+            
+        final_error_type = error_type
+        if final_error_type is None and hasattr(last_exception, 'error_type'):
+            final_error_type = getattr(last_exception, 'error_type', None)
+
         super().__init__(
             message=final_message,
             tool_name=tool_name,
             details=base_details,
             is_retryable=False,
             execution_id=execution_id,
+            error_type=final_error_type,
+            inputs=final_inputs,
         )
         self.attempts = attempts
         self.last_exception = last_exception

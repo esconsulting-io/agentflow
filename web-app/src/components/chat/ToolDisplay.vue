@@ -8,6 +8,7 @@ import {
   ChevronRightIcon,
   ArrowPathIcon,
   XCircleIcon,
+  CheckCircleIcon,
   ClipboardDocumentIcon,
   CalculatorIcon,
   CloudIcon,
@@ -18,13 +19,21 @@ import {
 // *** Need marked and hljs if using getMarkedContent locally ***
 import { marked } from 'marked';
 import hljs from 'highlight.js';
+import { watchEffect } from 'vue'; // We added this for logging
+
+// --- Define TimelineEvent type directly in the script setup ---
+type TimelineThoughtEvent = { type: 'thought'; id: string; content: string; status?: 'streaming' | 'completed' };
+type TimelineToolEvent = { type: 'tool'; id: string; data: DisplayToolResponse };
+type TimelineEvent = TimelineThoughtEvent | TimelineToolEvent;
 
 // --- Props ---
 const props = defineProps<{
   groupedToolResponses: GroupedToolResponse[];
   expandedTools: { [key: string]: boolean };
-  // Add subAgentTimelines if rendering directly here, or make SubAgentTimeline component
-  subAgentTimelines?: Record<string, Array<{ type: 'thought' | 'tool'; data: any; id: string }>>; // Optional for now
+  subAgentTimelines?: Record<string, {
+    events: Array<TimelineEvent>; // Changed to a single events array
+    status: 'in_progress' | 'completed' | 'error';
+  }>;
   prettyPrintFn: (data: any) => string;
 }>();
 
@@ -79,14 +88,25 @@ const getMarkedContent = (content: string): string => {
 // *** End reinstate ***
 
 // Helper to determine icon based on group/call
-const getIconComponent = (iconName: string | null | undefined, itemType?: 'tool' | 'sub_agent' | 'thought') => {
-    if (itemType === 'thought') return ChatBubbleLeftEllipsisIcon;
+const getToolTypeIcon = (iconName: string | null | undefined, itemType?: 'tool' | 'sub_agent') => {
+    // For tool type icons
     switch (iconName) {
         case 'calculator': return CalculatorIcon;
         case 'weather': return CloudIcon;
         case 'sub_agent_icon': return RectangleGroupIcon;
-        default: return BeakerIcon; // Default/placeholder icon
+        case 'run_soql_query': return BeakerIcon; // Example, assign a specific icon if desired
+        default: return BeakerIcon; 
     }
+};
+
+const getStatusOrThoughtIcon = (itemType?: 'thought' | 'tool_status', status?: string) => {
+    if (itemType === 'thought') return ChatBubbleLeftEllipsisIcon;
+    if (itemType === 'tool_status') {
+        if (status === 'processing') return ArrowPathIcon;
+        if (status === 'error') return XCircleIcon;
+        if (status === 'completed') return CheckCircleIcon;
+    }
+    return BeakerIcon; // Fallback, though ideally this path isn't hit for status/thought
 };
 
 // Constants (if needed, e.g., for retry logic display)
@@ -103,19 +123,45 @@ const getToolDataFromTimelineEvent = (timelineEventData: any): DisplayToolRespon
 }
 
 // Helper for status color and text (copied from your provided file but ensure they exist)
-const getStatusColor = (status: string | undefined) => {
-  if (status === 'error') return 'bg-red-100 text-red-700';
-  if (status === 'processing') return 'bg-yellow-100 text-yellow-700';
+const getStatusColor = (status: string | undefined, isNested: boolean = false) => {
+  if (status === 'error') return isNested ? 'bg-red-400 text-white' : 'bg-red-100 text-red-700';
+  if (status === 'processing') return isNested ? 'bg-yellow-400 text-white' : 'bg-yellow-100 text-yellow-700';
+  if (status === 'completed') return isNested ? 'bg-green-400 text-white' : 'bg-green-100 text-green-700';
   if (status === 'mixed') return 'bg-orange-100 text-orange-700';
-  return 'bg-green-100 text-green-700'; // completed or default
+  return isNested ? 'bg-gray-400 text-white' : 'bg-gray-100 text-gray-700';
 };
 
 const getStatusText = (status: string | undefined) => {
   if (status === 'processing') return 'Running';
   if (status === 'error') return 'Error';
+  if (status === 'completed') return 'Done';
   if (status === 'mixed') return 'Mixed';
-  return 'Done';
+  return status || '';
 };
+
+// --- Computed property to get combined timeline events for a sub-agent group ---
+const getTimelineEventsForGroup = (groupId: string | undefined): TimelineEvent[] => {
+  if (!groupId || !props.subAgentTimelines || !props.subAgentTimelines[groupId]) {
+    return [];
+  }
+  return props.subAgentTimelines[groupId].events || []; // Directly return the events array
+};
+
+// watchEffect(() => {
+//   if (props.groupedToolResponses && props.subAgentTimelines) {
+//     const subAgentGroup = props.groupedToolResponses.find(g => g.type === 'sub_agent' && g.subAgentCall?.tool_call_id);
+//     if (subAgentGroup && subAgentGroup.subAgentCall?.tool_call_id) {
+//       const timelineKey = subAgentGroup.subAgentCall.tool_call_id;
+//       const timelineArray = getCombinedTimelineEvents(timelineKey); // Use the computed helper
+//       console.log(`[ToolDisplay] Combined Timeline for ${subAgentGroup.name} (Key: ${timelineKey}):`, JSON.parse(JSON.stringify(timelineArray || null)));
+//       if (timelineArray) {
+//         timelineArray.forEach(event => {
+//           console.log(`[ToolDisplay Combined Event for ${timelineKey}] type: ${event.type}, id: ${event.id}, data/content:`, JSON.parse(JSON.stringify(event)));
+//         });
+//       }
+//     }
+//   }
+// });
 
 </script>
 
@@ -125,20 +171,20 @@ const getStatusText = (status: string | undefined) => {
     <template v-for="group in groupedToolResponses" :key="group.id">
       <!-- Individual Tool Group Card -->
       <div :class="[
-          'bg-white border border-gray-200 rounded-md overflow-hidden text-sm',
+          'tool-card bg-white border border-gray-200 rounded-md overflow-hidden',
            // Conditional styling for sub-agents
            { 'border-l-4 border-indigo-300': group.type === 'sub_agent' }
       ]">
         <!-- Tool/Sub-Agent Header Row (Accordion Trigger) -->
         <div
           @click="emit('toggleToolExpansion', group.id)"
-          class="flex items-center justify-between px-3 py-1.5 hover:bg-gray-50 transition-colors duration-150 cursor-pointer"
+          class="tool-header flex items-center justify-between px-3 py-1.5 hover:bg-gray-50 transition-colors duration-150 cursor-pointer"
         >
           <!-- Left Side: Icon, Name, Count/Type -->
           <div class="flex items-center space-x-1.5">
             <component :is="expandedTools[group.id] ? ChevronDownIcon : ChevronRightIcon" class="h-3.5 w-3.5 text-gray-400 flex-shrink-0"></component>
             <component
-              :is="getIconComponent(group.icon, group.type)"
+              :is="getToolTypeIcon(group.icon, group.type as 'tool' | 'sub_agent' | undefined)"
               :class="['h-4 w-4 flex-shrink-0', group.type === 'sub_agent' ? 'text-indigo-600' : 'text-gray-500']"
               aria-hidden="true"
             />
@@ -155,14 +201,13 @@ const getStatusText = (status: string | undefined) => {
           </div>
 
           <!-- Right Side: Status Indicator -->
-          <span :class="['text-xs px-1.5 py-0.5 rounded-full flex items-center space-x-1 flex-shrink-0', getStatusColor(group.status)]">
-             <template v-if="group.status === 'processing' || group.status === 'mixed'">
-                 <ArrowPathIcon class="h-3 w-3 animate-spin" />
-             </template>
-             <template v-else-if="group.status === 'error'">
-                 <XCircleIcon class="h-3.5 w-3.5" />
-             </template>
-             <span>
+          <span :class="['status-pill text-xs px-1.5 py-0.5 rounded-full flex items-center space-x-1 flex-shrink-0', getStatusColor(group.status)]">
+             <component 
+                v-if="group.status && ['processing', 'error', 'completed'].includes(group.status)" 
+                :is="getStatusOrThoughtIcon('tool_status', group.status)" 
+                :class="['h-3 w-3', {'animate-spin': group.status === 'processing'}]" 
+             />
+             <span v-if="getStatusText(group.status) && group.status !== 'completed'"> <!-- Don't show 'Done' text for group header -->
                {{ getStatusText(group.status) }}
              </span>
           </span>
@@ -170,107 +215,93 @@ const getStatusText = (status: string | undefined) => {
 
         <!-- Expanded Accordion Content -->
         <Transition name="accordion">
-          <div v-if="expandedTools[group.id]"
-               class="border-t border-gray-200 p-3 space-y-3 bg-gray-50/50">
-
-             <!-- === Render TOOL GROUP Details === -->
-             <template v-if="group.type === 'tool'">
+          <div v-if="expandedTools[group.id]" class="tool-content-area border-t border-gray-200 p-3 space-y-3 bg-gray-50/50">
+            
+            <template v-if="group.type === 'tool'">
                 <template v-for="(call, callIndex) in group.calls" :key="call.tool_call_id || `${group.id}_call_${callIndex}`">
-                  <div class="border-b border-gray-100 last:border-b-0 pb-2 last:pb-0">
-                     <!-- Call Index (Optional) -->
-                     <p v-if="group.calls.length > 1" class="text-xs text-gray-400 mb-1">Call {{ callIndex + 1 }}</p>
-
-                     <!-- Arguments -->
+                  <div class="pb-2 last:pb-0 border-b border-gray-100 last:border-b-0">
+                     <p v-if="group.calls.length > 1" class="tool-content-sub-header">Call {{ callIndex + 1 }}</p>
                      <div v-if="call.arguments && Object.keys(call.arguments).length > 0" class="mb-2">
-                       <h6 class="text-xs font-semibold text-gray-500 mb-0.5">Arguments:</h6>
+                       <h6 class="tool-content-header">Arguments:</h6>
                        <div class="relative group/copy">
-                         <pre class="text-xs text-gray-600 overflow-x-auto whitespace-pre-wrap break-words bg-white p-1.5 rounded border border-gray-100 pr-6">{{ prettyPrint(call.arguments) }}</pre>
-                         <button @click="copyToClipboardLocal(prettyPrint(call.arguments))"
-                                 title="Copy arguments"
-                                 class="absolute top-1 right-1 text-gray-400 hover:text-gray-600 bg-white/80 hover:bg-gray-100 p-0.5 rounded opacity-0 group-hover/copy:opacity-100 transition-opacity">
+                         <pre class="tool-data-display">{{ prettyPrint(call.arguments) }}</pre>
+                         <button @click="copyToClipboardLocal(prettyPrint(call.arguments))" class="copy-button">
                            <ClipboardDocumentIcon class="h-3.5 w-3.5"/>
                          </button>
                        </div>
                      </div>
                      <div v-else class="mb-2">
-                        <h6 class="text-xs font-semibold text-gray-500 mb-0.5">Arguments:</h6>
-                        <p class="text-xs text-gray-500 italic">[No arguments provided]</p>
+                        <h6 class="tool-content-header">Arguments:</h6>
+                        <p class="tool-data-display italic">[No arguments provided]</p>
                      </div>
-
-                     <!-- Result/Error -->
                      <div v-if="call.status && call.status !== 'processing'">
-                          <h6 class="text-xs font-semibold mb-0.5" :class="call.status === 'error' ? 'text-red-600' : 'text-gray-600'">
+                          <h6 class="tool-content-header" :class="call.status === 'error' ? 'text-red-600' : 'text-gray-600'">
                               {{ call.status === 'error' ? 'Error:' : 'Result:' }}
                           </h6>
                           <div class="relative group/copy">
-                            <pre :class="['text-xs overflow-x-auto whitespace-pre-wrap break-words p-1.5 rounded border pr-6', call.status === 'error' ? 'text-red-600 bg-red-50 border-red-100' : 'text-gray-600 bg-white border-gray-100']">{{ prettyPrint(call.result) }}</pre>
-                            <button @click="copyToClipboardLocal(prettyPrint(call.result))"
-                                    title="Copy result"
-                                    class="absolute top-1 right-1 text-gray-400 hover:text-gray-600 bg-white/80 hover:bg-gray-100 p-0.5 rounded opacity-0 group-hover/copy:opacity-100 transition-opacity">
+                            <pre :class="['tool-data-display', call.status === 'error' ? 'tool-error-display' : 'tool-result-display']">{{ prettyPrint(call.result) }}</pre>
+                            <button @click="copyToClipboardLocal(prettyPrint(call.result))" class="copy-button">
                                <ClipboardDocumentIcon class="h-3.5 w-3.5"/>
                             </button>
                           </div>
-                          <!-- Retry Button -->
-                          <div v-if="call.status === 'error'" class="mt-1.5 flex items-center">
-                              <button
-                                  v-if="!call.retryCount || call.retryCount < MAX_RETRIES"
-                                  @click="emit('retryToolCall', call)"
-                                  class="text-xs bg-red-100 hover:bg-red-200 text-red-700 px-2 py-0.5 rounded transition-colors flex items-center space-x-1">
-                                  <ArrowPathIcon class="h-3 w-3"/>
-                                  <span>Retry</span>
-                              </button>
-                              <span v-else class="text-xs text-red-500 italic ml-1"> (Max retries reached)</span>
-                          </div>
                      </div>
-                     <!-- Processing Indicator (Optional, might be redundant with header) -->
-                     <!-- <p v-else class="text-xs text-yellow-600 italic">Processing...</p> -->
                   </div>
                 </template>
              </template>
 
-             <!-- === Render SUB-AGENT Details (Timeline) === -->
-             <template v-else-if="group.type === 'sub_agent' && group.subAgentCall?.tool_call_id">
-               <!-- Container for sub-agent intro and timeline -->
+            <template v-else-if="group.type === 'sub_agent' && group.subAgentCall?.tool_call_id">
                <div class="mb-3 bg-gray-50 p-2 rounded border border-gray-200">
-                 <h4 class="text-xs font-semibold text-gray-700 mb-1">Task delegated to {{ group.name }}:</h4>
-                 <pre class="text-xs text-gray-600 whitespace-pre-wrap break-words">{{ prettyPrint(group.subAgentCall.arguments) }}</pre>
+                 <h4 class="tool-content-header">Task delegated to {{ group.name }}:</h4>
+                 <pre class="tool-data-display">{{ prettyPrint(group.subAgentCall.arguments) }}</pre>
                </div>
                
-               <!-- Sub-agent's content/thoughts -->
-               <template v-if="group.subAgentContent">
-                 <h4 class="text-xs font-semibold text-gray-700 mb-1">{{ group.name }}'s Thoughts:</h4>
-                 <div class="bg-gray-50 p-2 rounded text-xs sub-agent-content">
-                   <div v-html="getMarkedContent(group.subAgentContent)" class="whitespace-pre-wrap text-gray-700"></div>
-                 </div>
-               </template>
-               
-               <!-- Sub-agent timeline - tool calls from the timeline -->
-               <template v-if="subAgentTimelines && subAgentTimelines[group.subAgentCall.tool_call_id] && subAgentTimelines[group.subAgentCall.tool_call_id].length > 0">
-                 <h4 class="text-xs font-semibold text-gray-700 mb-1">{{ group.name }}'s Tool Calls:</h4>
-                 <!-- Timeline events - show only tools -->
+               <template v-if="getTimelineEventsForGroup(group.subAgentCall.tool_call_id).length > 0">
+                 <h4 class="tool-content-header mb-1">{{ group.name }}'s Activity:</h4>
                  <div class="space-y-2">
-                   <template v-for="event in subAgentTimelines[group.subAgentCall.tool_call_id].filter(e => e.type === 'tool')" :key="event.id">
-                     <!-- Tool events -->
-                     <div class="border-l-2 border-indigo-200 pl-2 mb-2 tool-display-content">
-                       <h5 class="text-xs font-medium text-gray-700">{{ event.data.name }}</h5>
-                       <h6 class="text-xs font-semibold text-gray-500 mb-0.5">Arguments:</h6>
-                       <pre class="text-xs bg-gray-50 p-1 rounded">{{ prettyPrint(event.data.arguments) }}</pre>
-                       <h6 v-if="event.data.result" class="text-xs font-semibold text-gray-600 mb-0.5 mt-1">Result:</h6>
-                       <pre v-if="event.data.result" :class="['text-xs mt-1 p-1.5 rounded border', 
-                         event.data.status === 'error' ? 'bg-red-50 border-red-100 text-red-600' : 'bg-white border-gray-100 text-gray-600']">{{ prettyPrint(event.data.result) }}</pre>
+                   <template v-for="event in getTimelineEventsForGroup(group.subAgentCall.tool_call_id)" :key="event.id">
+                     <!-- Nested Tool Events -->
+                     <div v-if="event.type === 'tool'" class="nested-tool-event border-l-2 border-indigo-200 pl-2 py-1.5 bg-white rounded-r-md shadow-sm">
+                       <div class="flex items-center space-x-1.5 mb-1">
+                         <component :is="getToolTypeIcon(event.data.icon || event.data.name, 'tool')" class="h-3.5 w-3.5 text-indigo-500 flex-shrink-0" />
+                         <h5 class="font-medium text-gray-700">{{ event.data.name }}</h5>
+                         <!-- Status Pill for Nested Tool -->
+                         <span :class="['status-pill text-xs px-1.5 py-0.5 rounded-full flex items-center space-x-1 flex-shrink-0 ml-auto', getStatusColor(event.data.status, true)]">
+                            <component 
+                                v-if="event.data.status && ['processing', 'error', 'completed'].includes(event.data.status)" 
+                                :is="getStatusOrThoughtIcon('tool_status', event.data.status)" 
+                                :class="['h-3 w-3', {'animate-spin': event.data.status === 'processing'}]" 
+                            />
+                           <span v-if="getStatusText(event.data.status)">
+                             {{ getStatusText(event.data.status) }}
+                           </span>
+                         </span>
+                       </div>
+                       <div v-if="event.data.arguments && Object.keys(event.data.arguments).length > 0" class="mb-1">
+                         <h6 class="tool-content-header">Arguments:</h6>
+                         <pre class="tool-data-display nested-args">{{ prettyPrint(event.data.arguments) }}</pre>
+                       </div>
+                       <div v-if="event.data.result && event.data.status !== 'processing'">
+                         <h6 class="tool-content-header" :class="event.data.status === 'error' ? 'text-red-600' : 'text-gray-600'">
+                           {{ event.data.status === 'error' ? 'Error:' : 'Result:' }}
+                         </h6>
+                         <pre :class="['tool-data-display', event.data.status === 'error' ? 'tool-error-display' : 'tool-result-display']">{{ prettyPrint(event.data.result) }}</pre>
+                       </div>
+                     </div>
+                     <!-- Thought Events -->
+                     <div v-if="event.type === 'thought'" class="thought-event border-l-2 border-gray-300 pl-2 py-1.5 bg-gray-50/70 rounded-r-md">
+                        <div class="flex items-center space-x-1.5 mb-0.5">
+                           <component :is="getStatusOrThoughtIcon('thought')" class="h-3.5 w-3.5 text-gray-500 flex-shrink-0" />
+                           <h5 class="font-medium text-gray-600">Thought</h5>
+                        </div>
+                       <div v-html="getMarkedContent(event.content)" class="prose prose-sm prose-chatbot"></div>
                      </div>
                    </template>
                  </div>
                </template>
-               <p v-else-if="!group.subAgentContent && (!subAgentTimelines || !subAgentTimelines[group.subAgentCall.tool_call_id])" class="text-xs text-gray-500 italic">
+               <p v-else class="text-xs text-gray-500 italic">
                  [No detailed activity logged for {{ group.name }}]
                </p>
                
-               <!-- Final response section - make style consistent -->
-               <div class="mt-3 bg-gray-50 p-2 rounded border border-gray-200">
-                 <h4 class="text-xs font-semibold text-gray-700 mb-1">Final Response from {{ group.name }}:</h4>
-                 <pre class="text-xs text-gray-600 whitespace-pre-wrap break-words">{{ prettyPrint(group.subAgentCall.result) }}</pre>
-               </div>
              </template>
 
           </div>

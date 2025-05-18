@@ -26,8 +26,12 @@ interface UseChatApiAndStreamOptions {
   isLoading: Ref<boolean>;
   isRetrying: Ref<boolean>;
   newMessage: Ref<string>; // Needed for sending
-  // *** ADD subAgentTimelines from useToolStateAndLogic ***
-  subAgentTimelines: UnwrapNestedRefs<Record<string, Array<{ type: 'thought' | 'tool'; data: any; id: string }>>>;
+  // *** UPDATE subAgentTimelines type from useToolStateAndLogic ***
+  subAgentTimelines: UnwrapNestedRefs<Record<string, {
+    thought_messages: Array<{id: string, type: 'thought', content: string, status: 'streaming' | 'completed'}>;
+    tool_calls: Array<{id: string, type: 'tool', data: any}>;
+    status: 'in_progress' | 'completed' | 'error';
+  }>>;
   // Functions from useToolStateAndLogic
   addToolCallPlaceholder: (message: Message, chunk: StreamChunk) => void;
   updateToolResponse: (message: Message, chunk: StreamChunk) => void;
@@ -56,7 +60,11 @@ const getIconComponent = (iconName: string | null | undefined) => {
 // *** Helper function to compute grouped responses ***
 function computeGroupedTools(
   toolResponses: DisplayToolResponse[] | undefined,
-  timelines: Record<string, Array<{ type: 'thought' | 'tool'; data: any; id: string }>> // Added timelines parameter
+  timelines: Record<string, {
+    thought_messages: Array<{id: string, type: 'thought', content: string, status: 'streaming' | 'completed'}>;
+    tool_calls: Array<{id: string, type: 'tool', data: any}>;
+    status: 'in_progress' | 'completed' | 'error';
+  }>
 ): GroupedToolResponse[] {
     if (!toolResponses || toolResponses.length === 0) {
       return [];
@@ -137,9 +145,12 @@ function computeGroupedTools(
           }
           // *** Calculate nestedToolCallCount ***
           if (group.subAgentCall?.tool_call_id) {
-              const timeline = timelines[group.subAgentCall.tool_call_id];
-              // Count only items in the timeline with type 'tool'
-              group.nestedToolCallCount = timeline?.filter(event => event.type === 'tool').length || 0;
+              const timelineData = timelines[group.subAgentCall.tool_call_id];
+              // *** UPDATE to use timelineData.tool_calls ***
+              // Ensure each event in tool_calls has a 'type' property if filter relies on it
+              // Based on useToolStateAndLogic, tool_calls items are { id: string, type: 'tool', data: any }
+              // So event.type should be 'tool' for these items.
+              group.nestedToolCallCount = timelineData?.tool_calls?.filter(event => event.type === 'tool').length || 0;
           } else {
               group.nestedToolCallCount = 0;
           }
@@ -249,7 +260,7 @@ export function useChatApiAndStream({
       if (isForwardedSubAgentChunk) {
           // Retrieve sub-agent name from context
           const subAgentName = originalContext?.agent_name || 'unknown';
-          console.log(`Handling chunk from sub-agent: ${subAgentName}`, data);
+          DEBUG && console.log(`[API Stream] Handling chunk from sub-agent: ${subAgentName}, type: ${data.type}`); // Made less verbose
           
           // If this is content between tool calls, we need to display it
           if (data.type === 'content') {
@@ -283,11 +294,12 @@ export function useChatApiAndStream({
                   if (!hasFinalContentStarted.value) {
                       setIndicator(null, null); // Clear indicator when primary content starts
                       hasFinalContentStarted.value = true;
-                      DEBUG && console.log('[Stream] First primary content received, clearing indicator.');
+                      DEBUG && console.log('[API Stream] First primary content received, clearing indicator.');
                   }
                   // Look for duplicates before adding content
-                  const isDuplicate = subAgentTimelines[data.execution_context?.agent_name || '']?.some(item => 
-                    item.type === 'thought' && item.data.text === contentChunk.content
+                  const timelineEntry = subAgentTimelines[data.execution_context?.agent_name || ''];
+                  const isDuplicate = timelineEntry?.thought_messages?.some(item => 
+                    item.type === 'thought' && item.content === contentChunk.content
                   );
 
                   if (!isDuplicate) {
@@ -303,14 +315,14 @@ export function useChatApiAndStream({
               }
           } else if (data.type === 'tool_start') {
               const toolStartChunk = data as ToolStartChunk;
-              DEBUG && console.log('[Stream] Primary agent received tool_start:', toolStartChunk);
+              DEBUG && console.log(`[API Stream] Primary agent tool_start: ${toolStartChunk.name}`); // Made less verbose
               addToolCallPlaceholder(targetMessage, toolStartChunk); // For primary agent's tools
               if (toolStartChunk.name) {
                   setIndicator(`Running ${toolStartChunk.name}...`, toolStartChunk.icon ?? null);
               }
           } else if (data.type === 'tool_end') {
               const toolEndChunk = data as ToolEndChunk;
-              DEBUG && console.log('[Stream] Primary agent received tool_end:', toolEndChunk);
+              DEBUG && console.log(`[API Stream] Primary agent tool_end: ${toolEndChunk.name}`); // Made less verbose
               updateToolResponse(targetMessage, toolEndChunk); // For primary agent's tools
               
               // If this tool_end is for the sub-agent tool call itself (e.g. "SalesforceAgent" finishing)
@@ -322,31 +334,31 @@ export function useChatApiAndStream({
               }
           } else if (data.type === 'error' || data.type === 'error_chunk') {
               const errorChunk = data as ErrorChunk;
-              DEBUG && console.error('[Stream] Primary agent received error chunk:', errorChunk);
+              DEBUG && console.error('[API Stream] Primary agent received error chunk:', errorChunk.error.message); // Made less verbose
               updateToolResponse(targetMessage, errorChunk);
               setIndicator('Error occurred', 'thinking');
           } else if (data.type === 'planner_start') {
             const plannerStartChunk = data as PlannerStartChunk;
-            DEBUG && console.log("Planner phase started:", plannerStartChunk);
+            DEBUG && console.log("[API Stream] Planner phase started."); // Made less verbose
             setIndicator('Planning...', 'thinking');
             plannerState.isPlanning = true;
             plannerState.accumulatedPlanText = "";
             plannerState.error = null;
           } else if (data.type === 'planner_content_chunk') {
             const plannerContentChunk = data as PlannerContentChunk;
-            DEBUG && console.log("Planner content chunk:", plannerContentChunk.content);
+            DEBUG && console.log("[API Stream] Planner content chunk received."); // Made less verbose
             plannerState.accumulatedPlanText += plannerContentChunk.content;
           } else if (data.type === 'planner_error') {
             const plannerErrorChunk = data as PlannerErrorChunk;
-            DEBUG && console.error("Planner phase error:", plannerErrorChunk.error, plannerErrorChunk.details);
+            DEBUG && console.error("[API Stream] Planner phase error:", plannerErrorChunk.error); // Made less verbose
             plannerState.error = typeof plannerErrorChunk.error === 'string' ? { message: plannerErrorChunk.error } : plannerErrorChunk.error;
             if (plannerErrorChunk.details && typeof plannerState.error === 'object' && plannerState.error !== null) {
                 (plannerState.error as any).details = plannerErrorChunk.details;
             }
             setIndicator('Planning Error', 'thinking');
           } else if (data.type === 'planner_end') {
-            const plannerEndChunk = data as import('@/types/api').PlannerEndChunk;
-            DEBUG && console.log("Planner phase ended. Received chunk:", plannerEndChunk);
+            const plannerEndChunk = data as PlannerEndChunk;
+            DEBUG && console.log("[API Stream] Planner phase ended. Plan needed:", plannerEndChunk.plan_needed); // Made less verbose
 
             plannerState.isPlanning = false; 
 
@@ -356,11 +368,11 @@ export function useChatApiAndStream({
 
             if (!planTextToDisplay && plannerEndChunk.full_plan_text) {
                 planTextToDisplay = plannerEndChunk.full_plan_text;
-                DEBUG && console.log("Using full_plan_text from planner_end chunk.");
+                DEBUG && console.log("[API Stream] Using full_plan_text from planner_end chunk.");
             }
             
             if (!planTextToDisplay && plannerEndChunk.plan_steps && Array.isArray(plannerEndChunk.plan_steps) && plannerEndChunk.plan_steps.length > 0) {
-                DEBUG && console.log("Formatting plan_steps from planner_end chunk for display (steps only).");
+                DEBUG && console.log("[API Stream] Formatting plan_steps from planner_end chunk for display (steps only).");
                 planTextToDisplay = plannerEndChunk.plan_steps.map(step => `- ${step}`).join('\n'); 
             } else if (!planTextToDisplay && planWasNeededAccordingToChunk && plannerEndChunk.reasoning && !(plannerEndChunk.plan_steps && plannerEndChunk.plan_steps.length > 0) ) {
                 planTextToDisplay = `Agent Reasoning: ${plannerEndChunk.reasoning}\n\n(No specific plan steps were detailed further by the planner).`;
@@ -380,12 +392,12 @@ export function useChatApiAndStream({
                 targetMessage.planDetails.text = planTextToDisplay || ""; 
                 targetMessage.planDetails.status = hasErrorToDisplay ? 'error' : 'completed';
                 targetMessage.planDetails.error = plannerState.error;
-                DEBUG && console.log("Updated targetMessage.planDetails:", JSON.parse(JSON.stringify(targetMessage.planDetails)));
+                DEBUG && console.log("[API Stream] Updated targetMessage.planDetails. Status:", targetMessage.planDetails.status); // Made less verbose
             } else {
                 if (targetMessage.planDetails && targetMessage.planDetails.status === 'pending') {
                     targetMessage.planDetails = undefined; 
                 }
-                DEBUG && console.log("Planner indicated no plan was needed or generated no displayable output. No planDetails set/kept for message ID:", targetMessage.id);
+                DEBUG && console.log("[API Stream] Planner indicated no plan was needed or generated no displayable output. No planDetails set/kept for message ID:", targetMessage.id);
             }
             
             if (!hasErrorToDisplay) {
@@ -400,20 +412,20 @@ export function useChatApiAndStream({
               }
             }
           } else if (data.type === 'stream_start') {
-              DEBUG && console.log('Stream started.');
+              DEBUG && console.log('[API Stream] Stream started.');
               hasFinalContentStarted.value = false;
               plannerState.isPlanning = false;
               plannerState.accumulatedPlanText = "";
               plannerState.error = null;
           } else if (data.type === 'stream_end') {
-              DEBUG && console.log('Stream ended.');
+              DEBUG && console.log('[API Stream] Stream ended.');
               if (!hasFinalContentStarted.value && !plannerState.isPlanning && !activeToolCallInfo.value) {
-                  DEBUG && console.log('[Stream] Stream ended without primary output, planning, or tool activity for primary agent. Clearing indicator.');
+                  DEBUG && console.log('[API Stream] Stream ended without primary output, planning, or tool activity for primary agent. Clearing indicator.');
                   setIndicator(null, null);
               }
               plannerState.isPlanning = false;
           } else if (data.type === 'turn_boundary') {
-              DEBUG && console.log('[Stream] Received turn_boundary.');
+              DEBUG && console.log('[API Stream] Received turn_boundary.');
               // Only add for primary agent content turns, or if it's a general turn boundary
               // not specific to a sub-agent's internal dialogue that is already formatted.
               if (!isForwardedSubAgentChunk) { // Check if it's not a sub-agent chunk that might handle its own formatting
@@ -438,7 +450,7 @@ export function useChatApiAndStream({
                   const data = JSON.parse(jsonData) as StreamChunk;
                   handleStreamChunk(data, assistantMessage); // Call local handler
               } catch (e: any) {
-                   DEBUG && console.error('[Stream] Error parsing chunk:', e.message, 'Raw:', line.substring(0, 100));
+                   DEBUG && console.error('[API Stream] Error parsing chunk:', e.message, 'Raw line start:', line.substring(0, 30)); // Made less verbose
               }
           }
       }
@@ -531,7 +543,7 @@ export function useChatApiAndStream({
                               if (buffer.trim()) { // Process remaining buffer
                                   const lastBoundary = buffer.lastIndexOf('\n\n');
                                   buffer = processBuffer(buffer.substring(0, lastBoundary >= 0 ? lastBoundary : undefined), assistantMessageReactive);
-                                  if(buffer.trim()) DEBUG && console.warn("Stream ended with final unprocessed buffer:", buffer.substring(0,100))
+                                  if(buffer.trim()) DEBUG && console.warn("[API Stream] Stream ended with final unprocessed buffer content starting with:", buffer.substring(0,30)) // Made less verbose
                               }
                               // *** Pass subAgentTimelines to computeGroupedTools ***
                               assistantMessageReactive.groupedToolResponses = computeGroupedTools(
@@ -541,7 +553,7 @@ export function useChatApiAndStream({
                               break;
                           }
                           if (buffer.length > MAX_BUFFER_SIZE) {
-                              DEBUG && console.error("Buffer exceeded max size"); buffer = "";
+                              DEBUG && console.error("[API Stream] Buffer exceeded max size"); buffer = "";
                               assistantMessageReactive.content = '[Error: Response exceeded size limit]';
                               assistantMessageReactive.role = 'error'; // Change its role
                               // Optionally add more details to assistantMessageReactive.errorDetails or similar
@@ -551,7 +563,7 @@ export function useChatApiAndStream({
                           buffer = processBuffer(buffer, assistantMessageReactive); // Use local processBuffer
 
                       } catch (error) {
-                           DEBUG && console.error('Stream reading error:', error);
+                           DEBUG && console.error('[API Stream] Stream reading error:', error);
                            assistantMessageReactive.content = '[Error: Connection error while receiving data]';
                            assistantMessageReactive.role = 'error'; // Change its role
                            break;
@@ -586,7 +598,7 @@ export function useChatApiAndStream({
                     messages.value.splice(placeholderIndex, 1);
                }
 
-               DEBUG && console.error('Error during fetch:', error);
+               DEBUG && console.error('[API Stream] Error during fetch:', error);
               if (retryCount.value < MAX_RETRIES) {
                   const existingRetryMsgIndex = messages.value.findIndex(m => m.role === 'error' && m.isRetryMessage);
                   const retryMsgContent = `Connection issue. Retrying in ${RETRY_DELAYS[retryCount.value] / 1000}s... (${retryCount.value + 1}/${MAX_RETRIES})`;
@@ -659,7 +671,7 @@ export function useChatApiAndStream({
           toolResponse.result = result.result; // Assuming { result: ... }
           toolResponse.status = 'completed';
       } catch (error: unknown) {
-           DEBUG && console.error('[API] Tool retry failed:', error);
+           DEBUG && console.error('[API Retry] Tool retry failed:', error);
           let errMsg = 'Unknown error'; if (error instanceof Error) errMsg = error.message; else if (typeof error === 'string') errMsg = error;
           toolResponse.result = `Retry attempt ${toolResponse.retryCount} failed: ${errMsg}`;
           toolResponse.status = 'error';
@@ -670,7 +682,7 @@ export function useChatApiAndStream({
   const copyToClipboard = async (text: string) => {
       try {
           await navigator.clipboard.writeText(text);
-           DEBUG && console.log('Copied to clipboard');
+           DEBUG && console.log('[Util] Copied to clipboard');
       } catch (err) {
           console.error('Failed to copy text: ', err);
           // Maybe show feedback to user?

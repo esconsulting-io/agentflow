@@ -1,4 +1,4 @@
-import { ref, reactive, type Ref } from 'vue';
+import { ref, reactive, type Ref, watchEffect } from 'vue';
 // Import necessary types (Message, DisplayToolResponse, GroupedToolResponse, StreamChunk, etc.)
 // Ensure these types are exported from useChatState.ts or a dedicated types file
 import type { Message, DisplayToolResponse, GroupedToolResponse } from './useChatState';
@@ -20,14 +20,24 @@ const getBufferKey = (executionId: string) => `buffer_${executionId}`;
 
 // Define constants or import them if needed (e.g., PRIMARY_AGENT_NAME)
 const PRIMARY_AGENT_NAME = "MasterAgent"; // Define locally or import
-const DEBUG = process.env.NODE_ENV !== 'production'; // Define locally or import
+// const DEBUG = process.env.NODE_ENV !== 'production'; // Define locally or import
+// Let's use a more controllable debug flag for tool state, defaulting to false
+const DEBUG_TOOL_STATE = true; // Temporarily enable for detailed logs
 
-export function useToolStateAndLogic(messages: Ref<Message[]>) { // Accept messages ref as argument
+// Define these types at the module level or import if shared
+type TimelineThoughtEvent = { type: 'thought'; id: string; content: string; status?: 'streaming' | 'completed' };
+type TimelineToolEvent = { type: 'tool'; id: string; data: DisplayToolResponse };
+type TimelineEvent = TimelineThoughtEvent | TimelineToolEvent;
+
+export function useToolStateAndLogic(messages: Ref<Message[]>) {
 
   // --- Tool Display State ---
   const expandedTools = ref<{ [key: string]: boolean }>({});
   const subAgentContentBuffer = reactive<Record<string, string>>({});
-  const subAgentTimelines = reactive<Record<string, Array<{ type: 'thought' | 'tool'; data: any; id: string }>>>({});
+  const subAgentTimelines = reactive<Record<string, {
+    events: Array<TimelineEvent>; // Changed from thought_messages and tool_calls
+    status: 'in_progress' | 'completed' | 'error';
+  }>>({});
   const orphanedTimelineAdditions = reactive<Record<string, string[]>>({});
 
   // --- DEFINE generateTimelineItemId HERE ---
@@ -39,136 +49,131 @@ export function useToolStateAndLogic(messages: Ref<Message[]>) { // Accept messa
   // --- Logic Functions (Moved from ChatInterface) ---
 
   const updateSubAgentContent = (message: Message, chunk: StreamChunk) => {
-    // Get the parent tool call ID (the ID of the SubAgent call)
-    const parentToolCallId = chunk.parent_execution_context?.tool_call_id;
+    const parentContextFromChunk = chunk.parent_execution_context;
+    const parentToolCallId = parentContextFromChunk?.tool_call_id;
+
     if (!parentToolCallId) {
-      DEBUG && console.warn('Missing parent tool_call_id in forwarded sub-agent chunk:', chunk);
+      DEBUG_TOOL_STATE && console.warn('[ToolState] updateSubAgentContent: Missing parent_tool_call_id for chunk:', chunk.type, chunk);
       return;
     }
 
-    // Ensure timeline exists
     if (!subAgentTimelines[parentToolCallId]) {
-      subAgentTimelines[parentToolCallId] = [];
+      subAgentTimelines[parentToolCallId] = {
+        events: [], // Initialize single events array
+        status: 'in_progress',
+      };
+      DEBUG_TOOL_STATE && console.log(`[ToolState SubAgent Timeline INIT for ${parentToolCallId}]`);
     }
     const timeline = subAgentTimelines[parentToolCallId];
-
-    // Find the corresponding grouped tool response in the message
-    const groupedResponse = message.groupedToolResponses?.find(group => 
-      group.type === 'sub_agent' && 
-      group.subAgentCall?.tool_call_id === parentToolCallId
-    );
-
-    // Handle different chunk types
     const chunkType = chunk.type;
-    DEBUG && console.log(`[SubAgent ${parentToolCallId}] Processing ${chunkType} chunk`);
+    const nestedToolContext = chunk.execution_context;
+
+    const lastEvent = timeline.events[timeline.events.length - 1];
+    if ((chunkType === 'tool_start' || chunkType === 'tool_end' || chunkType === 'error' || chunkType === 'error_chunk') && 
+        lastEvent?.type === 'thought' && lastEvent.status === 'streaming') {
+      lastEvent.status = 'completed';
+    }
 
     if (chunkType === 'tool_start') {
       const toolStartChunk = chunk as ToolStartChunk;
-      
-      timeline.push({
-        type: 'tool',
-        id: toolStartChunk.tool_call_id || `tool_${Date.now()}`,
-        data: {
-          tool_call_id: toolStartChunk.tool_call_id,
-          name: toolStartChunk.name,
-          arguments: toolStartChunk.arguments,
-          status: 'processing',
-          result: null,
-          agent_name: chunk.execution_context?.agent_name
-        }
-      });
-      
-      DEBUG && console.log(`[SubAgent ${parentToolCallId}] Added tool_start: ${toolStartChunk.name}`);
-    } 
-    else if (chunkType === 'tool_end') {
-      const toolEndChunk = chunk as ToolEndChunk;
-      const toolEvent = timeline.find(event => 
-        event.type === 'tool' && 
-        event.data?.tool_call_id === toolEndChunk.tool_call_id
-      );
-      
-      if (toolEvent && toolEvent.type === 'tool') {
-        toolEvent.data.status = toolEndChunk.has_error ? 'error' : 'completed';
-        toolEvent.data.result = toolEndChunk.content;
-        DEBUG && console.log(`[SubAgent ${parentToolCallId}] Updated tool_end: ${toolEndChunk.name}`);
-      } else {
-        DEBUG && console.warn(`[SubAgent ${parentToolCallId}] Could not find matching tool_start for tool_end:`, toolEndChunk);
-      }
-    }
-    else if (chunkType === 'content') {
-      const contentChunk = chunk as ContentChunk;
-      if (contentChunk.content) {
-        // Check if content contains multiple thoughts (has multiple sentences)
-        const content = contentChunk.content.trim();
-        
-        // Also accumulate content in the groupedResponse if available
-        if (groupedResponse && content) {
-          if (!groupedResponse.subAgentContent) {
-            groupedResponse.subAgentContent = '';
-          }
-          groupedResponse.subAgentContent += content;
-        }
-        
-        if (content.includes('. ') || content.includes('.\n')) {
-          // Split by sentences but preserve paragraphs
-          const thoughts = content
-            .split(/(?<=\. |\.\n)/)
-            .filter(thought => thought.trim().length > 0);
-            
-          thoughts.forEach(thought => {
-            timeline.push({
-              type: 'thought',
-              id: generateTimelineItemId(),
-              data: {
-                text: thought.trim(),
-                agent: chunk.execution_context?.agent_name || 'SubAgent',
-                isError: false,
-                timestamp: Date.now()
-              }
-            });
-          });
-        } else {
-          // Single thought
-          timeline.push({
-            type: 'thought',
-            id: generateTimelineItemId(),
+      if (nestedToolContext?.agent_name === parentContextFromChunk?.tool_name && toolStartChunk.name) {
+        const existingToolCall = timeline.events.find(ev => ev.type === 'tool' && ev.id === toolStartChunk.tool_call_id);
+        if (!existingToolCall) {
+          timeline.events.push({ // Push to single events array
+            type: 'tool',
+            id: toolStartChunk.tool_call_id,
             data: {
-              text: content,
-              agent: chunk.execution_context?.agent_name || 'SubAgent',
-              isError: false,
-              timestamp: Date.now()
-            }
+              tool_call_id: toolStartChunk.tool_call_id,
+              name: toolStartChunk.name,
+              arguments: toolStartChunk.arguments,
+              status: 'processing',
+              result: null,
+              icon: toolStartChunk.icon,
+              execution_context: nestedToolContext,
+              call_id: nestedToolContext?.execution_id || toolStartChunk.tool_call_id,
+              parent_tool_call_id: parentToolCallId, // The sub-agent's invocation ID
+              retryCount: 0,
+              nestedToolResponses: [],
+            } as DisplayToolResponse,
           });
+          DEBUG_TOOL_STATE && console.log(`[Timeline: ${parentToolCallId}] Added nested tool_start: ${toolStartChunk.name} (ID: ${toolStartChunk.tool_call_id})`);
         }
-        DEBUG && console.log(`[SubAgent ${parentToolCallId}] Added thought content: ${contentChunk.content.substring(0, 30)}...`);
+      }
+    } else if (chunkType === 'tool_end') {
+      const toolEndChunk = chunk as ToolEndChunk;
+      if (toolEndChunk.tool_call_id === parentToolCallId && toolEndChunk.name === parentContextFromChunk?.tool_name) {
+        timeline.status = toolEndChunk.has_error ? 'error' : 'completed';
+        if (lastEvent?.type === 'thought' && lastEvent.status === 'streaming') {
+          lastEvent.status = 'completed';
+        }
+        DEBUG_TOOL_STATE && console.log(`[Timeline: ${parentToolCallId}] Marked as ${timeline.status} (sub-agent itself ended).`);
+      } else if (nestedToolContext?.agent_name === parentContextFromChunk?.tool_name) {
+        const toolEvent = timeline.events.find(event => event.type === 'tool' && event.id === toolEndChunk.tool_call_id) as TimelineToolEvent | undefined;
+        if (toolEvent) {
+          toolEvent.data.status = toolEndChunk.has_error ? 'error' : 'completed';
+          toolEvent.data.result = toolEndChunk.content;
+          toolEvent.data.execution_context = nestedToolContext;
+          DEBUG_TOOL_STATE && console.log(`[Timeline: ${parentToolCallId}] Updated nested tool_end: ${toolEndChunk.name} (ID: ${toolEndChunk.tool_call_id}), Status: ${toolEvent.data.status}`);
+        } else {
+          DEBUG_TOOL_STATE && console.warn(`[Timeline: ${parentToolCallId}] No matching nested tool_start for tool_end: ${toolEndChunk.name} (ID: ${toolEndChunk.tool_call_id})`);
+        }
+      }
+    } else if (chunkType === 'content') {
+      const contentChunk = chunk as ContentChunk;
+      if (nestedToolContext?.agent_name === parentContextFromChunk?.tool_name &&
+          !nestedToolContext?.tool_name &&
+          contentChunk.content && typeof contentChunk.content === 'string' && contentChunk.content.trim().length > 0) {
+        
+        const currentContent = contentChunk.content;
+        const thoughtId = (nestedToolContext as any)?.message_id || (chunk as any)?.message_id || generateTimelineItemId();
+
+        if (lastEvent?.type === 'thought' && lastEvent.status === 'streaming') {
+          lastEvent.content += currentContent;
+        } else {
+          timeline.events.push({ // Push to single events array
+            id: thoughtId,
+            type: 'thought',
+            content: currentContent,
+            status: 'streaming',
+          } as TimelineThoughtEvent);
+        }
+        DEBUG_TOOL_STATE && console.log(`[Timeline: ${parentToolCallId}] Added/Appended thought from ${nestedToolContext?.agent_name}. ID: ${thoughtId}`);
+      }
+    } else if (chunkType === 'error' || chunkType === 'error_chunk') {
+      const errorChunk = chunk as ErrorChunk;
+      if (errorChunk.tool_call_id === parentToolCallId && errorChunk.name === parentContextFromChunk?.tool_name) {
+        timeline.status = 'error';
+        DEBUG_TOOL_STATE && console.error(`[Timeline: ${parentToolCallId}] Marked as ERROR (sub-agent itself failed). Error:`, errorChunk.error);
+      } else if (nestedToolContext?.agent_name === parentContextFromChunk?.tool_name) {
+        const toolEvent = timeline.events.find(event => event.type === 'tool' && event.id === errorChunk.tool_call_id) as TimelineToolEvent | undefined;
+        if (toolEvent) {
+          toolEvent.data.status = 'error';
+          toolEvent.data.result = errorChunk.error || { message: 'Unknown error in nested tool' };
+          DEBUG_TOOL_STATE && console.error(`[Timeline: ${parentToolCallId}] Error in nested tool: ${errorChunk.name} (ID: ${errorChunk.tool_call_id}). Error:`, errorChunk.error);
+        }
       }
     }
   };
 
   const updateToolResponse = (message: Message, chunk: StreamChunk) => {
     let toolCallId: string | null | undefined = null;
-    let toolNameFromChunk: string | null | undefined = null; // For error reporting
+    let toolNameFromChunk: string | null | undefined = null;
 
-    // This function handles final results or errors for tools.
-    // It primarily expects 'tool_end' or 'error_chunk'/'error' types that are tool-related.
     if (chunk.type === 'tool_end') {
       const toolEndChunk = chunk as ToolEndChunk;
       toolCallId = toolEndChunk.tool_call_id;
       toolNameFromChunk = toolEndChunk.name;
     } else if (chunk.type === 'error' || chunk.type === 'error_chunk') {
       const errorChunk = chunk as ErrorChunk;
-      // An error chunk might or might not be tied to a specific tool_call_id
       toolCallId = errorChunk.tool_call_id; 
       toolNameFromChunk = errorChunk.name;
     } else {
-      // console.warn(`updateToolResponse: Received unsuitable chunk type: ${chunk.type}`);
-      return; // Not a chunk type this function processes
+      return; 
     }
 
     if (!message.toolResponses || !toolCallId) {
       if (!toolCallId && (chunk.type === 'error' || chunk.type === 'error_chunk')) {
-        DEBUG && console.warn(`updateToolResponse: Received '${chunk.type}' without a tool_call_id. This might be a general agent error.`, chunk);
-        // TODO: Handle general (non-tool-specific) errors if needed by, for example, adding to message.errors array
+        DEBUG_TOOL_STATE && console.warn(`[ToolState] updateToolResponse: Received '${chunk.type}' without a tool_call_id.`);
       }
       return;
     }
@@ -176,43 +181,75 @@ export function useToolStateAndLogic(messages: Ref<Message[]>) { // Accept messa
     const toolResponse = message.toolResponses.find(tr => tr.tool_call_id === toolCallId);
 
     if (toolResponse) {
-      let parsedResult: any;
-      let status: 'completed' | 'error' = 'completed';
+      let parsedResultOrContent: any; // Can be string or object
+      let status: 'completed' | 'error' = toolResponse.status === 'error' ? 'error' : 'completed'; // Preserve existing error status
 
       if (chunk.type === 'tool_end') {
-        const toolEndChunk = chunk as ToolEndChunk; // Already asserted
-        // Safely access content, as it's optional on ToolEndChunk interface
-        if (typeof toolEndChunk.content === 'string') {
+        const toolEndChunk = chunk as ToolEndChunk;
+        parsedResultOrContent = toolEndChunk.content; // Start with raw content
+
+        // Handle sub-agent completion specifically
+        if (toolResponse.execution_context?.callable_type === 'sub_agent' && typeof toolEndChunk.content === 'string') {
           try {
-            parsedResult = JSON.parse(toolEndChunk.content);
-            if (typeof parsedResult === 'object' && parsedResult !== null && parsedResult.error) {
-              status = 'error';
-              DEBUG && console.warn(`Tool ${toolResponse.name} (ID: ${toolCallId}) result content indicates error`, parsedResult);
-              parsedResult = parsedResult.error; // Use the error object as the result
-            } else if (toolResponse.execution_context?.callable_type === 'sub_agent') {
-              parsedResult = parsedResult?.result ?? parsedResult;
+            const subAgentCompletionData = JSON.parse(toolEndChunk.content);
+            if (subAgentCompletionData && subAgentCompletionData.type === 'sub_agent_stream_completed') {
+              // Use the actual sub_agent_output as the result for display
+              parsedResultOrContent = subAgentCompletionData.sub_agent_output || `Sub-agent ${toolResponse.name} finished.`;
+              status = subAgentCompletionData.status === 'error' || toolEndChunk.has_error ? 'error' : 'completed';
+              
+              // Mark the sub-agent's timeline and its last thought as completed
+              const subAgentTimeline = subAgentTimelines[toolCallId];
+              if (subAgentTimeline) {
+                subAgentTimeline.status = status;
+                const lastSubAgentThought = subAgentTimeline.events[subAgentTimeline.events.length - 1];
+                if (lastSubAgentThought && lastSubAgentThought.type === 'thought' && lastSubAgentThought.status === 'streaming') {
+                  // If the last thought's content is identical to the sub_agent_output,
+                  // we can mark it as completed and rely on the main result.
+                  // Otherwise, it might be an earlier distinct thought.
+                  if (lastSubAgentThought.content.trim() === (subAgentCompletionData.sub_agent_output || "").trim()) {
+                     lastSubAgentThought.status = 'completed';
+                     // Optionally, remove this last thought if it's purely redundant with the final output
+                     // This depends on whether you want to show the "final output" as a distinct thought or only in the result.
+                     // For now, just mark as completed.
+                  }
+                }
+              }
+            } else {
+              // If it's a sub-agent but not the specific completion structure, parse normally if possible
+              try {
+                 parsedResultOrContent = JSON.parse(toolEndChunk.content);
+              } catch(e) { /* use raw content if not JSON */ }
             }
           } catch (e) {
-            parsedResult = toolEndChunk.content;
-            DEBUG && console.warn(`Tool result for ${toolResponse.name} (ID: ${toolCallId}) not valid JSON, using raw content.`, parsedResult);
+            // Content was not JSON or not the expected structure, use raw content for sub-agent if not handled above
+            DEBUG_TOOL_STATE && console.warn(`[ToolState] Sub-agent ${toolResponse.name} (ID: ${toolCallId}) content not standard JSON completion, using raw/semi-parsed.`);
           }
-        } else if (toolEndChunk.content === null || toolEndChunk.content === undefined) {
-          // Handle cases where content is explicitly null or undefined.
-          // This could be a successful tool run with no specific output.
-          parsedResult = toolResponse.execution_context?.callable_type === 'sub_agent' ? { status: "success", type: "sub_agent", result: null } : null;
-          DEBUG && console.log(`Tool ${toolResponse.name} (ID: ${toolCallId}) ended with no content.`);
+        } else if (typeof toolEndChunk.content === 'string') { // For regular tools
+          try {
+            parsedResultOrContent = JSON.parse(toolEndChunk.content);
+            if (typeof parsedResultOrContent === 'object' && parsedResultOrContent !== null && parsedResultOrContent.error) {
+              status = 'error';
+              parsedResultOrContent = parsedResultOrContent.error; 
+            }
+          } catch (e) {
+            // Not JSON, use raw content
+          }
         }
+        
+        if (toolEndChunk.has_error) status = 'error'; // Explicit error flag from chunk overrides
+
       } else if (chunk.type === 'error' || chunk.type === 'error_chunk') {
-        const errorChunk = chunk as ErrorChunk; // Already asserted
-        parsedResult = errorChunk.error; // error property is mandatory on ErrorChunk
+        const errorChunk = chunk as ErrorChunk; 
+        parsedResultOrContent = errorChunk.error || { message: "Unknown error occurred" };
         status = 'error';
-        DEBUG && console.warn(`Explicit error for tool ${toolResponse.name || toolNameFromChunk} (ID: ${toolCallId})`, parsedResult);
+        DEBUG_TOOL_STATE && console.warn(`[ToolState] Explicit error for tool ${toolResponse.name || toolNameFromChunk} (ID: ${toolCallId})`, parsedResultOrContent);
       }
       
-      toolResponse.result = parsedResult;
+      toolResponse.result = parsedResultOrContent;
       toolResponse.status = status;
+      // DEBUG_TOOL_STATE && console.log(`[ToolState] Updated tool ${toolResponse.name} (ID: ${toolCallId}) status: ${status}`);
     } else {
-      DEBUG && console.warn(`updateToolResponse: Could not find existing toolResponse for tool_call_id: ${toolCallId}`);
+      DEBUG_TOOL_STATE && console.warn(`[ToolState] updateToolResponse: Could not find toolResponse for tool_call_id: ${toolCallId}`);
     }
   };
 
@@ -235,7 +272,7 @@ export function useToolStateAndLogic(messages: Ref<Message[]>) { // Accept messa
     const executionId = context?.execution_id;
 
     if (!placeholderId || !toolName || !context || !executionId) {
-      DEBUG && console.warn("addToolCallPlaceholder: Missing required IDs from tool_start chunk", chunk);
+      DEBUG_TOOL_STATE && console.warn("[ToolState] addToolCallPlaceholder: Missing required IDs from tool_start chunk", chunk.type, chunk.name);
       return;
     }
     if (message.toolResponses.some(tr => tr.tool_call_id === placeholderId)) {
@@ -257,25 +294,28 @@ export function useToolStateAndLogic(messages: Ref<Message[]>) { // Accept messa
     });
 
     message.toolResponses.push(newPlaceholder);
-    DEBUG && console.log(`Added placeholder ${placeholderId} ('${toolName}') to main list with icon: ${icon}`);
+    DEBUG_TOOL_STATE && console.log(`[ToolState] Added placeholder ${placeholderId} ('${toolName}') to main list with icon: ${icon}`);
 
     if (context.callable_type === 'sub_agent') {
       const timelineKey = placeholderId;
       if (!subAgentTimelines[timelineKey]) {
-        subAgentTimelines[timelineKey] = [];
-        DEBUG && console.log(`Initialized timeline for top-level sub-agent ${toolName} (Timeline Key: ${timelineKey})`);
+        subAgentTimelines[timelineKey] = {
+          events: [],
+          status: 'in_progress',
+        };
+        DEBUG_TOOL_STATE && console.log(`[ToolState] Initialized timeline for top-level sub-agent ${toolName} (Timeline Key: ${timelineKey})`);
         
         if (orphanedTimelineAdditions[executionId]) {
-          DEBUG && console.log(`Processing ${orphanedTimelineAdditions[executionId].length} orphaned children for parent ${toolName} (Timeline Key: ${timelineKey}, Exec ID: ${executionId})`);
+          DEBUG_TOOL_STATE && console.log(`[ToolState] Processing ${orphanedTimelineAdditions[executionId].length} orphaned children for parent ${toolName} (Timeline Key: ${timelineKey}, Exec ID: ${executionId})`);
           orphanedTimelineAdditions[executionId].forEach(orphanToolCallId => {
             const orphanPlaceholder = message.toolResponses?.find(tr => tr.tool_call_id === orphanToolCallId);
             if (orphanPlaceholder) {
-              if (!subAgentTimelines[timelineKey].find(item => item.id === orphanToolCallId)) {
-                subAgentTimelines[timelineKey].push({ type: 'tool', data: orphanPlaceholder, id: orphanToolCallId });
-                DEBUG && console.log(`Added buffered nested tool ${orphanToolCallId} to timeline ${timelineKey}`);
+              if (!subAgentTimelines[timelineKey].events.find(item => item.id === orphanToolCallId)) {
+                subAgentTimelines[timelineKey].events.push({ type: 'tool', id: orphanToolCallId, data: orphanPlaceholder });
+                DEBUG_TOOL_STATE && console.log(`[ToolState] Added buffered nested tool ${orphanToolCallId} to timeline ${timelineKey}`);
               }
             } else {
-              DEBUG && console.error(`Could not find placeholder for buffered orphan ID ${orphanToolCallId}`);
+              DEBUG_TOOL_STATE && console.error(`[ToolState] Could not find placeholder for buffered orphan ID ${orphanToolCallId}`);
             }
           });
           delete orphanedTimelineAdditions[executionId];
@@ -284,13 +324,14 @@ export function useToolStateAndLogic(messages: Ref<Message[]>) { // Accept messa
         const bufferKey = getBufferKey(executionId);
         if (subAgentContentBuffer[bufferKey]) {
             const bufferedContent = subAgentContentBuffer[bufferKey];
-            subAgentTimelines[timelineKey].push({ 
-                type: 'thought', 
-                data: { text: bufferedContent, agent: toolName, isError: false },
-                id: generateTimelineItemId() 
-            });
+            subAgentTimelines[timelineKey].events.push({
+                id: generateTimelineItemId(),
+                type: 'thought',
+                content: bufferedContent,
+                status: 'streaming',
+            } as TimelineThoughtEvent);
             delete subAgentContentBuffer[bufferKey];
-            DEBUG && console.log(`Processed buffered content for sub-agent ${toolName} using buffer key ${bufferKey}`);
+            DEBUG_TOOL_STATE && console.log(`[ToolState] Processed buffered content for sub-agent ${toolName} using buffer key ${bufferKey}`);
         }
 
       }
@@ -312,7 +353,7 @@ export function useToolStateAndLogic(messages: Ref<Message[]>) { // Accept messa
                                  
         if (parentTimelineKey && subAgentTimelines[parentTimelineKey]) {
           // Add to nested timeline for this sub-agent
-          subAgentTimelines[parentTimelineKey].push({
+          subAgentTimelines[parentTimelineKey].events.push({
             type: 'tool',
             id: `tool_${toolCallId}`,
             data: {
@@ -322,7 +363,7 @@ export function useToolStateAndLogic(messages: Ref<Message[]>) { // Accept messa
               status: 'processing',
               result: null
             }
-          });
+          } as TimelineToolEvent);
         }
       }
     }
@@ -345,6 +386,11 @@ export function useToolStateAndLogic(messages: Ref<Message[]>) { // Accept messa
       clearReactiveObjectLocal(subAgentTimelines);
       clearReactiveObjectLocal(orphanedTimelineAdditions);
   };
+
+  // Move watchEffect inside the composable function
+  watchEffect(() => {
+    console.log('[useToolStateAndLogic] subAgentTimelines updated:', JSON.parse(JSON.stringify(subAgentTimelines)));
+  });
 
   // --- Return state and functions ---
   return {

@@ -7,7 +7,7 @@ from core.config import MASTER_AGENT_NAME
 
 logger = logging.getLogger(__name__)
 
-@planner()
+# @planner()
 @agent(
     name=MASTER_AGENT_NAME,
     description="The primary orchestrating agent capable of planning complex tasks.",
