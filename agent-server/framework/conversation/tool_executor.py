@@ -28,6 +28,7 @@ from collections.abc import AsyncGenerator
 from asyncio import Queue
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
+from enum import Enum
 
 from pydantic import ValidationError
 
@@ -711,11 +712,12 @@ class ToolExecutor:
         try:
             # --- Get Tool Instance to access metadata ---
             tool_instance: BaseTool | None = self.agent.tool_manager.get_tool(tool_name)
-            if tool_instance:
-                tool_icon = tool_instance.icon 
-            else:
-                 self.logger.error(f"Tool '{tool_name}' instance not found during execution!")
+            if not tool_instance: # Check for tool existence FIRST
+                 self.logger.error(f"Tool '{tool_name}' instance not found during execution planning!")
+                 # This specific error will be caught by the broader try-except and handled by _handle_streaming_execution_error
                  raise ToolNotFoundError(message=f"Tool '{tool_name}' not found during execution.", tool_name=tool_name)
+            
+            tool_icon = tool_instance.icon # Now safe to access icon
 
             # 1. Call Agent's Tool Method
             tool_call_result, execution_id, callable_type = await self.agent.call_tool(

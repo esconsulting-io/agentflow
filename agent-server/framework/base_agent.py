@@ -68,7 +68,7 @@ from .base_tool import BaseTool
 # Framework imports
 from .enhanced_logger import LogEventType, get_logger
 from .llm_service import LLMService
-from .models import AgentResponse, ToolResponse, RetryStrategy, ChunkType, create_error_chunk
+from .models import AgentResponse, ToolResponse, RetryStrategy, ChunkType, create_error_chunk, MessageRole, HistoryMessage
 from .openai_utils import (
     convert_to_openai_messages,
 )
@@ -564,36 +564,40 @@ class BaseAgent:
     async def run(
         self,
         message: str,
-        history: list[dict] | None = None,
+        history: list[dict | HistoryMessage] | None = None, # Can be List[HistoryMessage] or List[Dict]
         stream: bool = True,
         parent_call_id: str | None = None,
         conversation_id: str | None = None,
         message_id: str | None = None,
     ) -> AgentResponse | AsyncGenerator[dict[str, Any], None]:
         """
-        Run the agent by delegating to the ConversationManager.
+        Run the agent.
+        If a planner is configured, it will use the planner-solver pattern.
+        Otherwise, it delegates to the ConversationManager for standard execution.
         """
         current_message_id = message_id or str(uuid.uuid4())
-        # Agent run call_id is for the whole operation (plan + solve if planner is used)
         agent_run_call_id = self.call_tracker.start_call(
             call_type="agent_run",
             parent_execution_id=parent_call_id,
             agent_name=self.name,
-            message=message,
+            message=message, # Log the incoming message summary
         )
 
         with logger.with_context(
             conversation_id=conversation_id,
             message_id=current_message_id,
-            call_id=agent_run_call_id, # This is the agent_run_call_id
+            call_id=agent_run_call_id, # This is the agent_run_call_id for the entire run
             agent=self.name,
         ):
             try:
                 if hasattr(self, '_planner_config'):
                     # --- Execute with Planner ---
+                    # The _run_with_planner method is responsible for its own
+                    # history and message handling when interacting with the planner LLM
+                    # and subsequently when calling ConversationManager for the solver phase.
                     response_gen_or_obj = self._run_with_planner(
                         original_message=message,
-                        original_history=history,
+                        original_history=history, # Pass original history for planner
                         stream=stream,
                         conversation_id=conversation_id,
                         current_message_id=current_message_id,
@@ -602,7 +606,9 @@ class BaseAgent:
                     if stream:
                         async def stream_wrapper():
                             try:
-                                async for chunk in response_gen_or_obj:
+                                # _run_with_planner returns an async generator directly
+                                generator = response_gen_or_obj
+                                async for chunk in generator:
                                     yield chunk
                                 self.call_tracker.end_call(execution_id=agent_run_call_id, result={"status": "stream_completed"})
                             except Exception as e_wrapper:
@@ -611,17 +617,24 @@ class BaseAgent:
                         return stream_wrapper()
                     else: # Non-streaming planner path
                         final_response_data = None
-                        async for chunk in response_gen_or_obj:
-                            if isinstance(chunk, dict) and "final_response_object" in chunk:
-                                final_response_data = chunk["final_response_object"]
-                                break # We got the single object we expect in non-streaming mode
-                        
+                        # _run_with_planner returns an async generator.
+                        # For non-streaming, this generator yields a single dict: {"final_response_object": AgentResponse}
+                        async for single_yielded_item in response_gen_or_obj:
+                            if isinstance(single_yielded_item, dict) and "final_response_object" in single_yielded_item:
+                                final_response_data = single_yielded_item["final_response_object"]
+                            else:
+                                # Log an error if the yielded item is not the expected dict
+                                logger.error(
+                                    f"Planner non-streaming path from _run_with_planner yielded unexpected item type: {type(single_yielded_item)}. Item: {str(single_yielded_item)[:200]}",
+                                    extra={"agent_run_call_id": agent_run_call_id}
+                                )
+                            break # We only expect one item from the generator in non-streaming mode
+
                         if not isinstance(final_response_data, AgentResponse):
                             logger.error(
-                                f"Planner non-streaming path did not yield a final AgentResponse. Got: {type(final_response_data)}",
+                                f"Planner non-streaming path did not result in a final AgentResponse. Got: {type(final_response_data)}",
                                 extra={"agent_run_call_id": agent_run_call_id}
                             )
-                            # Create a default error AgentResponse
                             final_response_data = AgentResponse(
                                 content="Error: Planner failed to produce a valid response.",
                                 error="PlannerInternalError",
@@ -629,55 +642,93 @@ class BaseAgent:
                                 conversation_id=conversation_id,
                                 message_id=current_message_id
                             )
-                        # MODIFICATION END
                         self.call_tracker.end_call(execution_id=agent_run_call_id, result=final_response_data)
-                        logger.info("Agent run (with planner) completion (non-streaming)", agent_run_call_id=agent_run_call_id)
+                        logger.info(f"Agent run (with planner) completion (non-streaming), agent_run_call_id: {agent_run_call_id}")
                         return final_response_data
 
                 else:
-                    # --- Execute without Planner (existing logic) ---
-                    messages_for_agent = convert_to_openai_messages(history) if history else []
-                    messages_for_agent.insert(0, {"role": "system", "content": self.system_prompt})
-                    messages_for_agent.append({"role": "user", "content": message})
+                    # --- Execute without Planner ---
+                    prior_history_for_llm = []
+                    if history:
+                        for item_from_history in history:
+                            # Determine role and content first, as they are always needed.
+                            # Handle both Pydantic models and dicts gracefully.
+                            if hasattr(item_from_history, 'model_dump'):
+                                item_dict = item_from_history.model_dump(mode='json', exclude_none=True) 
+                            elif isinstance(item_from_history, dict):
+                                item_dict = item_from_history
+                            else:
+                                logger.warning(f"Skipping unexpected history item type: {type(item_from_history)}")
+                                continue
 
-                    convo_manager = Conversation( # Standard conversation
+                            role = item_dict.get("role")
+                            content = item_dict.get("content", "")
+
+                            if not role:
+                                logger.warning(f"History item missing 'role': {item_dict}")
+                                continue
+                            
+                            llm_message: Dict[str, Any] = {"role": role, "content": content} # Send role as string
+
+                            # Add fields specific to certain roles, as per OpenAI spec
+                            if role == MessageRole.ASSISTANT:
+                                if "tool_calls" in item_dict and item_dict["tool_calls"]:
+                                    llm_message["tool_calls"] = item_dict["tool_calls"]
+                                if llm_message["content"] is None and llm_message.get("tool_calls"):
+                                    llm_message["content"] = ""
+
+                            elif role == MessageRole.TOOL:
+                                if "tool_call_id" in item_dict:
+                                    llm_message["tool_call_id"] = item_dict["tool_call_id"]
+                                else:
+                                    logger.warning(f"Tool message missing 'tool_call_id': {item_dict}")
+                            
+                            prior_history_for_llm.append(llm_message)
+                    
+                    # Now prior_history_for_llm contains only the fields needed by the LLM
+
+                    convo_manager = Conversation( 
                         agent_name=self.name,
-                        agent_id=agent_run_call_id, # Use agent_run_call_id
+                        agent_id=agent_run_call_id, 
                         llm_service=self.llm_service,
                         tool_manager=self.tool_manager,
-                        system_prompt=self.system_prompt, # Agent's own system prompt
-                        llm_config=self.llm_config,      # Agent's own LLM config
+                        system_prompt=self.system_prompt, # BaseAgent provides its specific system_prompt
+                        llm_config=self.llm_config,      
                         tool_executor=self.call_tool
                     )
 
+                    # ConversationManager.run will handle its system prompt and add the current 'message'.
                     if stream:
-                        # This generator is now what's returned
                         response_gen = await convo_manager.run(
-                            message=message,
-                            history=messages_for_agent[1:], # Skip system
+                            message=message, 
+                            history=prior_history_for_llm, 
                             conversation_id=conversation_id,
                             message_id=current_message_id,
                             stream=True
                         )
-                        # We can't end call_tracker here for stream, Conversation manager does it implicitly
                         return response_gen
                     else:
                         agent_response: AgentResponse = await convo_manager.run(
-                            message=message,
-                            history=messages_for_agent[1:], # Skip system
+                            message=message, 
+                            history=prior_history_for_llm,
                             conversation_id=conversation_id,
                             message_id=current_message_id,
                             stream=False
                         )
                         self.call_tracker.end_call(execution_id=agent_run_call_id, result=agent_response)
-                        logger.info("Agent run (no planner) completion (non-streaming)",...)
+                        logger.info(f"Agent run completed (non-streaming, no planner). Agent: {self.name}, Run ID: {agent_run_call_id}")
                         return agent_response
 
             except Exception as e:
                 self.call_tracker.end_call(execution_id=agent_run_call_id, error=str(e))
                 logger.error(f"Error in agent run ({self.name}): {str(e)}", exc_info=True)
-                # ... error response generation ...
-                return AgentResponse(...) # Simplified
+                return AgentResponse( # Ensure a consistent error response structure
+                    content=f"An error occurred during agent processing: {str(e)}",
+                    message_id=current_message_id,
+                    conversation_id=conversation_id,
+                    error=str(e),
+                    error_type=type(e).__name__
+                )
 
     async def _run_with_planner(
         self,
@@ -933,8 +984,10 @@ class BaseAgent:
     # --- Tool Cancellation ---
     async def cancel_tool_call_task(self, tool_call_id: str) -> bool:
         """Attempt to cancel an ongoing tool call task initiated by this agent.
-        NOTE: This implementation is basic and might not work reliably with the
-              new concurrent streaming structure without further refinement of task tracking.
+        NOTE: This implementation uses `_active_tool_call_tasks`.
+              The population of `_active_tool_call_tasks` needs to be verified
+              against current tool execution mechanisms (e.g., ToolExecutor)
+              as this cancellation logic might be outdated or for a specific direct invocation pattern.
         """
         task = self._active_tool_call_tasks.pop(tool_call_id, None)
         if task and not task.done():

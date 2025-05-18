@@ -34,6 +34,7 @@ export interface Message {
     error?: string | { message: string; type?: string; details?: any } | null;
     status: 'completed' | 'error' | 'pending';
   };
+  tool_calls?: { id: string; type: 'function'; function: { name: string; arguments: string } }[] | null;
 }
 
 export interface GroupedToolResponse {

@@ -157,18 +157,18 @@ class Conversation:
         )
         
         # Prepare history with system prompt
-        formatted_history = self._prepare_history(history)
+        history = self._prepare_history(history)
         
         if stream:
             return self._run_streaming(
                 message=message,
-                history=formatted_history,
+                history=history,
                 execution_context=execution_context
             )
         else:
             return await self._run_non_streaming(
                 message=message,
-                history=formatted_history,
+                history=history,
                 execution_context=execution_context
             )
     
@@ -985,7 +985,7 @@ class Conversation:
     
             # Simple LRU-like behavior by checking size
             if len(self._result_cache) >= self._MAX_CACHE_SIZE:
-                self._purge_oldest_cache_entries(50) # Default purge count if not specified
+                self._purge_oldest_cache_entries() # Default purge count if not specified
     
         except Exception as e:
             # Handle tool execution error (errors arising before or outside specific tool_executor logic)
@@ -1080,7 +1080,7 @@ class Conversation:
             "tool_call_id": tool_call_id,
             "name": tool_name,
             "content": json.dumps({"error": error, "error_type": error_type}),
-            "execution_context": error_tool_context,  # Reuse the same validated context
+            "execution_context": error_tool_context,
             "has_error": True
         }
         await self._safe_put_queue(chunk_queue, end_chunk)
@@ -1190,13 +1190,13 @@ class Conversation:
         Returns:
             Formatted history with system prompt
         """
-        formatted_history = list(history) if history else []
+        updated_history = list(history) if history else []
         
         # Ensure system prompt is present
-        if not any(msg.get("role") == "system" for msg in formatted_history):
-            formatted_history.insert(0, {"role": "system", "content": self.system_prompt})
+        if not any(msg.get("role") == "system" for msg in updated_history):
+            updated_history.insert(0, {"role": "system", "content": self.system_prompt})
         
-        return formatted_history
+        return updated_history
     
     def _create_execution_context(self, **kwargs) -> Dict[str, Any]:
         """
@@ -1293,13 +1293,14 @@ class Conversation:
             # Fallback for non-serializable arguments
             return str(hash(str(args)))
     
-    def _purge_oldest_cache_entries(self, count: int = None) -> None:
+    def _purge_oldest_cache_entries(self, count: Optional[int] = None) -> None:
         """Remove oldest cache entries to prevent unlimited growth."""
         # If count is provided, use it, otherwise calculate based on percentage
-        purge_count = count if count is not None else int(self._MAX_CACHE_SIZE * (self.CACHE_PURGE_PERCENTAGE / 100))
+        # Ensure float division for percentage calculation
+        purge_count = count if count is not None else int(self._MAX_CACHE_SIZE * (self.CACHE_PURGE_PERCENTAGE / 100.0))
         
-        # Skip if cache is less than half full
-        if len(self._result_cache) < self._MAX_CACHE_SIZE / 2:
+        # Skip if cache is less than half full or purge_count is zero
+        if len(self._result_cache) < self._MAX_CACHE_SIZE / 2 or purge_count == 0:
             return
         
         oldest_keys = sorted(

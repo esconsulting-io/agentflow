@@ -294,7 +294,7 @@ export function useChatApiAndStream({
                   if (!hasFinalContentStarted.value) {
                       setIndicator(null, null); // Clear indicator when primary content starts
                       hasFinalContentStarted.value = true;
-                      DEBUG && console.log('[API Stream] First primary content received, clearing indicator.');
+                      // DEBUG && console.log('[API Stream] Primary content started.');
                   }
                   // Look for duplicates before adding content
                   const timelineEntry = subAgentTimelines[data.execution_context?.agent_name || ''];
@@ -392,12 +392,12 @@ export function useChatApiAndStream({
                 targetMessage.planDetails.text = planTextToDisplay || ""; 
                 targetMessage.planDetails.status = hasErrorToDisplay ? 'error' : 'completed';
                 targetMessage.planDetails.error = plannerState.error;
-                DEBUG && console.log("[API Stream] Updated targetMessage.planDetails. Status:", targetMessage.planDetails.status); // Made less verbose
+                // DEBUG && console.log("[API Stream] Updated targetMessage.planDetails. Status:", targetMessage.planDetails.status); // Made less verbose
             } else {
                 if (targetMessage.planDetails && targetMessage.planDetails.status === 'pending') {
                     targetMessage.planDetails = undefined; 
                 }
-                DEBUG && console.log("[API Stream] Planner indicated no plan was needed or generated no displayable output. No planDetails set/kept for message ID:", targetMessage.id);
+                // DEBUG && console.log("[API Stream] Planner indicated no plan was needed or generated no displayable output. No planDetails set/kept for message ID:", targetMessage.id);
             }
             
             if (!hasErrorToDisplay) {
@@ -463,57 +463,65 @@ export function useChatApiAndStream({
 
   // --- Main API Call Logic ---
   const sendMessage = async () => {
+      // REMOVED DEBUG LOGGING from here
+
       const userMessageContent = newMessage.value;
       if (!userMessageContent.trim()) return;
 
-      // Reset state before sending
       hasFinalContentStarted.value = false;
       setIndicator('Thinking...', 'thinking');
       if (pendingIndicatorTimeoutId.value) clearTimeout(pendingIndicatorTimeoutId.value);
       pendingIndicatorTimeoutId.value = null;
-      clearToolState(); // Call clear function passed from useToolStateAndLogic
+      clearToolState(); 
 
-      // Add user message to list WITH AN ID
-      messages.value.push({ 
-        id: generateMsgId(), // <<< ADD ID HERE
+      const historyForBackend = messages.value.map(msg => ({ 
+          role: msg.role, 
+          content: msg.content,
+          tool_calls: msg.tool_calls || undefined 
+      }));
+      
+
+      const newUserMessageForUi: Message = { 
+        id: generateMsgId(), 
         role: 'user', 
         content: userMessageContent 
-      });
-
-      newMessage.value = '';
+      };
+      
+      messages.value.push(newUserMessageForUi);
+    
+      
+      newMessage.value = ''; 
       isLoading.value = true;
       retryCount.value = 0;
 
       const fetchWithRetry = async () => {
-          // Create the assistant message placeholder WITH AN ID
-          // This is the reactive object that will be updated.
           const assistantMessageReactive: Message = reactive({ 
-            id: generateMsgId(), // <<< ADD ID HERE
+            id: generateMsgId(), 
             role: 'assistant', 
             content: '', 
             toolResponses: [], 
             groupedToolResponses: [], 
             planDetails: undefined 
           });
-          // Push it early so the UI can react to it.
-          messages.value.push(assistantMessageReactive);
+          messages.value.push(assistantMessageReactive); // Add placeholder to UI
 
           try {
               isRetrying.value = retryCount.value > 0;
 
+              const payloadForBackend = {
+                  message: userMessageContent,
+                  history: historyForBackend, 
+                  stream: toolStore.streamingEnabled, 
+                  enabled_tools: toolStore.getSelectedTools() 
+              };
+              // console.log('[fetchWithRetry] Payload OBJECT about to be stringified:', JSON.parse(JSON.stringify(payloadForBackend)));
+
+
               const response = await fetch('/api/agent', {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({
-                      message: userMessageContent,
-                      history: messages.value.slice(0, -1).map(msg => ({ // Use messages ref passed in
-                          role: msg.role,
-                          content: msg.content,
-                      })),
-                      stream: toolStore.streamingEnabled, // Use local toolStore
-                      enabled_tools: toolStore.getSelectedTools() // Use local toolStore
-                  }),
-                  signal: AbortSignal.timeout(30000)
+                  body: JSON.stringify(payloadForBackend),
+                  signal: AbortSignal.timeout(30000) // 30-second timeout for the fetch request
               });
 
               if (!response.ok) {
@@ -531,81 +539,71 @@ export function useChatApiAndStream({
                   if (!reader) { // Handle error if reader is null
                     const placeholderIndex = messages.value.findIndex(m => m.id === assistantMessageReactive.id);
                     if (placeholderIndex > -1) messages.value.splice(placeholderIndex, 1);
-                    throw new Error('Response body is null');
+                    throw new Error('Response body reader is null, cannot process stream.');
                   }
                   const decoder = new TextDecoder();
                   let buffer = '';
 
-                  while (true) {
+                  while (true) { // Stream reading loop
                       try {
                           const { done, value } = await reader.read();
                           if (done) {
                               if (buffer.trim()) { // Process remaining buffer
                                   const lastBoundary = buffer.lastIndexOf('\n\n');
                                   buffer = processBuffer(buffer.substring(0, lastBoundary >= 0 ? lastBoundary : undefined), assistantMessageReactive);
-                                  if(buffer.trim()) DEBUG && console.warn("[API Stream] Stream ended with final unprocessed buffer content starting with:", buffer.substring(0,30)) // Made less verbose
+                                  // DEBUG && if(buffer.trim()) console.warn("[API Stream] Final unprocessed buffer:", buffer.substring(0,30));
                               }
-                              // *** Pass subAgentTimelines to computeGroupedTools ***
                               assistantMessageReactive.groupedToolResponses = computeGroupedTools(
                                   assistantMessageReactive.toolResponses,
                                   subAgentTimelines // Pass reactive state directly
                               );
-                              break;
+                              break; // Exit stream reading loop
                           }
-                          if (buffer.length > MAX_BUFFER_SIZE) {
-                              DEBUG && console.error("[API Stream] Buffer exceeded max size"); buffer = "";
-                              assistantMessageReactive.content = '[Error: Response exceeded size limit]';
-                              assistantMessageReactive.role = 'error'; // Change its role
-                              // Optionally add more details to assistantMessageReactive.errorDetails or similar
-                              break;
+                          if (buffer.length > MAX_BUFFER_SIZE) { // Buffer overflow protection
+                              DEBUG && console.error("[API Stream] Buffer size limit exceeded."); 
+                              buffer = ""; // Clear buffer to prevent further issues
+                              assistantMessageReactive.content = '[Error: Response stream too large]';
+                              assistantMessageReactive.role = 'error';
+                              break; // Exit stream reading loop
                           }
                           buffer += decoder.decode(value, { stream: true });
-                          buffer = processBuffer(buffer, assistantMessageReactive); // Use local processBuffer
-
-                      } catch (error) {
-                           DEBUG && console.error('[API Stream] Stream reading error:', error);
-                           assistantMessageReactive.content = '[Error: Connection error while receiving data]';
-                           assistantMessageReactive.role = 'error'; // Change its role
-                           break;
+                          buffer = processBuffer(buffer, assistantMessageReactive);
+                      } catch (streamReadError) { // Catch errors during reader.read() or processing
+                           DEBUG && console.error('[API Stream] Error reading or processing stream chunk:', streamReadError);
+                           assistantMessageReactive.content = '[Error: Connection issue while streaming data]';
+                           assistantMessageReactive.role = 'error';
+                           break; // Exit stream reading loop
                       }
                   }
-                  if (!hasFinalContentStarted.value && activeToolCallInfo.value) {
-                      setIndicator(null, null); // Final indicator clear
+                  if (!hasFinalContentStarted.value && activeToolCallInfo.value) { // If a tool was active but no content came after
+                      setIndicator(null, null); 
                   }
-              } else { // Non-streaming
+              } else { // Non-streaming response
                   const data: AgentResponse = await response.json();
                   const toolResponses = data.tool_results?.map(tr => ({ ...tr, id: tr.call_id || generateMsgId(), status: tr.error ? 'error' : 'completed' } as DisplayToolResponse)) || [];
-                  // *** Pass subAgentTimelines to computeGroupedTools ***
-                  const grouped = computeGroupedTools(
-                      toolResponses,
-                      subAgentTimelines // Pass reactive state directly
-                  );
+                  const grouped = computeGroupedTools(toolResponses, subAgentTimelines);
                   
-                  // Update the existing assistantMessageReactive object
-                  assistantMessageReactive.content = data.content;
-                  assistantMessageReactive.toolResponses = toolResponses;
-                  assistantMessageReactive.groupedToolResponses = grouped;
-                  // Potentially set assistantMessageReactive.planDetails if backend sends it for non-streaming
-                  setIndicator(null, null);
+                  Object.assign(assistantMessageReactive, { // Update reactive message
+                      content: data.content,
+                      toolResponses: toolResponses,
+                      groupedToolResponses: grouped,
+                      // planDetails: data.planDetails // If non-streaming includes plan details
+                  });
+                  setIndicator(null, null); // Clear indicator after non-streaming response
               }
-              isRetrying.value = false;
-
-          } catch (error: unknown) {
-               // Important: If fetchWithRetry failed before successfully populating assistantMessageReactive,
-               // ensure the placeholder is removed if it wasn't already.
+              isRetrying.value = false; // Reset retry state on success
+          } catch (error: unknown) { // Catch errors from fetch or initial response handling
                const placeholderIndex = messages.value.findIndex(m => m.id === assistantMessageReactive.id && m.content === '' && (!m.toolResponses || m.toolResponses.length === 0));
-               if (placeholderIndex > -1) {
-                    messages.value.splice(placeholderIndex, 1);
-               }
+               if (placeholderIndex > -1) messages.value.splice(placeholderIndex, 1); // Remove placeholder if it's still empty
 
-               DEBUG && console.error('[API Stream] Error during fetch:', error);
+               DEBUG && console.error('[API Stream] Fetch/Retry error:', error);
               if (retryCount.value < MAX_RETRIES) {
                   const existingRetryMsgIndex = messages.value.findIndex(m => m.role === 'error' && m.isRetryMessage);
                   const retryMsgContent = `Connection issue. Retrying in ${RETRY_DELAYS[retryCount.value] / 1000}s... (${retryCount.value + 1}/${MAX_RETRIES})`;
                   
                   if (existingRetryMsgIndex === -1) {
                       messages.value.push({ 
-                        id: generateMsgId(), // <<< ADD ID HERE
+                        id: generateMsgId(),
                         role: 'error', 
                         content: retryMsgContent, 
                         isRetryMessage: true 
@@ -616,22 +614,18 @@ export function useChatApiAndStream({
 
                   retryCount.value++;
                   await new Promise(resolve => setTimeout(resolve, RETRY_DELAYS[retryCount.value - 1]));
-                  return fetchWithRetry(); // Recurse
-              } else { // Max retries reached
-                  messages.value = messages.value.filter(m => !m.isRetryMessage); // Remove any lingering retry message
+                  return fetchWithRetry(); // Recursive call for retry
+              } else { // Max retries exceeded
+                  messages.value = messages.value.filter(m => !m.isRetryMessage);
                   let errorMessageContent = 'Connection failed after multiple attempts.';
                   if (error instanceof Error) errorMessageContent = error.message || errorMessageContent;
                   else if (typeof error === 'string') errorMessageContent = error;
                   
-                  messages.value.push({ 
-                    id: generateMsgId(), // <<< ADD ID HERE
-                    role: 'error', 
-                    content: errorMessageContent 
-                  });
+                  messages.value.push({ id: generateMsgId(), role: 'error', content: errorMessageContent });
                   isRetrying.value = false;
               }
           } finally {
-              if (!isRetrying.value) {
+              if (!isRetrying.value) { // Ensure loading is false if not retrying
                   isLoading.value = false;
               }
           }
@@ -639,6 +633,7 @@ export function useChatApiAndStream({
       
       await fetchWithRetry();
 
+      // Fallback to ensure isLoading is false if missed in finally (e.g., unhandled exception before finally)
       if (isLoading.value && !isRetrying.value) {
           isLoading.value = false;
       }

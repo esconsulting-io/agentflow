@@ -4,6 +4,7 @@ import uuid
 from contextlib import asynccontextmanager
 from typing import List
 from collections.abc import AsyncGenerator
+from datetime import datetime
 
 # Import core components
 import core.bootstrap # Try this more direct import as well
@@ -183,43 +184,39 @@ async def list_master_tools_endpoint():
 
 @app.post("/agent", response_model=None)
 async def agent_interaction(
-    request: AgentRequest,
+    fastapi_request: Request,
+    agent_request_model: AgentRequest,
 ) -> StreamingResponse | AgentResponse:
     """Handles agent interactions."""
-    logger.info("AGENT_INTERACTION_ENTRY_POINT")
-    logger.info(f"AGENT_INTERACTION: 'core' module ID: {id(core)}")
-    logger.info(f"AGENT_INTERACTION: current core.master_agent value: {getattr(core, 'master_agent', 'AttributeNotSetYet')} (id: {id(getattr(core, 'master_agent', None))})")
+
+    try:
+        logger.info(f"Received agent request. Message: \"{agent_request_model.message[:75]}{'...' if len(agent_request_model.message) > 75 else ''}\", History items: {len(agent_request_model.history)}, Stream: {agent_request_model.stream}")
+
+    except Exception as e:
+        logger.error(f"Error logging basic Pydantic model content: {e}", exc_info=True) 
+    # --- ADJUST Pydantic Model Content LOGGING END ---
 
     if core.master_agent is None: 
         logger.error("/agent endpoint called but master agent is None.") 
         raise HTTPException(status_code=503, detail="Master agent not initialized")
-    else:
-        logger.info("AGENT_INTERACTION: core.master_agent is NOT None.") 
 
-    # Setup Context
-    conversation_id = request.conversation_id or f"conv_{uuid.uuid4().hex[:8]}"
-    message_id = request.message_id or f"msg_{uuid.uuid4().hex[:8]}"
+    conversation_id = agent_request_model.conversation_id or f"conv_{uuid.uuid4().hex[:8]}"
+    message_id = agent_request_model.message_id or f"msg_{uuid.uuid4().hex[:8]}"
     cv_token_conv = conversation_id_var.set(conversation_id)
     cv_token_msg = message_id_var.set(message_id)
 
     try:
-        # Prepare History
-        history_for_agent = request.history
-        if not any(getattr(msg, "role", None) == "system" for msg in history_for_agent):
-            system_prompt = get_system_prompt(agent_type=core.master_agent.name)
-            history_for_agent.insert(0, HistoryMessage(role=MessageRole.SYSTEM, content=system_prompt))
-
-        # Call Agent
+        # ConversationManager will handle system prompt injection.
         agent_result = await core.master_agent.run(
-            message=request.message,
-            history=history_for_agent,
-            stream=request.stream,
+            message=agent_request_model.message,
+            history=agent_request_model.history, 
+            stream=agent_request_model.stream,
             conversation_id=conversation_id,
             message_id=message_id,
         )
 
         # Handle Response
-        if request.stream:
+        if agent_request_model.stream:
             if not isinstance(agent_result, AsyncGenerator):
                 logger.error("Agent run (stream=True) returned non-generator", data={"type": type(agent_result)})
                 raise HTTPException(status_code=500, detail="Internal error: Invalid stream response")
