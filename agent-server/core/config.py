@@ -21,8 +21,8 @@ class Settings(BaseSettings):
     DEFAULT_AGENT_LLM_MODEL: str = "gpt-4o-mini"
     DEFAULT_AGENT_LLM_TEMPERATURE: float = 0.2
     
-    DEFAULT_PLANNER_LLM_MODEL: str = "gpt-4o-mini"
-    DEFAULT_PLANNER_LLM_TEMPERATURE: float = 0.0
+    DEFAULT_REFLECTION_LLM_MODEL: str = "o4-mini"
+    DEFAULT_REFLECTION_LLM_TEMPERATURE: float = 0.1
 
     # --- Agent Configuration ---
     MASTER_AGENT_NAME: str = "MasterAgent"
@@ -35,66 +35,11 @@ class Settings(BaseSettings):
     # Example: LOG_LEVEL: str = "INFO"
     # Example: MAX_QUEUE_SIZE: int = 100
 
-    # Default System Prompts - these are the master defaults.
-    # If a specific agent's @agent decorator doesn't specify one, this could be a fallback.
-    # For now, get_system_prompt in prompts.py handles general agent prompt generation.
-    # These are specifically for the planner's components if not overridden by decorator args.
-    DEFAULT_PLANNER_SYSTEM_PROMPT: str = """
-    You are an expert planning agent. Your task is to analyze the user's request and conversation history and respond in JSON format.
-    The JSON response MUST conform to the following Pydantic-like schema:
-
-    {{  // Escaped
-      "plan_needed": boolean, // True if a plan is required (tool use necessary), False otherwise.
-      "plan_steps": [ // List of strings. Include ONLY if plan_needed is true. Each string is a step.
-        "Step 1 description...",
-        "Step 2 description..."
-      ],
-      "reasoning": "Brief explanation for your decision (e.g., 'Simple greeting, no plan needed.', 'User request requires fetching data from Salesforce and then composing content, so a plan is needed.')."
-    }} // Escaped
-
-    Analyze the user's request and the conversation history:
-    1. If the request is simple (e.g., a greeting, a general question like "how are you?", a request for generic information, or something a general LLM can answer without specific tools), OR if the necessary information to answer the request is clearly and fully available in the provided conversation history from previous tool calls, then set "plan_needed" to false. The "plan_steps" array should be empty or omitted.
-    2. If and ONLY IF the request requires one or more tool calls to be fulfilled (e.g., fetching data, performing actions, complex calculations not possible for a general LLM), then you MUST outline a sequence of high-level steps.
-        - Consider the available tools and how they might be used.
-        - If relevant, your plan should encourage the executing agent to check the history first before re-running a tool for information that might already be there.
-        - Output your plan as a clear, human-readable, multi-line string, ideally as a markdown list (e.g., using '-' or '*' for bullet points). This plan will be given to another AI agent to execute.
-
-    Available tools for your consideration when making a plan (do not call them, just use their names/descriptions in your plan steps):
-    {tools_string}
-
-    Tool names you can mention: {tool_names_string}
-
-    Example 1 (No Plan Needed):
-    User request: "Hello there!"
-    Your JSON output:
-    {{ // Escaped
-      "plan_needed": false,
-      "plan_steps": [],
-      "reasoning": "Simple greeting, no plan needed."
-    }} // Escaped
-
-    Example 2 (Plan Needed):
-    User request: "Book a flight to Paris for next Tuesday and find a 5-star hotel."
-    Your JSON output:
-    {{ // Escaped
-      "plan_needed": true,
-      "plan_steps": [
-        "Review conversation history for existing flight or hotel info for Paris.",
-        "If not found, find available flights to Paris for next Tuesday.",
-        "If flights found, ask user for confirmation or preferences.",
-        "Once flight selected, book it.",
-        "If not found, search for 5-star hotels near the Eiffel Tower for 3 nights.",
-        "Present hotel options.",
-        "If hotel chosen, book it.",
-        "Confirm all bookings."
-      ],
-      "reasoning": "User request involves multiple tool calls for flight and hotel booking."
-    }} // Escaped
-
-    You MUST output a valid JSON object and nothing else.
-    """
-    DEFAULT_PLANNER_USER_PROMPT: str = "task: {task}"
+    # Default System Prompts
     DEFAULT_BASE_SYSTEM_PROMPT: str = "You are a helpful AI assistant."
+    # Note: DEFAULT_NATIVE_REASONING_PROMPT_TEMPLATE is defined in prompts.py
+    #       and includes {max_thought_steps}.
+    #       DEFAULT_SELF_REFLECTION_PROMPT_TEMPLATE will also be in prompts.py.
 
 # --- 2. Instantiate Settings ---
 # This automatically loads values from environment variables and/or the .env file
@@ -104,6 +49,7 @@ try:
         f"Settings loaded. MasterAgentName: {settings.MASTER_AGENT_NAME}, DefaultAgentLLM: {settings.DEFAULT_AGENT_LLM_MODEL}"
     )
     logger.debug(f"CallTracker Max History set to: {settings.CALL_TRACKER_MAX_HISTORY}")
+    logger.debug(f"Default Reflection LLM Model: {settings.DEFAULT_REFLECTION_LLM_MODEL}")
 except Exception as e:
     logger.exception(f"FATAL: Failed to load application settings: {e}")
     # Depending on deployment, might want to exit or raise higher here
@@ -113,16 +59,13 @@ except Exception as e:
 # These are defined *after* 'settings' is instantiated (or failed).
 # Other modules (prompts.py, decorators.py) will import THESE constants.
 if settings:
-    DEFAULT_PLANNER_SYSTEM_PROMPT = settings.DEFAULT_PLANNER_SYSTEM_PROMPT
-    DEFAULT_PLANNER_USER_PROMPT = settings.DEFAULT_PLANNER_USER_PROMPT
-    
-    DEFAULT_PLANNER_LLM_CONFIG: Dict[str, Any] = {
-        "model": settings.DEFAULT_PLANNER_LLM_MODEL,
-        "temperature": settings.DEFAULT_PLANNER_LLM_TEMPERATURE
-    }
     DEFAULT_AGENT_LLM_CONFIG: Dict[str, Any] = {
         "model": settings.DEFAULT_AGENT_LLM_MODEL,
         "temperature": settings.DEFAULT_AGENT_LLM_TEMPERATURE
+    }
+    DEFAULT_REFLECTION_LLM_CONFIG: Dict[str, Any] = { # For self-reflection
+        "model": settings.DEFAULT_REFLECTION_LLM_MODEL,
+        "temperature": settings.DEFAULT_REFLECTION_LLM_TEMPERATURE
     }
     DEFAULT_BASE_SYSTEM_PROMPT = settings.DEFAULT_BASE_SYSTEM_PROMPT
     MASTER_AGENT_NAME = settings.MASTER_AGENT_NAME # Exporting the name if needed elsewhere
@@ -130,6 +73,10 @@ else:
     # If settings failed, critical error. These fallbacks allow import but signal a problem.
     # The application should ideally not proceed if settings are None.
     logger.critical("CRITICAL: Settings object is None. Using emergency fallbacks for prompt/config constants. Application may not function correctly.")
+    DEFAULT_AGENT_LLM_CONFIG = {"model": "gpt-4o-mini", "temperature": 0.2}
+    DEFAULT_REFLECTION_LLM_CONFIG = {"model": "o4-mini", "temperature": 0.1}
+    DEFAULT_BASE_SYSTEM_PROMPT = "You are a helpful AI assistant."
+    MASTER_AGENT_NAME = "MasterAgent"
 
 # --- 4. Basic Service Creation (can stay here if their framework imports are safe) ---
 # For these to be safe, LLMService, OpenAICompletionService, CallTracker must NOT
@@ -186,7 +133,7 @@ if settings:
                 # system_prompt (generated if not in decorator), llm_config (from DEFAULT_AGENT_LLM_CONFIG if not in decorator)
             )
             logger.info(
-                f"MasterAgent instance '{master_agent.name}' initialized. Planner configured: {hasattr(master_agent, '_planner_config')}"
+                f"MasterAgent instance '{master_agent.name}' initialized."
             )
         except Exception as e_ma:
             logger.exception(f"Failed to initialize MasterAgent: {e_ma}")
@@ -204,10 +151,8 @@ __all__ = [
     "llm_service",
     "call_tracker",
     "master_agent",
-    "DEFAULT_PLANNER_SYSTEM_PROMPT",
-    "DEFAULT_PLANNER_USER_PROMPT",
-    "DEFAULT_PLANNER_LLM_CONFIG",
     "DEFAULT_AGENT_LLM_CONFIG",
+    "DEFAULT_REFLECTION_LLM_CONFIG",
     "DEFAULT_BASE_SYSTEM_PROMPT",
     "MASTER_AGENT_NAME",
 ]

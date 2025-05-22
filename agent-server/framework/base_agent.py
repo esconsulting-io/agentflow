@@ -3,51 +3,54 @@ This module defines the BaseAgent class, the foundational building block for
 all autonomous agents within the framework. It orchestrates core agent behaviors,
 including:
 
-1.  Initialization: Sets up agent properties, including name, LLM service,
-    tool manager, call tracker, system prompts, and LLM configurations.
-2.  Tool Management: Delegates tool registration and listing to an injected
+1.  Initialization: Sets up agent properties, including name, LLM services (for
+    main execution, reasoning, and self-reflection), tool manager, call tracker,
+    system prompts, and various LLM configurations. Configuration precedence is
+    typically: direct __init__ arguments > @agent decorator settings > internal defaults.
+
+2.  Reasoning Phase (Optional): Before the main execution turn, if enabled, the
+    agent can perform a preliminary reasoning step. This involves an LLM call
+    (using a configurable reasoning prompt and LLM) to generate thoughts or a
+    high-level plan. The output of this phase is injected into the conversation
+    history as an assistant message (often using <thinking> tags) to guide the
+    main LLM.
+
+3.  Conversation Management & Main Execution: Delegates the primary turn-by-turn
+    conversation flow (main LLM calls, tool execution requests, history updates)
+    to the `Conversation` class. It passes the (potentially augmented by reasoning)
+    history and the current user message to this manager.
+
+4.  Self-Reflection/Verification Phase (Optional): After the `ConversationManager`
+    generates a response, if enabled, the agent can perform a self-reflection
+    step. This involves another LLM call (the "verification LLM" using a specific
+    critique prompt) to assess the correctness and adequacy of the generated
+    response against the original query and conversation history. The outcome can
+    be used to annotate or (in future iterations) refine the response.
+
+5.  Tool Management: Delegates tool registration and listing to an injected
     `ToolManager` instance. Provides a robust `call_tool` method for executing
     tools (including sub-agents) using pre-validated arguments, with retry logic
     (based on tool-specific configuration), and comprehensive call tracking.
-3.  Agent Interaction: Facilitates calling other registered agents via `call_agent`,
+
+6.  Agent Interaction: Facilitates calling other registered agents via `call_agent`,
     ensuring interactions are tracked.
-4.  Planner-Solver Execution Model: Implements an optional two-phase execution
-    flow (`_run_with_planner`) if an agent is decorated with `@planner`:
-    a.  Planning Phase: Invokes a specialized LLM call (the "planner") to analyze
-        the user's request and conversation history. The planner determines if
-        tool use is necessary and, if so, generates a structured plan (JSON output).
-        If no plan/tool use is needed, it indicates this to bypass plan execution.
-    b.  Solver Phase: If a plan is generated, the BaseAgent (the "solver") uses
-        this plan to augment its system prompt, guiding its subsequent LLM calls
-        and tool executions to fulfill the user's request. If no plan was needed,
-        the agent proceeds with a standard execution turn.
-5.  Standard Execution: If no planner is configured, or if the planner determines
-    no plan is needed for a given turn, the agent executes a standard
-    conversation turn using the ConversationManager.
-6.  Conversation Management: Delegates the turn-by-turn conversation flow
-    (LLM calls, tool execution, history updates) to the `Conversation` class,
-    configuring it appropriately based on whether a planner-generated plan is active.
-7.  History Management for Planner/Solver: Ensures that conversation history
-    is correctly passed and utilized by both the planner and the solver,
-    filtering out system messages where appropriate to allow dynamic system
-    prompt injection (e.g., inserting the current plan).
 
 The BaseAgent is designed to be subclassed for specific agent implementations
 (e.g., MasterAgent, specialized sub-agents) and configured using decorators
-like `@agent` and `@planner` for defining their unique behaviors and properties.
+like `@agent` and `@tool` for defining their unique behaviors, tools, and
+operational parameters like reasoning and self-reflection.
 """
 
 import asyncio
 import json
 import uuid
 import re
-from collections.abc import (
-    AsyncGenerator as AsyncGeneratorABC,
-)
-from typing import Any, TypedDict, Optional, Dict
+from collections.abc import AsyncGenerator
+from typing import Any, TypedDict, Optional, Dict, List, Union
 import inspect
+from enum import Enum
 
-from prompts import get_system_prompt, format_tools_section, get_tool_names_string
+from prompts import get_system_prompt, format_tools_section, get_tool_names_string, DEFAULT_NATIVE_REASONING_PROMPT_TEMPLATE, DEFAULT_SELF_REFLECTION_PROMPT_TEMPLATE
 
 
 # Use direct import from the top-level package ('agent-server')
@@ -59,8 +62,8 @@ from .conversation.conversation_manager import Conversation
 
 # Framework imports
 from .enhanced_logger import LogEventType, get_logger
-from .llm_service import LLMService
-from .models import AgentResponse, ToolResponse, RetryStrategy, ChunkType, create_error_chunk, MessageRole, HistoryMessage
+from .llm_service import LLMService, OpenAICompletionService
+from .models import AgentResponse, ToolResponse, RetryStrategy, ChunkType, create_error_chunk, MessageRole, HistoryMessage, ReflectionResponse, DetailedReflectionFeedback
 from .openai_utils import (
     convert_to_openai_messages,
 )
@@ -72,6 +75,8 @@ from .retry_manager import RetryManager
 # Import specific retryable exceptions
 from openai import APIConnectionError, APITimeoutError, RateLimitError
 import httpx
+
+from core.config import DEFAULT_AGENT_LLM_CONFIG, DEFAULT_REFLECTION_LLM_CONFIG, DEFAULT_BASE_SYSTEM_PROMPT
 
 # Get the enhanced logger
 logger = get_logger()
@@ -100,10 +105,20 @@ class BaseAgent:
         llm_service: LLMService,
         tool_manager: ToolManager,
         call_tracker: CallTracker,
-        system_prompt: str | None = None,
-        llm_config: dict[str, Any] | None = None,
-        examples: list[dict[str, Any]] | None = None,
-        icon: str | None = None,
+        system_prompt: Optional[str] = None,       # For FULL override via __init__
+        llm_config: Optional[Dict[str, Any]] = None,
+        examples: Optional[List[Dict[str, Any]]] = None,
+        icon: Optional[str] = None,
+        enable_reasoning: bool = False,
+        reasoning_llm_config: Optional[Dict[str, Any]] = None,
+        reasoning_prompt_template: Optional[str] = None,
+        reasoning_max_thought_steps: int = 3,
+        custom_instructions: Optional[str] = None, # NEW __init__ param
+        additional_context_for_prompt: Optional[Dict[str, Any]] = None, # NEW __init__ param
+        enable_self_reflection: bool = False,
+        reflection_llm_config: Optional[Dict[str, Any]] = None,
+        reflection_prompt_template: Optional[str] = None,
+        **kwargs # Catches description etc.
     ):
         """
         Initializes the BaseAgent with injected dependencies.
@@ -118,14 +133,30 @@ class BaseAgent:
             examples: Optional list of example interactions for prompt generation.
             icon: Optional string identifier for a UI icon associated with the agent.
         """
-        self.name = name
-        self.description = ""
-        self.history = []
-        self.stream_depth = 0
-        self.icon = icon
+        agent_class_config = getattr(self.__class__, '_agent_config', {})
+
+        # Name: Direct __init__ arg (required) > decorator
+        self.name = name 
+        if not self.name and agent_class_config.get('name'): # Should not happen if name is required for __init__
+             self.name = agent_class_config.get('name')
+        if not self.name:
+            raise ValueError("Agent name must be provided either to __init__ or via @agent decorator.")
+
+
+        # Standard attributes: __init__ arg > decorator > hardcoded default in __init__
+        self.description = kwargs.get('description', agent_class_config.get('description', ""))
+        self.history = kwargs.get('history', []) # history usually managed by run, not __init__
+        self.stream_depth = kwargs.get('stream_depth', 0)
+        self.icon = icon if icon is not None else agent_class_config.get('icon')
+        
+        # Examples: __init__ arg > decorator
+        # Note: examples passed to __init__ take full precedence here
+        _init_examples = examples
+        _decor_examples = agent_class_config.get('examples')
+        effective_examples = _init_examples if _init_examples is not None else _decor_examples
 
         logger.info(
-            f"Initializing agent: {name}", event=LogEventType.SYSTEM_INFO, agent=name
+            f"Initializing agent: {self.name}", event=LogEventType.SYSTEM_INFO, agent=self.name
         )
 
         # --- LLM Service and Config ---
@@ -133,36 +164,138 @@ class BaseAgent:
             raise TypeError("llm_service must implement the LLMService protocol.")
         self.llm_service = llm_service
 
-        default_llm_config = {"model": "gpt-4o-mini", "temperature": 0.7}
-        self.llm_config = llm_config or default_llm_config
-        if "model" not in self.llm_config:
-            logger.warning(
-                f"Agent '{self.name}' llm_config missing 'model'. Defaulting to gpt-4o-mini."
-            )
-            self.llm_config["model"] = "gpt-4o-mini"
-
-        # --- Inject Dependencies ---
         if not isinstance(tool_manager, ToolManager):
-            raise TypeError(
-                f"tool_manager must be an instance of ToolManager, got {type(tool_manager)}"
-            )
+            raise TypeError(f"tool_manager must be an instance of ToolManager, got {type(tool_manager)}")
         self.tool_manager = tool_manager
 
         if not isinstance(call_tracker, CallTracker):
-            raise TypeError(
-                f"call_tracker must be an instance of CallTracker, got {type(call_tracker)}"
-            )
+            raise TypeError(f"call_tracker must be an instance of CallTracker, got {type(call_tracker)}")
         self.call_tracker = call_tracker
 
-        # --- System Prompt ---
-        self.system_prompt = system_prompt or get_system_prompt(
-            agent_type=self.name, 
-            examples=examples,
-            tools_definitions=self.tool_manager.list_tools(format="openai")
-        )
+        # LLM Config: __init__ arg > decorator > DEFAULT_AGENT_LLM_CONFIG
+        _init_llm_config = llm_config
+        _decor_llm_config = agent_class_config.get('llm_config')
+        if _init_llm_config is not None:
+            self.llm_config = _init_llm_config
+        elif _decor_llm_config is not None:
+            self.llm_config = _decor_llm_config
+        else:
+            self.llm_config = DEFAULT_AGENT_LLM_CONFIG.copy()
 
-        # --- Other Initialization ---
+        if "model" not in self.llm_config:
+            logger.warning(f"Agent '{self.name}' llm_config missing 'model'. Defaulting to gpt-4o-mini.")
+            self.llm_config["model"] = "gpt-4o-mini"
+
+
+        # System Prompt: __init__ arg > decorator > generated default
+        _init_full_system_prompt = system_prompt
+        _decor_full_system_prompt = agent_class_config.get('system_prompt')
+
+        _init_custom_instructions = custom_instructions
+        _decor_custom_instructions = agent_class_config.get('custom_instructions')
+        final_custom_instructions = _init_custom_instructions if _init_custom_instructions is not None else _decor_custom_instructions
+
+        _init_additional_context = additional_context_for_prompt
+        _decor_additional_context = agent_class_config.get('additional_context_for_prompt')
+        final_additional_context = _init_additional_context if _init_additional_context is not None else _decor_additional_context
+        
+        if _init_full_system_prompt is not None:
+            self.system_prompt = _init_full_system_prompt
+            logger.info(f"Agent '{self.name}': Using full system prompt provided via __init__.")
+        elif _decor_full_system_prompt is not None:
+            self.system_prompt = _decor_full_system_prompt
+            logger.info(f"Agent '{self.name}': Using full system prompt provided via @agent decorator.")
+        else:
+            logger.info(f"Agent '{self.name}': Constructing system prompt using DEFAULT_BASE_SYSTEM_PROMPT and agent-specific additions.")
+            self.system_prompt = get_system_prompt(
+                agent_name=self.name,
+                tool_manager=self.tool_manager,
+                examples=effective_examples,
+                custom_instructions=final_custom_instructions,
+                additional_context=final_additional_context
+            )
+        
+        # Reasoning Config Precedence: __init__ arg (if not default) > decorator > __init__ signature default
+
+        # enable_reasoning
+        _init_enable_reasoning = enable_reasoning
+        _decor_enable_reasoning = agent_class_config.get('enable_reasoning')
+        if _init_enable_reasoning is not False: # Checks if __init__ arg was explicitly True
+            self.enable_reasoning = _init_enable_reasoning
+        elif _decor_enable_reasoning is not None:
+            self.enable_reasoning = _decor_enable_reasoning
+        else:
+            self.enable_reasoning = False # Fallback to __init__ signature default
+
+        # reasoning_llm_config
+        _init_reasoning_llm_config = reasoning_llm_config
+        _decor_reasoning_llm_config = agent_class_config.get('reasoning_llm_config')
+        if _init_reasoning_llm_config is not None:
+            self.reasoning_llm_config = _init_reasoning_llm_config
+        elif _decor_reasoning_llm_config is not None:
+            self.reasoning_llm_config = _decor_reasoning_llm_config
+        else:
+            self.reasoning_llm_config = None # Fallback
+
+        # reasoning_max_thought_steps
+        _init_max_steps = reasoning_max_thought_steps
+        _decor_max_steps = agent_class_config.get('reasoning_max_thought_steps')
+        if _init_max_steps != 3: # Checks if __init__ arg is not the default
+            self.reasoning_max_thought_steps = _init_max_steps
+        elif _decor_max_steps is not None:
+            self.reasoning_max_thought_steps = _decor_max_steps
+        else:
+            self.reasoning_max_thought_steps = 3 # Fallback
+
+        # reasoning_prompt_template
+        _formatted_default_reasoning_prompt = DEFAULT_NATIVE_REASONING_PROMPT_TEMPLATE.format(
+            max_thought_steps=self.reasoning_max_thought_steps
+        )
+        _init_reasoning_prompt_template = reasoning_prompt_template
+        _decor_reasoning_prompt_template = agent_class_config.get('reasoning_prompt_template')
+
+        if _init_reasoning_prompt_template is not None:
+            self.reasoning_prompt_template = _init_reasoning_prompt_template
+        elif _decor_reasoning_prompt_template is not None:
+            self.reasoning_prompt_template = _decor_reasoning_prompt_template
+        else:
+            self.reasoning_prompt_template = _formatted_default_reasoning_prompt
+        
+        self._reasoning_llm_service_instance: Optional[LLMService] = None
         self._active_tool_call_tasks: dict[str, asyncio.Task] = {}
+
+        # --- SELF-REFLECTION PARAMS FOR __init__ ---
+        _init_enable_self_reflection = enable_self_reflection
+        _decor_enable_self_reflection = agent_class_config.get('enable_self_reflection')
+        if _init_enable_self_reflection is not False: # If True passed to __init__
+            self.enable_self_reflection = _init_enable_self_reflection
+        elif _decor_enable_self_reflection is not None: # Check decorator
+            self.enable_self_reflection = _decor_enable_self_reflection
+        else: # Default from __init__ signature
+            self.enable_self_reflection = False
+
+        _init_reflection_llm_config = reflection_llm_config
+        _decor_reflection_llm_config = agent_class_config.get('reflection_llm_config')
+        if _init_reflection_llm_config is not None:
+            self.reflection_llm_config = _init_reflection_llm_config
+        elif _decor_reflection_llm_config is not None:
+            self.reflection_llm_config = _decor_reflection_llm_config
+        else:
+            # No specific init arg, no decorator value, so use None.
+            # _get_reflection_llm_service will then use DEFAULT_REFLECTION_LLM_CONFIG
+            self.reflection_llm_config = None 
+
+        _init_reflection_prompt_template = reflection_prompt_template
+        _decor_reflection_prompt_template = agent_class_config.get('reflection_prompt_template')
+        if _init_reflection_prompt_template is not None:
+            self.reflection_prompt_template = _init_reflection_prompt_template
+        elif _decor_reflection_prompt_template is not None:
+            self.reflection_prompt_template = _decor_reflection_prompt_template
+        else:
+            self.reflection_prompt_template = DEFAULT_SELF_REFLECTION_PROMPT_TEMPLATE # From prompts.py
+            
+        self._reflection_llm_service_instance: Optional[LLMService] = None # Cache for reflection LLM service
+
 
         logger.info(
             "Agent initialized with injected dependencies",
@@ -170,14 +303,49 @@ class BaseAgent:
             agent=self.name,
             data={
                 "llm_config": self.llm_config,
-                "system_prompt_length": (
-                    len(self.system_prompt) if self.system_prompt else 0
-                ),
-                "examples_count": len(examples) if examples else 0,
+                "system_prompt_length": (len(self.system_prompt) if self.system_prompt else 0),
+                "examples_count": len(effective_examples) if effective_examples else 0,
                 "tool_manager_id": id(self.tool_manager),
                 "call_tracker_id": id(self.call_tracker),
+                "reasoning_enabled": self.enable_reasoning,
+                "reasoning_max_thought_steps": self.reasoning_max_thought_steps,
+                "self_reflection_enabled": self.enable_self_reflection, # Log new config
             },
         )
+
+    def _get_reasoning_llm_service(self) -> LLMService:
+        """
+        Provides an LLMService instance for reasoning.
+        Caches the instance after first creation.
+        """
+        if self._reasoning_llm_service_instance:
+            return self._reasoning_llm_service_instance
+
+        config_to_use = self.reasoning_llm_config 
+        
+        if not config_to_use:
+            config_to_use = self.llm_config.copy() 
+            if 'model' not in config_to_use: 
+                 config_to_use['model'] = self.llm_config.get('model', "o4-mini") 
+            logger.info(f"Agent '{self.name}': Reasoning LLM config not specified or incomplete, "
+                        f"deriving/defaulting. Effective Model for Reasoning: {config_to_use.get('model')}")
+        else:
+            if 'model' not in config_to_use:
+                config_to_use['model'] = self.llm_config.get('model', "o4-mini")
+                logger.info(f"Agent '{self.name}': Reasoning LLM config provided but 'model' was missing. "
+                            f"Defaulting model for reasoning to: {config_to_use.get('model')}")
+
+        if hasattr(self.llm_service, 'client') and isinstance(self.llm_service, OpenAICompletionService):
+            self._reasoning_llm_service_instance = OpenAICompletionService(
+                client=self.llm_service.client 
+            )
+            logger.info(f"Agent '{self.name}': Initialized dedicated LLM service for reasoning using shared client. Config: {config_to_use}")
+        else:
+            logger.warning(f"Agent '{self.name}': Reasoning LLM service is falling back to use the main LLM service instance. "
+                           "Ensure it can handle varied LLM configurations if needed for reasoning.")
+            self._reasoning_llm_service_instance = self.llm_service
+
+        return self._reasoning_llm_service_instance
 
     # --- Tool Management (Delegated) ---
     def register_tool(self, tool_instance: BaseTool):
@@ -314,7 +482,7 @@ class BaseAgent:
 
                     log_event = (LogEventType.TOOL_END if callable_type == "tool" else LogEventType.AGENT_CALL_END)
                     log_data = {"tool_name": tool_name, "status": "success"}
-                    if not (is_sub_agent and isinstance(tool_output, AsyncGeneratorABC)):
+                    if not (is_sub_agent and isinstance(tool_output, AsyncGenerator)):
                         res_str = str(tool_output) if tool_output is not None else "None"
                         log_data["result_preview"] = res_str[:100] + ("..." if len(res_str) > 100 else "")
                     tracer.log(log_event, log_data, agent=self.name, tool=tool_name)
@@ -353,7 +521,7 @@ class BaseAgent:
             )
             
             # --- Process Successful Result ---
-            if is_sub_agent and isinstance(final_tool_output, AsyncGeneratorABC):
+            if is_sub_agent and isinstance(final_tool_output, AsyncGenerator):
                 return final_tool_output, successful_attempt_call_id, callable_type
             else:
                 tool_response = ToolResponse(
@@ -531,12 +699,12 @@ class BaseAgent:
     async def run(
         self,
         message: str,
-        history: list[dict | HistoryMessage] | None = None, # Can be List[HistoryMessage] or List[Dict]
+        history: list[dict | HistoryMessage] | None = None,
         stream: bool = True,
         parent_call_id: str | None = None,
         conversation_id: str | None = None,
         message_id: str | None = None,
-    ) -> AgentResponse | AsyncGenerator[dict[str, Any], None]:
+    ) -> Union[AgentResponse, AsyncGenerator[dict[str, Any], None]]:
         """
         Run the agent.
         If a planner is configured, it will use the planner-solver pattern.
@@ -547,439 +715,433 @@ class BaseAgent:
             call_type="agent_run",
             parent_execution_id=parent_call_id,
             agent_name=self.name,
-            message=message, # Log the incoming message summary
+            message=message,
         )
+
+        # This 'final_history_for_llm' is the context *before* the agent's main response generation
+        # but *after* any initial reasoning. It's used by both ConversationManager and Self-Reflection.
+        final_history_for_llm: List[Dict[str, Any]] = []
 
         with logger.with_context(
             conversation_id=conversation_id,
             message_id=current_message_id,
-            call_id=agent_run_call_id, # This is the agent_run_call_id for the entire run
-            agent=self.name,
+            call_id=agent_run_call_id,
+            agent=self.name
         ):
             try:
-                if hasattr(self, '_planner_config'):
-                    # --- Execute with Planner ---
-                    # The _run_with_planner method is responsible for its own
-                    # history and message handling when interacting with the planner LLM
-                    # and subsequently when calling ConversationManager for the solver phase.
-                    response_gen_or_obj = self._run_with_planner(
-                        original_message=message,
-                        original_history=history, # Pass original history for planner
-                        stream=stream,
-                        conversation_id=conversation_id,
-                        current_message_id=current_message_id,
-                        agent_run_call_id=agent_run_call_id
-                    )
-                    if stream:
-                        async def stream_wrapper():
-                            try:
-                                # _run_with_planner returns an async generator directly
-                                generator = response_gen_or_obj
-                                async for chunk in generator:
-                                    yield chunk
-                                self.call_tracker.end_call(execution_id=agent_run_call_id, result={"status": "stream_completed"})
-                            except Exception as e_wrapper:
-                                self.call_tracker.end_call(execution_id=agent_run_call_id, error=str(e_wrapper))
-                                raise
-                        return stream_wrapper()
-                    else: # Non-streaming planner path
-                        final_response_data = None
-                        # _run_with_planner returns an async generator.
-                        # For non-streaming, this generator yields a single dict: {"final_response_object": AgentResponse}
-                        async for single_yielded_item in response_gen_or_obj:
-                            if isinstance(single_yielded_item, dict) and "final_response_object" in single_yielded_item:
-                                final_response_data = single_yielded_item["final_response_object"]
-                            else:
-                                # Log an error if the yielded item is not the expected dict
-                                logger.error(
-                                    f"Planner non-streaming path from _run_with_planner yielded unexpected item type: {type(single_yielded_item)}. Item: {str(single_yielded_item)[:200]}",
-                                    extra={"agent_run_call_id": agent_run_call_id}
-                                )
-                            break # We only expect one item from the generator in non-streaming mode
-
-                        if not isinstance(final_response_data, AgentResponse):
-                            logger.error(
-                                f"Planner non-streaming path did not result in a final AgentResponse. Got: {type(final_response_data)}",
-                                extra={"agent_run_call_id": agent_run_call_id}
-                            )
-                            final_response_data = AgentResponse(
-                                content="Error: Planner failed to produce a valid response.",
-                                error="PlannerInternalError",
-                                error_type="InternalError",
-                                conversation_id=conversation_id,
-                                message_id=current_message_id
-                            )
-                        self.call_tracker.end_call(execution_id=agent_run_call_id, result=final_response_data)
-                        logger.info(f"Agent run (with planner) completion (non-streaming), agent_run_call_id: {agent_run_call_id}")
-                        return final_response_data
-
-                else:
-                    # --- Execute without Planner ---
-                    prior_history_for_llm = []
+                # Perform Reasoning (if enabled)
+                injected_reasoning_messages = []
+                if self.enable_reasoning:
+                    history_list_of_dicts_for_reasoning = []
                     if history:
-                        for item_from_history in history:
-                            # Determine role and content first, as they are always needed.
-                            # Handle both Pydantic models and dicts gracefully.
-                            if hasattr(item_from_history, 'model_dump'):
-                                item_dict = item_from_history.model_dump(mode='json', exclude_none=True) 
-                            elif isinstance(item_from_history, dict):
-                                item_dict = item_from_history
+                        for item in (history or []): # Ensure history is not None before iterating
+                            if isinstance(item, dict):
+                                history_list_of_dicts_for_reasoning.append(item)
+                            elif hasattr(item, 'model_dump'):
+                                history_list_of_dicts_for_reasoning.append(item.model_dump(mode='json', exclude_none=True))
                             else:
-                                logger.warning(f"Skipping unexpected history item type: {type(item_from_history)}")
-                                continue
+                                logger.warning(f"Agent '{self.name}': Skipping unknown history item type for reasoning: {type(item)}")
 
-                            role = item_dict.get("role")
-                            content = item_dict.get("content", "")
 
-                            if not role:
-                                logger.warning(f"History item missing 'role': {item_dict}")
-                                continue
-                            
-                            llm_message: Dict[str, Any] = {"role": role, "content": content} # Send role as string
-
-                            # Add fields specific to certain roles, as per OpenAI spec
-                            if role == MessageRole.ASSISTANT:
-                                if "tool_calls" in item_dict and item_dict["tool_calls"]:
-                                    llm_message["tool_calls"] = item_dict["tool_calls"]
-                                if llm_message["content"] is None and llm_message.get("tool_calls"):
-                                    llm_message["content"] = ""
-
-                            elif role == MessageRole.TOOL:
-                                if "tool_call_id" in item_dict:
-                                    llm_message["tool_call_id"] = item_dict["tool_call_id"]
-                                else:
-                                    logger.warning(f"Tool message missing 'tool_call_id': {item_dict}")
-                            
-                            prior_history_for_llm.append(llm_message)
-                    
-                    # Now prior_history_for_llm contains only the fields needed by the LLM
-
-                    convo_manager = Conversation( 
-                        agent_name=self.name,
-                        agent_id=agent_run_call_id, 
-                        llm_service=self.llm_service,
-                        tool_manager=self.tool_manager,
-                        system_prompt=self.system_prompt, # BaseAgent provides its specific system_prompt
-                        llm_config=self.llm_config,      
-                        tool_executor=self.call_tool
+                    # Pass the main agent_run_call_id as the parent for the reasoning phase's call_tracker entry
+                    injected_reasoning_messages = await self._perform_reasoning(
+                        current_message_text=message,
+                        history_for_reasoning=history_list_of_dicts_for_reasoning,
+                        parent_agent_run_call_id=agent_run_call_id 
                     )
+                    if injected_reasoning_messages:
+                        logger.info(f"Agent '{self.name}': Reasoning phase completed, {len(injected_reasoning_messages)} messages injected.")
 
-                    # ConversationManager.run will handle its system prompt and add the current 'message'.
-                    if stream:
-                        response_gen = await convo_manager.run(
-                            message=message, 
-                            history=prior_history_for_llm, 
-                            conversation_id=conversation_id,
-                            message_id=current_message_id,
-                            stream=True
-                        )
-                        return response_gen
-                    else:
-                        agent_response: AgentResponse = await convo_manager.run(
-                            message=message, 
-                            history=prior_history_for_llm,
-                            conversation_id=conversation_id,
-                            message_id=current_message_id,
-                            stream=False
-                        )
-                        self.call_tracker.end_call(execution_id=agent_run_call_id, result=agent_response)
-                        logger.info(f"Agent run completed (non-streaming, no planner). Agent: {self.name}, Run ID: {agent_run_call_id}")
-                        return agent_response
+                # Prepare History for Main LLM Call (ConversationManager)
+                if history: 
+                    for item_from_history in history:
+                        item_dict = {}
+                        if isinstance(item_from_history, dict): item_dict = item_from_history
+                        elif hasattr(item_from_history, 'model_dump'): item_dict = item_from_history.model_dump(mode='json', exclude_none=True)
+                        else: continue
+                        
+                        role_str = item_dict.get("role")
+                        if isinstance(role_str, Enum): role_str = role_str.value
+                        if not role_str or not isinstance(role_str, str): continue
+                        
+                        llm_hist_message: Dict[str, Any] = {"role": role_str, "content": item_dict.get("content", "")}
+                        if role_str == MessageRole.ASSISTANT.value: 
+                            if item_dict.get("tool_calls"): llm_hist_message["tool_calls"] = item_dict["tool_calls"]
+                            if llm_hist_message.get("tool_calls") and llm_hist_message.get("content") is None: llm_hist_message["content"] = ""
+                        elif role_str == MessageRole.TOOL.value: 
+                            if item_dict.get("tool_call_id"): llm_hist_message["tool_call_id"] = item_dict["tool_call_id"]
+                        final_history_for_llm.append(llm_hist_message)
+                
+                if injected_reasoning_messages: 
+                    final_history_for_llm.extend(injected_reasoning_messages)
 
-            except Exception as e:
-                self.call_tracker.end_call(execution_id=agent_run_call_id, error=str(e))
-                logger.error(f"Error in agent run ({self.name}): {str(e)}", exc_info=True)
-                return AgentResponse( # Ensure a consistent error response structure
-                    content=f"An error occurred during agent processing: {str(e)}",
-                    message_id=current_message_id,
-                    conversation_id=conversation_id,
-                    error=str(e),
-                    error_type=type(e).__name__
+                # Execute Main Conversation Turn via ConversationManager
+                convo_manager = Conversation( 
+                    agent_name=self.name, agent_id=agent_run_call_id,
+                    llm_service=self.llm_service, tool_manager=self.tool_manager,
+                    system_prompt=self.system_prompt, llm_config=self.llm_config,
+                    tool_executor=self.call_tool
                 )
 
-    async def _run_with_planner(
-        self,
-        original_message: str,
-        original_history: list[dict] | None,
-        stream: bool,
-        conversation_id: str,
-        current_message_id: str,
-        agent_run_call_id: str,
-    ):
-        """
-        Execute agent with the planner-solver pattern.
+                if stream:
+                    response_gen_from_convo_mgr = await convo_manager.run(
+                        message=message, history=final_history_for_llm,
+                        conversation_id=conversation_id, message_id=current_message_id,
+                        parent_call_id=agent_run_call_id, 
+                        stream=True
+                    )
+                    
+                    async def stream_aggregator_and_reflector_wrapper():
+                        all_chunks_for_user = []
+                        full_streamed_content_parts = []
+                        agent_response_for_tracker: Optional[AgentResponse] = None
 
-        This method:
-        1. Runs a planning phase to determine if tools are needed
-        2. If plan is needed, runs solver phase with the plan
-        3. If no plan is needed, runs standard execution
+                        try:
+                            async for chunk in response_gen_from_convo_mgr:
+                                all_chunks_for_user.append(chunk)
+                                if chunk.get("type") == ChunkType.CONTENT.value and isinstance(chunk.get("content"), str):
+                                    full_streamed_content_parts.append(chunk.get("content"))
+                            
+                            aggregated_content_for_reflection = "".join(full_streamed_content_parts)
+
+                            if self.enable_self_reflection and aggregated_content_for_reflection:
+                                logger.info(f"Agent '{self.name}' (stream - post-aggregation): Initiating self-reflection.")
+                                reflection_assessment: Optional[ReflectionResponse] = await self._perform_self_reflection(
+                                    original_user_query=message,
+                                    conversation_history=final_history_for_llm, 
+                                    agent_answer=aggregated_content_for_reflection,
+                                    parent_agent_run_call_id=agent_run_call_id
+                                )
+                                if reflection_assessment and not reflection_assessment.is_response_adequate:
+                                    logger.warning(f"Agent '{self.name}' (stream): Self-reflection flagged issues. Feedback: {reflection_assessment.critique_summary}")
+                                    correction_note = f"\n\n[Self-Correction Note: {reflection_assessment.suggested_improvement or reflection_assessment.critique_summary}]"
+                                    all_chunks_for_user.append({
+                                        "type": ChunkType.CONTENT.value, "role": MessageRole.ASSISTANT.value,
+                                        "content": correction_note, "conversation_id": conversation_id,
+                                        "message_id": current_message_id,
+                                    })
+                                    aggregated_content_for_reflection += correction_note 
+                            
+                            for chunk_to_yield in all_chunks_for_user:
+                                yield chunk_to_yield
+                            
+                            agent_response_for_tracker = AgentResponse(
+                                content=aggregated_content_for_reflection if aggregated_content_for_reflection else "Streamed response ended.",
+                                message_id=current_message_id, conversation_id=conversation_id
+                            )
+                            self.call_tracker.end_call(execution_id=agent_run_call_id, result=agent_response_for_tracker)
+
+                        except Exception as e_wrapper_stream:
+                            logger.error(f"Error in stream_aggregator_and_reflector_wrapper for agent '{self.name}': {e_wrapper_stream}", exc_info=True)
+                            self.call_tracker.end_call(execution_id=agent_run_call_id, error=str(e_wrapper_stream))
+                            for chunk_to_yield in all_chunks_for_user: yield chunk_to_yield
+                            yield create_error_chunk(
+                                error_message=f"Error during stream processing: {str(e_wrapper_stream)}",
+                                error_type=type(e_wrapper_stream).__name__,
+                                conversation_id=conversation_id, message_id=current_message_id
+                            )
+                            yield {"type": ChunkType.STREAM_END.value, "role": MessageRole.ASSISTANT.value, 
+                                   "conversation_id": conversation_id, "message_id": current_message_id, "error": str(e_wrapper_stream)}
+                    
+                    return stream_aggregator_and_reflector_wrapper()
+                
+                else: # Non-streaming path
+                    agent_response_obj: AgentResponse = await convo_manager.run(
+                        message=message, history=final_history_for_llm,
+                        conversation_id=conversation_id, message_id=current_message_id,
+                        parent_call_id=agent_run_call_id, 
+                        stream=False
+                    )
+                    
+                    if self.enable_self_reflection and agent_response_obj and agent_response_obj.content:
+                        logger.info(f"Agent '{self.name}' (non-stream): Initiating self-reflection.")
+                        reflection_assessment: Optional[ReflectionResponse] = await self._perform_self_reflection(
+                            original_user_query=message,
+                            conversation_history=final_history_for_llm, 
+                            agent_answer=agent_response_obj.content,
+                            parent_agent_run_call_id=agent_run_call_id
+                        )
+                        if reflection_assessment:
+                            logger.info(f"Agent '{self.name}' (non-stream): Self-reflection. Adequate: {reflection_assessment.is_response_adequate}, Summary: '{reflection_assessment.critique_summary}'")
+                            if not reflection_assessment.is_response_adequate:
+                                logger.warning(f"Agent '{self.name}' (non-stream): Self-reflection flagged issues. Feedback: {reflection_assessment.critique_summary}")
+                                agent_response_obj.content += (
+                                    f"\n\n[Self-Correction Note: "
+                                    f"{reflection_assessment.suggested_improvement or reflection_assessment.critique_summary}]"
+                                )
+                        else:
+                             logger.warning(f"Agent '{self.name}' (non-stream): Self-reflection did not return an assessment.")
+
+                    self.call_tracker.end_call(execution_id=agent_run_call_id, result=agent_response_obj)
+                    logger.info(f"Agent run for '{self.name}' completed (non-streaming). Run ID: {agent_run_call_id}")
+                    return agent_response_obj
+
+            except Exception as e: 
+                self.call_tracker.end_call(execution_id=agent_run_call_id, error=str(e))
+                logger.error(f"Critical error in agent run for '{self.name}': {str(e)}", exc_info=True)
+                if not stream:
+                    return AgentResponse(
+                        content=f"An error occurred during agent processing: {str(e)}",
+                        message_id=current_message_id, conversation_id=conversation_id,
+                        error=str(e), error_type=type(e).__name__
+                    )
+                else:
+                    # For streaming errors, return an async generator that yields the error chunks
+                    async def _error_generator_for_run_exception():
+                        yield create_error_chunk(
+                            error_message=f"An error occurred during agent processing: {str(e)}",
+                            error_type=type(e).__name__,
+                            conversation_id=conversation_id, message_id=current_message_id
+                        )
+                        yield {
+                            "type": ChunkType.STREAM_END.value,
+                            "role": MessageRole.ASSISTANT.value,
+                            "conversation_id": conversation_id,
+                            "message_id": current_message_id,
+                            "error": str(e)
+                        }
+                    return _error_generator_for_run_exception()
+
+    async def _perform_reasoning(
+        self,
+        current_message_text: str,
+        history_for_reasoning: list[dict], # Expects list of OpenAI-like message dicts
+        parent_agent_run_call_id: Optional[str] = None # For call_tracker nesting
+    ) -> list[dict]: # Returns list of OpenAI-like message dicts
+        """
+        Performs native text reasoning.
+        Returns a list of message dictionaries (usually one) to be injected into history.
+        """
+        if not self.enable_reasoning:
+            return []
+
+        reasoning_llm_service = self._get_reasoning_llm_service()
+        # Use reasoning_llm_config if provided, else main llm_config, or a hardcoded default if neither
+        current_reasoning_llm_config = self.reasoning_llm_config or self.llm_config
+        if not current_reasoning_llm_config: 
+            current_reasoning_llm_config = {"model": "o4-mini", "temperature": 0.3}
+            logger.warning(f"Agent '{self.name}': No LLM config found for reasoning, using hardcoded default: {current_reasoning_llm_config}")
+
+        injected_messages = []
+        reasoning_call_id = self.call_tracker.start_call(
+            call_type="reasoning_phase", 
+            parent_execution_id=parent_agent_run_call_id,
+            agent_name=self.name,
+            message=f"Reasoning for: {current_message_text[:100]}"
+        )
+        
+        with logger.with_context(call_id=reasoning_call_id, agent=self.name, operation="reasoning"):
+            try:
+                logger.info(f"Performing 'native_text' reasoning for agent '{self.name}'.")
+                
+                system_prompt_content = self.reasoning_prompt_template
+
+                messages_for_llm = [
+                    {"role": "system", "content": system_prompt_content}
+                ]
+                messages_for_llm.extend(history_for_reasoning)
+                messages_for_llm.append({"role": "user", "content": current_message_text}) 
+
+                completion_model = current_reasoning_llm_config.get('model')
+                completion_temp = current_reasoning_llm_config.get('temperature')
+
+                completion = await reasoning_llm_service.create_completion(
+                    messages=messages_for_llm,
+                    model=completion_model,
+                    temperature=completion_temp
+                )
+
+                if completion.choices and completion.choices[0].message and completion.choices[0].message.content:
+                    reasoning_text_raw = completion.choices[0].message.content.strip()
+                    
+                    think_match = re.search(r"<thinking>(.*?)</thinking>", reasoning_text_raw, re.DOTALL | re.IGNORECASE)
+                    if think_match:
+                        extracted_thought = think_match.group(1).strip()
+                        logger.debug(f"Extracted thought from <thinking> tags for '{self.name}': {extracted_thought[:100]}...")
+                    else:
+                        extracted_thought = reasoning_text_raw 
+                        logger.debug(f"No <thinking> tags found in reasoning for '{self.name}', using full text: {extracted_thought[:100]}...")
+
+                    if extracted_thought:
+                        reasoning_message_dict = {
+                            "role": MessageRole.ASSISTANT.value, 
+                            "content": f"<thinking>\n{extracted_thought}\n</thinking>",
+                        }
+                        injected_messages.append(reasoning_message_dict)
+                        logger.info(f"Native text reasoning produced content for '{self.name}'. Length: {len(extracted_thought)}")
+                    else:
+                        logger.info(f"Native text reasoning for '{self.name}' produced no usable content after extraction.")
+                else:
+                    logger.warning(f"Native text reasoning LLM call for '{self.name}' returned no content.")
+                
+                self.call_tracker.end_call(execution_id=reasoning_call_id, result={"type": "native_text", "injected_message_count": len(injected_messages)})
+                return injected_messages
+            except Exception as e:
+                logger.error(f"Error during 'native_text' reasoning phase for '{self.name}': {e}", exc_info=True)
+                self.call_tracker.end_call(execution_id=reasoning_call_id, error=str(e))
+                return [] 
+
+    # --- Helper for Reflection LLM Service ---
+    def _get_reflection_llm_service(self) -> LLMService:
+        """
+        Provides an LLMService instance for self-reflection/verification.
+        Caches the instance after first creation.
+        Uses self.reflection_llm_config, then DEFAULT_REFLECTION_LLM_CONFIG, 
+        then main llm_config as fallbacks for configuration.
+        """
+        if self._reflection_llm_service_instance:
+            return self._reflection_llm_service_instance
+
+        config_to_use = None
+        source_of_config = "unknown"
+
+        if self.reflection_llm_config:
+            config_to_use = self.reflection_llm_config
+            source_of_config = "agent-specific reflection_llm_config"
+        elif DEFAULT_REFLECTION_LLM_CONFIG: # Check if it's not None or empty
+            config_to_use = DEFAULT_REFLECTION_LLM_CONFIG.copy() # Use a copy
+            source_of_config = "framework DEFAULT_REFLECTION_LLM_CONFIG"
+        else: # Ultimate fallback to main agent's LLM config if no specific reflection config found
+            config_to_use = self.llm_config.copy()
+            source_of_config = "main agent_llm_config as fallback"
+            logger.warning(f"Agent '{self.name}': No specific reflection LLM config found. "
+                           f"Falling back to main agent's LLM config for reflection. This may not be ideal.")
+
+        # Ensure the chosen config has a model, defaulting if necessary
+        if 'model' not in config_to_use:
+            original_model_source = config_to_use.get('model')
+            # Default to "o4-mini" or any other sensible default for reflection
+            config_to_use['model'] = self.llm_config.get('model', "o4-mini") 
+            logger.warning(f"Agent '{self.name}': 'model' missing in {source_of_config} for reflection. "
+                           f"Original value: '{original_model_source}'. Defaulting to '{config_to_use['model']}'.")
+        
+        logger.info(f"Agent '{self.name}': Using LLM config from '{source_of_config}' for self-reflection. "
+                    f"Effective Model: {config_to_use.get('model')}, Temp: {config_to_use.get('temperature')}")
+
+        # Instantiate the LLM service for reflection
+        # Assumption: Reusing the client from the main llm_service if possible
+        if hasattr(self.llm_service, 'client') and isinstance(self.llm_service, OpenAICompletionService):
+            self._reflection_llm_service_instance = OpenAICompletionService(
+                client=self.llm_service.client
+                # Potentially pass different retry configs if reflection calls need them
+            )
+            logger.info(f"Agent '{self.name}': Initialized dedicated LLM service for self-reflection using shared client.")
+        else:
+            logger.warning(f"Agent '{self.name}': Self-reflection LLM service is falling back to use the main LLM service instance. "
+                           "Ensure it can handle varied LLM configurations if needed for reflection.")
+            self._reflection_llm_service_instance = self.llm_service # Fallback to main service instance
+
+        return self._reflection_llm_service_instance
+
+    # --- Self-Reflection Method ---
+    async def _perform_self_reflection(
+        self,
+        original_user_query: str,
+        conversation_history: List[Dict[str, Any]], # List of OpenAI-formatted message dicts
+        agent_answer: str,
+        parent_agent_run_call_id: Optional[str] = None # For call_tracker nesting
+    ) -> Optional[ReflectionResponse]:
+        """
+        Performs a self-reflection step on the agent's proposed answer using another LLM call.
 
         Args:
-            original_message: User's message
-            original_history: Conversation history
-            stream: Whether to stream responses
-            conversation_id: Current conversation ID
-            current_message_id: Message identifier
-            agent_run_call_id: Parent execution ID
+            original_user_query: The initial query from the user for this turn.
+            conversation_history: The conversation history leading up to the agent's answer
+                                  (including system prompt, user messages, assistant messages,
+                                   tool calls/responses, and any injected reasoning).
+            agent_answer: The agent's proposed final answer string for the current turn.
+            parent_agent_run_call_id: The call_id of the main agent's run.
 
         Returns:
-            AsyncGenerator yielding response chunks
+            A ReflectionResponse object if successful, None otherwise.
         """
-        planner_config = self._planner_config
-        parsed_planner_output: Dict = None
-        planner_text_output_for_solver: str = ""
+        if not self.enable_self_reflection:
+            logger.debug(f"Agent '{self.name}': Self-reflection is disabled. Skipping.")
+            return None
+
+        reflection_llm_service = self._get_reflection_llm_service()
         
-        # --- 1. Planning Phase ---
-        planner_call_id = self.call_tracker.start_call(
-            call_type="planner_phase",
-            parent_execution_id=agent_run_call_id,
-            agent_name=self.name,
-            message=original_message
+        # Get the LLM config for reflection: instance config -> default reflection config -> main agent config
+        current_reflection_llm_config = self.reflection_llm_config # Set in __init__
+        if not current_reflection_llm_config: # Should have been defaulted in _get_reflection_llm_service logic path
+            current_reflection_llm_config = DEFAULT_REFLECTION_LLM_CONFIG.copy() if DEFAULT_REFLECTION_LLM_CONFIG else self.llm_config.copy()
+            if not current_reflection_llm_config: # Ultimate fallback if all else fails
+                 current_reflection_llm_config = {"model": "o4-mini", "temperature": 0.1}
+                 logger.warning(f"Agent '{self.name}': LLM config for reflection was not found, using hardcoded default: {current_reflection_llm_config}")
+        
+        prompt_template_to_use = self.reflection_prompt_template # Set in __init__
+
+        # Prepare history text for the prompt
+        history_text_parts = []
+        for msg in conversation_history:
+            role = msg.get("role", "unknown").capitalize()
+            content = msg.get("content", "")
+            if msg.get("tool_calls"):
+                content += f"\nTool Calls: {json.dumps(msg.get('tool_calls'))}"
+            history_text_parts.append(f"{role}: {content}")
+        conversation_history_text = "\n".join(history_text_parts)
+
+        formatted_reflection_prompt = prompt_template_to_use.format(
+            original_user_query=original_user_query,
+            conversation_history_text=conversation_history_text,
+            agent_answer=agent_answer
         )
 
-        try:
-            with logger.with_context(call_id=planner_call_id):
-                logger.info(f"Starting planner phase for agent '{self.name}'")
-                tools_for_planner_openai = self.tool_manager.list_tools(format="openai")
-                tools_str = format_tools_section(tools_for_planner_openai, detailed=True) 
-                tool_names_str = get_tool_names_string(tools_for_planner_openai)
-
-                planner_sys_prompt_template = planner_config.get("planner_system_prompt")
-                planner_user_prompt_str = planner_config.get("planner_user_prompt")
-                current_planner_llm_config = planner_config.get("planner_llm_config")
-
-                if not all([planner_sys_prompt_template, planner_user_prompt_str, current_planner_llm_config]):
-                    logger.error("Planner configuration is missing required keys.")
-                    if stream:
-                        yield create_error_chunk(
-                            error_message="Planner configuration incomplete.",
-                            conversation_id=conversation_id, message_id=current_message_id,
-                            error_type="PlannerConfigError"
-                        )
-                    raise ValueError("Planner configuration incomplete.")
-
-                planner_system_prompt = planner_sys_prompt_template.format(
-                    tools_string=tools_str,
-                    tool_names_string=tool_names_str
-                )
-                planner_user_content = planner_user_prompt_str.format(task=original_message)
-
-                planner_history_raw = convert_to_openai_messages(original_history) if original_history else []
-                planner_history_no_system = [msg for msg in planner_history_raw if msg.get("role") != "system"]
-
-                planner_llm_messages = planner_history_no_system 
-                planner_llm_messages.insert(0, {"role": "system", "content": planner_system_prompt})
-                planner_llm_messages.append({"role": "user", "content": planner_user_content})
-
-                accumulated_json_str = ""
-                if stream:
-                    yield {"type": ChunkType.PLANNER_START, "conversation_id": conversation_id, "message_id": current_message_id}
-                    async for chunk in self.llm_service.create_stream(
-                        messages=planner_llm_messages,
-                        model=current_planner_llm_config.get("model"),
-                        temperature=current_planner_llm_config.get("temperature"),
-                        response_format={"type": "json_object"}
-                    ):
-                        if chunk.choices and chunk.choices[0].delta and chunk.choices[0].delta.content:
-                            accumulated_json_str += chunk.choices[0].delta.content
-                else:
-                    completion = await self.llm_service.create_completion(
-                        messages=planner_llm_messages,
-                        model=current_planner_llm_config.get("model"),
-                        temperature=current_planner_llm_config.get("temperature"),
-                        response_format={"type": "json_object"}
-                    )
-                    if completion.choices and completion.choices[0].message and completion.choices[0].message.content:
-                        accumulated_json_str = completion.choices[0].message.content
-
-                # Inner try for JSON parsing
-                try:
-                    cleaned_json_str = accumulated_json_str.strip()
-                    if cleaned_json_str.startswith("```json"):
-                        cleaned_json_str = cleaned_json_str[7:]
-                    if cleaned_json_str.endswith("```"):
-                        cleaned_json_str = cleaned_json_str[:-3]
-                    cleaned_json_str = cleaned_json_str.strip()
-
-                    data = json.loads(cleaned_json_str)
-                    parsed_planner_output = data
-
-                    if not isinstance(parsed_planner_output, dict) or "plan_needed" not in parsed_planner_output:
-                        raise ValueError("Parsed JSON does not conform to expected planner output structure.")
-
-                    logger.info(f"Planner JSON output: {parsed_planner_output}")
-                    if parsed_planner_output.get("plan_needed") and parsed_planner_output.get("plan_steps"):
-                        planner_text_output_for_solver = "\n".join(f"- {step}" for step in parsed_planner_output["plan_steps"])
-                    
-                    if stream: # Send PLANNER_END once parsing is successful
-                        yield {
-                            "type": ChunkType.PLANNER_END, 
-                            "plan_needed": parsed_planner_output.get("plan_needed", False),
-                            "plan_steps": parsed_planner_output.get("plan_steps", []),
-                            "reasoning": parsed_planner_output.get("reasoning", ""),
-                            "conversation_id": conversation_id, "message_id": current_message_id
-                        }
-
-                except (json.JSONDecodeError, ValueError, TypeError) as e_parse:
-                    logger.error(f"Planner output was not valid JSON or did not match schema: {e_parse}. Raw: '{accumulated_json_str}'")
-                    parsed_planner_output = {"plan_needed": False, "reasoning": f"Error parsing planner JSON output: {e_parse}"}
-                    if stream:
-                        yield {"type": ChunkType.PLANNER_ERROR, "error": str(e_parse), "raw_output": accumulated_json_str, "conversation_id": conversation_id, "message_id": current_message_id}
-                        yield { # Still send a PLANNER_END to signify this phase is done
-                            "type": ChunkType.PLANNER_END, 
-                            "plan_needed": False, "reasoning": "Failed to parse planner JSON.", "plan_steps": [],
-                            "conversation_id": conversation_id, "message_id": current_message_id
-                        }
-            
-            self.call_tracker.end_call(execution_id=planner_call_id, result=parsed_planner_output)
-
-        except Exception as e_planner:
-            logger.error(f"Critical error in planner phase execution: {e_planner}", exc_info=True)
-            # Ensure parsed_planner_output is robustly set for the decision logic later
-            parsed_planner_output = {"plan_needed": False, "reasoning": f"Critical planner error: {e_planner}", "plan_steps": []}
-            
-            self.call_tracker.end_call(execution_id=planner_call_id, error=str(e_planner), result_summary=parsed_planner_output)
-            
-            if stream:
-                yield {"type": ChunkType.PLANNER_ERROR, "error": str(e_planner), "conversation_id": conversation_id, "message_id": current_message_id}
-                yield {
-                    "type": ChunkType.PLANNER_END, 
-                    "plan_needed": False, "reasoning": f"Critical planner error: {e_planner}", "plan_steps": [],
-                    "conversation_id": conversation_id, "message_id": current_message_id
-                }
+        reflection_messages = [
+            # The DEFAULT_SELF_REFLECTION_PROMPT_TEMPLATE is a full user-message style prompt
+            {"role": "user", "content": formatted_reflection_prompt}
+        ]
         
-        # DECISION POINT: Based on planner output, choose execution path
-        if not parsed_planner_output or not parsed_planner_output.get("plan_needed"):
-            logger.info(f"DECISION: No plan needed. Reason: {parsed_planner_output.get('reasoning', 'N/A') if parsed_planner_output else 'N/A'}")
-            
-            history_for_standard_run = convert_to_openai_messages(original_history) if original_history else []
-            logger.info(f"DECISION: Prepared history_for_standard_run. Length: {len(history_for_standard_run)}")
-            
-            standard_convo_manager = Conversation(
-                agent_name=self.name, agent_id=agent_run_call_id, 
-                llm_service=self.llm_service, tool_manager=self.tool_manager,
-                system_prompt=self.system_prompt, llm_config=self.llm_config,
-                tool_executor=self.call_tool
-            )
-            logger.info(f"DECISION: Initialized standard_convo_manager for agent '{self.name}'. About to call .run() (no plan needed).")
-            if stream:
-                async for chunk in await standard_convo_manager.run(
-                    message=original_message, history=history_for_standard_run, 
-                    conversation_id=conversation_id, message_id=current_message_id, stream=True
-                ):
-                    logger.debug(f"DECISION (No Plan Path): Yielding chunk from standard_convo_manager: {chunk.get('type')}")
-                    yield chunk
-            else:
-                final_response_obj: AgentResponse = await standard_convo_manager.run(
-                    message=original_message, history=history_for_standard_run,
-                    conversation_id=conversation_id, message_id=current_message_id, stream=False
-                )
-                yield {"final_response_object": final_response_obj}
-                return
+        reflection_call_id = self.call_tracker.start_call(
+            call_type="self_reflection_phase",
+            parent_execution_id=parent_agent_run_call_id,
+            agent_name=self.name, # The agent whose response is being reflected upon
+            message=f"Self-reflecting on answer to: {original_user_query[:100]}"
+        )
 
-        else: # A plan is needed
-            logger.info(f"DECISION: Planner provided a plan for agent '{self.name}'. Proceeding with solver phase. Reasoning: {parsed_planner_output.get('reasoning')}")
-            # --- 2. Execution Phase (Main Agent using the textual plan) ---
-            main_agent_execution_call_id = self.call_tracker.start_call(
-                call_type="solver_phase", 
-                parent_execution_id=agent_run_call_id, 
-                agent_name=self.name,
-                message=f"Task: {original_message} (with guidance from planner)"
-            )
-            logger.debug(f"Plan steps for solver: {planner_text_output_for_solver}")
-
+        with logger.with_context(call_id=reflection_call_id, agent=self.name, operation="self_reflection"):
             try:
-                with logger.with_context(call_id=main_agent_execution_call_id):
-                    # ... (original_system_prompt, plan_guidance_intro, augmented_system_prompt setup) ...
-                    original_system_prompt = self.system_prompt
-                    plan_guidance_intro = f"\n\n---\nGuidance from Specialized Planning Unit (Reasoning: {parsed_planner_output.get('reasoning', 'N/A')}):\nThe following plan is suggested:\n\n"
-                    augmented_system_prompt = original_system_prompt + plan_guidance_intro + planner_text_output_for_solver + "\n---"
-                    
-                    # ... (history_for_main_agent_no_system setup) ...
-                    history_for_main_agent_raw = convert_to_openai_messages(original_history) if original_history else []
-                    history_for_main_agent_no_system = [
-                        msg for msg in history_for_main_agent_raw if msg.get("role") != "system"
-                    ]
+                logger.info(f"Agent '{self.name}': Performing self-reflection on its answer.")
+                
+                reflection_model = current_reflection_llm_config.get('model', 'o4-mini')
+                reflection_temp = current_reflection_llm_config.get('temperature', 0.1)
 
-                    main_convo_manager = Conversation(
-                        agent_name=self.name, agent_id=main_agent_execution_call_id,
-                        llm_service=self.llm_service, tool_manager=self.tool_manager,
-                        system_prompt=augmented_system_prompt, llm_config=self.llm_config,
-                        tool_executor=self.call_tool
-                    )
-                    logger.info(f"DECISION: Initialized main_convo_manager for agent '{self.name}' (plan provided). About to call .run().")
-
-
-                    if stream:
-                        async for chunk in await main_convo_manager.run(
-                            message=original_message, history=history_for_main_agent_no_system,
-                            conversation_id=conversation_id, message_id=current_message_id, stream=True
-                        ):
-                            logger.debug(f"DECISION (Plan Path): Yielding chunk from main_convo_manager: {chunk.get('type')}")
-                            yield chunk
-                        self.call_tracker.end_call(execution_id=main_agent_execution_call_id, result={"status": "main_agent_stream_completed_with_plan"})
-                    else:
-                        final_response_obj: AgentResponse = await main_convo_manager.run(
-                            message=original_message, history=history_for_main_agent_no_system,
-                            conversation_id=conversation_id, message_id=current_message_id, stream=False
-                        )
-                        self.call_tracker.end_call(execution_id=main_agent_execution_call_id, result=final_response_obj)
-                        yield {"final_response_object": final_response_obj}
-                        return
-
-            except Exception as e_main_agent_exec:
-                logger.error(f"Critical error in main agent execution (with plan): {e_main_agent_exec}", exc_info=True)
-                if 'main_agent_execution_call_id' in locals() and self.call_tracker.get_call_by_id(main_agent_execution_call_id):
-                     self.call_tracker.end_call(execution_id=main_agent_execution_call_id, error=str(e_main_agent_exec))
-
-                if stream:
-                    yield create_error_chunk(
-                        error_message=f"Main agent execution error: {str(e_main_agent_exec)}",
-                        conversation_id=conversation_id, message_id=current_message_id,
-                        error_type=type(e_main_agent_exec).__name__
-                    )
-                    yield {"type": ChunkType.STREAM_END, "role": "assistant", "conversation_id": conversation_id, "message_id": current_message_id}
-                else: 
-                     error_agent_response = AgentResponse(
-                        content=f"Error during main agent execution: {str(e_main_agent_exec)}",
-                        error=str(e_main_agent_exec), error_type=type(e_main_agent_exec).__name__,
-                        conversation_id=conversation_id, message_id=current_message_id
-                    )
-                     yield {"final_response_object": error_agent_response}
-                     return
-
-    # --- Tool Cancellation ---
-    async def cancel_tool_call_task(self, tool_call_id: str) -> bool:
-        """Attempt to cancel an ongoing tool call task initiated by this agent.
-        NOTE: This implementation uses `_active_tool_call_tasks`.
-              The population of `_active_tool_call_tasks` needs to be verified
-              against current tool execution mechanisms (e.g., ToolExecutor)
-              as this cancellation logic might be outdated or for a specific direct invocation pattern.
-        """
-        task = self._active_tool_call_tasks.pop(tool_call_id, None)
-        if task and not task.done():
-            try:
-                task.cancel()
-                await task  # Allow cancellation to propagate
-                logger.info(f"Agent '{self.name}' cancelled tool call {tool_call_id}")
-                return True
-            except asyncio.CancelledError:
-                logger.info(
-                    f"Tool call {tool_call_id} cancellation confirmed for agent '{self.name}'."
+                completion = await reflection_llm_service.create_completion(
+                    messages=reflection_messages,
+                    model=reflection_model,
+                    temperature=reflection_temp,
+                    response_format={"type": "json_object"} # Crucial for getting JSON output
                 )
-                return True
+
+                if completion.choices and completion.choices[0].message and completion.choices[0].message.content:
+                    reflection_json_str = completion.choices[0].message.content.strip()
+                    logger.debug(f"Agent '{self.name}': Raw self-reflection JSON string: {reflection_json_str}")
+                    try:
+                        # Clean up potential markdown ```json ... ``` block
+                        if reflection_json_str.startswith("```json"):
+                            reflection_json_str = reflection_json_str[7:]
+                        if reflection_json_str.endswith("```"):
+                            reflection_json_str = reflection_json_str[:-3]
+                        reflection_json_str = reflection_json_str.strip()
+                        
+                        parsed_reflection = json.loads(reflection_json_str)
+                        reflection_response = ReflectionResponse(**parsed_reflection)
+                        
+                        self.call_tracker.end_call(execution_id=reflection_call_id, result=reflection_response.model_dump())
+                        logger.info(f"Agent '{self.name}': Self-reflection successful. Adequate: {reflection_response.is_response_adequate}")
+                        return reflection_response
+                    except (json.JSONDecodeError, ValidationError) as e:
+                        logger.error(f"Agent '{self.name}': Failed to parse or validate self-reflection JSON: {e}. Raw output: {reflection_json_str}", exc_info=True)
+                        self.call_tracker.end_call(execution_id=reflection_call_id, error=f"JSON Parse/Validation Error: {e}")
+                        return None
+                else:
+                    logger.warning(f"Agent '{self.name}': Self-reflection LLM call returned no content.")
+                    self.call_tracker.end_call(execution_id=reflection_call_id, result={"status": "No content from reflection LLM"})
+                    return None
+
             except Exception as e:
-                logger.error(
-                    f"Error during cancellation of tool call {tool_call_id} for agent '{self.name}': {e}"
-                )
-                return False
-        elif task:
-            logger.warning(
-                f"Agent '{self.name}' attempted to cancel tool call {tool_call_id} which was already done."
-            )
-            return False
-        else:
-            logger.warning(
-                f"Agent '{self.name}' attempted to cancel unknown or already completed tool call ID: {tool_call_id}"
-            )
-            return False
+                logger.error(f"Agent '{self.name}': Error during self-reflection phase: {e}", exc_info=True)
+                self.call_tracker.end_call(execution_id=reflection_call_id, error=str(e))
+                return None
+
+

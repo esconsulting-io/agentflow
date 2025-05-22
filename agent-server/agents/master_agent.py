@@ -1,7 +1,7 @@
 import logging
 
 from framework import BaseAgent, LLMService, ToolManager, CallTracker
-from framework.decorators import agent, planner
+from framework.decorators import agent
 from prompts import get_system_prompt # For MasterAgent.__init__
 from core.config import MASTER_AGENT_NAME
 
@@ -11,6 +11,7 @@ logger = logging.getLogger(__name__)
 @agent(
     name=MASTER_AGENT_NAME,
     description="The primary orchestrating agent capable of planning complex tasks.",
+    enable_reasoning=False
     # system_prompt is not set here; MasterAgent.__init__ will handle it.
     # llm_config is not set here; @agent will use DEFAULT_AGENT_LLM_CONFIG from config.py.
 )
@@ -42,7 +43,7 @@ class MasterAgent(BaseAgent):
             examples=effective_examples,
             icon=effective_icon
         )
-        logger.info(f"MasterAgent instance '{self.name}' initialized. Planner configured: {hasattr(self, '_planner_config')}")
+        logger.info(f"MasterAgent instance '{self.name}' initialized.")
 
 # This file only defines the MasterAgent class.
 # Instantiation will happen in bootstrap.py.

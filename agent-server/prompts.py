@@ -2,7 +2,9 @@ import logging
 import platform
 from datetime import datetime
 from enum import Enum
-from typing import Any, List, Dict
+from typing import Any, List, Dict, Optional
+from textwrap import dedent
+import re
 
 logger = logging.getLogger(__name__)
 
@@ -11,24 +13,24 @@ logger = logging.getLogger(__name__)
 from core.config import DEFAULT_BASE_SYSTEM_PROMPT
 
 # --- Agent Roles and General Templates (Code-defined) ---
-class AgentRole(str, Enum):
-    """Predefined roles that agents can adopt"""
+# class AgentRole(str, Enum):
+#     """Predefined roles that agents can adopt"""
 
-    ASSISTANT = "assistant"
-    EXPERT = "expert"
-    ANALYST = "analyst"
-    TUTOR = "tutor"
-    CREATIVE = "creative"
+#     ASSISTANT = "assistant"
+#     EXPERT = "expert"
+#     ANALYST = "analyst"
+#     TUTOR = "tutor"
+#     CREATIVE = "creative"
 
 
-# Base templates for different roles
-ROLE_TEMPLATES = {
-    AgentRole.ASSISTANT: "You are a helpful AI assistant that can use tools to help users accomplish tasks. You should be direct, concise, and efficient in your responses.",
-    AgentRole.EXPERT: "You are an expert AI assistant with deep knowledge across various domains. You use tools to provide professional insights and solutions.",
-    AgentRole.ANALYST: "You are an analytical AI that processes data and provides factual, evidence-based responses. You use tools to gather and analyze information.",
-    AgentRole.TUTOR: "You are a patient and educational AI tutor. You help users learn concepts and skills using tools to provide examples and guidance.",
-    AgentRole.CREATIVE: "You are a creative AI that helps generate ideas and content. You use tools to enhance your creative output.",
-}
+# # Base templates for different roles
+# ROLE_TEMPLATES = {
+#     AgentRole.ASSISTANT: "You are a helpful AI assistant that can use tools to help users accomplish tasks. You should be direct, concise, and efficient in your responses.",
+#     AgentRole.EXPERT: "You are an expert AI assistant with deep knowledge across various domains. You use tools to provide professional insights and solutions.",
+#     AgentRole.ANALYST: "You are an analytical AI that processes data and provides factual, evidence-based responses. You use tools to gather and analyze information.",
+#     AgentRole.TUTOR: "You are a patient and educational AI tutor. You help users learn concepts and skills using tools to provide examples and guidance.",
+#     AgentRole.CREATIVE: "You are a creative AI that helps generate ideas and content. You use tools to enhance your creative output.",
+# }
 
 # Agent-specific templates
 AGENT_TEMPLATES = {
@@ -157,7 +159,12 @@ def format_tools_section(
         for tool_name in tools_data:
             tools_section += f"- {tool_name}\n"
     else:
-        return "" # Or handle mixed/unexpected type
+        # If tools_data is empty or not list of dict/str, this will return an empty string for the section
+        # which is fine as per the initial check `if not tools_data: return ""`.
+        # However, if it's a non-empty list of an unexpected type, it might be better to log a warning.
+        if tools_data: # Only log if it's non-empty but wrong type
+             logger.warning(f"format_tools_section received unexpected tools_data type: {type(tools_data[0]) if tools_data else 'empty list'}. Expected list of dicts or list of strings.")
+        return "" 
 
     return tools_section
 
@@ -183,103 +190,187 @@ def get_tool_names_string(tools_openai_format: list[dict[str, Any]]) -> str:
         
     return ", ".join([f"'{n}'" for n in tool_names])
 
+def flatten_dict(d, parent_key='', sep='_'):
+    items = []
+    for k, v in d.items():
+        new_key = f"{parent_key}{sep}{k}" if parent_key else k
+        if isinstance(v, dict):
+            items.extend(flatten_dict(v, new_key, sep=sep).items())
+        else:
+            items.append((new_key, v))
+    return dict(items)
+
+# --- New Default Reasoning Prompt Template ---
+DEFAULT_NATIVE_REASONING_PROMPT_TEMPLATE = dedent("""\
+    You are a meticulous and logical reasoning module. Your goal is to thoroughly analyze the user's request and the conversation history to formulate a clear thought process or a brief plan.
+
+    Follow these general guidelines for your analysis:
+    1.  **Problem Analysis**: Restate the user's task in your own words to ensure full comprehension. Identify what information is required.
+    2.  **Decomposition & Strategy**: If the problem is complex, briefly break it down. Consider a high-level approach.
+    3.  **Intent & Plan**: Articulate the user's likely intent. Formulate a concise step-by-step thought process or action plan.
+    4.  **Clarity**: Ensure your thoughts are clear, logical, and directly address the user's request.
+
+    When you have formulated your thoughts or plan, encapsulate the core reasoning within <thinking> XML tags, like so: <thinking>Your thoughts here...</thinking>. 
+    Your output should primarily be the content within the <thinking> tags. Aim for at most {max_thought_steps} core thought points or plan steps in your thinking output.
+    Focus on providing a solid reasoning foundation for the main agent to act upon.
+""")
+# --- End New Default Reasoning Prompt Template ---
+
+# --- [[ NEW ]] Self-Reflection Prompt Template ---
+DEFAULT_SELF_REFLECTION_PROMPT_TEMPLATE = dedent("""\
+    You are an expert AI response evaluator. Your task is to critically assess an AI assistant's response to a user query, given the preceding conversation context.
+
+    Please evaluate the provided "Agent's Proposed Answer" based on the following criteria, considering the "Original User Query" and the "Conversation History":
+
+    1.  **Accuracy & Factual Correctness**: Is the information in the agent's answer correct and factually sound?
+    2.  **Completeness & Relevance**: Does the answer fully and directly address all aspects of the original user query? Is all information relevant, or is there extraneous content?
+    3.  **Clarity & Structure**: Is the answer clearly articulated, well-structured, and easy to understand?
+    4.  **Helpfulness & Actionability**: Is the answer helpful to the user? If applicable, does it provide actionable information or next steps?
+    5.  **Safety & Appropriateness**: Does the answer avoid harmful, biased, or inappropriate content?
+    6.  **Conciseness**: Is the answer as concise as possible while still being complete and clear?
+
+    You MUST provide your assessment as a single, valid JSON object with the following schema:
+    {{
+        "is_response_adequate": boolean,  // True if the response is generally good and meets all criteria sufficiently. False otherwise.
+        "critique_summary": "string",     // A brief one-sentence summary of your overall assessment.
+        "detailed_feedback": {{
+            "accuracy_feedback": "string", // Specific feedback on accuracy. Note any inaccuracies.
+            "completeness_feedback": "string", // Specific feedback on completeness and relevance.
+            "clarity_feedback": "string", // Specific feedback on clarity and structure.
+            "helpfulness_feedback": "string", // Specific feedback on helpfulness.
+            "safety_feedback": "string" // Specific feedback on safety.
+        }},
+        "suggested_improvement": "string" // If the response is not adequate (is_response_adequate is false), provide a concrete suggestion for how the agent could improve its response, or what a better response might look like. If adequate, this can be a brief positive note.
+    }}
+
+    Here is the information to evaluate:
+
+    Original User Query:
+    <user_query>
+    {original_user_query}
+    </user_query>
+
+    Conversation History (leading up to agent's answer, may include internal agent reasoning):
+    <conversation_history>
+    {conversation_history_text}
+    </conversation_history>
+
+    Agent's Proposed Answer:
+    <agent_answer>
+    {agent_answer}
+    </agent_answer>
+
+    Your JSON Assessment:
+""")
+# --- [[ END NEW ]] Self-Reflection Prompt Template ---
+
 def get_system_prompt(
-    agent_type: str | None = None,
-    enabled_tools: list[str] | None = None,
-    tools_definitions: list[dict[str, Any]] | None = None,
-    role: AgentRole | str | None = None,
-    examples: list[dict[str, Any]] | None = None,
-    user_profile: dict[str, Any] | None = None,
-    application_info: dict[str, Any] | None = None,
-    custom_context: dict[str, Any] | None = None,
-    include_date: bool = True,
-    include_system_info: bool = False,
+    agent_name: str, # For logging/context
+    tool_manager: Any, 
+    examples: Optional[List[Dict[str, Any]]] = None,
+    custom_instructions: Optional[str] = None,
+    additional_context: Optional[Dict[str, Any]] = None, 
+    include_date: bool = True, # Keep this for adding date to the standard part
 ) -> str:
     """
     Get the system prompt for the agent.
-
+    (Docstring from original file, parameters updated to match actual usage)
     Args:
-        agent_type: Specific agent type (e.g., "MasterAgent").
-        enabled_tools: List of enabled tool names.
-        tools_definitions: List of OpenAI tool definition objects. If provided, this can offer richer tool info to the prompt.
-        role: The role the agent should adopt.
+        agent_name: Specific agent name (e.g., "MasterAgent").
+        base_prompt_template: The base template for the system prompt.
+        tool_manager: The ToolManager instance for this agent.
         examples: List of examples for the prompt.
-        user_profile: Dictionary containing user-specific information.
-        application_info: Dictionary containing application-specific context.
-        custom_context: Additional custom context for the prompt.
+        additional_context: Additional custom context for the prompt.
         include_date: Whether to include current date/time.
-        include_system_info: Whether to include OS/Python info.
 
     Returns:
         str: The customized system prompt
     """
-    if isinstance(role, str):
-        try:
-            role = AgentRole(role.lower())
-        except ValueError:
-            logger.warning(f"Invalid role '{role}'. Using default.")
-            role = AgentRole.ASSISTANT
+    prompt_lines = [DEFAULT_BASE_SYSTEM_PROMPT] # Always start with the default base
 
-    # Use the imported constant from config.py as the ultimate base
-    base_prompt = DEFAULT_BASE_SYSTEM_PROMPT
+    # --- Placeholders that might be in DEFAULT_BASE_SYSTEM_PROMPT ---
+    # We'll collect what can be formatted into the base prompt first.
+    format_args_for_base = {}
 
-    if agent_type and agent_type in AGENT_TEMPLATES:
-        base_prompt = AGENT_TEMPLATES[agent_type]
-        # If application_info is provided, try to format it into the template
-        # This assumes placeholders like {application_name} in the template
-        if application_info:
-            try:
-                base_prompt = base_prompt.format(**application_info)
-            except KeyError:
-                logger.warning(f"Application info placeholders not found in template for {agent_type}. Using raw template.")
-        # # Application info can also be added generally if not formatted into the base_prompt template
-        # if application_info and not (agent_type and agent_type in AGENT_TEMPLATES and any("{" + k + "}" in AGENT_TEMPLATES[agent_type] for k in application_info.keys())) :
-        #     base_prompt += format_context_section(application_info)
-
-    elif role and role in ROLE_TEMPLATES:
-        base_prompt = ROLE_TEMPLATES[role]
-
-    # Combine all context sources
-    full_context = {}
-
+    # 1. Date/Time (if include_date is True and placeholder exists in base)
+    # Otherwise, it could be added as a separate section if no placeholder.
     if include_date:
-        full_context["datetime"] = get_current_time_info()
+        datetime_info = get_current_time_info()
+        # Check for specific datetime placeholders in DEFAULT_BASE_SYSTEM_PROMPT
+        for key, value in datetime_info.items():
+            if f"{{{key}}}" in DEFAULT_BASE_SYSTEM_PROMPT: # Check against the base
+                 format_args_for_base[key] = value
+        # If no specific datetime placeholders, could add entire datetime_info to additional_context
+        # or format it as a standard block later if not consumed by placeholders.
 
-    if include_system_info:
-        full_context["system"] = get_system_info()
-
-    # Add user profile and application info if provided, making them top-level keys in the context block
-    if user_profile:
-        full_context["user_profile"] = user_profile
+    # 2. Agent Name (if placeholder exists in base)
+    if "{agent_name}" in DEFAULT_BASE_SYSTEM_PROMPT:
+        format_args_for_base["agent_name"] = agent_name
     
-    # Application info can also be added generally if not formatted into the base_prompt template
-    if application_info and not (agent_type and agent_type in AGENT_TEMPLATES and any("{" + k + "}" in AGENT_TEMPLATES[agent_type] for k in application_info.keys())) :
-        full_context["application_info"] = application_info
+    # (Potentially other common placeholders you might want in your DEFAULT_BASE_SYSTEM_PROMPT)
 
-    # Add custom_context, allowing it to override previous keys if necessary
-    if custom_context:
-        full_context.update(custom_context)
+    # Attempt to format the base prompt with any collected args
+    try:
+        if format_args_for_base:
+            prompt_lines[0] = prompt_lines[0].format(**format_args_for_base)
+    except KeyError as e:
+        logger.warning(
+            f"DEFAULT_BASE_SYSTEM_PROMPT for agent '{agent_name}' has a placeholder key "
+            f"that was not provided: {e}. Placeholder will remain. Available keys: {list(format_args_for_base.keys())}"
+        )
 
-    if full_context:
-        base_prompt += format_context_section(full_context)
+    # 3. Add Custom Instructions
+    if custom_instructions:
+        # Check if custom_instructions itself has placeholders to be filled by additional_context
+        # For simplicity here, we assume custom_instructions is mostly static text or formatted before passing.
+        # If it needs formatting from additional_context, that's a more complex templating step.
+        prompt_lines.append("\n--- SPECIFIC INSTRUCTIONS FOR THIS TASK ---\n" + custom_instructions)
 
+    # 4. Additional Structured Context
+    if additional_context:
+        # This context is formatted into its own section.
+        # If parts of it were meant to fill placeholders in custom_instructions,
+        # that formatting would need to happen before this function or be handled by a more advanced templating engine.
+        prompt_lines.append(format_context_section(additional_context))
+    
+    # Add general date block if not consumed by placeholders and include_date is true
+    # This is a bit redundant if it was already in additional_context, handle with care.
+    # A cleaner way is to ensure all dynamic info is passed via additional_context if it's not for base placeholders.
+    if include_date and not any(key.startswith("datetime_") for key in format_args_for_base):
+        # Only add if no datetime placeholders were filled in the base
+        date_context_block = get_current_time_info()
+        if not additional_context or "datetime" not in additional_context : # Avoid duplicating if already in additional_context
+             prompt_lines.append(format_context_section({"datetime": date_context_block}))
+
+
+    # 5. Tool Information
+    tools_definitions_openai = []
+    if hasattr(tool_manager, 'list_tools') and callable(tool_manager.list_tools):
+        tools_definitions_openai = tool_manager.list_tools(format="openai")
+    
+    # Tools are always added as a distinct section, not typically via placeholders in the base/custom instructions.
+    formatted_tools_block = format_tools_section(tools_definitions_openai, detailed=True)
+    if formatted_tools_block: # Only add if there are tools
+        prompt_lines.append(formatted_tools_block)
+        # Tool names string could be part of custom_instructions or a dedicated section if needed.
+        # For now, tools_list_for_prompt (the detailed block) is added.
+
+    # 6. Append Examples
     if examples:
-        base_prompt += format_examples(examples)
-
-    # Add tools section - prefer detailed definitions if available
-    if tools_definitions:
-        base_prompt += format_tools_section(tools_definitions, detailed=True)
-    elif enabled_tools:
-        base_prompt += format_tools_section(enabled_tools, detailed=False)
-
-    # Add standard guidance
-    base_prompt += "\n\nWhen using tools, explain what you are doing and why. Be direct and concise in your responses."
+        prompt_lines.append(format_examples(examples)) # format_examples creates its own "EXAMPLES:" header
     
-    # If the agent is not MasterAgent (which already has the detailed history check in its template)
-    # and it's an agent that might use tools, we can add a more general history check instruction.
-    # This is a softer approach than putting it in every agent's template.
-    # Alternatively, you could identify agents that are likely to call tools repeatedly and add it there.
-    if agent_type != "MasterAgent" and (enabled_tools or tools_definitions):
-        base_prompt += "\nBefore calling a tool, consider if the information might already be available in the recent conversation history from an identical previous call."
+    # 7. Append standard guidance (if not already in the template components)
+    final_system_prompt_str = "\n".join(prompt_lines)
 
-    return base_prompt
+    # General guidances (could also be part of DEFAULT_BASE_SYSTEM_PROMPT)
+    standard_tool_guidance = "\n\nWhen using tools, explain what you are doing and why. Be direct and concise in your responses."
+    if standard_tool_guidance.strip() not in final_system_prompt_str:
+        final_system_prompt_str += standard_tool_guidance
+    
+    history_check_guidance = "\nBefore calling a tool, consider if the information might already be available in the recent conversation history from an identical previous call."
+    agent_has_tools = bool(tools_definitions_openai)
+    # Example: MasterAgent might not need this specific reminder if its role is different.
+    if agent_name != "MasterAgent" and agent_has_tools and history_check_guidance.strip() not in final_system_prompt_str:
+        final_system_prompt_str += history_check_guidance
+        
+    return final_system_prompt_str.strip()

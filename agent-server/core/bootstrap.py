@@ -210,32 +210,31 @@ def process_deferred_registrations():
 
             # Create new ToolManager for this sub-agent
             sub_agent_tool_manager = ToolManager(agent_name=sub_agent_name)
-            # Get system prompt (use config or generate)
-            system_prompt = agent_config.get("system_prompt")
-            if not system_prompt:
-                system_prompt = get_system_prompt(
-                    agent_type=sub_agent_name, examples=agent_config.get("examples")
-                )
 
             # Instantiate the sub-agent class
             sub_agent_instance = AgentClass(
                  name=sub_agent_name,
-                 system_prompt=system_prompt,
-                 llm_config=agent_config.get("llm_config"),
-                 examples=agent_config.get("examples"),
-                 icon=agent_config.get("icon"),
                  # --- Dependency Injection ---
                  llm_service=llm_service, # Use shared service
                  tool_manager=sub_agent_tool_manager, # Per-agent instance
-                 call_tracker=call_tracker # Use shared tracker
+                 call_tracker=call_tracker, # Use shared tracker
+                 # --- Pass through config from @agent decorator ---
+                 system_prompt=agent_config.get("system_prompt"), # Pass decorator value (can be None)
+                 llm_config=agent_config.get("llm_config"),
+                 examples=agent_config.get("examples"),
+                 icon=agent_config.get("icon"),
+                 enable_reasoning=agent_config.get("enable_reasoning", False),
+                 reasoning_llm_config=agent_config.get("reasoning_llm_config"),
+                 reasoning_prompt_template=agent_config.get("reasoning_prompt_template"),
+                 reasoning_max_thought_steps=agent_config.get("reasoning_max_thought_steps", 3),
+                 custom_instructions=agent_config.get("custom_instructions"),
+                 additional_context_for_prompt=agent_config.get("additional_context_for_prompt"),
+                 enable_self_reflection=agent_config.get("enable_self_reflection", False),
+                 reflection_llm_config=agent_config.get("reflection_llm_config"),
+                 reflection_prompt_template=agent_config.get("reflection_prompt_template"),
+                 # Pass description through kwargs for BaseAgent.__init__
+                 description=agent_config.get("description")
             )
-
-            # --- SET description and icon AFTER instantiation (if needed) ---
-            # Although BaseAgent.__init__ seems to accept icon, let's set description here for consistency
-            # if description := agent_config.get("description"):
-            #    sub_agent_instance.description = description # Assuming BaseAgent has a description attribute
-            # if icon := agent_config.get("icon"):
-            #    sub_agent_instance.icon = icon # If not passed/accepted in __init__
 
             agent_registry[sub_agent_name] = sub_agent_instance
             logger.info(f"Successfully instantiated and registered sub-agent: '{sub_agent_name}'")

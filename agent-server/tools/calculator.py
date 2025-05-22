@@ -1,126 +1,267 @@
-import asyncio  # Need asyncio for to_thread
-import logging  # Import logging
-from enum import Enum
+# agent-server/tools/calculator.py
+import asyncio
+import json
+import logging
+import math
+from typing import Dict, Any, Union, Optional
 
 from error_handling import ToolError
-from framework import tool
-from pydantic import BaseModel, field_validator
+from framework.decorators import tool
+from pydantic import BaseModel, Field
 
 # Setup logger for this module
 logger = logging.getLogger(__name__)
 
+# --- Configuration (Agent to register these tools to) ---
+# You can make this configurable if needed, e.g., via environment variables or a config file.
+# For now, let's assume they are for the MasterAgent or a general "CalculatorAgent".
+TARGET_AGENT_FOR_CALCULATOR_TOOLS = "MasterAgent" 
 
-class OperationType(str, Enum):
-    ADD = "add"
-    SUBTRACT = "subtract"
-    MULTIPLY = "multiply"
-    DIVIDE = "divide"
-    ADDITION = "addition"
-    SUBTRACTION = "subtraction"
-    MULTIPLICATION = "multiplication"
-    DIVISION = "division"
+# --- Calculator Tool Functions ---
 
+# Note: For simple arithmetic, Pydantic schema generation from type hints might be sufficient.
+# If more complex validation is needed, define Pydantic input models.
 
-class CalculatorInput(BaseModel):
-    operation: OperationType
-    a: int | float
-    b: int | float
-
-    @field_validator("operation", mode="before")
-    def normalize_operation(cls, v):
-        if isinstance(v, OperationType):
-            return v
-        if isinstance(v, str):
-            operation_aliases = {
-                "addition": "add",
-                "subtraction": "subtract",
-                "multiplication": "multiply",
-                "division": "divide",
-            }
-            normalized = operation_aliases.get(v.lower(), v.lower())
-            return normalized
-        raise ValueError("Invalid type for operation")
-
-
-# --- Synchronous Core Logic ---
-def _sync_calculator(operation: str, a: int | float, b: int | float) -> dict:
-    """Core synchronous logic for calculator."""
-    # Normalize operation names
-    operation_aliases = {
-        "addition": "add",
-        "subtraction": "subtract",
-        "multiplication": "multiply",
-        "division": "divide",
-    }
-    operation = operation_aliases.get(operation, operation)
-
-    operations = {
-        "add": lambda x, y: x + y,
-        "subtract": lambda x, y: x - y,
-        "multiply": lambda x, y: x * y,
-        "divide": lambda x, y: x / y if y != 0 else None,
-    }
-
-    if operation not in operations:
-        valid_ops = list(operations.keys()) + list(operation_aliases.keys())
-        raise ToolError(
-            f"Unsupported operation: {operation}. Valid: {', '.join(valid_ops)}",
-            tool_name="calculator",
-            error_type="VALIDATION",
-            inputs={"operation": operation, "a": a, "b": b},
-            is_retryable=False,
-        )
-
-    func = operations[operation]
-    result = func(a, b)
-
-    if result is None:
-        raise ToolError(
-            "Division by zero.",
-            tool_name="calculator",
-            error_type="EXECUTION",
-            inputs={"operation": operation, "a": a, "b": b},
-            is_retryable=False,
-        )
-
-    return {"result": result}
-
-
-# --- Async Wrapper for Framework ---
 @tool(
-    # Access master_agent from core only when the decorator is executed
-    agent="MasterAgent",  # Use string instead of direct object reference
-    tags=["math", "arithmetic", "calculation", "compute", "numbers"],
+    agent=TARGET_AGENT_FOR_CALCULATOR_TOOLS,
+    name="calculator_add",
+    description="Adds two numbers (a + b) and returns the result.",
+    tags=["math", "arithmetic", "calculation", "sum", "addition"],
     group="Calculator",
 )
-async def calculator(operation: str, a: int | float, b: int | float) -> dict:
+async def add_numbers(a: float, b: float) -> Dict[str, Any]:
     """
-    Perform basic arithmetic operations (async wrapper).
+    Adds two numbers and returns the result.
 
     Args:
-        operation: The arithmetic operation to perform (add/addition, subtract/subtraction, multiply/multiplication, divide/division)
-        a: First number
-        b: Second number
+        a: The first number.
+        b: The second number.
 
     Returns:
-        dict: Result of the calculation or error message.
+        A dictionary containing the operation name and the result.
     """
-    # Run the synchronous logic in a separate thread
-    try:
-        return await asyncio.to_thread(_sync_calculator, operation=operation, a=a, b=b)
-    except Exception as e:
-        # Catch errors from the sync function (like ToolError) and re-raise
-        # Or potentially wrap in a new ToolError if needed
-        logger.error(
-            f"Error during calculator execution via to_thread: {e}", exc_info=True
+    result = a + b
+    logger.info(f"Calculator: Adding {a} and {b} to get {result}")
+    return {"operation": "addition", "a": a, "b": b, "result": result}
+
+@tool(
+    agent=TARGET_AGENT_FOR_CALCULATOR_TOOLS,
+    name="calculator_subtract",
+    description="Subtracts the second number from the first (a - b) and returns the result.",
+    tags=["math", "arithmetic", "calculation", "difference", "subtraction"],
+    group="Calculator",
+)
+async def subtract_numbers(a: float, b: float) -> Dict[str, Any]:
+    """
+    Subtracts the second number from the first and returns the result.
+
+    Args:
+        a: The first number (minuend).
+        b: The second number (subtrahend).
+
+    Returns:
+        A dictionary containing the operation name and the result.
+    """
+    result = a - b
+    logger.info(f"Calculator: Subtracting {b} from {a} to get {result}")
+    return {"operation": "subtraction", "a": a, "b": b, "result": result}
+
+@tool(
+    agent=TARGET_AGENT_FOR_CALCULATOR_TOOLS,
+    name="calculator_multiply",
+    description="Multiplies two numbers (a * b) and returns the result.",
+    tags=["math", "arithmetic", "calculation", "product", "multiplication"],
+    group="Calculator",
+)
+async def multiply_numbers(a: float, b: float) -> Dict[str, Any]:
+    """
+    Multiplies two numbers and returns the result.
+
+    Args:
+        a: The first number.
+        b: The second number.
+
+    Returns:
+        A dictionary containing the operation name and the result.
+    """
+    result = a * b
+    logger.info(f"Calculator: Multiplying {a} and {b} to get {result}")
+    return {"operation": "multiplication", "a": a, "b": b, "result": result}
+
+@tool(
+    agent=TARGET_AGENT_FOR_CALCULATOR_TOOLS,
+    name="calculator_divide",
+    description="Divides the first number by the second (a / b) and returns the result. Handles division by zero.",
+    tags=["math", "arithmetic", "calculation", "quotient", "division"],
+    group="Calculator",
+)
+async def divide_numbers(a: float, b: float) -> Dict[str, Any]:
+    """
+    Divides the first number by the second and returns the result.
+
+    Args:
+        a: The numerator.
+        b: The denominator.
+
+    Returns:
+        A dictionary containing the operation name and the result, or an error for division by zero.
+    """
+    if b == 0:
+        logger.error("Calculator: Attempt to divide by zero.")
+        # Raise your framework's specific ToolError
+        raise ToolError(
+            message="Division by zero is undefined.",
+            tool_name="calculator_divide", # Use the specific tool name
+            error_type="EXECUTION_ERROR", # Or VALIDATION_ERROR if preferred for this case
+            inputs={"a": a, "b": b},
+            is_retryable=False # Division by zero is not typically retryable
         )
-        if isinstance(e, ToolError):
-            raise e  # Re-raise ToolError as is
-        else:
-            # Wrap unexpected errors
-            raise ToolError(
-                f"Unexpected error in calculator: {str(e)}",
-                tool_name="calculator",
-                error_type="UNEXPECTED_EXECUTION",
-                inputs={"operation": operation, "a": a, "b": b},
-            )
+    result = a / b
+    logger.info(f"Calculator: Dividing {a} by {b} to get {result}")
+    return {"operation": "division", "a": a, "b": b, "result": result}
+
+@tool(
+    agent=TARGET_AGENT_FOR_CALCULATOR_TOOLS,
+    name="calculator_exponentiate",
+    description="Raises the first number (base) to the power of the second number (exponent) (a^b).",
+    tags=["math", "arithmetic", "power", "exponent"],
+    group="Calculator",
+)
+async def exponentiate_number(base: float, exponent: float) -> Dict[str, Any]:
+    """
+    Raises the base to the power of the exponent.
+
+    Args:
+        base: The base number.
+        exponent: The exponent.
+
+    Returns:
+        A dictionary containing the operation and result.
+    """
+    try:
+        # math.pow can be blocking for very large numbers, though unlikely for typical LLM use.
+        # For true async or CPU-bound, asyncio.to_thread would be robust. Here, direct call is likely fine.
+        result = await asyncio.to_thread(math.pow, base, exponent)
+        logger.info(f"Calculator: Raising {base} to the power of {exponent} to get {result}")
+        return {"operation": "exponentiation", "base": base, "exponent": exponent, "result": result}
+    except ValueError as e: # math.pow can raise ValueError for certain inputs (e.g., negative base to fractional power)
+        logger.error(f"Calculator: Error during exponentiation for base={base}, exponent={exponent}: {e}")
+        raise ToolError(
+            message=f"Exponentiation error: {e}",
+            tool_name="calculator_exponentiate",
+            error_type="EXECUTION_ERROR",
+            inputs={"base": base, "exponent": exponent}
+        )
+
+@tool(
+    agent=TARGET_AGENT_FOR_CALCULATOR_TOOLS,
+    name="calculator_factorial",
+    description="Calculates the factorial of a non-negative integer (n!).",
+    tags=["math", "arithmetic", "factorial"],
+    group="Calculator",
+)
+async def calculate_factorial(n: int) -> Dict[str, Any]:
+    """
+    Calculates the factorial of a non-negative integer.
+
+    Args:
+        n: The non-negative integer.
+
+    Returns:
+        A dictionary containing the operation and result.
+    """
+    if not isinstance(n, int) or n < 0:
+        logger.error(f"Calculator: Factorial called with invalid input: {n}")
+        raise ToolError(
+            message="Factorial is only defined for non-negative integers.",
+            tool_name="calculator_factorial",
+            error_type="VALIDATION_ERROR",
+            inputs={"n": n}
+        )
+    try:
+        # math.factorial can be CPU-bound for large n
+        result = await asyncio.to_thread(math.factorial, n)
+        logger.info(f"Calculator: Calculating factorial of {n} to get {result}")
+        return {"operation": "factorial", "n": n, "result": result}
+    except ValueError as e: # Should be caught by initial check, but defensive
+         logger.error(f"Calculator: Error during factorial for n={n}: {e}")
+         raise ToolError(message=str(e), tool_name="calculator_factorial", error_type="EXECUTION_ERROR", inputs={"n":n})
+
+
+@tool(
+    agent=TARGET_AGENT_FOR_CALCULATOR_TOOLS,
+    name="calculator_is_prime",
+    description="Checks if a given integer is a prime number.",
+    tags=["math", "number theory", "prime"],
+    group="Calculator",
+)
+async def check_if_prime(n: int) -> Dict[str, Any]:
+    """
+    Checks if a number is prime.
+
+    Args:
+        n: The integer to check.
+
+    Returns:
+        A dictionary containing the number, operation, and boolean result.
+    """
+    if not isinstance(n, int):
+        raise ToolError("Input for prime check must be an integer.", tool_name="calculator_is_prime", error_type="VALIDATION_ERROR", inputs={"n":n})
+
+    is_p = False
+    if n <= 1:
+        is_p = False
+    elif n <= 3:
+        is_p = True
+    elif n % 2 == 0 or n % 3 == 0:
+        is_p = False
+    else:
+        i = 5
+        is_p = True # Assume prime until proven otherwise
+        while i * i <= n:
+            if n % i == 0 or n % (i + 2) == 0:
+                is_p = False
+                break
+            i += 6
+    
+    logger.info(f"Calculator: Checking if {n} is prime. Result: {is_p}")
+    return {"operation": "prime_check", "number": n, "result": is_p}
+
+@tool(
+    agent=TARGET_AGENT_FOR_CALCULATOR_TOOLS,
+    name="calculator_square_root",
+    description="Calculates the square root of a non-negative number.",
+    tags=["math", "arithmetic", "square root"],
+    group="Calculator",
+)
+async def calculate_square_root(n: float) -> Dict[str, Any]:
+    """
+    Calculates the square root of a non-negative number.
+
+    Args:
+        n: The number to calculate the square root of.
+
+    Returns:
+        A dictionary containing the operation and result.
+    """
+    if n < 0:
+        logger.error("Calculator: Attempt to calculate square root of a negative number.")
+        raise ToolError(
+            message="Square root of a negative number is undefined in real numbers.",
+            tool_name="calculator_square_root",
+            error_type="VALIDATION_ERROR",
+            inputs={"n": n}
+        )
+    try:
+        result = await asyncio.to_thread(math.sqrt, n)
+        logger.info(f"Calculator: Calculating square root of {n} to get {result}")
+        return {"operation": "square_root", "number": n, "result": result}
+    except ValueError as e: # Should be caught by initial check
+         logger.error(f"Calculator: Error during square_root for n={n}: {e}")
+         raise ToolError(message=str(e), tool_name="calculator_square_root", error_type="EXECUTION_ERROR", inputs={"n":n})
+
+# --- Remove your old CalculatorInput, _sync_calculator, and calculator async wrapper ---
+# class OperationType(str, Enum): ...
+# class CalculatorInput(BaseModel): ...
+# def _sync_calculator(...): ...
+# @tool(...) async def calculator(operation: str, a: int | float, b: int | float) -> dict: ...

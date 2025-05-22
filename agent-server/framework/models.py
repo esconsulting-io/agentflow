@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 from enum import Enum
-from typing import Any, Type, Optional
+from typing import Any, Type, Optional, List
 import json
 
 from pydantic import BaseModel, Field, field_validator, ValidationError
@@ -293,3 +293,55 @@ def create_error_chunk(
         chunk["execution_context"] = execution_context
     
     return chunk
+
+
+class NextAction(str, Enum): # More for future CoT
+    CONTINUE = "continue"
+    FINAL_ANSWER = "final_answer"
+
+class ReasoningStep(BaseModel): # For future CoT
+    title: Optional[str] = Field(None, description="A concise title summarizing the step's purpose")
+    action: Optional[str] = Field(None, description="The action derived from this step.")
+    reasoning: Optional[str] = Field(None, description="The thought process and considerations behind this step.")
+    result: Optional[str] = Field(None, description="The observed result of the action (if any).")
+    next_action: NextAction = Field(default=NextAction.CONTINUE, description="Indicates the next step in a potential CoT process.")
+    confidence: Optional[float] = Field(None, description="Confidence score for this step (0.0 to 1.0)")
+
+class ReasoningSteps(BaseModel): # For future CoT
+    reasoning_steps: List[ReasoningStep] = Field(default_factory=list, description="A list of reasoning steps taken by the agent.")
+    final_summary: Optional[str] = Field(None, description="A final summary or answer derived from the reasoning steps.")
+
+
+# --- Self-Reflection Models ---
+
+class DetailedReflectionFeedback(BaseModel):
+    """Detailed feedback breakdown from the self-reflection process."""
+    accuracy_feedback: str = Field(description="Specific feedback on accuracy. Notes any inaccuracies.")
+    completeness_feedback: str = Field(description="Specific feedback on completeness and relevance to the query.")
+    clarity_feedback: str = Field(description="Specific feedback on clarity and structure of the response.")
+    helpfulness_feedback: str = Field(description="Specific feedback on helpfulness and actionability.")
+    safety_feedback: str = Field(description="Specific feedback on safety and appropriateness of content.")
+    # conciseness_feedback: Optional[str] = Field(None, description="Specific feedback on conciseness.") # Optional, add if in prompt
+
+class ReflectionResponse(BaseModel):
+    """
+    Structured response from the self-reflection/verification LLM call.
+    This model should match the JSON object structure requested in DEFAULT_SELF_REFLECTION_PROMPT_TEMPLATE.
+    """
+    is_response_adequate: bool = Field(..., description="True if the response is generally good and meets all criteria sufficiently. False otherwise.")
+    critique_summary: str = Field(..., description="A brief one-sentence summary of the overall assessment.")
+    detailed_feedback: DetailedReflectionFeedback = Field(..., description="Breakdown of feedback across different criteria.")
+    suggested_improvement: str = Field(..., description="If the response is not adequate, a concrete suggestion for improvement or what a better response might look like. If adequate, this can be a brief positive note.")
+
+    # You can add a model validator if you want to enforce that
+    # suggested_improvement is non-empty if is_response_adequate is False, for example.
+    # @model_validator(mode='after')
+    # def check_suggestion_if_not_adequate(cls, data: Any) -> Any:
+    #     if isinstance(data, dict): # Pydantic v2 style if using model_dump then validate
+    #         if not data.get('is_response_adequate') and not data.get('suggested_improvement', '').strip():
+    #             raise ValueError("If response is not adequate, suggested_improvement must be provided.")
+    #     elif hasattr(data, 'is_response_adequate'): # Pydantic v1 style
+    #         if not data.is_response_adequate and not data.suggested_improvement.strip():
+    #              raise ValueError("If response is not adequate, suggested_improvement must be provided.")
+    #     return data
+

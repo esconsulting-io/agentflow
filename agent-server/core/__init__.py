@@ -11,9 +11,6 @@ from .config import (
     call_tracker,
     master_agent, 
     MASTER_AGENT_NAME, 
-    DEFAULT_PLANNER_SYSTEM_PROMPT,
-    DEFAULT_PLANNER_USER_PROMPT,
-    DEFAULT_PLANNER_LLM_CONFIG,
     DEFAULT_AGENT_LLM_CONFIG,
     DEFAULT_BASE_SYSTEM_PROMPT,
 )
@@ -28,9 +25,6 @@ __all__ = [
     "call_tracker",
     "master_agent", # The MasterAgent instance
     "MASTER_AGENT_NAME",
-    "DEFAULT_PLANNER_SYSTEM_PROMPT",
-    "DEFAULT_PLANNER_USER_PROMPT",
-    "DEFAULT_PLANNER_LLM_CONFIG",
     "DEFAULT_AGENT_LLM_CONFIG",
     "DEFAULT_BASE_SYSTEM_PROMPT",
     "bootstrap",

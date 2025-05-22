@@ -1,3 +1,34 @@
+"""
+This module provides decorators used to configure and register components
+within the agent framework, facilitating a declarative approach to defining
+agent behaviors, tools, and their interactions.
+
+Decorators included:
+- @tool: Registers a Python function as a callable tool for an agent.
+  It extracts metadata (name, description, argument schema) from the function
+  and its docstring/type hints. It supports deferred registration, meaning
+  tool definitions are collected and then processed during a bootstrap phase
+  to create and register BaseTool instances with the appropriate agent's
+  ToolManager. It also handles retry configurations for the tool.
+
+- @agent: Configures a class that inherits from BaseAgent. It allows setting
+  core agent properties like name, description, system_prompt, default LLM
+  configuration, UI icon, examples, and reasoning/self-reflection settings.
+  This configuration is stored on the class and used by BaseAgent.__init__
+  during instantiation, with a defined precedence for how arguments from
+  instantiation, decorator, and BaseAgent defaults are applied.
+
+- @register_agent: Marks a sub-agent class (which must also be decorated
+  with @agent) for deferred instantiation and registration as a callable
+  tool onto a specified master agent. This enables a hierarchical agent
+  structure where specialized sub-agents can be invoked by a primary agent.
+
+These decorators help in organizing the codebase by keeping agent and tool
+definitions close to their implementing classes/functions while centralizing
+the registration and instantiation logic, typically handled in a bootstrap
+process.
+"""
+
 import ast
 import asyncio
 import inspect
@@ -16,23 +47,12 @@ from pydantic import BaseModel, Field, ValidationError, create_model, field_vali
 if TYPE_CHECKING:
     from .base_agent import BaseAgent
 
-from .tool_manager import ToolManager
-
-from .call_tracker import CallTracker
 from .registry import deferred_registrations
 
 from .models import RetryStrategy, RetryConfig, ToolExample
 
 # Import specific constants directly from config.py
-from core.config import (
-    DEFAULT_PLANNER_SYSTEM_PROMPT,
-    DEFAULT_PLANNER_USER_PROMPT,
-    DEFAULT_PLANNER_LLM_CONFIG,
-    DEFAULT_AGENT_LLM_CONFIG,
-)
-
-# --- ADD BaseAgent import ONLY for type hints if necessary ---
-# Or rely on TYPE_CHECKING block above
+from core.config import DEFAULT_AGENT_LLM_CONFIG
 
 logger = logging.getLogger(__name__)
 
@@ -312,7 +332,7 @@ def _generate_pydantic_model_from_signature(
 
 
 def tool(
-    # Change type hint: agent should primarily be a string name now
+    # type hint: agent should primarily be a string name now
     agent: str | None = None, # Default target agent name (e.g., "MasterAgent") or None
     name: str | None = None,
     description: str | None = None,
@@ -320,10 +340,9 @@ def tool(
     tags: list[str] | None = None,
     group: str | None = None,
     icon: str | None = None,
-    callable_type: str = "tool", # Keep this default
+    callable_type: str = "tool",
     retry_config: RetryConfig | None = None,
     examples: list[ToolExample] | None = None,
-    # examples_field: str | None = "Examples", # Can likely remove examples_field if parsing is always done
     inject_context_on_error: bool = False,
 ) -> Callable:
     """
@@ -334,8 +353,7 @@ def tool(
         retry_config = RetryConfig()
 
     def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
-        # Remove BaseAgent import - no longer needed for instance check here
-        # from .base_agent import BaseAgent
+
         nonlocal args_schema
 
         if not asyncio.iscoroutinefunction(func):
@@ -351,7 +369,7 @@ def tool(
             or f"Tool '{tool_name}'"
         )
 
-        # Example and param description extraction (keep as is)
+        # Example and param description extraction
         tool_examples = examples or []
         if not tool_examples and docstring:
             extracted_examples = extract_examples_from_docstring(docstring)
@@ -359,7 +377,7 @@ def tool(
                 tool_examples = extracted_examples
         param_descriptions = extract_param_descriptions(docstring)
 
-        # Dynamic Schema Generation (keep as is)
+        # Dynamic Schema Generation
         if args_schema is None:
             try:
                 args_schema = _generate_pydantic_model_from_signature(
@@ -384,15 +402,15 @@ def tool(
         # --- Prepare registration dictionary for DEFERRED processing ---
         # This dictionary contains everything needed to create BaseTool later
         registration_dict = {
-            "registration_type": "standard_tool", # <-- ADD TYPE MARKER
-            "func": func, # Store the actual function
+            "registration_type": "standard_tool",
+            "func": func,
             "name": tool_name,
             "description": tool_description,
-            "args_schema": args_schema, # Store the generated/provided schema
+            "args_schema": args_schema,
             "tags": tags,
             "group": group,
             "icon": icon,
-            "callable_type": callable_type, # Pass the specified type
+            "callable_type": callable_type,
             "max_retries": (
                 retry_config.max_retries
                 if retry_config.strategy != RetryStrategy.NONE
@@ -405,8 +423,7 @@ def tool(
             "max_retry_time": retry_config.max_retry_time,
             "examples": tool_examples,
             "param_descriptions": param_descriptions,
-            "inject_context_on_error": inject_context_on_error, # Store this flag too
-            # --- Store the target agent NAME ---
+            "inject_context_on_error": inject_context_on_error,
             "target_agent_name": agent or "MasterAgent" # Default to MasterAgent if None
         }
 
@@ -419,13 +436,6 @@ def tool(
         logger.debug(
             f"Added '{tool_name}' to deferred list for '{target_agent_name_log}'"
         )
-
-        # --- REMOVE Direct Registration Block ---
-        # if isinstance(agent, BaseAgent): ... (delete this entire block)
-
-        # --- REMOVE elif isinstance(agent, str): ... (delete this block, logic moved above)
-
-        # --- REMOVE elif agent is not None: ... (delete this block)
 
 
         # Keep the wrapper, it doesn't harm anything
@@ -446,10 +456,19 @@ def tool(
 def agent(
     name: str,
     description: Optional[str] = None,
-    system_prompt: Optional[str] = None, # If None, BaseAgent/MasterAgent __init__ handles default
-    llm_config: Dict[str, Any] = DEFAULT_AGENT_LLM_CONFIG, # Use the imported dict constant as default
-    examples: Optional[List[Dict[str, Any]]] = None, # Use List for type hint consistency
+    system_prompt: Optional[str] = None,
+    llm_config: Optional[Dict[str, Any]] = None,
+    examples: Optional[List[Dict[str, Any]]] = None,
     icon: Optional[str] = None,
+    enable_reasoning: bool = False,
+    reasoning_llm_config: Optional[Dict[str, Any]] = None,
+    reasoning_prompt_template: Optional[str] = None,
+    reasoning_max_thought_steps: Optional[int] = None,
+    custom_instructions: Optional[str] = None,
+    additional_context_for_prompt: Optional[Dict[str, Any]] = None,
+    enable_self_reflection: bool = False,
+    reflection_llm_config: Optional[Dict[str, Any]] = None,
+    reflection_prompt_template: Optional[str] = None,
 ) -> Callable:
     """Decorator to configure an agent class.
     
@@ -462,27 +481,46 @@ def agent(
         system_prompt: System prompt for the agent
         llm_config: Configuration for the LLM (model, temperature, etc.)
         examples: List of example interactions showing how the agent should behave
-    
-    Returns:
-        Decorated class
+        icon: Optional UI icon identifier.
+        enable_reasoning: If True, enables the pre-run reasoning phase.
+        reasoning_llm_config: Optional LLM config for the reasoning phase.
+        reasoning_prompt_template: Optional custom prompt for the reasoning LLM.
+        reasoning_max_thought_steps: Optional max steps/points for reasoning output.
+        custom_instructions: Agent-specific instructions appended to the base system prompt.
+        additional_context_for_prompt: Agent-specific structured context for the system prompt.
+        enable_self_reflection: If True, enables a post-response self-reflection/verification step.
+        reflection_llm_config: Optional LLM config for the self-reflection LLM.
+        reflection_prompt_template: Optional custom prompt for the self-reflection LLM.
     """
     
     def decorator(cls):
-        from .base_agent import BaseAgent # Local import
+        from .base_agent import BaseAgent # Local import for type check
         if not issubclass(cls, BaseAgent):
             raise TypeError(f"Class '{cls.__name__}' must inherit from BaseAgent to use @agent.")
 
-        # Arguments to @agent already have their defaults resolved by Python.
+        # Note: llm_config here is Optional[Dict]. If None is passed from decorator, 
+        # BaseAgent.__init__ will use its own logic to pick DEFAULT_AGENT_LLM_CONFIG.
+        # This aligns with how BaseAgent.__init__ handles precedence.
+        
         cls._agent_config = {
             "name": name,
             "description": description,
-            "system_prompt": system_prompt, # Stored as is; resolution happens at instantiation
-            "llm_config": llm_config, # Directly use the argument
+            "system_prompt": system_prompt,
+            "llm_config": llm_config, # Pass as is; BaseAgent.__init__ handles None
             "examples": examples,
             "icon": icon,
-            "agent_class": cls
+            "agent_class": cls, # Store the class itself for deferred instantiation
+            "enable_reasoning": enable_reasoning,
+            "reasoning_llm_config": reasoning_llm_config,
+            "reasoning_prompt_template": reasoning_prompt_template,
+            "reasoning_max_thought_steps": reasoning_max_thought_steps,
+            "custom_instructions": custom_instructions,
+            "additional_context_for_prompt": additional_context_for_prompt,
+            "enable_self_reflection": enable_self_reflection,
+            "reflection_llm_config": reflection_llm_config,
+            "reflection_prompt_template": reflection_prompt_template,
         }
-        logger.debug(f"Configured agent class '{cls.__name__}': {cls._agent_config}")
+        logger.debug(f"Configured agent class '{cls.__name__}' with config: {cls._agent_config}")
         return cls
     return decorator
 
@@ -520,27 +558,5 @@ def register_agent(master_agent: str) -> Callable:
         }
         deferred_registrations.append(deferred_entry)
         logger.debug(f"Deferred sub-agent registration for '{sub_agent_config.get('name')}' targeting master agent name '{master_agent}'.")
-        return cls
-    return decorator
-
-
-def planner(
-    planner_system_prompt: str = DEFAULT_PLANNER_SYSTEM_PROMPT,
-    planner_user_prompt: str = DEFAULT_PLANNER_USER_PROMPT,
-    planner_llm_config: Dict[str, Any] = DEFAULT_PLANNER_LLM_CONFIG,
-):
-    def decorator(cls):
-        from .base_agent import BaseAgent # Local import for type check
-        if not issubclass(cls, BaseAgent):
-            raise TypeError(f"Class '{cls.__name__}' must inherit from BaseAgent to use @planner.")
-        if not hasattr(cls, "_agent_config"):
-            raise TypeError(f"Class '{cls.__name__}' must be decorated with @agent before @planner.")
-        
-        cls._planner_config = {
-            "planner_system_prompt": planner_system_prompt,
-            "planner_user_prompt": planner_user_prompt,
-            "planner_llm_config": planner_llm_config,
-        }
-        logger.debug(f"Configured planner for agent class '{cls.__name__}': {cls._planner_config}")
         return cls
     return decorator
