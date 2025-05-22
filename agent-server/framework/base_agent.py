@@ -797,34 +797,67 @@ class BaseAgent:
                         agent_response_for_tracker: Optional[AgentResponse] = None
 
                         try:
+                            # Yield chunks from ConversationManager as they arrive
+                            # while also aggregating primary content for reflection.
                             async for chunk in response_gen_from_convo_mgr:
-                                all_chunks_for_user.append(chunk)
-                                if chunk.get("type") == ChunkType.CONTENT.value and isinstance(chunk.get("content"), str):
+                                yield chunk # Stream the chunk immediately
+                                # Aggregate only primary content from the current agent's LLM turn
+                                # The ConversationManager's chunks should have context to help differentiate,
+                                # but for now, we assume 'content' chunks not otherwise part of a tool/sub-agent
+                                # are primary. This relies on ConversationManager yielding its own LLM content directly.
+                                if chunk.get("type") == ChunkType.CONTENT.value and \
+                                   chunk.get("role") == MessageRole.ASSISTANT.value and \
+                                   isinstance(chunk.get("content"), str) and \
+                                   not chunk.get("tool_call_id") and \
+                                   (not chunk.get("execution_context") or chunk.get("execution_context", {}).get('agent_name') == self.name): # Ensure it's from this agent
                                     full_streamed_content_parts.append(chunk.get("content"))
-                            
+
                             aggregated_content_for_reflection = "".join(full_streamed_content_parts)
 
                             if self.enable_self_reflection and aggregated_content_for_reflection:
-                                logger.info(f"Agent '{self.name}' (stream - post-aggregation): Initiating self-reflection.")
-                                reflection_assessment: Optional[ReflectionResponse] = await self._perform_self_reflection(
-                                    original_user_query=message,
-                                    conversation_history=final_history_for_llm, 
-                                    agent_answer=aggregated_content_for_reflection,
-                                    parent_agent_run_call_id=agent_run_call_id
-                                )
-                                if reflection_assessment and not reflection_assessment.is_response_adequate:
-                                    logger.warning(f"Agent '{self.name}' (stream): Self-reflection flagged issues. Feedback: {reflection_assessment.critique_summary}")
-                                    correction_note = f"\n\n[Self-Correction Note: {reflection_assessment.suggested_improvement or reflection_assessment.critique_summary}]"
-                                    all_chunks_for_user.append({
-                                        "type": ChunkType.CONTENT.value, "role": MessageRole.ASSISTANT.value,
-                                        "content": correction_note, "conversation_id": conversation_id,
-                                        "message_id": current_message_id,
-                                    })
-                                    aggregated_content_for_reflection += correction_note 
-                            
-                            for chunk_to_yield in all_chunks_for_user:
-                                yield chunk_to_yield
-                            
+                                try:
+                                    logger.info(f"Agent '{self.name}' (stream - post-aggregation): Initiating self-reflection.")
+                                    reflection_assessment: Optional[ReflectionResponse] = await self._perform_self_reflection(
+                                        original_user_query=message,
+                                        conversation_history=final_history_for_llm, 
+                                        agent_answer=aggregated_content_for_reflection,
+                                        parent_agent_run_call_id=agent_run_call_id
+                                    )
+                                    if reflection_assessment and not reflection_assessment.is_response_adequate:
+                                        logger.warning(f"Agent '{self.name}' (stream): Self-reflection flagged issues. Attempting to generate refined follow-up. Feedback: {reflection_assessment.critique_summary}")
+                                        
+                                        refinement_prompt_messages = [
+                                            {"role": "system", "content": "You are an expert response refiner. Based on a critique of a previous answer that was just streamed to a user, provide a concise follow-up message that corrects or improves upon it. If the critique suggests missing information, provide that information. If it suggests rephrasing, offer a better phrasing. Start directly with the corrective or additive information. Do not refer to 'my previous answer' since the user just saw it."},
+                                            {"role": "user", "content": f"The previous answer (already provided to the user) was:\n<previous_answer>\n{aggregated_content_for_reflection}\n</previous_answer>\n\nThe critique is:\n<critique>\n{reflection_assessment.suggested_improvement or reflection_assessment.critique_summary}\n</critique>\n\nPlease provide only the corrective or additive information as a follow-up message."}
+                                        ]
+                                        refinement_llm_service = self.llm_service
+                                        refinement_config = self.llm_config.copy()
+
+                                        try:
+                                            async for refined_chunk_obj in refinement_llm_service.create_stream(
+                                                messages=refinement_prompt_messages,
+                                                model=refinement_config.get('model'),
+                                                temperature=refinement_config.get('temperature', 0.2) # Slightly higher temp for generation
+                                            ):
+                                                if refined_chunk_obj.choices and refined_chunk_obj.choices[0].delta and refined_chunk_obj.choices[0].delta.content:
+                                                    refined_content_part = refined_chunk_obj.choices[0].delta.content
+                                                    yield { # Yield this as new content
+                                                        "type": ChunkType.CONTENT.value, "role": MessageRole.ASSISTANT.value,
+                                                        "content": refined_content_part, "conversation_id": conversation_id,
+                                                        "message_id": current_message_id, # Consider a sub-ID or flag
+                                                        "is_refinement": True 
+                                                    }
+                                                    aggregated_content_for_reflection += refined_content_part
+                                        except Exception as e_refine_stream_inner:
+                                            logger.error(f"Agent '{self.name}' (stream): Error during refined follow-up generation: {e_refine_stream_inner}. Falling back to simple note.", exc_info=True)
+                                            fallback_note = f"\n\n[Self-Correction Note (refinement error): {reflection_assessment.suggested_improvement or reflection_assessment.critique_summary}]"
+                                            yield {"type": ChunkType.CONTENT.value, "role": MessageRole.ASSISTANT.value, "content": fallback_note, "conversation_id": conversation_id, "message_id": current_message_id}
+                                            aggregated_content_for_reflection += fallback_note
+                                    elif reflection_assessment and reflection_assessment.is_response_adequate:
+                                        logger.info(f"Agent '{self.name}' (stream): Self-reflection deemed response adequate. Summary: {reflection_assessment.critique_summary}")
+                                except Exception as e_reflect_stream:
+                                    logger.error(f"Agent '{self.name}' (stream): Error during self-reflection: {e_reflect_stream}. Proceeding with original response.", exc_info=True)
+
                             agent_response_for_tracker = AgentResponse(
                                 content=aggregated_content_for_reflection if aggregated_content_for_reflection else "Streamed response ended.",
                                 message_id=current_message_id, conversation_id=conversation_id
@@ -834,7 +867,6 @@ class BaseAgent:
                         except Exception as e_wrapper_stream:
                             logger.error(f"Error in stream_aggregator_and_reflector_wrapper for agent '{self.name}': {e_wrapper_stream}", exc_info=True)
                             self.call_tracker.end_call(execution_id=agent_run_call_id, error=str(e_wrapper_stream))
-                            for chunk_to_yield in all_chunks_for_user: yield chunk_to_yield
                             yield create_error_chunk(
                                 error_message=f"Error during stream processing: {str(e_wrapper_stream)}",
                                 error_type=type(e_wrapper_stream).__name__,
@@ -854,24 +886,46 @@ class BaseAgent:
                     )
                     
                     if self.enable_self_reflection and agent_response_obj and agent_response_obj.content:
-                        logger.info(f"Agent '{self.name}' (non-stream): Initiating self-reflection.")
-                        reflection_assessment: Optional[ReflectionResponse] = await self._perform_self_reflection(
-                            original_user_query=message,
-                            conversation_history=final_history_for_llm, 
-                            agent_answer=agent_response_obj.content,
-                            parent_agent_run_call_id=agent_run_call_id
-                        )
-                        if reflection_assessment:
-                            logger.info(f"Agent '{self.name}' (non-stream): Self-reflection. Adequate: {reflection_assessment.is_response_adequate}, Summary: '{reflection_assessment.critique_summary}'")
-                            if not reflection_assessment.is_response_adequate:
-                                logger.warning(f"Agent '{self.name}' (non-stream): Self-reflection flagged issues. Feedback: {reflection_assessment.critique_summary}")
-                                agent_response_obj.content += (
-                                    f"\n\n[Self-Correction Note: "
-                                    f"{reflection_assessment.suggested_improvement or reflection_assessment.critique_summary}]"
-                                )
-                        else:
-                             logger.warning(f"Agent '{self.name}' (non-stream): Self-reflection did not return an assessment.")
+                        try:
+                            logger.info(f"Agent '{self.name}' (non-stream): Initiating self-reflection.")
+                            reflection_assessment: Optional[ReflectionResponse] = await self._perform_self_reflection(
+                                original_user_query=message,
+                                conversation_history=final_history_for_llm, 
+                                agent_answer=agent_response_obj.content,
+                                parent_agent_run_call_id=agent_run_call_id
+                            )
+                            if reflection_assessment:
+                                logger.info(f"Agent '{self.name}' (non-stream): Self-reflection. Adequate: {reflection_assessment.is_response_adequate}, Summary: '{reflection_assessment.critique_summary}'")
+                                if not reflection_assessment.is_response_adequate:
+                                    logger.warning(f"Agent '{self.name}' (non-stream): Self-reflection flagged issues. Attempting to refine. Feedback: {reflection_assessment.critique_summary}")
+                                    refinement_prompt_messages = [
+                                        {"role": "system", "content": "You are an expert response refiner. Your task is to improve a previous answer based on a critique. Integrate the feedback seamlessly and provide only the revised, complete answer."},
+                                        {"role": "user", "content": f"My previous answer was:\n<previous_answer>\n{agent_response_obj.content}\n</previous_answer>\n\nThe critique is:\n<critique>\n{reflection_assessment.suggested_improvement or reflection_assessment.critique_summary}\n</critique>\n\nPlease provide a revised and improved answer that incorporates this feedback. Output only the improved answer itself."}
+                                    ]
+                                    refinement_llm_service = self.llm_service
+                                    refinement_config = self.llm_config.copy()
 
+                                    try:
+                                        refined_completion = await refinement_llm_service.create_completion(
+                                            messages=refinement_prompt_messages,
+                                            model=refinement_config.get('model'),
+                                            temperature=refinement_config.get('temperature', 0.1) # Lower temp for direct refinement
+                                        )
+                                        if refined_completion.choices and refined_completion.choices[0].message and refined_completion.choices[0].message.content:
+                                            refined_answer = refined_completion.choices[0].message.content.strip()
+                                            logger.info(f"Agent '{self.name}' (non-stream): Successfully refined answer based on self-reflection.")
+                                            agent_response_obj.content = refined_answer
+                                        else:
+                                            logger.warning(f"Agent '{self.name}' (non-stream): Refinement LLM call did not produce content. Appending original critique as note.")
+                                            agent_response_obj.content += (f"\n\n[Self-Correction Note (refinement failed): {reflection_assessment.suggested_improvement or reflection_assessment.critique_summary}]")
+                                    except Exception as e_refine_inner:
+                                        logger.error(f"Agent '{self.name}' (non-stream): Error during answer refinement: {e_refine_inner}. Appending original critique as note.", exc_info=True)
+                                        agent_response_obj.content += (f"\n\n[Self-Correction Note (refinement error): {reflection_assessment.suggested_improvement or reflection_assessment.critique_summary}]")
+                            else:
+                                 logger.warning(f"Agent '{self.name}' (non-stream): Self-reflection did not return an assessment.")
+                        except Exception as e_reflect_non_stream:
+                            logger.error(f"Agent '{self.name}' (non-stream): Error during self-reflection: {e_reflect_non_stream}. Proceeding with original response.", exc_info=True)
+                            
                     self.call_tracker.end_call(execution_id=agent_run_call_id, result=agent_response_obj)
                     logger.info(f"Agent run for '{self.name}' completed (non-streaming). Run ID: {agent_run_call_id}")
                     return agent_response_obj
@@ -930,7 +984,7 @@ class BaseAgent:
             message=f"Reasoning for: {current_message_text[:100]}"
         )
         
-        with logger.with_context(call_id=reasoning_call_id, agent=self.name, operation="reasoning"):
+        with logger.with_context(call_id=reasoning_call_id, agent=self.name):
             try:
                 logger.info(f"Performing 'native_text' reasoning for agent '{self.name}'.")
                 
@@ -1099,7 +1153,7 @@ class BaseAgent:
             message=f"Self-reflecting on answer to: {original_user_query[:100]}"
         )
 
-        with logger.with_context(call_id=reflection_call_id, agent=self.name, operation="self_reflection"):
+        with logger.with_context(call_id=reflection_call_id, agent=self.name):
             try:
                 logger.info(f"Agent '{self.name}': Performing self-reflection on its answer.")
                 

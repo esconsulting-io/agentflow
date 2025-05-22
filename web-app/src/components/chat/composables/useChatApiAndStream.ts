@@ -521,7 +521,7 @@ export function useChatApiAndStream({
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify(payloadForBackend),
-                  signal: AbortSignal.timeout(30000) // 30-second timeout for the fetch request
+                  signal: AbortSignal.timeout(120000)
               });
 
               if (!response.ok) {

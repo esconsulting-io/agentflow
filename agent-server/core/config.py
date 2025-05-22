@@ -21,7 +21,7 @@ class Settings(BaseSettings):
     DEFAULT_AGENT_LLM_MODEL: str = "gpt-4o-mini"
     DEFAULT_AGENT_LLM_TEMPERATURE: float = 0.2
     
-    DEFAULT_REFLECTION_LLM_MODEL: str = "o4-mini"
+    DEFAULT_REFLECTION_LLM_MODEL: str = "gpt-4o"
     DEFAULT_REFLECTION_LLM_TEMPERATURE: float = 0.1
 
     # --- Agent Configuration ---
