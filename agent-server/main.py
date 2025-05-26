@@ -2,26 +2,29 @@ import json
 import logging
 import uuid
 from contextlib import asynccontextmanager
-from typing import List
+from typing import List, Union, Optional, Dict, Any
 from collections.abc import AsyncGenerator
 from datetime import datetime
 
 # Import core components
-import core.bootstrap # Try this more direct import as well
-from core.bootstrap import agent_registry
-from core.config import settings
-from core import settings, MASTER_AGENT_NAME
+from core.config import MASTER_AGENT_NAME
 
 # Import framework components needed by endpoints
 from fastapi import FastAPI, HTTPException, Path, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import StreamingResponse, JSONResponse
 
 # Import the enhanced logger
 from framework.enhanced_logger import LogEventType, get_logger, conversation_id_var, message_id_var, json_serialize_default
-from framework.models import AgentRequest, AgentResponse, HistoryMessage, MessageRole
-from prompts import get_system_prompt
+from framework.models import AgentRequest, AgentResponse, HistoryMessage, MessageRole, NonStreamingAgentOutput, ChunkType
 from pydantic import BaseModel, Field
+
+from prompts import get_system_prompt
+from enum import Enum
+from framework.registry import agent_registry
+from framework.models import ChunkType
+import os
+from dotenv import load_dotenv
 
 # --- Trigger Bootstrap ---
 # Importing this module executes the bootstrap_app() function within it
@@ -40,35 +43,32 @@ logger.set_verbosity(logging.DEBUG)
 logger.info("Success Agents server starting up", event=LogEventType.SYSTEM_INFO)
 
 # Set Log Level AFTER settings are potentially loaded
-if settings and hasattr(settings, "LOG_LEVEL"):
-    log_level_str = settings.LOG_LEVEL
-    try:
-        logger.set_verbosity(log_level_str)
-        logging.info(f"Log level set to {log_level_str} from settings.")
-    except ValueError as e:  # Catch potential error from set_verbosity
-        logger.set_verbosity(logging.INFO)
-        logging.warning(f"Invalid LOG_LEVEL '{log_level_str}' in settings: {e}. Defaulting to INFO.")
+log_level_env = os.getenv("LOG_LEVEL")
+if log_level_env:
+    log_level_to_set = log_level_env
+    # logger.debug((f"LOG_LEVEL environment variable found: '{log_level_env}'"))
 else:
-    logger.set_verbosity(logging.INFO)  # Default if not set in config
-    logging.info("Log level not found in settings, defaulting to INFO.")
-
-logger.info(f"MAIN.PY TOP LEVEL: 'core' module ID: {id(core)}")
-logger.info(f"MAIN.PY TOP LEVEL: initial core.master_agent value: {getattr(core, 'master_agent', 'AttributeNotSetYet')} (id: {id(getattr(core, 'master_agent', None))})")
+    log_level_to_set = "INFO"
+    # logger.debug(f"LOG_LEVEL environment variable not set. Defaulting log level to {log_level_to_set} for development.")
+    
+try:
+    logger.set_verbosity(log_level_to_set)
+    logger.info(f"Log level set to {log_level_to_set.upper()}")
+except ValueError as e:
+    logger.set_verbosity(logging.INFO) # Fallback to INFO on error
+    logger.warning(f"Invalid LOG_LEVEL '{log_level_to_set}': {e}. Defaulting to INFO.")
 
 # --- Lifespan Event Handler ---
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    logger.info("Lifespan event: STARTUP", event=LogEventType.SYSTEM_INFO)
-    # Bootstrap runs when core.bootstrap is imported.
-    # Await the bootstrap task to ensure all async parts are done before serving.
-    await core.bootstrap.get_registered_agents()
-    logger.info(f"Lifespan: Bootstrap task awaited. core.master_agent: {core.master_agent} (id: {id(core.master_agent)})")
-
-    if hasattr(logger, 'disable_startup_mode'): # If your logger has this
-        logger.disable_startup_mode()
-    logger.info("Lifespan startup complete.", event=LogEventType.SYSTEM_INFO)
+    """Application lifespan handler"""
+     # Initialize application
+    from core.startup import initialize_app
+    services = await initialize_app()
+    
+    #Initialize f
     yield
-    logger.info("Lifespan event: SHUTDOWN", event=LogEventType.SYSTEM_INFO)
+    logger.info("Shutting down application...", event=LogEventType.SYSTEM_INFO)
 
 
 # Initialize FastAPI app WITH the lifespan handler
@@ -173,83 +173,125 @@ async def list_agent_tools_endpoint(
         raise HTTPException(status_code=500, detail=f"Error listing tools for agent '{agent_name}': {e}")
 
 
-# @app.get("/tools", response_model=list[ToolAPIResponse], deprecated=True)
-# async def list_master_tools_endpoint():
-#     """DEPRECATED: List tools registered ONLY with the master agent. Use /agents/MasterAgent/tools instead."""
-#     logger.warning("Deprecated /tools endpoint called. Use /agents/MasterAgent/tools instead.")
-#     if not core.master_agent:
-#         raise HTTPException(status_code=503, detail="Master agent not initialized")
-#     return await list_agent_tools_endpoint(agent_name=core.master_agent.name)
-
-
 @app.post("/agent", response_model=None)
 async def agent_interaction(
     fastapi_request: Request,
-    agent_request_model: AgentRequest,
-) -> StreamingResponse | AgentResponse:
-    """Handles agent interactions."""
+    agent_request: AgentRequest,
+) -> Union[StreamingResponse, JSONResponse]:
 
-    try:
-        logger.info(f"Received agent request. Message: \"{agent_request_model.message[:75]}{'...' if len(agent_request_model.message) > 75 else ''}\", History items: {len(agent_request_model.history)}, Stream: {agent_request_model.stream}")
+    master_agent = agent_registry.get(MASTER_AGENT_NAME)
+    if master_agent is None:
+        # This is a server configuration error, should be logged critically.
+        logger.critical(f"CRITICAL: Master agent '{MASTER_AGENT_NAME}' not found in registry. Endpoint '/agent' cannot function.")
+        raise HTTPException(status_code=503, detail=f"Master agent '{MASTER_AGENT_NAME}' is not available.")
 
-    except Exception as e:
-        logger.error(f"Error logging basic Pydantic model content: {e}", exc_info=True) 
-    # --- ADJUST Pydantic Model Content LOGGING END ---
-
-    if core.master_agent is None: 
-        logger.error("/agent endpoint called but master agent is None.") 
-        raise HTTPException(status_code=503, detail="Master agent not initialized")
-
-    conversation_id = agent_request_model.conversation_id or f"conv_{uuid.uuid4().hex[:8]}"
-    message_id = agent_request_model.message_id or f"msg_{uuid.uuid4().hex[:8]}"
+    conversation_id = agent_request.conversation_id or f"conv_{uuid.uuid4().hex[:8]}"
+    message_id = agent_request.message_id or f"msg_{uuid.uuid4().hex[:8]}"
+    
+    # Set context vars for logging
     cv_token_conv = conversation_id_var.set(conversation_id)
     cv_token_msg = message_id_var.set(message_id)
 
+    logger.info(
+        f"Agent interaction request received. Stream: {agent_request.stream}. Message preview: '{str(agent_request.message)[:100]}...'",
+        extra={
+            "conversation_id": conversation_id, "message_id": message_id, 
+            "agent_name": MASTER_AGENT_NAME, "stream_requested": agent_request.stream
+        }
+    )
+
     try:
-        # ConversationManager will handle system prompt injection.
-        agent_result = await core.master_agent.run(
-            message=agent_request_model.message,
-            history=agent_request_model.history, 
-            stream=agent_request_model.stream,
+        agent_run_generator = master_agent.run(
+            message=agent_request.message,
+            history=agent_request.history,
+            stream=agent_request.stream,
             conversation_id=conversation_id,
             message_id=message_id,
         )
 
-        # Handle Response
-        if agent_request_model.stream:
-            if not isinstance(agent_result, AsyncGenerator):
-                logger.error("Agent run (stream=True) returned non-generator", data={"type": type(agent_result)})
-                raise HTTPException(status_code=500, detail="Internal error: Invalid stream response")
-
-            async def stream_generator():
-                logger.debug("Starting SSE stream generator")
+        if agent_request.stream:
+            async def sse_event_generator():
+                stream_item_count = 0
                 try:
-                    async for chunk in agent_result:
-                        if isinstance(chunk, dict):
-                            yield f"data: {json.dumps(chunk, default=json_serialize_default)}\n\n"
-                        else:
-                            logger.warning(f"Unexpected chunk type in stream: {type(chunk)}")
-                            yield f"data: {json.dumps({'type': 'error', 'error': 'Unexpected stream chunk format'})}\n\n"
-                except Exception as stream_err:
-                    logger.error(f"Error during response streaming: {stream_err}", exc_info=True)
-                    try:
-                        yield f"data: {json.dumps({'type': 'error', 'error': {'message': f'Streaming error: {stream_err}', 'type': type(stream_err).__name__}})}\n\n"
-                    except Exception as final_err:
-                        logger.error(f"Failed to yield final stream error chunk: {final_err}")
-                finally:
-                    logger.debug("Finished SSE stream generator")
+                    async for item in agent_run_generator:
+                        stream_item_count += 1
+                        logger.debug(f"Streaming item {stream_item_count}: type '{item.get('type', 'N/A')}'", 
+                                     extra={"conversation_id": conversation_id, "message_id": message_id})
+                        yield f"data: {json.dumps(item, default=json_serialize_default)}\n\n"
+                    logger.info(f"SSE stream completed. Total items streamed: {stream_item_count}.", 
+                                extra={"conversation_id": conversation_id, "message_id": message_id})
+                except Exception as e_stream_gen:
+                    logger.error(f"Error within SSE event generator: {e_stream_gen}", 
+                                 extra={"conversation_id": conversation_id, "message_id": message_id}, exc_info=True)
+                    error_event = {"type": "error", "error_origin": "sse_generator", "error": "Streaming generation error", "details": str(e_stream_gen)}
+                    yield f"data: {json.dumps(error_event)}\n\n"
+            
+            return StreamingResponse(sse_event_generator(), media_type="text/event-stream")
+        else: # Non-streaming path
+            all_yielded_items: List[Union[Dict[str, Any], AgentResponse]] = []
+            async for item in agent_run_generator:
+                all_yielded_items.append(item)
 
-            return StreamingResponse(stream_generator(), media_type="text/event-stream")
-        else:
-            if not isinstance(agent_result, AgentResponse):
-                logger.error("Agent run (stream=False) returned non-AgentResponse", data={"type": type(agent_result)})
-                raise HTTPException(status_code=500, detail="Internal error: Invalid non-stream response")
-            logger.info("Returning non-streaming AgentResponse")
-            return agent_result
+            reasoning_blocks_collected: List[Dict[str, Any]] = []
+            reflection_assessments_collected: List[Dict[str, Any]] = []
+            final_agent_response_obj: Optional[AgentResponse] = None
+            error_payload_from_agent: Optional[dict] = None
 
-    except Exception as e:
-        logger.exception(f"Error during agent interaction: {e}")
-        raise HTTPException(status_code=500, detail=f"Agent interaction failed: {str(e)}")
+            for item in all_yielded_items:
+                if isinstance(item, AgentResponse):
+                    final_agent_response_obj = item 
+                elif isinstance(item, dict):
+                    item_type = item.get("type")
+                    
+                    # Directly use the Enum members. Python will error if they don't exist.
+                    if item_type == ChunkType.REASONING_BLOCK_COMPLETE.value:
+                        reasoning_blocks_collected.append(item)
+                    elif item_type == ChunkType.REFLECTION_ASSESSMENT_COMPLETE.value:
+                        reflection_assessments_collected.append(item)
+                    elif item_type == ChunkType.ERROR_CHUNK.value:
+                        error_payload_from_agent = item 
+                        logger.error(f"Agent yielded an error in non-streaming mode: {error_payload_from_agent}", 
+                                     extra={"conversation_id": conversation_id, "message_id": message_id})
+                        break 
+                    else:
+                        logger.debug(f"Non-streaming: collected intermediate dict item: type '{item_type}'", 
+                                     extra={"conversation_id": conversation_id, "message_id": message_id})
+                else:
+                     logger.warning(f"Non-streaming: received unexpected item type {type(item)} from agent.run.",
+                                    extra={"conversation_id": conversation_id, "message_id": message_id})
+            
+            if error_payload_from_agent:
+                err_details = error_payload_from_agent.get("error", {})
+                raise HTTPException(status_code=500, detail=err_details.get("message", "Agent processing error (non-stream)"))
+
+            if final_agent_response_obj:
+                logger.info(
+                    f"Non-streaming interaction successful. Preview: '{str(final_agent_response_obj.content)[:70]}...'",
+                    extra={"conversation_id": conversation_id, "message_id": message_id, "reasoning_blocks_count": len(reasoning_blocks_collected), "reflection_assessments_count": len(reflection_assessments_collected)}
+                )
+                # Return using the Pydantic model for structured output
+                return NonStreamingAgentOutput(
+                    reasoning_blocks=reasoning_blocks_collected,
+                    reflection_assessments=reflection_assessments_collected,
+                    final_response=final_agent_response_obj,
+                    conversation_id=conversation_id,
+                    message_id=message_id
+                )
+            else:
+                logger.error(
+                    "Non-streaming: Agent run completed without a final AgentResponse or an explicit error chunk.",
+                     extra={"conversation_id": conversation_id, "message_id": message_id}
+                )
+                raise HTTPException(status_code=500, detail="Internal error: Agent did not produce a final response in non-streaming mode.")
+
+    except HTTPException: 
+        raise
+    except Exception as e: 
+        logger.exception(f"Unhandled error in /agent endpoint: {e}", extra={"conversation_id": conversation_id, "message_id": message_id})
+        return JSONResponse(
+            status_code=500,
+            content={"type": "error", "error_origin": "endpoint_handler", "error": "Unhandled agent interaction error", "details": str(e), "conversation_id": conversation_id, "message_id": message_id}
+        )
     finally:
         conversation_id_var.reset(cv_token_conv)
         message_id_var.reset(cv_token_msg)
@@ -263,7 +305,7 @@ def kill_process_on_port(port: int):
         # For macOS (since you're on darwin)
         cmd = f"lsof -ti tcp:{port} | xargs kill -9"
         subprocess.run(cmd, shell=True, check=False)
-        logger.info(f"Attempted to kill existing process on port {port}", event=LogEventType.SYSTEM_INFO)
+        # logger.info(f"Attempted to kill existing process on port {port}", event=LogEventType.SYSTEM_INFO)
     except Exception as kill_err:
         logger.warning(f"Could not kill process on port {port}: {kill_err}", event=LogEventType.SYSTEM_WARNING)
 

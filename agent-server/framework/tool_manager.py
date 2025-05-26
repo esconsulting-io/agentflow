@@ -1,6 +1,4 @@
 # agent-server/framework/tool_manager.py
-import inspect
-import logging
 from collections.abc import Callable
 from typing import Any
 
@@ -25,7 +23,6 @@ class ToolManager:
         """
         self._tools: dict[str, BaseTool] = {}
         self.agent_name = agent_name
-        # Using the shared enhanced logger instance
         self.logger = logger # Keep logger instance
 
     def register_tool(
@@ -43,7 +40,7 @@ class ToolManager:
 
         try:
             self._tools[tool_name] = tool_instance # Directly store the instance
-            self.logger.info(
+            self.logger.debug(
                 f"Tool '{tool_name}' ({tool_instance.callable_type}) registered with agent '{self.agent_name}'. Schema: {tool_instance.args_schema.__name__ if tool_instance.args_schema else 'None'}",
                 agent=self.agent_name,
                 tool=tool_name

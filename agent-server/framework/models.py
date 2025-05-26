@@ -1,10 +1,13 @@
 import uuid
 from datetime import datetime
 from enum import Enum
-from typing import Any, Type, Optional, List
+from typing import Any, Type, Optional, List, Dict
 import json
+from dataclasses import dataclass
 
 from pydantic import BaseModel, Field, field_validator, ValidationError
+
+from core.config import DEFAULT_AGENT_LLM_CONFIG, DEFAULT_REASONING_LLM_CONFIG, DEFAULT_REFLECTION_LLM_CONFIG
 
 
 # --- Core Models ---
@@ -174,20 +177,30 @@ class ChunkType(str, Enum):
     TOOL_START = "tool_start"              # Tool execution is beginning
     TOOL_END = "tool_end"                  # Tool execution has finished (successfully or with error data in content)
     TOOL_RESULT_CHUNK = "tool_result_chunk" # Partial result from a tool (less common, for complex tools)
-    PLANNER_START = "planner_start"
-    PLANNER_CONTENT_CHUNK = "planner_content_chunk" # Text delta from the planner LLM
-    PLANNER_STEP = "planner_step"          # A single structured step from the planner
-    PLANNER_ERROR = "planner_error"        # An error occurred specifically during the planning phase
-    PLANNER_END = "planner_end"
     ERROR_CHUNK = "error_chunk"            # Standardized error chunk from any part of the system
     STREAM_END = "stream_end"              # General stream end
-    SOLVER_STEP_START = "solver_step_start"
-    SOLVER_STEP_RESULT = "solver_step_result"
-    SOLVER_STEP_ERROR = "solver_step_error"
-    SOLVER_STEP_END = "solver_step_end"
-    # Add any other types like "status" or "turn_boundary" if you use them, e.g., from ConversationManager
-    # STATUS = "status" # Example: if you have status update chunks
-    # TURN_BOUNDARY = "turn_boundary" # Example: if you signal UI for new turns
+    
+    # Reasoning Phases
+    REASONING_START = "reasoning_start"        # Reasoning phase is beginning (stream=True)
+    REASONING_CHUNK = "reasoning_chunk"        # A piece of reasoning text (stream=True)
+    REASONING_END = "reasoning_end"            # Reasoning phase has ended (stream=True), summary might be included
+    REASONING_BLOCK_COMPLETE = "reasoning_block_complete" # Full reasoning output (stream=False)
+    
+    # Reflection Phases
+    REFLECTION_START = "reflection_start"      # Reflection phase is beginning
+    REFLECTION_STEP = "reflection_step"          # A step/assessment from reflection (e.g. is_adequate)
+    REFLECTION_ASSESSMENT_COMPLETE = "reflection_assessment_complete" # Full reflection JSON assessment (stream=False)
+    REFLECTION_END = "reflection_end"          # Reflection phase has ended (status: approved, error, max_attempts)
+    
+    # Refinement (often part of Reflection)
+    CONTENT_REFINEMENT_START = "content_refinement_start" # Content refinement is beginning
+    # CONTENT chunks with "is_refinement": true are used for actual refined text
+    CONTENT_REFINEMENT_END = "content_refinement_end"     # Content refinement has ended
+    
+    # General Status/Meta
+    STATUS = "status"                          # General status update from the system
+    TIMEOUT_RECOVERY = "timeout_recovery"      # e.g., Tool execution timed out, conversation continues
+    TURN_BOUNDARY = "turn_boundary"            # Signals a logical turn boundary for UI or processing
 
 
 class ErrorOrigin(str, Enum):
@@ -206,6 +219,25 @@ class ErrorOrigin(str, Enum):
     SUBAGENT_ITERATION = "iteration"  # Error iterating sub-agent stream in processor
     UNKNOWN = "unknown"  # Generic fallback
     TOOL_TASK_INSTANTIATION_ERROR = "tool_task_instantiation_error"
+
+class CallType(str, Enum):
+    """Types of calls tracked in the system."""
+    # Agent operations
+    AGENT_RUN = "agent_run"
+    AGENT = "agent"
+    
+    # Tool operations
+    TOOL = "tool"
+    SUB_AGENT = "sub_agent"
+    
+    # LLM operations
+    LLM_CONTENT = "llm_content"
+    REASONING_PHASE = "reasoning_phase"
+    REFLECTION_PHASE = "self_reflection_phase"
+    
+    # Meta operations
+    SUB_AGENT_META = "sub_agent_meta"
+    UNKNOWN = "unknown"
 
 
 class CallableType(str, Enum):
@@ -345,3 +377,104 @@ class ReflectionResponse(BaseModel):
     #              raise ValueError("If response is not adequate, suggested_improvement must be provided.")
     #     return data
 
+class CallableType(str, Enum): # New Enum
+    """Distinguishes between standard tools and sub-agent tools."""
+    TOOL = "tool"
+    SUB_AGENT = "sub_agent"
+    UNKNOWN = "unknown" # Good to have a fallback
+
+class ExecutionContext(BaseModel):
+    """Context for agent execution."""
+    message: str
+    history: List[Dict[str, Any]]
+    stream: bool = True
+    conversation_id: Optional[str] = None
+    message_id: Optional[str] = None
+    parent_call_id: Optional[str] = None       # ID of the direct parent call (e.g., an LLM call initiating a tool, or an agent_run initiating an LLM call)
+    agent_run_call_id: Optional[str] = None    # The top-level agent.run() call_id for this whole interaction
+    run_id: Optional[str] = None               # The specific run_id of the current ConversationManager instance
+    execution_id: Optional[str] = None         # The execution_id of the current specific operation (LLM turn, tool phase)
+    reasoning_needed: bool = False
+    final_assistant_text_parts: List[str] = Field(default_factory=list)
+    current_depth: int = Field(default=0, ge=0) # From ConversationManager's ExecutionContext
+    
+    class Config:
+        arbitrary_types_allowed = True
+        extra = 'allow' 
+
+
+class ToolExecutionConfig(BaseModel):
+    """Configuration for tool executor behavior."""
+    timeout: float = Field(default=300.0, description="Timeout for tool execution in seconds")
+    max_concurrent: int = Field(default=10, ge=1, description="Maximum concurrent tool executions")
+    queue_size: int = Field(default=1000, ge=1, description="Maximum queue size")
+    max_depth: int = Field(default=5, ge=1, description="Maximum recursion depth for nested tool calls")
+    enable_metrics: bool = Field(default=True, description="Enable execution metrics tracking")
+    
+    class Config:
+        extra = "forbid"
+        
+        
+
+class ReasoningConfig(BaseModel):
+    """Configuration for reasoning phase."""
+    llm_config: Dict[str, Any] = Field(default_factory=lambda: DEFAULT_REASONING_LLM_CONFIG.copy())
+    prompt_template: Optional[str] = None
+    max_thought_steps: int = 3
+
+
+class ReflectionConfig(BaseModel):
+    """Configuration for self-reflection phase."""
+    llm_config: Dict[str, Any] = Field(default_factory=lambda: DEFAULT_REFLECTION_LLM_CONFIG.copy())
+    prompt_template: Optional[str] = None
+
+
+class AgentConfig(BaseModel):
+    """Unified configuration for agents."""
+    name: str
+    description: str = ""
+    icon: Optional[str] = None
+    
+    llm_config: Dict[str, Any] = Field(
+        default_factory=lambda: DEFAULT_AGENT_LLM_CONFIG.copy() # Use the imported default
+    )
+    
+    # System Prompt Configuration
+    system_prompt: Optional[str] = None
+    custom_instructions: Optional[str] = None
+    additional_context: Optional[Dict[str, Any]] = None
+    examples: Optional[List[Dict[str, Any]]] = None
+    
+    # Feature Flags
+    enable_reasoning: bool = False
+    enable_self_reflection: bool = False
+    
+    # These will be populated by BaseAgent if enabled
+    reasoning_config: Optional[ReasoningConfig] = None 
+    reflection_config: Optional[ReflectionConfig] = None
+    
+    class Config:
+        extra = "allow" # Changed from "forbid" to allow _agent_config from decorator to have extra keys initially
+        # However, BaseAgent._resolve_configuration now maps specific keys to AgentConfig fields.
+
+
+@dataclass
+class ToolExecutionMetrics:
+    """Metrics for tool execution."""
+    execution_time: float
+    total_time: float
+    success: bool
+    error_type: Optional[str] = None
+    input_size: Optional[int] = None
+    output_size: Optional[int] = None
+    memory_usage_mb: Optional[float] = None
+    custom: Optional[Dict[str, Any]] = None
+
+class NonStreamingAgentOutput(BaseModel):
+    reasoning_blocks: List[Dict[str, Any]] = Field(default_factory=list)
+    # Tool calls could also be added here if needed
+    # Reflection steps could be added here if BaseAgent.run yielded them for stream=False
+    final_response: AgentResponse
+    # You might also want to include conversation_id, message_id at this top level
+    conversation_id: Optional[str] = None
+    message_id: Optional[str] = None

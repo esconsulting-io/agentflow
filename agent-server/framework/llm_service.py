@@ -45,7 +45,11 @@ from tenacity import (
 
 from .models import LLMParams
 
-logger = logging.getLogger(__name__)
+# logger = logging.getLogger(__name__)
+
+from framework.enhanced_logger import get_logger
+
+logger = get_logger()
 
 # Define the retry decorator configuration
 # Retries 3 times with exponential backoff (1s, 2s, 4s) on connection/timeout errors

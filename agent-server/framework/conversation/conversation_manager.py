@@ -119,7 +119,7 @@ class Conversation:
         # Use the class constant instead of hardcoded value
         self._MAX_CACHE_SIZE = self.CACHE_SIZE
         
-        self.logger.info(f"AgentConversation initialized for agent '{agent_name}'")
+        self.logger.debug(f"ConversationManager instance created for agent '{agent_name}', agent_run_id: {agent_id}")
     
     async def run(
         self,
@@ -205,7 +205,7 @@ class Conversation:
         
         # Start the stream
         yield {"type": ChunkType.STREAM_START, "role": MessageRole.ASSISTANT}
-        self.logger.info(f"Initiating the agent streaming run (run_id={run_id})")
+        self.logger.debug(f"ConversationManager: Streaming run initiated (run_id={run_id})")
         
         try:
             # Setup cancellation handling
@@ -217,7 +217,7 @@ class Conversation:
             # Main conversation loop
             while depth < self.MAX_DEPTH:
                 depth += 1
-                self.logger.info(f"Starting conversation with depth {depth} (run_id={run_id})")
+                self.logger.debug(f"ConversationManager: Starting turn/depth {depth} (run_id={run_id})")
                 
                 # --- Stage 1: Process LLM turn ---
                 turn_execution_context = execution_context.copy()
@@ -324,7 +324,7 @@ class Conversation:
                 
                 # --- Stage 5: Loop continuation decision ---
                 if finish_reason != "tool_calls" or not tool_calls:
-                    self.logger.info(f"Ending conversation loop: finish_reason={finish_reason}")
+                    self.logger.debug(f"ConversationManager: Loop ended. Finish reason: {finish_reason} (run_id={run_id})")
                     break
                 
                 # The agent is continuing after executing tools - yield a turn boundary marker
@@ -333,7 +333,7 @@ class Conversation:
                     "role": MessageRole.ASSISTANT
                 }
                 
-                self.logger.info(f"Completed depth {depth}, continuing conversation")
+                self.logger.debug(f"ConversationManager: Completed depth {depth}, continuing conversation")
             
             # Check if we hit MAX_DEPTH
             if depth >= self.MAX_DEPTH:
@@ -399,7 +399,7 @@ class Conversation:
             
             while depth < self.MAX_DEPTH:
                 depth += 1
-                self.logger.info(f"Starting non-streaming conversation depth {depth} (run_id={run_id})")
+                self.logger.debug(f"ConversationManager: Starting turn/depth {depth} (run_id={run_id})")
                 
                 # MODIFICATION: Ensure 'current_depth' is correctly added
                 turn_execution_context = execution_context.copy()
@@ -459,7 +459,7 @@ class Conversation:
                     # Continue loop if tools were called
                     continue
                 
-                # Break if no tools called
+                self.logger.debug(f"ConversationManager: Loop ended. Finish reason: {finish_reason} (run_id={run_id})")
                 break
             
             # Check if we hit MAX_DEPTH
@@ -507,20 +507,23 @@ class Conversation:
         """
         run_id = execution_context.get('run_id')
         agent_name_for_log = execution_context.get('agent_name', 'UnknownAgent')
-        current_depth_for_log = execution_context.get('current_depth', 'N/A') # Get current_depth
+        current_depth_for_log = execution_context.get('current_depth', 'N/A')
 
-        # MODIFICATION START: More direct logging of messages
-        # For better readability, we can serialize messages to a JSON string for the log message.
-        # If your logger handles multi-line messages well, this is fine.
-        # Alternatively, log a summary and keep the full messages in 'extra' if your setup captures 'extra'.
-        try:
-            messages_json_str = json.dumps(messages, indent=2)
-            log_message_for_llm_history = f"LLM Call History for Agent: {agent_name_for_log} (Run ID: {run_id}, Depth: {current_depth_for_log}):\n{messages_json_str}"
-        except TypeError: # In case messages are not directly serializable, fallback
-            log_message_for_llm_history = f"LLM Call History for Agent: {agent_name_for_log} (Run ID: {run_id}, Depth: {current_depth_for_log}): [Messages not easily serializable for basic log string]"
-
-        self.logger.info(log_message_for_llm_history, extra={"llm_messages_structured": messages})
-        # MODIFICATION END
+        # Summarized logging for LLM history
+        log_parts = [f"LLM Call for Agent: {agent_name_for_log} (Run ID: {run_id}, Depth: {current_depth_for_log})"]
+        if messages:
+            system_prompt_summary = "SystemPrompt(present)" if messages[0].get("role") == "system" else "SystemPrompt(not leading)"
+            log_parts.append(f"  History Summary: {len(messages)} messages. First: {system_prompt_summary}.")
+            if len(messages) > 1:
+                last_user_msg = next((msg for msg in reversed(messages) if msg.get("role") == "user"), None)
+                if last_user_msg and last_user_msg.get("content"):
+                    content_preview = str(last_user_msg.get("content", ""))[:70]
+                    log_parts.append(f"  Last User Msg Preview: {content_preview}{'...' if len(str(last_user_msg.get('content', ''))) > 70 else ''}")
+        
+        # For structured logging (e.g., ELK, Datadog), still provide full messages if needed,
+        # but the console log (from the main message) will be summarized.
+        # If your console logger still prints 'extra' verbosely, you might adjust your logger's formatter.
+        self.logger.info(" ".join(log_parts), extra={"llm_messages_structured": messages}) # Main message is summarized
         
         streaming = chunk_queue is not None
         
@@ -1326,50 +1329,54 @@ class Conversation:
             Chunks from the queue
         """
         sentinel_count = 0
-        batch_size = self.BATCH_SIZE
-        
-        while True:
-            if sentinel_count >= expected_task_count and queue.empty():
-                self.logger.debug(f"Queue processing complete: received all {expected_task_count} sentinels")
-                break
-            
+        processed_data_chunks_count = 0 
+
+        self.logger.debug(f"Starting _process_streaming_queue, expecting {expected_task_count} sentinels.")
+
+        # Loop while not all tasks have signaled completion OR there are still items in the queue
+        # This ensures we drain the queue even if sentinels arrive early but data is still pending.
+        while sentinel_count < expected_task_count or not queue.empty():
             try:
-                timeout = self.QUEUE_TIMEOUT
-                first_item = await asyncio.wait_for(queue.get(), timeout=timeout)
+                # Wait for an item. If all sentinels are received and queue is empty,
+                # this will eventually timeout or the loop condition will break it.
+                # Add a slightly shorter timeout for get() if all sentinels are in, to drain faster.
+                get_timeout = self.QUEUE_TIMEOUT if sentinel_count < expected_task_count else 1.0 
                 
-                if first_item is None:
+                item = await asyncio.wait_for(queue.get(), timeout=get_timeout)
+                queue.task_done()
+
+                if item is None: # This is a sentinel
                     sentinel_count += 1
-                    self.logger.debug(f"Received sentinel ({sentinel_count}/{expected_task_count})")
-                    queue.task_done()
-                else:
-                    chunks = [first_item]
-                    queue.task_done()
-                    
-                    for _ in range(batch_size - 1):
-                        try:
-                            item = queue.get_nowait()
-                            if item is None:
-                                sentinel_count += 1
-                                self.logger.debug(f"Received sentinel ({sentinel_count}/{expected_task_count}) from get_nowait")
-                            else:
-                                chunks.append(item)
-                            queue.task_done()
-                        except asyncio.QueueEmpty:
-                            break
-                    
-                    for chunk in chunks:
-                        if chunk is not None:
-                            yield chunk
-                
+                    self.logger.debug(f"Received sentinel ({sentinel_count}/{expected_task_count}).")
+                else: 
+                    processed_data_chunks_count +=1
+                    yield item
+            
             except asyncio.TimeoutError:
-                self.logger.warning(f"Timeout waiting for queue item after {timeout}s")
-                yield {
-                    "type": ChunkType.STATUS if hasattr(ChunkType, 'STATUS') else "status",
-                    "content": "Some operations took longer than expected",
-                    "role": MessageRole.SYSTEM,
-                    "level": "warning"
-                }
-                break # Important to break on timeout to prevent indefinite loop
+                # This timeout means the queue was empty for `get_timeout` seconds.
+                # If all sentinels have been received, we can break.
+                if sentinel_count >= expected_task_count:
+                    self.logger.debug(f"Queue processing timed out after all {expected_task_count} sentinels received and queue was empty.")
+                    break
+                else:
+                    # Not all sentinels received, but queue is empty for a while. This might be an issue.
+                    self.logger.warning(f"Queue processing timed out waiting for items/sentinels. Sentinels: {sentinel_count}/{expected_task_count}.")
+                    # Yielding a status chunk here can be useful for the client to know something is slow.
+                    yield {
+                        "type": ChunkType.STATUS.value if hasattr(ChunkType, 'STATUS') else "status",
+                        "content": "Processing is taking longer than expected.",
+                        "role": MessageRole.SYSTEM.value, # Or MessageRole.ASSISTANT if preferred for client handling
+                        "level": "warning"
+                    }
+                    # Continue to wait for other sentinels, don't break immediately on timeout
+                    # unless it's a very long overall timeout for the whole operation.
+            
             except Exception as e:
-                self.logger.error(f"Error processing queue item: {e}", exc_info=True)
-                raise
+                self.logger.error(f"Error processing queue item in _process_streaming_queue: {e}", exc_info=True)
+                yield create_error_chunk(
+                    error_message=f"Queue processing error: {str(e)}",
+                    error_type="QUEUE_PROCESSING_ERROR"
+                )
+                break 
+        
+        self.logger.debug(f"Finished _process_streaming_queue. Sentinels: {sentinel_count}/{expected_task_count}. Processed data chunks: {processed_data_chunks_count}.")

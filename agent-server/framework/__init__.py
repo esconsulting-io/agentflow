@@ -19,6 +19,7 @@ from .registry import (
 )
 
 from .call_tracker import CallTracker
+from .services import ServiceRegistry
 
 # Define what gets imported with `from framework import *`
 __all__ = [
@@ -34,4 +35,5 @@ __all__ = [
     "deferred_registrations",
     "finalize_tool_registrations",
     "CallTracker",
+    "ServiceRegistry",
 ]

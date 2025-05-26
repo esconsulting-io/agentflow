@@ -20,11 +20,11 @@ class ToolLoader:
         logger.info(f"Loading tools from: {tools_path}")
 
         for _, name, _ in pkgutil.iter_modules([tools_path]):
-            if name not in ["mcp", "__init__"]:  # Skip mcp and __init__
+            if name not in ["__init__"]:
                 try:
                     importlib.import_module(f"tools.{name}")
                     loaded_tools.append(name)
-                    logger.info(f"Loaded tool module: {name}")
+                    logger.debug(f"Loaded tool module: {name}")
                 except Exception as e:
                     logger.error(f"Failed to load tool module {name}: {e}")
 

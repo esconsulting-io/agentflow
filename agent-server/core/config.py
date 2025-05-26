@@ -1,158 +1,123 @@
-import logging
-from typing import Optional, Dict, Any
+"""
+Application configuration.
+Constants are defined BEFORE imports to avoid circular dependencies.
+"""
 
-# Pydantic settings is foundational
+from typing import Dict, Any, Optional
+
+# ============ CONSTANTS  ============
+# These can be imported by decorators.py without causing circular imports
+DEFAULT_AGENT_LLM_MODEL = "gpt-4o-mini"
+DEFAULT_AGENT_LLM_TEMPERATURE = 0.2
+# DEFAULT_AGENT_MAX_TOKENS = 2048 # Example: Add if you want a default max_tokens
+
+DEFAULT_ENABLE_REFLECTION = False
+DEFAULT_REFLECTION_LLM_MODEL = "gpt-4o"
+DEFAULT_REFLECTION_LLM_TEMPERATURE = 0.1
+# DEFAULT_REFLECTION_MAX_TOKENS = 1024
+
+DEFAULT_ENABLE_REASONING = False
+DEFAULT_REASONING_LLM_MODEL = "o1-mini" # This was o1-mini - ensure it's a valid model you use
+DEFAULT_REASONING_LLM_TEMPERATURE = 1.0 # Was 1.0 - high temperature, intentional?
+# DEFAULT_REASONING_MAX_TOKENS = 768
+
+MASTER_AGENT_NAME = "MasterAgent"
+CALL_TRACKER_MAX_HISTORY = 1000
+
+# Export these for backward compatibility & direct use
+DEFAULT_AGENT_LLM_CONFIG: Dict[str, Any] = { # Added type hint
+    "model": DEFAULT_AGENT_LLM_MODEL,
+    "temperature": DEFAULT_AGENT_LLM_TEMPERATURE,
+    # "max_tokens": DEFAULT_AGENT_MAX_TOKENS, # Uncomment if using
+}
+
+DEFAULT_REFLECTION_LLM_CONFIG: Dict[str, Any] = { # Added type hint
+    "model": DEFAULT_REFLECTION_LLM_MODEL,
+    "temperature": DEFAULT_REFLECTION_LLM_TEMPERATURE,
+    # "max_tokens": DEFAULT_REFLECTION_MAX_TOKENS, # Uncomment if using
+}
+
+DEFAULT_REASONING_LLM_CONFIG: Dict[str, Any] = { # Added type hint
+    "model": DEFAULT_REASONING_LLM_MODEL,
+    "temperature": DEFAULT_REASONING_LLM_TEMPERATURE,
+    # "max_tokens": DEFAULT_REASONING_MAX_TOKENS, # Uncomment if using
+}
+
+# ERROR RECOVERY CONFIGURATION (TODO: Implement in BaseAgent)
+# When enabled, agents will use reasoning to recover from tool/sub-agent errors
+DEFAULT_ERROR_RECOVERY_LLM_CONFIG = {
+    "model": "gpt-4o-mini",  
+    "temperature": 0.3,
+}
+DEFAULT_ERROR_RECOVERY_MAX_ATTEMPTS = 2
+DEFAULT_ERROR_RECOVERY_PROMPT = """
+You are an error recovery specialist. A tool or sub-agent has failed with the following error:
+
+Error Type: {error_type}
+Error Message: {error_message}
+Tool/Agent Name: {tool_name}
+Original Task: {original_task}
+Number of Attempts: {attempts}
+
+Analyze this error and determine the best recovery strategy:
+1. Can this be resolved by modifying the input parameters?
+2. Is there an alternative tool or approach that could accomplish the same goal?
+3. Should we break down the task into smaller steps?
+4. Is this a permanent failure that requires user intervention?
+
+Provide your analysis and recommended next steps.
+"""
+
+# ============ NOW SAFE TO IMPORT ============
+import os
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-logger = logging.getLogger(__name__)
+# Only import logger AFTER constants are defined
+from framework.enhanced_logger import get_logger
 
-# --- 1. Pydantic Settings Model Definition ---
+logger = get_logger()
+
+# ============ SETTINGS ============
 class Settings(BaseSettings):
-    """Manages application configuration using Pydantic."""
-
-    # Load .env file automatically if it exists
-    # Field names are matched with environment variables (case-insensitive)
-    model_config = SettingsConfigDict(
-        env_file=".env", env_file_encoding="utf-8", extra="ignore"
-    )
-
-    # --- LLM Configuration ---
-    OPENAI_API_KEY: Optional[str] = None  # Loaded from .env
-    DEFAULT_AGENT_LLM_MODEL: str = "gpt-4o-mini"
-    DEFAULT_AGENT_LLM_TEMPERATURE: float = 0.2
+    """Environment-based settings that can override defaults."""
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
     
-    DEFAULT_REFLECTION_LLM_MODEL: str = "gpt-4o"
-    DEFAULT_REFLECTION_LLM_TEMPERATURE: float = 0.1
+    # API Keys
+    OPENAI_API_KEY: Optional[str] = None
+    
+    # Logging
+    LOG_LEVEL: str = "INFO"
+    
+    # These use the constants as defaults but can be overridden by env vars
+    # For LLM configs, individual components are defined above and used to build the dicts.
+    # The dicts (DEFAULT_AGENT_LLM_CONFIG etc.) are the true source of default LLM params.
+    MASTER_AGENT_NAME: str = MASTER_AGENT_NAME
+    CALL_TRACKER_MAX_HISTORY: int = CALL_TRACKER_MAX_HISTORY
 
-    # --- Agent Configuration ---
-    MASTER_AGENT_NAME: str = "MasterAgent"
-    # Could add default system prompts, example paths, etc. here later
-
-    # --- Framework Configuration ---
-    CALL_TRACKER_MAX_HISTORY: int = 1000
-
-    # --- Add other settings as needed ---
-    # Example: LOG_LEVEL: str = "INFO"
-    # Example: MAX_QUEUE_SIZE: int = 100
-
-    # Default System Prompts
-    DEFAULT_BASE_SYSTEM_PROMPT: str = "You are a helpful AI assistant."
-    # Note: DEFAULT_NATIVE_REASONING_PROMPT_TEMPLATE is defined in prompts.py
-    #       and includes {max_thought_steps}.
-    #       DEFAULT_SELF_REFLECTION_PROMPT_TEMPLATE will also be in prompts.py.
-
-# --- 2. Instantiate Settings ---
-# This automatically loads values from environment variables and/or the .env file
+# Create settings instance
 try:
-    settings = Settings()
-    logger.info(
-        f"Settings loaded. MasterAgentName: {settings.MASTER_AGENT_NAME}, DefaultAgentLLM: {settings.DEFAULT_AGENT_LLM_MODEL}"
-    )
-    logger.debug(f"CallTracker Max History set to: {settings.CALL_TRACKER_MAX_HISTORY}")
-    logger.debug(f"Default Reflection LLM Model: {settings.DEFAULT_REFLECTION_LLM_MODEL}")
+    settings = Settings() # type: ignore
+    logger.info(f"Settings loaded successfully")
 except Exception as e:
-    logger.exception(f"FATAL: Failed to load application settings: {e}")
-    # Depending on deployment, might want to exit or raise higher here
-    settings = None
+    logger.critical(f"Failed to load settings: {e}")
+    settings = None # type: ignore
 
-# --- 3. Define EXPORTABLE CONSTANTS based on settings ---
-# These are defined *after* 'settings' is instantiated (or failed).
-# Other modules (prompts.py, decorators.py) will import THESE constants.
-if settings:
-    DEFAULT_AGENT_LLM_CONFIG: Dict[str, Any] = {
-        "model": settings.DEFAULT_AGENT_LLM_MODEL,
-        "temperature": settings.DEFAULT_AGENT_LLM_TEMPERATURE
-    }
-    DEFAULT_REFLECTION_LLM_CONFIG: Dict[str, Any] = { # For self-reflection
-        "model": settings.DEFAULT_REFLECTION_LLM_MODEL,
-        "temperature": settings.DEFAULT_REFLECTION_LLM_TEMPERATURE
-    }
-    DEFAULT_BASE_SYSTEM_PROMPT = settings.DEFAULT_BASE_SYSTEM_PROMPT
-    MASTER_AGENT_NAME = settings.MASTER_AGENT_NAME # Exporting the name if needed elsewhere
-else:
-    # If settings failed, critical error. These fallbacks allow import but signal a problem.
-    # The application should ideally not proceed if settings are None.
-    logger.critical("CRITICAL: Settings object is None. Using emergency fallbacks for prompt/config constants. Application may not function correctly.")
-    DEFAULT_AGENT_LLM_CONFIG = {"model": "gpt-4o-mini", "temperature": 0.2}
-    DEFAULT_REFLECTION_LLM_CONFIG = {"model": "o4-mini", "temperature": 0.1}
-    DEFAULT_BASE_SYSTEM_PROMPT = "You are a helpful AI assistant."
-    MASTER_AGENT_NAME = "MasterAgent"
+# ============ DEFERRED SERVICE CREATION ============
+# These will be created by the application factory at startup
+llm_service: Optional[Any] = None
+call_tracker: Optional[Any] = None
+master_agent: Optional[Any] = None
 
-# --- 4. Basic Service Creation (can stay here if their framework imports are safe) ---
-# For these to be safe, LLMService, OpenAICompletionService, CallTracker must NOT
-# import prompts.py or decorators.py or base_agent.py at their module level.
-# They should be self-contained or only import other independent framework utilities.
-from framework.llm_service import LLMService, OpenAICompletionService
-from framework.call_tracker import CallTracker
-from framework.tool_manager import ToolManager
-from openai import AsyncOpenAI
-
-# Import the MasterAgent class definition
-from agents.master_agent import MasterAgent
-
-def create_llm_service(app_settings: Settings) -> Optional[LLMService]:
-    """Creates the LLM service using configuration from settings."""
-    if not app_settings or not app_settings.OPENAI_API_KEY:
-        logger.warning(
-            "OPENAI_API_KEY not found in settings or settings not loaded. LLM functionality will be limited."
-        )
-        return None
-    try:
-        openai_client = AsyncOpenAI(api_key=app_settings.OPENAI_API_KEY)
-        service = OpenAICompletionService(client=openai_client)
-        logger.info("LLM Service (OpenAICompletionService) initialized.")
-        return service
-    except Exception as e:
-        logger.exception(f"Failed to initialize LLM Service: {e}")
-        return None
-
-# --- Central Instances (basic services only) ---
-llm_service: Optional[LLMService] = None
-call_tracker: Optional[CallTracker] = None
-master_agent: Optional[MasterAgent] = None
-
-if settings:
-    llm_service = create_llm_service(settings)
-    call_tracker = CallTracker(max_history=settings.CALL_TRACKER_MAX_HISTORY)
-    logger.info("CallTracker initialized globally.")
-
-    if llm_service and call_tracker:
-        master_agent_tool_manager = ToolManager(agent_name=MASTER_AGENT_NAME)
-        logger.info(f"ToolManager for '{MASTER_AGENT_NAME}' created.")
-        
-        try:
-            # Instantiate MasterAgent. Its __init__ will use decorator-defined configs.
-            # The @agent decorator on MasterAgent class uses MASTER_AGENT_NAME for its name.
-            # The name passed here to __init__ should match that.
-            master_agent = MasterAgent(
-                name=MASTER_AGENT_NAME, 
-                llm_service=llm_service,
-                tool_manager=master_agent_tool_manager,
-                call_tracker=call_tracker
-                # MasterAgent's __init__ and @agent decorator handle other configs like
-                # system_prompt (generated if not in decorator), llm_config (from DEFAULT_AGENT_LLM_CONFIG if not in decorator)
-            )
-            logger.info(
-                f"MasterAgent instance '{master_agent.name}' initialized."
-            )
-        except Exception as e_ma:
-            logger.exception(f"Failed to initialize MasterAgent: {e_ma}")
-            master_agent = None 
-    else:
-        logger.error("Cannot initialize MasterAgent due to missing LLM Service or CallTracker.")
-else:
-    logger.error(
-        "Application settings failed to load. Basic services (LLM, CallTracker) not initialized."
-    )
-
-# --- 5. __all__ for explicit export ---
+# Export what's needed
 __all__ = [
-    "settings",
-    "llm_service",
-    "call_tracker",
-    "master_agent",
+    # Constants (available immediately)
     "DEFAULT_AGENT_LLM_CONFIG",
-    "DEFAULT_REFLECTION_LLM_CONFIG",
-    "DEFAULT_BASE_SYSTEM_PROMPT",
+    "DEFAULT_REFLECTION_LLM_CONFIG", 
+    "DEFAULT_REASONING_LLM_CONFIG",
+    "DEFAULT_ENABLE_REASONING",
+    "DEFAULT_ENABLE_REFLECTION",
     "MASTER_AGENT_NAME",
+    
+    # Settings instance
+    "settings",
 ]
