@@ -52,7 +52,7 @@ class Conversation:
     DEFAULT_TIMEOUT = 60.0
     QUEUE_TIMEOUT = 60.0  # Seconds to wait for queue items
     TOOL_TIMEOUT = 60.0   # Seconds to wait for tool execution
-    BATCH_SIZE = 5  # Number of chunks to process in a batch
+    # BATCH_SIZE = 5  # Number of chunks to process in a batch
     
     # Add cache-related constants
     CACHE_SIZE = 1000  # Maximum cache entries
@@ -880,39 +880,37 @@ class Conversation:
                 # Extract from tuple: result_data (ToolResponse or AsyncGenerator), 
                 # internal_tool_execution_id (from call_tracker), callable_type
                 result_data, _, callable_type_from_tool = result
-                tool_context["callable_type"] = callable_type_from_tool # Update tool_context
+                tool_context["callable_type"] = callable_type_from_tool
 
                 if callable_type_from_tool == "sub_agent" and isinstance(result_data, AsyncGenerator):
-                    sub_agent_final_content_parts = [] 
+                    final_sub_agent_output_for_history = "" # Initialize
+
                     try:
-                        async for sub_agent_chunk in result_data:
+                        async for sub_agent_chunk in result_data: # result_data is sub_agent.run()
                             forward_chunk = sub_agent_chunk.copy()
-                            forward_chunk["parent_execution_context"] = tool_context
-                            await self._safe_put_queue(chunk_queue, forward_chunk)
-                            if sub_agent_chunk.get("type") == "content" and \
-                               sub_agent_chunk.get("role") == "assistant" and \
-                               sub_agent_chunk.get("execution_context") and \
-                               sub_agent_chunk["execution_context"].get("agent_name") == tool_name and \
-                               not sub_agent_chunk["execution_context"].get("tool_name"):
+                            forward_chunk["parent_execution_context"] = tool_context 
+                            await self._safe_put_queue(chunk_queue, forward_chunk) # Forward all chunks to UI
+
+                            # Capture the content from the special FINAL_AGENT_RESPONSE_TEXT chunk
+                            if sub_agent_chunk.get("type") == ChunkType.FINAL_AGENT_RESPONSE_TEXT.value and \
+                               sub_agent_chunk.get("role") == MessageRole.ASSISTANT.value and \
+                               sub_agent_chunk.get("agent") == tool_name: 
                                 if isinstance(sub_agent_chunk.get("content"), str):
-                                    sub_agent_final_content_parts.append(sub_agent_chunk["content"])
+                                    final_sub_agent_output_for_history = sub_agent_chunk["content"]
                         
-                        final_sub_agent_output = "".join(sub_agent_final_content_parts)
-                        # MODIFICATION START: Content for sub-agent tool_end is now just the direct output string
-                        end_chunk_content = final_sub_agent_output 
-                        if not final_sub_agent_output: # Handle case where sub-agent yields no content
+                        end_chunk_content = final_sub_agent_output_for_history
+                        if not final_sub_agent_output_for_history: 
                             end_chunk_content = json.dumps({
                                 "status": "success",
                                 "type": "sub_agent_stream_completed_empty_output",
                                 "message": f"Sub-agent {tool_name} completed its stream but yielded no direct textual output."
                             })
-                        # MODIFICATION END
 
                         end_chunk = {
                             "type": ChunkType.TOOL_END,
                             "tool_call_id": tool_call_id,
                             "name": tool_name,
-                            "content": end_chunk_content, # Use the direct output or empty message
+                            "content": end_chunk_content, 
                             "execution_context": tool_context,
                             "cached": False 
                         }
@@ -929,7 +927,7 @@ class Conversation:
                             "type": ChunkType.TOOL_END,
                             "tool_call_id": tool_call_id,
                             "name": tool_name,
-                            "content": error_info_content, # Error is still JSON
+                            "content": error_info_content, 
                             "execution_context": tool_context,
                             "has_error": True
                         }

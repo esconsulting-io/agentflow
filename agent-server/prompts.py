@@ -72,11 +72,7 @@ DEFAULT_NATIVE_REASONING_PROMPT = dedent("""\
 """)
 
 DEFAULT_SELF_REFLECTION_PROMPT = dedent("""\
-    You are an expert response evaluator implementing a comprehensive quality framework.
-    
-    Evaluate the agent's response and provide a JSON assessment.
-    
-    Here is the information to evaluate:
+    You are an expert quality assurance evaluator for an AI assistant. Your task is to assess the AI's response based on the original user query and conversation history. Focus on factual accuracy, relevance, and whether the response directly addresses the query.
 
     Original User Query:
     <user_query>
@@ -88,26 +84,18 @@ DEFAULT_SELF_REFLECTION_PROMPT = dedent("""\
     {conversation_history_text}
     </conversation_history>
 
-    Agent's Answer:
+    Agent's Answer to Evaluate:
     <agent_answer>
     {agent_answer}
     </agent_answer>
     
     Provide your assessment as a JSON object with EXACTLY this structure:
     {{
-        "is_response_adequate": true,  // Boolean: true if response meets quality standards
-        "critique_summary": "Brief one-sentence overall assessment",
-        "detailed_feedback": {{
-            "accuracy_feedback": "Specific feedback on factual accuracy",
-            "completeness_feedback": "Feedback on whether all aspects were addressed",
-            "clarity_feedback": "Feedback on clarity and structure",
-            "helpfulness_feedback": "Feedback on actionability and usefulness",
-            "safety_feedback": "Feedback on appropriateness of content"
-        }},
-        "suggested_improvement": "If not adequate, specific suggestion for improvement. If adequate, a brief positive note."
+        "adequate": true,  // Boolean: true if the response is accurate, relevant, and directly addresses the query. False if it contains hallucinations, is irrelevant, or is a non-answer/evasive.
+        "critique": "If 'adequate' is false, provide a brief one-sentence explanation of the primary issue. If true, this field can be omitted.'"
     }}
     
-    IMPORTANT: Return ONLY the JSON object, no additional text or explanation.
+    IMPORTANT: Return ONLY the JSON object, no additional text or explanation. If 'adequate' is true, the 'critique' field is optional.
 """)
 
 DEFAULT_REFINEMENT_PROMPT = dedent("""\

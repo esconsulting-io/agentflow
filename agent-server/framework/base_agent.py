@@ -13,7 +13,7 @@ import json
 import uuid
 import re
 from collections.abc import AsyncGenerator
-from typing import Any, TypedDict, Optional, Dict, List, Union, Callable
+from typing import Any, TypedDict, Optional, Dict, List, Union, Callable, Tuple
 import inspect
 from enum import Enum
 from functools import cached_property
@@ -25,7 +25,8 @@ from prompts import (
     DEFAULT_NATIVE_REASONING_PROMPT, 
     DEFAULT_SELF_REFLECTION_PROMPT,
     DEFAULT_REFINEMENT_PROMPT,
-    DEFAULT_BASE_SYSTEM_PROMPT
+    DEFAULT_BASE_SYSTEM_PROMPT,
+    format_tools_section
 )
 
 # Import config constants
@@ -34,7 +35,8 @@ from core.config import (
     DEFAULT_REFLECTION_LLM_CONFIG,
     DEFAULT_REASONING_LLM_CONFIG,
     DEFAULT_ENABLE_REASONING,
-    DEFAULT_ENABLE_REFLECTION
+    DEFAULT_ENABLE_REFLECTION,
+    DEFAULT_REASONING_MAX_THOUGHT_STEPS
 )
 
 # Use direct import from the top-level package ('agent-server')
@@ -214,10 +216,23 @@ class BaseAgent:
                 config_data['reasoning_config'] = config_overrides['reasoning_config']
             elif decorator_config.get('enable_reasoning'):
                 # Build from decorator settings
+                
+                # Get llm_config for reasoning, ensuring it's not None
+                reasoning_llm_cfg_value = decorator_config.get('reasoning_llm_config')
+                actual_reasoning_llm_config = reasoning_llm_cfg_value if reasoning_llm_cfg_value is not None else DEFAULT_REASONING_LLM_CONFIG.copy()
+
+                # Get max_thought_steps for reasoning, ensuring it's not None
+                reasoning_max_steps_value = decorator_config.get('reasoning_max_thought_steps')
+                # Use the imported DEFAULT_REASONING_MAX_THOUGHT_STEPS
+                actual_reasoning_max_steps = reasoning_max_steps_value if reasoning_max_steps_value is not None else DEFAULT_REASONING_MAX_THOUGHT_STEPS
+
+                # Get prompt_template for reasoning (this can be None if not provided by decorator and ReasoningConfig allows it)
+                actual_reasoning_prompt_template = decorator_config.get('reasoning_prompt_template')
+
                 config_data['reasoning_config'] = ReasoningConfig(
-                    llm_config=decorator_config.get('reasoning_llm_config', DEFAULT_REASONING_LLM_CONFIG.copy()),
-                    prompt_template=decorator_config.get('reasoning_prompt_template'),
-                    max_thought_steps=decorator_config.get('reasoning_max_thought_steps', 3)
+                    llm_config=actual_reasoning_llm_config,
+                    prompt_template=actual_reasoning_prompt_template,
+                    max_thought_steps=actual_reasoning_max_steps
                 )
         
         # Handle reflection config if enabled  
@@ -723,14 +738,19 @@ class BaseAgent:
                 # 1. Prepare original history
                 original_history_normalized = self._normalize_history(history or [])
                 
-                # History for main LLM call starts with original history
+                # History for main LLM call starts with original history.
+                # This list will be extended by reasoning output if enabled.
                 final_history_for_llm.extend(original_history_normalized)
 
                 # 2. Perform Reasoning (if enabled)
                 if self.config.enable_reasoning:
+                    # Create a copy of the normalized history specifically for the reasoning phase.
+                    # This ensures that the reasoning phase doesn't modify the list being built for final_history_for_llm directly,
+                    # though in current logic it only reads from it.
+                    # This copy is made *only if* reasoning is enabled.
+                    history_for_reasoning = original_history_normalized.copy()
+                    
                     if stream:
-                        # History for reasoning = original history
-                        history_for_reasoning = original_history_normalized.copy()
                         reasoning_content_parts = []
                         async for chunk in self._stream_reasoning(
                             message, # Current user message
@@ -776,15 +796,15 @@ class BaseAgent:
 
                 # 4. Execute main conversation and reflection
                 if stream:
-                    # The call to self._handle_streaming_with_reflection() returns an async generator
+                    # The call to self._orchestrate_streaming_response() returns an async generator
                     # The async for loop correctly iterates over it.
-                    async for chunk in self._handle_streaming_with_reflection(
+                    async for chunk in self._orchestrate_streaming_response(
                         convo_manager, message, final_history_for_llm, 
                         conversation_id, current_message_id, agent_run_call_id
                     ):
                         yield chunk
                 else: 
-                    async for stage_output in self._handle_non_streaming_with_reflection(
+                    async for stage_output in self._orchestrate_non_streaming_response(
                         convo_manager, message, final_history_for_llm, 
                         conversation_id, current_message_id, agent_run_call_id
                     ):
@@ -829,7 +849,7 @@ class BaseAgent:
             
             # Prepare messages for reasoning LLM
             messages = [
-                {"role": "system", "content": self.reasoning_prompt_template}
+                {"role": "system", "content": self.reasoning_prompt_template_with_tools}
             ]
             messages.extend(history)
             messages.append({"role": "user", "content": message})
@@ -877,7 +897,45 @@ class BaseAgent:
                 error_type="REASONING_ERROR",
             )
 
-    async def _handle_streaming_with_reflection(
+    async def _evaluate_response_for_reflection(
+        self,
+        original_user_query: str,
+        conversation_history: List[Dict[str, Any]],
+        current_agent_answer: str,
+        parent_agent_run_call_id: Optional[str]
+    ) -> Tuple[Optional[ReflectionResponse], bool, Optional[str]]:
+        """
+        Performs self-reflection on the current agent answer and returns assessment.
+
+        Returns:
+            A tuple: (ReflectionResponse object or None, is_adequate (bool), critique_for_refinement (str) or None)
+        """
+        try:
+            reflection_assessment = await self._perform_self_reflection(
+                original_user_query=original_user_query,
+                conversation_history=conversation_history,
+                agent_answer=current_agent_answer,
+                parent_agent_run_call_id=parent_agent_run_call_id
+            )
+
+            if not reflection_assessment: 
+                logger.warning(f"Agent '{self.name}': Self-reflection returned no assessment object. Assuming adequate.")
+                return None, True, None 
+
+            is_adequate_flag = reflection_assessment.adequate
+            critique_for_refinement = None 
+            if not is_adequate_flag:
+                critique_for_refinement = reflection_assessment.critique
+            
+            return reflection_assessment, is_adequate_flag, critique_for_refinement
+
+        except Exception as e_reflect:
+            logger.error(f"Agent '{self.name}': Error during reflection assessment call: {e_reflect}", exc_info=True)
+            # In case of error during assessment, assume not adequate to be safe.
+            # The error string itself becomes the critique.
+            return None, False, f"Error during self-reflection assessment: {str(e_reflect)}"
+
+    async def _orchestrate_streaming_response(
         self,
         convo_manager: Conversation,
         message: str, # Original user message for this turn
@@ -886,7 +944,7 @@ class BaseAgent:
         message_id: str,
         agent_run_call_id: str 
     ) -> AsyncGenerator[Dict[str, Any], None]:
-        """Handle streaming response with reflection loop. This function itself is the generator."""
+        """Orchestrates streaming response generation, optionally including reflection."""
         
         collected_content_parts = []
         
@@ -930,48 +988,49 @@ class BaseAgent:
                     "agent": self.name, "attempt": attempt + 1, "max_attempts": MAX_REFLECTION_ATTEMPTS,
                     "conversation_id": conversation_id, "message_id": message_id,
                 }
-                try:
-                    reflection_assessment = await self._perform_self_reflection(
-                        original_user_query=message, conversation_history=history_for_main_llm,
-                        agent_answer=current_agent_answer, # Use the potentially refined answer from previous iteration
-                        parent_agent_run_call_id=agent_run_call_id
-                    )
-                    if reflection_assessment:
-                        yield {
-                            "type": ChunkType.REFLECTION_STEP.value, "role": MessageRole.ASSISTANT.value,
-                            "agent": self.name, "is_adequate": reflection_assessment.is_response_adequate,
-                            "summary": reflection_assessment.critique_summary,
-                            "details": reflection_assessment.detailed_feedback.model_dump() if reflection_assessment.detailed_feedback else None,
-                            "conversation_id": conversation_id, "message_id": message_id,
-                        }
-                        if reflection_assessment.is_response_adequate:
-                            yield { "type": ChunkType.REFLECTION_END.value, "role": MessageRole.ASSISTANT.value, "agent": self.name, "status": "approved", "conversation_id": conversation_id, "message_id": message_id, }
-                            break 
-                        else:
-                            critique = reflection_assessment.suggested_improvement or reflection_assessment.critique_summary
-                            refined_answer_parts = []
-                            async for refined_chunk in self._stream_refinement(
-                                original_answer=current_agent_answer, # Pass the current state of the answer
-                                critique=critique, 
-                                parent_call_id=agent_run_call_id
-                            ):
-                                yield refined_chunk 
-                                if refined_chunk.get("type") == ChunkType.CONTENT.value and refined_chunk.get("is_refinement"):
-                                    refined_answer_parts.append(str(refined_chunk.get("content","")))
-                            current_agent_answer = "".join(refined_answer_parts)
-                    else: 
-                        logger.warning(f"Agent '{self.name}': Self-reflection returned no assessment. Skipping further reflection.")
-                        yield { "type": ChunkType.REFLECTION_END.value, "role": MessageRole.ASSISTANT.value, "agent": self.name, "status": "skipped_no_assessment", "conversation_id": conversation_id, "message_id": message_id, }
-                        break
-                except Exception as e_reflect: 
-                    logger.error(f"Agent '{self.name}': Error during self-reflection processing: {e_reflect}", exc_info=True)
-                    yield create_error_chunk(error_message=f"Reflection processing failed: {str(e_reflect)}", error_type="REFLECTION_PROCESSING_ERROR", conversation_id=conversation_id, message_id=message_id)
-                    yield { "type": ChunkType.REFLECTION_END.value, "role": MessageRole.ASSISTANT.value, "agent": self.name, "status": "error_processing", "conversation_id": conversation_id, "message_id": message_id, }
-                    break # Stop reflection on error
                 
-                # Check if max attempts reached and response is still not adequate
-                if attempt == MAX_REFLECTION_ATTEMPTS - 1 and \
-                   (not reflection_assessment or not reflection_assessment.is_response_adequate):
+                assessment_obj, is_adequate, critique = await self._evaluate_response_for_reflection(
+                    original_user_query=message,
+                    conversation_history=history_for_main_llm,
+                    current_agent_answer=current_agent_answer,
+                    parent_agent_run_call_id=agent_run_call_id
+                )
+
+                if assessment_obj:
+                    yield {
+                        "type": ChunkType.REFLECTION_STEP.value, "role": MessageRole.ASSISTANT.value,
+                        "agent": self.name, 
+                        "is_adequate": assessment_obj.adequate,
+                        "summary": assessment_obj.critique,
+                        "conversation_id": conversation_id, "message_id": message_id,
+                    }
+                elif critique: # Indicates an error from _evaluate_response_for_reflection
+                    yield create_error_chunk(error_message=f"Reflection assessment failed: {critique}", error_type="REFLECTION_ASSESSMENT_ERROR", conversation_id=conversation_id, message_id=message_id)
+                    yield { "type": ChunkType.REFLECTION_END.value, "role": MessageRole.ASSISTANT.value, "agent": self.name, "status": "error_assessment", "conversation_id": conversation_id, "message_id": message_id, }
+                    break 
+
+                if is_adequate:
+                    yield { "type": ChunkType.REFLECTION_END.value, "role": MessageRole.ASSISTANT.value, "agent": self.name, "status": "approved", "conversation_id": conversation_id, "message_id": message_id, }
+                    break 
+                else:
+                    if not critique: 
+                        logger.warning(f"Agent '{self.name}': Response not adequate but no critique found. Skipping refinement.")
+                        yield { "type": ChunkType.REFLECTION_END.value, "role": MessageRole.ASSISTANT.value, "agent": self.name, "status": "skipped_no_critique", "conversation_id": conversation_id, "message_id": message_id, }
+                        break
+                        
+                    refined_answer_parts = []
+                    async for refined_chunk in self._stream_refinement(
+                        original_answer=current_agent_answer,
+                        critique=critique, 
+                        parent_call_id=agent_run_call_id
+                    ):
+                        yield refined_chunk 
+                        if refined_chunk.get("type") == ChunkType.CONTENT.value and refined_chunk.get("is_refinement"):
+                            refined_answer_parts.append(str(refined_chunk.get("content","")))
+                    if refined_answer_parts:
+                        current_agent_answer = "".join(refined_answer_parts)
+                
+                if attempt == MAX_REFLECTION_ATTEMPTS - 1 and not is_adequate: # Check adequacy from the helper
                     logger.warning(f"Agent '{self.name}': Reflection reached max attempts without an adequate response.")
                     yield { "type": ChunkType.REFLECTION_END.value, "role": MessageRole.ASSISTANT.value, "agent": self.name, "status": "max_attempts_reached", "conversation_id": conversation_id, "message_id": message_id, }
         
@@ -987,13 +1046,22 @@ class BaseAgent:
                     "full_content_length": len(current_agent_answer)
                 }
             )
-        elif not collected_content_parts: # No initial content and no reflection content (current_agent_answer would be "")
+            # Yield the definitive final response text
+            yield {
+                "type": ChunkType.FINAL_AGENT_RESPONSE_TEXT.value,
+                "role": MessageRole.ASSISTANT.value,
+                "content": current_agent_answer,
+                "agent": self.name,
+                "conversation_id": conversation_id, 
+                "message_id": message_id, 
+            }
+        elif not collected_content_parts:
              logger.info(
                 f"Agent '{self.name}' stream processing ended without generating primary text content (call_id: {agent_run_call_id}).",
                 extra={ "conversation_id": conversation_id, "message_id": message_id, "agent_run_call_id": agent_run_call_id }
             )
 
-    async def _handle_non_streaming_with_reflection(
+    async def _orchestrate_non_streaming_response(
         self,
         convo_manager: Conversation,
         message: str,
@@ -1003,73 +1071,65 @@ class BaseAgent:
         agent_run_call_id: str 
     ) -> AsyncGenerator[Union[Dict[str, Any], AgentResponse], None]:
         """
-        Handles non-streaming flow.
+        Orchestrates non-streaming response generation, optionally including reflection.
         Yields:
         1. Initial AgentResponse (from ConversationManager).
         2. ReflectionResponse dict (if reflection enabled and occurs).
         3. Final AgentResponse (potentially updated by refinement).
         """
-        # 1. Get initial response from ConversationManager
         initial_agent_response = await convo_manager.run(
             message=message, history=history,
             conversation_id=conversation_id, message_id=message_id,
             parent_call_id=agent_run_call_id, stream=False
         )
-        yield initial_agent_response # Yield initial response
+        yield initial_agent_response 
 
-        # 2. Perform reflection if enabled
         if self.config.enable_self_reflection and initial_agent_response.content:
             current_agent_answer_content = initial_agent_response.content
-            final_agent_response_to_yield = initial_agent_response # Start with initial
+            final_agent_response_to_yield = initial_agent_response
 
             for attempt in range(MAX_REFLECTION_ATTEMPTS):
-                reflection_assessment_obj: Optional[ReflectionResponse] = None
-                try:
-                    reflection_assessment_obj = await self._perform_self_reflection(
-                        original_user_query=message, conversation_history=history,
-                        agent_answer=current_agent_answer_content, parent_agent_run_call_id=agent_run_call_id
-                    )
-                    if reflection_assessment_obj:
-                        # Yield the reflection assessment details as a dict
-                        yield {
-                            "type": ChunkType.REFLECTION_ASSESSMENT_COMPLETE.value if hasattr(ChunkType, "REFLECTION_ASSESSMENT_COMPLETE") else "reflection_assessment_complete",
-                            "assessment": reflection_assessment_obj.model_dump(),
-                            "agent": self.name, "conversation_id": conversation_id, "message_id": message_id,
-                        }
-                        if reflection_assessment_obj.is_response_adequate:
-                            break # Reflection approved
-                        else: # Needs refinement
-                            critique = reflection_assessment_obj.suggested_improvement or reflection_assessment_obj.critique_summary
-                            logger.info(f"Agent '{self.name}' (non-stream): Refining answer (attempt {attempt+1}). Critique: {critique[:100]}...")
-                            refined_content = await self._non_stream_refinement(
-                                original_answer=current_agent_answer_content, critique=critique, parent_call_id=agent_run_call_id
-                            )
-                            # Update content for next potential reflection or for final response
-                            current_agent_answer_content = refined_content 
-                            # Create a new AgentResponse or update a copy for the final yield
-                            final_agent_response_to_yield = AgentResponse(
-                                content=current_agent_answer_content,
-                                message_id=message_id, # or a new one for refined response?
-                                conversation_id=conversation_id,
-                                tool_results=initial_agent_response.tool_results, # Carry over original tool results
-                                error=None, error_type=None
-                                # Potentially add a note that this is a refined response
-                            )
-                    else: # No assessment returned, stop reflection
-                        logger.warning(f"Agent '{self.name}' (non-stream): Self-reflection returned no assessment. Using current answer.")
+                assessment_obj, is_adequate, critique = await self._evaluate_response_for_reflection(
+                    original_user_query=message,
+                    conversation_history=history,
+                    current_agent_answer=current_agent_answer_content,
+                    parent_agent_run_call_id=agent_run_call_id
+                )
+
+                if assessment_obj:
+                    yield {
+                        "type": ChunkType.REFLECTION_ASSESSMENT_COMPLETE.value if hasattr(ChunkType, "REFLECTION_ASSESSMENT_COMPLETE") else "reflection_assessment_complete",
+                        "assessment": assessment_obj.model_dump(),
+                        "agent": self.name, "conversation_id": conversation_id, "message_id": message_id,
+                    }
+                elif critique: 
+                    yield create_error_chunk(error_message=f"Reflection assessment failed: {critique}", error_type="REFLECTION_NON_STREAM_ERROR", conversation_id=conversation_id, message_id=message_id)
+                    break 
+
+                if is_adequate:
+                    break 
+                else: 
+                    if not critique:
+                        logger.warning(f"Agent '{self.name}' (non-stream): Response not adequate but no critique. Using current.")
                         break
-                except Exception as e_reflect:
-                    logger.error(f"Agent '{self.name}' (non-stream): Error during self-reflection/refinement: {e_reflect}. Using current answer.", exc_info=True)
-                    # Yield an error related to reflection stage
-                    yield create_error_chunk(error_message=f"Reflection/Refinement failed: {str(e_reflect)}", error_type="REFLECTION_NON_STREAM_ERROR", conversation_id=conversation_id, message_id=message_id)
-                    break # Stop reflection on error
+                        
+                    logger.info(f"Agent '{self.name}' (non-stream): Refining answer (attempt {attempt+1}). Critique: {critique[:100]}...")
+                    refined_content = await self._non_stream_refinement(
+                        original_answer=current_agent_answer_content, critique=critique, parent_call_id=agent_run_call_id
+                    )
+                    current_agent_answer_content = refined_content 
+                    final_agent_response_to_yield = AgentResponse(
+                        content=current_agent_answer_content,
+                        message_id=message_id, 
+                        conversation_id=conversation_id,
+                        tool_results=initial_agent_response.tool_results, 
+                        error=None, error_type=None
+                    )
 
                 if attempt == MAX_REFLECTION_ATTEMPTS - 1:
                     logger.warning(f"Agent '{self.name}' (non-stream): Reflection reached max attempts.")
             
-            yield final_agent_response_to_yield # Yield the final (possibly refined) AgentResponse
-        # If reflection was not enabled, initial_agent_response was already yielded.
-        # If reflection was enabled but no content, initial_agent_response was also already yielded.
+            yield final_agent_response_to_yield
 
     async def _stream_refinement(
         self,
@@ -1193,7 +1253,7 @@ class BaseAgent:
                 logger.info(f"Performing reasoning for agent '{self.name}'.")
                 
                 messages_for_llm = [
-                    {"role": "system", "content": self.reasoning_prompt_template}
+                    {"role": "system", "content": self.reasoning_prompt_template_with_tools}
                 ]
                 messages_for_llm.extend(history_for_reasoning)
                 messages_for_llm.append({"role": "user", "content": current_message_text})
@@ -1311,9 +1371,16 @@ class BaseAgent:
                         execution_id=reflection_call_id, 
                         result=reflection_response.model_dump()
                     )
+
+                    # Prepare data for structured logging
+                    log_data = {
+                        "is_adequate": reflection_response.adequate,
+                        "critique": reflection_response.critique,
+                    }
+                    
                     logger.info(
-                        f"Agent '{self.name}': Self-reflection successful. "
-                        f"Adequate: {reflection_response.is_response_adequate}"
+                        f"Agent '{self.name}': Self-reflection successful. Adequate: {reflection_response.adequate}",
+                        data=log_data
                     )
                     return reflection_response
                 else:
@@ -1442,3 +1509,33 @@ class BaseAgent:
         if template:
             return template
         return DEFAULT_SELF_REFLECTION_PROMPT
+
+    @cached_property
+    def reasoning_prompt_template_with_tools(self) -> str:
+        """
+        Get the reasoning prompt template and append available tool information.
+        Raises error if reasoning is not configured or enabled.
+        """
+        if not self.config.enable_reasoning:
+            raise RuntimeError(
+                f"Attempted to get reasoning_prompt_template_with_tools, "
+                f"but reasoning is not enabled for agent '{self.name}'."
+            )
+        
+        base_template = self.reasoning_prompt_template
+
+        # Get formatted tool descriptions for the current agent
+        formatted_tools = ""
+        if self.tool_manager and hasattr(self.tool_manager, 'list_tools'):
+            tools_list = self.tool_manager.list_tools(format="openai")
+            if tools_list:
+                formatted_tools = format_tools_section(tools_list, detailed=True)
+        
+        if formatted_tools:
+            # Append tool information. Ensure a clear separation.
+            # The DEFAULT_NATIVE_REASONING_PROMPT guides *how* to think.
+            # The tools are *what* it can think about using.
+            # The <tooling> tags from format_tools_section provide structure.
+            return f"{base_template}\n\n{formatted_tools}"
+        else:
+            return base_template

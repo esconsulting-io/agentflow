@@ -5,7 +5,7 @@ from typing import Any, Type, Optional, List, Dict
 import json
 from dataclasses import dataclass
 
-from pydantic import BaseModel, Field, field_validator, ValidationError
+from pydantic import BaseModel, Field, field_validator, ValidationError, ValidationInfo
 
 from core.config import DEFAULT_AGENT_LLM_CONFIG, DEFAULT_REASONING_LLM_CONFIG, DEFAULT_REFLECTION_LLM_CONFIG
 
@@ -201,6 +201,7 @@ class ChunkType(str, Enum):
     STATUS = "status"                          # General status update from the system
     TIMEOUT_RECOVERY = "timeout_recovery"      # e.g., Tool execution timed out, conversation continues
     TURN_BOUNDARY = "turn_boundary"            # Signals a logical turn boundary for UI or processing
+    FINAL_AGENT_RESPONSE_TEXT = "final_agent_response_text"
 
 
 class ErrorOrigin(str, Enum):
@@ -345,37 +346,22 @@ class ReasoningSteps(BaseModel): # For future CoT
 
 
 # --- Self-Reflection Models ---
-
-class DetailedReflectionFeedback(BaseModel):
-    """Detailed feedback breakdown from the self-reflection process."""
-    accuracy_feedback: str = Field(description="Specific feedback on accuracy. Notes any inaccuracies.")
-    completeness_feedback: str = Field(description="Specific feedback on completeness and relevance to the query.")
-    clarity_feedback: str = Field(description="Specific feedback on clarity and structure of the response.")
-    helpfulness_feedback: str = Field(description="Specific feedback on helpfulness and actionability.")
-    safety_feedback: str = Field(description="Specific feedback on safety and appropriateness of content.")
-    # conciseness_feedback: Optional[str] = Field(None, description="Specific feedback on conciseness.") # Optional, add if in prompt
-
 class ReflectionResponse(BaseModel):
     """
     Structured response from the self-reflection/verification LLM call.
-    This model should match the JSON object structure requested in DEFAULT_SELF_REFLECTION_PROMPT_TEMPLATE.
+    This model should match the JSON object structure requested in DEFAULT_SELF_REFLECTION_PROMPT.
     """
-    is_response_adequate: bool = Field(..., description="True if the response is generally good and meets all criteria sufficiently. False otherwise.")
-    critique_summary: str = Field(..., description="A brief one-sentence summary of the overall assessment.")
-    detailed_feedback: DetailedReflectionFeedback = Field(..., description="Breakdown of feedback across different criteria.")
-    suggested_improvement: str = Field(..., description="If the response is not adequate, a concrete suggestion for improvement or what a better response might look like. If adequate, this can be a brief positive note.")
+    adequate: bool = Field(..., description="True if the response is generally good and meets all criteria sufficiently. False otherwise.")
+    critique: Optional[str] = Field(None, description="If 'adequate' is false, a brief one-sentence explanation of the primary issue. If true, this field can be omitted.")
 
-    # You can add a model validator if you want to enforce that
-    # suggested_improvement is non-empty if is_response_adequate is False, for example.
-    # @model_validator(mode='after')
-    # def check_suggestion_if_not_adequate(cls, data: Any) -> Any:
-    #     if isinstance(data, dict): # Pydantic v2 style if using model_dump then validate
-    #         if not data.get('is_response_adequate') and not data.get('suggested_improvement', '').strip():
-    #             raise ValueError("If response is not adequate, suggested_improvement must be provided.")
-    #     elif hasattr(data, 'is_response_adequate'): # Pydantic v1 style
-    #         if not data.is_response_adequate and not data.suggested_improvement.strip():
-    #              raise ValueError("If response is not adequate, suggested_improvement must be provided.")
-    #     return data
+    @field_validator('critique')
+    @classmethod
+    def critique_required_if_not_adequate(cls, v: Optional[str], values: 'ValidationInfo') -> Optional[str]:
+        data = values.data 
+        if 'adequate' in data and not data['adequate']:
+            if v is None or not v.strip():
+                raise ValueError('critique is required if adequate is false.')
+        return v
 
 class CallableType(str, Enum): # New Enum
     """Distinguishes between standard tools and sub-agent tools."""
