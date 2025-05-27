@@ -21,10 +21,12 @@ import {
   AdjustmentsHorizontalIcon,
   CommandLineIcon,
   QuestionMarkCircleIcon,
-  CpuChipIcon
+  CpuChipIcon,
+  ClipboardDocumentListIcon,
+  AcademicCapIcon
 } from '@heroicons/vue/24/outline';
 import { SparklesIcon as SparklesIconSolid, LightBulbIcon as LightBulbIconSolid } from '@heroicons/vue/24/solid';
-// *** Need marked and hljs if using getMarkedContent locally ***
+// Note: Using AcademicCapIcon as brain icon substitute
 import { marked } from 'marked';
 import hljs from 'highlight.js';
 // Only import TimelineEvent if specific subtypes are not needed for casting in script logic
@@ -62,6 +64,10 @@ const emit = defineEmits<{
   (e: 'retryToolCall', toolCall: DisplayToolResponse): void; // Define if retry happens here
 }>();
 
+// --- Local State ---
+const expandedReasoningBlocks = ref<{ [key: string]: boolean }>({});
+const expandedReflectionBlocks = ref<{ [key: string]: boolean }>({});
+
 // --- Configure marked ---
 marked.use({
   gfm: true,
@@ -73,6 +79,10 @@ marked.use({
         ? hljs.highlight(code, { language, ignoreIllegals: true }).value
         : hljs.highlightAuto(code).value;
       return `<pre class="overflow-x-auto custom-scrollbar"><code class="hljs language-${validLanguage ? language : 'plaintext'}">${highlightedCode}</code></pre>`;
+    },
+    paragraph(text) {
+      // Ensure proper spacing between segments
+      return `<p>${text}</p>`;
     }
   }
 });
@@ -82,9 +92,17 @@ const prettyPrint = props.prettyPrintFn;
 
 // *** Reinstate getMarkedContent function ***
 const getMarkedContent = (content: string): string => {
-  if (!content || typeof content !== 'string') return ''; // Ensure content is a string
+  if (!content || typeof content !== 'string') return '';
   try {
-    return marked(content) as string;
+    // Preprocess content to fix common spacing issues
+    // Add spaces before capitalized words that follow lowercase letters without spaces
+    const processedContent = content.replace(/([a-z])([A-Z])/g, '$1 $2')
+      // Add spaces after punctuation if missing
+      .replace(/([.,:;!?])([A-Za-z])/g, '$1 $2')
+      // Fix specific patterns like "- Amount" to "- Amount"
+      .replace(/(\w)- ([A-Z])/g, '$1 - $2');
+    
+    return marked(processedContent) as string;
   } catch (e) {
     console.error('[ToolDisplay] Error rendering markdown:', e);
     return `<p class="text-red-500">Error rendering content.</p>`;
@@ -96,8 +114,8 @@ const getMarkedContent = (content: string): string => {
 const getToolTypeIcon = (iconName: string | null | undefined, itemType?: 'tool' | 'sub_agent' | 'reasoning' | 'reflection' | 'thought' | 'task') => {
     if (itemType === 'reasoning') return LightBulbIcon;
     if (itemType === 'reflection') return AdjustmentsHorizontalIcon;
-    if (itemType === 'thought') return CpuChipIcon;
-    if (itemType === 'task') return QuestionMarkCircleIcon;
+    if (itemType === 'thought') return AcademicCapIcon; // Using academic cap as brain icon
+    if (itemType === 'task') return ClipboardDocumentListIcon; // Task list icon
     
     // For tool type icons
     switch (iconName?.toLowerCase()) {
@@ -247,6 +265,41 @@ const formatPlanDisplay = (plan: { thoughts?: string; plan?: string[]; raw?: str
   return getMarkedContent(parts.join('\n\n'));
 };
 
+// Helper to check if reasoning content should be shown
+const shouldShowReasoningContent = (event: TimelineEvent, events: TimelineEvent[]): boolean => {
+  if (event.type !== 'reasoning_chunk') return false;
+  
+  // Find the most recent reasoning_start event before this chunk
+  const eventIndex = events.findIndex(e => e.id === event.id);
+  for (let i = eventIndex - 1; i >= 0; i--) {
+    if (events[i].type === 'reasoning_start') {
+      return expandedReasoningBlocks.value[events[i].id] ?? false;
+    }
+  }
+  return false;
+};
+
+// Helper to check if reasoning is expanded
+const isReasoningExpanded = (event: TimelineEvent, events: TimelineEvent[]): boolean => {
+  return shouldShowReasoningContent(event, events);
+};
+
+// Helper to check if reflection content should be shown
+const isReflectionExpanded = (event: TimelineEvent, events: TimelineEvent[]): boolean => {
+  if (!['reflection_step', 'reflection_content', 'refinement_start', 'refinement_content', 'refinement_end', 'reflection_end'].includes(event.type)) {
+    return false;
+  }
+  
+  // Find the most recent reflection_start event before this event
+  const eventIndex = events.findIndex(e => e.id === event.id);
+  for (let i = eventIndex - 1; i >= 0; i--) {
+    if (events[i].type === 'reflection_start') {
+      return expandedReflectionBlocks.value[events[i].id] ?? false;
+    }
+  }
+  return false;
+};
+
 // watchEffect(() => {
 //   if (props.groupedToolResponses && props.subAgentTimelines) {
 //     const subAgentGroup = props.groupedToolResponses.find(g => g.type === 'sub_agent' && g.subAgentCall?.tool_call_id);
@@ -363,40 +416,57 @@ const formatPlanDisplay = (plan: { thoughts?: string; plan?: string[]; raw?: str
                       
                       <!-- Reasoning Start -->
                       <div v-if="event.type === 'reasoning_start'" class="bg-purple-50 rounded-lg border border-purple-200 overflow-hidden">
-                        <div class="px-3 py-2">
-                          <span class="flex items-center gap-2">
-                            <SparklesIconSolid class="h-4 w-4 text-purple-600" />
-                            <span class="text-sm font-medium text-gray-900">Agent Plan</span>
-                          </span>
-                        </div>
+                        <button 
+                          @click="expandedReasoningBlocks[event.id] = !expandedReasoningBlocks[event.id]"
+                          class="w-full px-3 py-2 flex items-center gap-2 hover:bg-purple-100/50 transition-colors text-left"
+                        >
+                          <component 
+                            :is="expandedReasoningBlocks[event.id] ? ChevronDownIcon : ChevronRightIcon" 
+                            class="h-4 w-4 text-purple-500 flex-shrink-0"
+                          />
+                          <SparklesIconSolid class="h-4 w-4 text-purple-600" />
+                          <span class="text-sm font-medium text-gray-900">Agent Plan</span>
+                        </button>
                       </div>
 
                       <!-- Reasoning Content -->
-                      <div v-else-if="event.type === 'reasoning_chunk'" class="bg-purple-50/50 rounded-lg border border-purple-100 p-3">
-                        <div v-if="parseReasoningContent(event)" class="space-y-2 text-sm">
-                          <div v-if="parseReasoningContent(event).thoughts">
-                            <h4 class="font-semibold text-gray-700 flex items-center gap-1.5">
-                              <LightBulbIcon class="h-4 w-4 text-amber-500" />Reasoning
-                            </h4>
-                            <p class="mt-1 text-gray-700">{{ parseReasoningContent(event).thoughts }}</p>
+                      <div v-else-if="event.type === 'reasoning_chunk' && shouldShowReasoningContent(event, getTimelineEventsForGroup(group.subAgentCall.tool_call_id))" 
+                           class="bg-purple-50/50 rounded-lg border border-purple-100 overflow-hidden">
+                        <Transition name="expand">
+                          <div v-if="isReasoningExpanded(event, getTimelineEventsForGroup(group.subAgentCall.tool_call_id))" class="p-3">
+                            <div v-if="parseReasoningContent(event)" class="space-y-2 text-sm">
+                              <div v-if="parseReasoningContent(event).thoughts">
+                                <h4 class="font-semibold text-gray-700 flex items-center gap-1.5">
+                                  <LightBulbIcon class="h-4 w-4 text-amber-500" />Reasoning
+                                </h4>
+                                <p class="mt-1 text-gray-700">{{ parseReasoningContent(event).thoughts }}</p>
+                              </div>
+                              <div v-if="parseReasoningContent(event).plan">
+                                <h4 class="font-semibold text-gray-700 flex items-center gap-1.5">
+                                  <DocumentTextIcon class="h-4 w-4 text-blue-500" />Execution Plan
+                                </h4>
+                                <ol class="list-decimal list-inside space-y-1 mt-1">
+                                  <li v-for="(step, i) in parseReasoningContent(event).plan" 
+                                      :key="i" class="text-gray-700">{{ step }}</li>
+                                </ol>
+                              </div>
+                            </div>
+                            <div v-else v-html="getMarkedContent((event as TimelineReasoningContentEvent).content)" 
+                                 class="prose prose-sm max-w-none"></div>
                           </div>
-                          <div v-if="parseReasoningContent(event).plan">
-                            <h4 class="font-semibold text-gray-700 flex items-center gap-1.5">
-                              <DocumentTextIcon class="h-4 w-4 text-blue-500" />Execution Plan
-                            </h4>
-                            <ol class="list-decimal list-inside space-y-1 mt-1">
-                              <li v-for="(step, i) in parseReasoningContent(event).plan" 
-                                  :key="i" class="text-gray-700">{{ step }}</li>
-                            </ol>
-                          </div>
-                        </div>
-                        <div v-else v-html="getMarkedContent((event as TimelineReasoningContentEvent).content)" 
-                             class="prose prose-sm max-w-none"></div>
+                        </Transition>
                       </div>
 
                       <!-- Reflection Start -->
-                      <div v-else-if="event.type === 'reflection_start'" class="bg-amber-50 rounded-lg border border-amber-200 p-2">
-                        <span class="flex items-center gap-2">
+                      <div v-else-if="event.type === 'reflection_start'" class="bg-amber-50 rounded-lg border border-amber-200 overflow-hidden">
+                        <button 
+                          @click="expandedReflectionBlocks[(event as TimelineReflectionStartEvent).id] = !expandedReflectionBlocks[(event as TimelineReflectionStartEvent).id]"
+                          class="w-full px-3 py-2 flex items-center gap-2 hover:bg-amber-100/50 transition-colors text-left"
+                        >
+                          <component 
+                            :is="expandedReflectionBlocks[(event as TimelineReflectionStartEvent).id] ? ChevronDownIcon : ChevronRightIcon" 
+                            class="h-4 w-4 text-amber-500 flex-shrink-0"
+                          />
                           <SparklesIcon class="h-4 w-4 text-amber-600" />
                           <span class="text-sm font-medium text-gray-900">
                             Self-Reflection
@@ -404,26 +474,31 @@ const formatPlanDisplay = (plan: { thoughts?: string; plan?: string[]; raw?: str
                               (Attempt {{ (event as TimelineReflectionStartEvent).attempt }})
                             </span>
                           </span>
-                        </span>
+                        </button>
                       </div>
 
-                      <!-- Reflection Step (Assessment) -->
-                      <div v-else-if="event.type === 'reflection_step'" class="bg-amber-50/50 rounded-lg border border-amber-100 p-3">
-                        <div class="flex items-start gap-2 text-sm">
-                          <AdjustmentsHorizontalIcon class="h-4 w-4 text-amber-600 mt-0.5 flex-shrink-0" />
-                          <div>
-                            <span class="text-gray-700">{{ (event as TimelineReflectionStepEvent).summary || 'Assessment' }}</span>
-                            <span v-if="(event as TimelineReflectionStepEvent).is_adequate !== undefined" 
-                                  :class="['ml-2 text-xs px-2 py-0.5 rounded-full font-medium', 
-                                    (event as TimelineReflectionStepEvent).is_adequate ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700']">
-                              {{ (event as TimelineReflectionStepEvent).is_adequate ? 'Adequate' : 'Needs Refinement' }}
-                            </span>
+                      <!-- Reflection Step (Assessment) - show only if parent reflection is expanded -->
+                      <div v-else-if="event.type === 'reflection_step' && isReflectionExpanded(event, getTimelineEventsForGroup(group.subAgentCall.tool_call_id))" 
+                           class="bg-amber-50/50 rounded-lg border border-amber-100 overflow-hidden">
+                        <Transition name="expand">
+                          <div class="p-3">
+                            <div class="flex items-start gap-2 text-sm">
+                              <AdjustmentsHorizontalIcon class="h-4 w-4 text-amber-600 mt-0.5 flex-shrink-0" />
+                              <div>
+                                <span class="text-gray-700">{{ (event as TimelineReflectionStepEvent).summary || 'Assessment' }}</span>
+                                <span v-if="(event as TimelineReflectionStepEvent).is_adequate !== undefined" 
+                                      :class="['ml-2 text-xs px-2 py-0.5 rounded-full font-medium', 
+                                        (event as TimelineReflectionStepEvent).is_adequate ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700']">
+                                  {{ (event as TimelineReflectionStepEvent).is_adequate ? 'Adequate' : 'Needs Refinement' }}
+                                </span>
+                              </div>
+                            </div>
                           </div>
-                        </div>
+                        </Transition>
                       </div>
 
                       <!-- Refinement Start -->
-                      <div v-else-if="event.type === 'refinement_start'" class="bg-amber-50/50 rounded-lg border border-amber-100 p-2">
+                      <div v-else-if="event.type === 'refinement_start' && isReflectionExpanded(event, getTimelineEventsForGroup(group.subAgentCall.tool_call_id))" class="bg-amber-50/50 rounded-lg border border-amber-100 p-2">
                         <div class="flex items-center gap-2 text-sm text-gray-700">
                           <DocumentTextIcon class="h-4 w-4 text-blue-600 flex-shrink-0" />
                           <span>Refining response...</span>
@@ -431,14 +506,14 @@ const formatPlanDisplay = (plan: { thoughts?: string; plan?: string[]; raw?: str
                       </div>
 
                       <!-- Refinement/Reflection Content -->
-                      <div v-else-if="event.type === 'reflection_content' || event.type === 'refinement_content'" 
+                      <div v-else-if="(event.type === 'reflection_content' || event.type === 'refinement_content') && isReflectionExpanded(event, getTimelineEventsForGroup(group.subAgentCall.tool_call_id))" 
                            class="bg-amber-50/50 rounded-lg border border-amber-100 p-3">
                         <div v-html="getMarkedContent((event as TimelineReflectionContentEvent | TimelineRefinementContentEvent).content)" 
                              class="prose prose-sm max-w-none"></div>
                       </div>
 
                       <!-- Refinement End -->
-                      <div v-else-if="event.type === 'refinement_end'" class="bg-amber-50/50 rounded-lg border border-amber-100 p-2">
+                      <div v-else-if="event.type === 'refinement_end' && isReflectionExpanded(event, getTimelineEventsForGroup(group.subAgentCall.tool_call_id))" class="bg-amber-50/50 rounded-lg border border-amber-100 p-2">
                         <div class="flex items-center gap-2 text-sm text-gray-700">
                           <CheckCircleIcon class="h-4 w-4 text-green-600 flex-shrink-0" />
                           <span>Refinement complete.</span>
@@ -446,7 +521,7 @@ const formatPlanDisplay = (plan: { thoughts?: string; plan?: string[]; raw?: str
                       </div>
 
                       <!-- Reflection End -->
-                      <div v-else-if="event.type === 'reflection_end'" class="bg-amber-50/50 rounded-lg border border-amber-100 p-2">
+                      <div v-else-if="event.type === 'reflection_end' && isReflectionExpanded(event, getTimelineEventsForGroup(group.subAgentCall.tool_call_id))" class="bg-amber-50/50 rounded-lg border border-amber-100 p-2">
                         <div class="flex items-center gap-2 text-sm text-gray-700">
                           <CheckCircleIcon class="h-4 w-4 text-green-600 flex-shrink-0" />
                           <span>Reflection {{ (event as TimelineReflectionEndEvent).status || 'completed' }}.</span>
@@ -548,13 +623,28 @@ const formatPlanDisplay = (plan: { thoughts?: string; plan?: string[]; raw?: str
   padding-bottom: 0;
 }
 
+.expand-enter-active,
+.expand-leave-active {
+  transition: all 0.2s ease-out;
+  overflow: hidden;
+}
+
+.expand-enter-from,
+.expand-leave-to {
+  opacity: 0;
+  max-height: 0;
+}
+
 /* Scoped prose styles if needed specifically here */
 .prose {
   max-width: none;
+  white-space: normal;
 }
 .prose :deep(p) {
   margin-top: 0.5em;
   margin-bottom: 0.5em;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 .prose :deep(pre) {
   background-color: #f8f9fa;
@@ -562,12 +652,23 @@ const formatPlanDisplay = (plan: { thoughts?: string; plan?: string[]; raw?: str
   margin: 0.5rem 0;
   border-radius: 0.375rem;
   overflow-x: auto;
+  white-space: pre;
 }
 .prose :deep(code) {
   background-color: #f3f4f6;
   padding: 0.125rem 0.25rem;
   border-radius: 0.25rem;
   font-size: 0.875em;
+  white-space: pre-wrap;
+}
+.prose :deep(ul), .prose :deep(ol) {
+  margin-top: 0.5em;
+  margin-bottom: 0.5em;
+  padding-left: 1.5em;
+}
+.prose :deep(li) {
+  margin-top: 0.25em;
+  margin-bottom: 0.25em;
 }
 
 /* Ensure overflow styles are available */
