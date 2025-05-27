@@ -11,7 +11,16 @@ import type {
   ContentChunk,
   ToolStartChunk,
   ToolEndChunk,
-  ErrorChunk
+  ErrorChunk,
+  ReasoningStartChunk,
+  ReasoningChunkChunk,
+  ReasoningEndChunk,
+  ReflectionStartChunk,
+  ReflectionStepChunk,
+  ReflectionEndChunk,
+  ContentRefinementStartChunk,
+  ContentRefinementEndChunk,
+  FinalAgentResponseTextChunk
 } from '@/types/api';
 // Import other composables or stores if needed directly (e.g., toolStore)
 import { useToolStore } from '@/stores/tools'; // Assuming toolStore is needed for fetch
@@ -181,6 +190,9 @@ export function useChatApiAndStream({
   const hasFinalContentStarted = ref(false); // Tracks if final text response has begun streaming
   const retryCount = ref(0); // Tracks retries for the main API call
 
+  // --- ADD IT HERE ---
+  const activePrimaryToolCalls = reactive(new Set<string>()); // Stores tool_call_ids of active primary agent tools
+
   // --- SIMPLIFIED plannerState ---
   const plannerState = reactive({
     isPlanning: false,
@@ -189,6 +201,28 @@ export function useChatApiAndStream({
   });
   // You might want to return plannerState from this composable if the parent component needs to observe it for rendering.
   // For example: add `plannerState` to the return object at the end of this function.
+
+  // Modify plannerState or introduce reasoningState
+  const reasoningState = reactive({ // Or merge into plannerState
+      isActive: false,
+      accumulatedText: "",
+      error: null as string | null,
+      summary: null as string | null,
+      call_id: null as string | null,
+  });
+  
+  // Helper to initialize reflection details on a message
+  const ensureReflectionDetails = (message: Message) => {
+    if (!message.reflectionDetails) {
+      message.reflectionDetails = reactive({
+        isReflecting: false,
+        attempts: 0,
+        steps: [],
+        finalStatus: undefined,
+      });
+    }
+    return message.reflectionDetails;
+  };
 
   // --- Constants moved from ChatInterface ---
   const MIN_INDICATOR_DISPLAY_MS = 1000;
@@ -247,192 +281,220 @@ export function useChatApiAndStream({
 
   // --- Stream Processing Logic ---
   const handleStreamChunk = (data: StreamChunk, targetMessage: Message) => {
-      const originalContext = data.execution_context; // Context from the originating agent (e.g., SalesforceAgent)
-      // parent_execution_context is added by the MasterAgent's ConversationManager when forwarding sub-agent chunks
+      const originalContext = data.execution_context;
       const parentContext = (data as any).parent_execution_context; 
-
-      // Determine if this chunk is for a sub-agent's activity being forwarded
       const isForwardedSubAgentChunk = originalContext?.agent_name &&
                                    originalContext.agent_name !== PRIMARY_AGENT_NAME &&
                                    parentContext;
-                                   // parentContext.agent_name === PRIMARY_AGENT_NAME // Also useful check
 
       if (isForwardedSubAgentChunk) {
-          // Retrieve sub-agent name from context
-          const subAgentName = originalContext?.agent_name || 'unknown';
-          DEBUG && console.log(`[API Stream] Handling chunk from sub-agent: ${subAgentName}, type: ${data.type}`); // Made less verbose
-          
-          // If this is content between tool calls, we need to display it
-          if (data.type === 'content') {
-              // Update the sub-agent timeline with this intermediate thinking
-              updateSubAgentContent(targetMessage, data);
-          } else if (data.type === 'tool_start') {
-              // Process tool calls within the sub-agent
-              updateSubAgentContent(targetMessage, data);
-              
-              // Show the specific tool being run by the subAgent in the indicator
-              const toolStartChunk = data as ToolStartChunk;
-              if (toolStartChunk.name) {
-                  setIndicator(`Running ${toolStartChunk.name}...`, toolStartChunk.icon ?? null);
-              }
-          } else if (data.type === 'tool_end') {
-              // Process tool call results within the sub-agent
-              updateSubAgentContent(targetMessage, data);
-              
-              // Reset indicator back to show the parent subAgent after tool completes
-              const toolEndChunk = data as ToolEndChunk;
+          // Delegate to updateSubAgentContent, which now also needs to handle these new chunk types
+          // for sub-agent reasoning/reflection and store them in subAgentTimelines.
+          // updateSubAgentContent will need significant updates.
+          updateSubAgentContent(targetMessage, data); // This function needs to be expanded
+
+          // Indicator logic for sub-agent's internal reasoning/reflection
+          if (data.type === 'reasoning_start') {
+              setIndicator(`Reasoning (${originalContext?.agent_name})...`, 'thinking');
+          } else if (data.type === 'reflection_start') {
+              setIndicator(`Reflecting (${originalContext?.agent_name})...`, 'thinking');
+          } else if (data.type === 'reasoning_end' || data.type === 'reflection_end') {
+              // If sub-agent finishes reasoning/reflection, what should indicator show?
+              // Probably back to the sub-agent running or its next tool.
+              // This requires a bit more state or context. For now, maybe:
               if (parentContext?.agent_name) {
                   setIndicator(`Running ${parentContext.agent_name}...`, 'sub_agent_icon');
               }
           }
-      } else {
-          // This chunk is for the Primary Agent, a planner chunk, or a direct stream control chunk.
-          if (data.type === 'content') {
-              const contentChunk = data as ContentChunk;
-              // Ensure it's primary agent content and not during planning
-              if ((!originalContext || originalContext.agent_name === PRIMARY_AGENT_NAME) && !plannerState.isPlanning) {
-                  if (!hasFinalContentStarted.value) {
-                      setIndicator(null, null); // Clear indicator when primary content starts
-                      hasFinalContentStarted.value = true;
-                      // DEBUG && console.log('[API Stream] Primary content started.');
-                  }
-                  // Look for duplicates before adding content
-                  const timelineEntry = subAgentTimelines[data.execution_context?.agent_name || ''];
-                  const isDuplicate = timelineEntry?.thought_messages?.some(item => 
-                    item.type === 'thought' && item.content === contentChunk.content
-                  );
+          // Tool start/end for sub-agent's tools are already handled.
 
-                  if (!isDuplicate) {
+      } else { // Primary Agent or Stream Control Chunks
+          switch (data.type) {
+              case 'content':
+              const contentChunk = data as ContentChunk;
+                  if ((!originalContext || originalContext.agent_name === PRIMARY_AGENT_NAME) && !reasoningState.isActive && !plannerState.isPlanning) {
+                  if (!hasFinalContentStarted.value) {
+                          if (activePrimaryToolCalls.size === 0 && !plannerState.isPlanning) { // Only clear if no tools/planning active
+                            setIndicator(null, null); 
+                          }
+                      hasFinalContentStarted.value = true;
+                      }
                     targetMessage.content += contentChunk.content || "";
                   }
-              } else if (originalContext?.agent_name !== PRIMARY_AGENT_NAME && !parentContext) {
-                  // This case should ideally not happen if sub-agent chunks are always forwarded with parent_context.
-                  // However, if it does, it means updateSubAgentContent might need to be called here too.
-                  // For now, let's log it.
-                  DEBUG && console.warn('[Stream] Content chunk from non-primary agent without parent_context:', data);
-                  // Fallback: treat as primary content or call updateSubAgentContent based on more conditions.
-                  // updateSubAgentContent(targetMessage, data); // Tentative: might be too broad
+                  break;
+
+              case 'tool_start':
+                  // ... (existing logic for primary tool_start, including activePrimaryToolCalls.add and setIndicator)
+                  const tsChunk = data as ToolStartChunk;
+                  addToolCallPlaceholder(targetMessage, tsChunk);
+                   if (tsChunk.tool_call_id) activePrimaryToolCalls.add(tsChunk.tool_call_id);
+                   if (tsChunk.name) setIndicator(`Running ${tsChunk.name}...`, tsChunk.icon ?? null);
+                  break;
+
+              case 'tool_end':
+                  // ... (existing logic for primary tool_end, including activePrimaryToolCalls.delete and indicator update)
+                  const teChunk = data as ToolEndChunk;
+                  updateToolResponse(targetMessage, teChunk);
+                  if (teChunk.tool_call_id) activePrimaryToolCalls.delete(teChunk.tool_call_id);
+                  // ... (rest of existing indicator logic for tool_end)
+                  if (activePrimaryToolCalls.size > 0) {
+                      let indicatorText = 'Thinking...';
+                      let indicatorIcon = 'thinking';
+                      const lastActiveCallId = Array.from(activePrimaryToolCalls).pop();
+                      if (lastActiveCallId) {
+                          const stillActiveTool = targetMessage.toolResponses?.find(tr => tr.tool_call_id === lastActiveCallId);
+                          if (stillActiveTool?.name) {
+                              indicatorText = `Running ${stillActiveTool.name}...`;
+                              indicatorIcon = stillActiveTool.icon || 'thinking';
+                          }
+                      }
+                      setIndicator(indicatorText, indicatorIcon);
+                  } else if (!hasFinalContentStarted.value && !plannerState.isPlanning && !reasoningState.isActive) {
+                  setIndicator('Thinking...', 'thinking');
               }
-          } else if (data.type === 'tool_start') {
-              const toolStartChunk = data as ToolStartChunk;
-              DEBUG && console.log(`[API Stream] Primary agent tool_start: ${toolStartChunk.name}`); // Made less verbose
-              addToolCallPlaceholder(targetMessage, toolStartChunk); // For primary agent's tools
-              if (toolStartChunk.name) {
-                  setIndicator(`Running ${toolStartChunk.name}...`, toolStartChunk.icon ?? null);
-              }
-          } else if (data.type === 'tool_end') {
-              const toolEndChunk = data as ToolEndChunk;
-              DEBUG && console.log(`[API Stream] Primary agent tool_end: ${toolEndChunk.name}`); // Made less verbose
-              updateToolResponse(targetMessage, toolEndChunk); // For primary agent's tools
+                  break;
+            
+              // --- REASONING CHUNKS for Primary Agent ---
+              case 'reasoning_start':
+                  DEBUG && console.log("[API Stream] Primary agent reasoning_start");
+                  // Use plannerState or a dedicated reasoningState for MasterAgent
+                  if (!targetMessage.planDetails) { // Or a new reasoningDetails field
+                      targetMessage.planDetails = { text: '', isExpanded: false, status: 'pending', error: null };
+                  }
+                  targetMessage.planDetails.status = 'pending'; // Mark as "reasoning in progress"
+                  targetMessage.planDetails.text = ""; // Clear previous
+                  targetMessage.planDetails.error = null;
+                  setIndicator('Reasoning...', 'thinking'); // Or 'Planning...' if using same state
+                  reasoningState.isActive = true;
+                  reasoningState.accumulatedText = "";
+                  reasoningState.error = null;
+                  reasoningState.call_id = (data as ReasoningStartChunk).call_id || null;
+                  break;
+
+              case 'reasoning_chunk':
+                  DEBUG && console.log("[API Stream] Primary agent reasoning_chunk");
+                  if (reasoningState.isActive) {
+                      reasoningState.accumulatedText += (data as ReasoningChunkChunk).content || "";
+                      if (targetMessage.planDetails) { // Update live
+                          targetMessage.planDetails.text = reasoningState.accumulatedText;
+                      }
+                  }
+                  break;
+
+              case 'reasoning_end':
+                  DEBUG && console.log("[API Stream] Primary agent reasoning_end");
+                  if (targetMessage.planDetails) {
+                      targetMessage.planDetails.text = reasoningState.accumulatedText; // Ensure final text
+                      targetMessage.planDetails.status = reasoningState.error ? 'error' : 'completed';
+                      if (reasoningState.error) targetMessage.planDetails.error = { message: reasoningState.error };
+                  }
+                  reasoningState.isActive = false;
+                  reasoningState.summary = (data as ReasoningEndChunk).reasoning_summary || null;
+                  // Decide what indicator to show now. If no tools and no content, "Thinking..."
+                  if (activePrimaryToolCalls.size === 0 && !hasFinalContentStarted.value && !plannerState.isPlanning) {
+                     setIndicator('Thinking...', 'thinking');
+                  }
+                  break;
+
+              // --- REFLECTION CHUNKS for Primary Agent ---
+              case 'reflection_start':
+                  DEBUG && console.log("[API Stream] Primary agent reflection_start");
+                  const rDetailsStart = ensureReflectionDetails(targetMessage);
+                  rDetailsStart.isReflecting = true;
+                  rDetailsStart.attempts = (data as ReflectionStartChunk).attempt || rDetailsStart.attempts + 1;
+                  rDetailsStart.maxAttempts = (data as ReflectionStartChunk).max_attempts;
+                  // Add a step to visually indicate reflection started
+                  rDetailsStart.steps.push({ type: 'assessment', summary: `Reflection Attempt ${rDetailsStart.attempts}`});
+                  setIndicator('Reflecting...', 'thinking');
+                  break;
+
+              case 'reflection_step':
+                  DEBUG && console.log("[API Stream] Primary agent reflection_step");
+                  const rDetailsStep = ensureReflectionDetails(targetMessage);
+                  const stepData = data as ReflectionStepChunk;
+                  rDetailsStep.steps.push({
+                      type: 'assessment',
+                      summary: stepData.summary || "Processing assessment...",
+                      is_adequate: stepData.is_adequate,
+                  });
+                  // Indicator might show "Refining..." if !is_adequate soon
+                  break;
               
-              // If this tool_end is for the sub-agent tool call itself (e.g. "SalesforceAgent" finishing)
-              if (activeToolCallInfo.value && toolEndChunk.name === activeToolCallInfo.value.name) {
-                  setIndicator('Thinking...', 'thinking');
-              } else if (!activeToolCallInfo.value && !hasFinalContentStarted.value && !plannerState.isPlanning) {
-                  // If no specific tool was active, but we haven't started final content or planning, still show thinking.
-                  setIndicator('Thinking...', 'thinking');
-              }
-          } else if (data.type === 'error' || data.type === 'error_chunk') {
-              const errorChunk = data as ErrorChunk;
-              DEBUG && console.error('[API Stream] Primary agent received error chunk:', errorChunk.error.message); // Made less verbose
-              updateToolResponse(targetMessage, errorChunk);
-              setIndicator('Error occurred', 'thinking');
-          } else if (data.type === 'planner_start') {
-            const plannerStartChunk = data as PlannerStartChunk;
-            DEBUG && console.log("[API Stream] Planner phase started."); // Made less verbose
-            setIndicator('Planning...', 'thinking');
-            plannerState.isPlanning = true;
-            plannerState.accumulatedPlanText = "";
-            plannerState.error = null;
-          } else if (data.type === 'planner_content_chunk') {
-            const plannerContentChunk = data as PlannerContentChunk;
-            DEBUG && console.log("[API Stream] Planner content chunk received."); // Made less verbose
-            plannerState.accumulatedPlanText += plannerContentChunk.content;
-          } else if (data.type === 'planner_error') {
-            const plannerErrorChunk = data as PlannerErrorChunk;
-            DEBUG && console.error("[API Stream] Planner phase error:", plannerErrorChunk.error); // Made less verbose
-            plannerState.error = typeof plannerErrorChunk.error === 'string' ? { message: plannerErrorChunk.error } : plannerErrorChunk.error;
-            if (plannerErrorChunk.details && typeof plannerState.error === 'object' && plannerState.error !== null) {
-                (plannerState.error as any).details = plannerErrorChunk.details;
-            }
-            setIndicator('Planning Error', 'thinking');
-          } else if (data.type === 'planner_end') {
-            const plannerEndChunk = data as PlannerEndChunk;
-            DEBUG && console.log("[API Stream] Planner phase ended. Plan needed:", plannerEndChunk.plan_needed); // Made less verbose
+              case 'content_refinement_start':
+                  DEBUG && console.log("[API Stream] Primary agent content_refinement_start");
+                  const rDetailsRefineStart = ensureReflectionDetails(targetMessage);
+                  rDetailsRefineStart.steps.push({ type: 'refinement_start', summary: "Refining answer..." });
+                  // No change to main targetMessage.content yet, refinement chunks will update it
+                  setIndicator('Refining...', 'thinking');
+                  break;
+              
+              // 'content' chunks with 'is_refinement: true' would be handled by the existing 'content' case
+              // but we need to ensure they update targetMessage.content *and* potentially a "current refinement step content"
 
-            plannerState.isPlanning = false; 
+              case 'content_refinement_end':
+                  DEBUG && console.log("[API Stream] Primary agent content_refinement_end");
+                  const rDetailsRefineEnd = ensureReflectionDetails(targetMessage);
+                  const lastRefStep = rDetailsRefineEnd.steps[rDetailsRefineEnd.steps.length -1];
+                  if(lastRefStep && lastRefStep.type === 'refinement_start') lastRefStep.type = 'refinement_end'; // Mark as complete
+                  // After refinement, indicator usually goes back to 'Reflecting...' for next assessment or 'Thinking...'
+                  setIndicator('Reflecting...', 'thinking'); 
+                  break;
 
-            const planWasNeededAccordingToChunk = plannerEndChunk.plan_needed === true;
-            const hasErrorToDisplay = !!plannerState.error;
-            let planTextToDisplay = plannerState.accumulatedPlanText; // From planner_content_chunks
-
-            if (!planTextToDisplay && plannerEndChunk.full_plan_text) {
-                planTextToDisplay = plannerEndChunk.full_plan_text;
-                DEBUG && console.log("[API Stream] Using full_plan_text from planner_end chunk.");
-            }
-            
-            if (!planTextToDisplay && plannerEndChunk.plan_steps && Array.isArray(plannerEndChunk.plan_steps) && plannerEndChunk.plan_steps.length > 0) {
-                DEBUG && console.log("[API Stream] Formatting plan_steps from planner_end chunk for display (steps only).");
-                planTextToDisplay = plannerEndChunk.plan_steps.map(step => `- ${step}`).join('\n'); 
-            } else if (!planTextToDisplay && planWasNeededAccordingToChunk && plannerEndChunk.reasoning && !(plannerEndChunk.plan_steps && plannerEndChunk.plan_steps.length > 0) ) {
-                planTextToDisplay = `Agent Reasoning: ${plannerEndChunk.reasoning}\n\n(No specific plan steps were detailed further by the planner).`;
-            } else if (!planTextToDisplay && plannerEndChunk.plan_needed === false) {
-                DEBUG && console.log("Planner indicated no plan was needed.");
-                planTextToDisplay = "No specific plan steps were deemed necessary for this request.";
-            } else if (!planTextToDisplay && planWasNeededAccordingToChunk) {
-                 planTextToDisplay = "A plan was intended, but no steps were provided in the final planner output.";
-            }
-
-            if (hasErrorToDisplay || (planWasNeededAccordingToChunk && planTextToDisplay && planTextToDisplay.trim() !== "")) {
-                if (!targetMessage.planDetails) { 
-                     targetMessage.planDetails = {
-                        text: '', isExpanded: false, status: 'pending', error: null,
-                    };
-                }
-                targetMessage.planDetails.text = planTextToDisplay || ""; 
-                targetMessage.planDetails.status = hasErrorToDisplay ? 'error' : 'completed';
-                targetMessage.planDetails.error = plannerState.error;
-                // DEBUG && console.log("[API Stream] Updated targetMessage.planDetails. Status:", targetMessage.planDetails.status); // Made less verbose
-            } else {
-                if (targetMessage.planDetails && targetMessage.planDetails.status === 'pending') {
-                    targetMessage.planDetails = undefined; 
-                }
-                // DEBUG && console.log("[API Stream] Planner indicated no plan was needed or generated no displayable output. No planDetails set/kept for message ID:", targetMessage.id);
-            }
-            
-            if (!hasErrorToDisplay) {
-              if (targetMessage.planDetails || !hasFinalContentStarted.value) {
+              case 'reflection_end':
+                  DEBUG && console.log("[API Stream] Primary agent reflection_end");
+                  const rDetailsEnd = ensureReflectionDetails(targetMessage);
+                  rDetailsEnd.isReflecting = false;
+                  rDetailsEnd.finalStatus = (data as ReflectionEndChunk).status;
+                   rDetailsEnd.steps.push({ type: 'reflection_end', status: (data as ReflectionEndChunk).status});
+                  // Indicator logic similar to reasoning_end
+                  if (activePrimaryToolCalls.size === 0 && !hasFinalContentStarted.value && !plannerState.isPlanning) {
                 setIndicator('Thinking...', 'thinking'); 
-              } else {
+                  }
+                  break;
+
+              case 'final_agent_response_text':
+                  DEBUG && console.log('[API Stream] Received final_agent_response_text for primary agent');
+                  const fatChunk = data as FinalAgentResponseTextChunk;
+                  targetMessage.content = fatChunk.content || ""; // Set the definitive final content
+                  if (activePrimaryToolCalls.size === 0 && !plannerState.isPlanning && !reasoningState.isActive) {
                 setIndicator(null, null);
               }
-            } else {
-              if (hasFinalContentStarted.value) {
-                setIndicator(null, null);
-              }
-            }
-          } else if (data.type === 'stream_start') {
-              DEBUG && console.log('[API Stream] Stream started.');
+                  hasFinalContentStarted.value = true; 
+                  break;
+              
+              // --- ADD 'stream_start' CASE HERE ---
+              case 'stream_start':
+                  DEBUG && console.log('[API Stream] Stream started (received stream_start chunk for primary path).');
               hasFinalContentStarted.value = false;
+                  // Reset planner/reasoning states if they are active for the primary agent
               plannerState.isPlanning = false;
               plannerState.accumulatedPlanText = "";
               plannerState.error = null;
-          } else if (data.type === 'stream_end') {
+                  reasoningState.isActive = false;
+                  reasoningState.accumulatedText = "";
+                  reasoningState.error = null;
+                  // activePrimaryToolCalls should be cleared when a new message sends, 
+                  // but good to ensure it's clear at a definitive stream start too.
+                  // activePrimaryToolCalls.clear(); // Or handle this in sendMessage
+                  // Set initial indicator if desired, e.g., 'Thinking...'
+                  // setIndicator('Thinking...', 'thinking'); // This might already be handled by sendMessage
+                  break;
+
+              // ... existing cases for planner_*, stream_end, turn_boundary ...
+              case 'stream_end':
               DEBUG && console.log('[API Stream] Stream ended.');
-              if (!hasFinalContentStarted.value && !plannerState.isPlanning && !activeToolCallInfo.value) {
-                  DEBUG && console.log('[API Stream] Stream ended without primary output, planning, or tool activity for primary agent. Clearing indicator.');
+                  if (activePrimaryToolCalls.size === 0 && !hasFinalContentStarted.value && !plannerState.isPlanning && !reasoningState.isActive) {
+                      DEBUG && console.log('[API Stream] Stream ended cleanly. Clearing indicator.');
                   setIndicator(null, null);
               }
               plannerState.isPlanning = false;
-          } else if (data.type === 'turn_boundary') {
-              DEBUG && console.log('[API Stream] Received turn_boundary.');
-              // Only add for primary agent content turns, or if it's a general turn boundary
-              // not specific to a sub-agent's internal dialogue that is already formatted.
-              if (!isForwardedSubAgentChunk) { // Check if it's not a sub-agent chunk that might handle its own formatting
-                   targetMessage.content += '\n\n';
-              }
-          } else {
-              DEBUG && console.warn("Received unknown chunk type in handleStreamChunk:", data);
+                  reasoningState.isActive = false;
+                  activePrimaryToolCalls.clear();
+                  break;
+
+              default:
+                  DEBUG && console.warn("Received unknown chunk type for primary agent path:", data);
+                  break;
           }
       }
   };
@@ -712,6 +774,14 @@ export function useChatApiAndStream({
       }
   };
 
+  // Optional: Clear timeout on component unmount
+  // onUnmounted(() => {
+  //   if (pendingIndicatorTimeoutId.value) {
+  //     clearTimeout(pendingIndicatorTimeoutId.value);
+  //   }
+  //   activePrimaryToolCalls.clear(); // Also clear this if needed
+  // });
+
   // --- Return exposed state and functions ---
   return {
     // Indicator state (read-only needed by display)
@@ -731,6 +801,7 @@ export function useChatApiAndStream({
             clearTimeout(pendingIndicatorTimeoutId.value);
             pendingIndicatorTimeoutId.value = null;
         }
+        // activePrimaryToolCalls.clear(); // Decide if clearing this here makes sense or only on new message / stream end
     }
   };
 }

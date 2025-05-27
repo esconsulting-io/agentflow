@@ -21,6 +21,21 @@ export interface DisplayToolResponse extends ApiToolResponse {
   name: string;
 }
 
+// Define the structure for reflection details that will be added to a message
+export interface ReflectionDetails {
+  isReflecting: boolean;
+  attempts: number;
+  maxAttempts?: number;
+  steps: Array<{ 
+    type: 'assessment' | 'refinement_start' | 'refinement_end' | 'error' | 'reflection_end'; // Added 'reflection_end'
+    summary?: string; 
+    is_adequate?: boolean; 
+    content?: string; // For refined content if stored here directly
+    status?: string; // For reflection_end status
+  }>;
+  finalStatus?: 'approved' | 'max_attempts_reached' | 'error_assessment' | 'error_processing' | 'skipped_no_assessment' | 'skipped_no_critique'; // from ReflectionEndChunk
+}
+
 export interface Message {
   role: 'user' | 'assistant' | 'error';
   content: string;
@@ -35,6 +50,7 @@ export interface Message {
     status: 'completed' | 'error' | 'pending';
   };
   tool_calls?: { id: string; type: 'function'; function: { name: string; arguments: string } }[] | null;
+  reflectionDetails?: ReflectionDetails;
 }
 
 export interface GroupedToolResponse {

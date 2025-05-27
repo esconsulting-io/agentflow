@@ -149,7 +149,81 @@ export interface SubAgentRawChunk extends BaseStreamChunk {
 export interface TurnBoundaryChunk extends BaseStreamChunk {
   type: 'turn_boundary';
 }
-// Keep ToolCall if it's used for the initial assistant message with tool plans
+
+// --- Reasoning Chunk Interfaces ---
+export interface ReasoningStartChunk extends BaseStreamChunk {
+  type: 'reasoning_start';
+  call_id?: string; 
+  // agent is typically in execution_context
+}
+
+export interface ReasoningChunkChunk extends BaseStreamChunk { // Named this way to avoid conflict with a general "ReasoningChunk"
+  type: 'reasoning_chunk';
+  content: string;
+  // agent is typically in execution_context
+}
+
+export interface ReasoningEndChunk extends BaseStreamChunk {
+  type: 'reasoning_end';
+  reasoning_summary?: string;
+  call_id?: string;
+  // agent is typically in execution_context
+}
+
+// --- Reflection Chunk Interfaces ---
+export interface ReflectionStartChunk extends BaseStreamChunk {
+  type: 'reflection_start';
+  attempt?: number;
+  max_attempts?: number;
+  // agent is typically in execution_context
+}
+
+export interface ReflectionStepChunk extends BaseStreamChunk { // For the assessment part
+  type: 'reflection_step';
+  is_adequate?: boolean;
+  summary?: string; // This was the 'critique' or 'critique_summary'
+  // agent is typically in execution_context
+}
+
+export interface ReflectionEndChunk extends BaseStreamChunk {
+  type: 'reflection_end';
+  status?: 'approved' | 'max_attempts_reached' | 'error_assessment' | 'error_processing' | 'skipped_no_assessment' | 'skipped_no_critique';
+  // agent is typically in execution_context
+}
+
+// --- Refinement Chunk Interfaces (often part of Reflection) ---
+export interface ContentRefinementStartChunk extends BaseStreamChunk {
+  type: 'content_refinement_start';
+  call_id?: string;
+  // agent is typically in execution_context
+}
+
+// For actual refined content, we re-use ContentChunk but add a flag.
+// So, modify ContentChunk slightly if you haven't already:
+// export interface ContentChunk extends BaseStreamChunk {
+//   type: 'content';
+//   content: string;
+//   is_refinement?: boolean; // Add this optional flag
+// }
+// If ContentChunk is already defined elsewhere and you can't modify it,
+// you might need a new specific type like RefinementContentChunk.
+// For now, I'll assume you can add `is_refinement` to `ContentChunk`.
+
+export interface ContentRefinementEndChunk extends BaseStreamChunk {
+  type: 'content_refinement_end';
+  call_id?: string;
+  // agent is typically in execution_context
+}
+
+// --- Final Agent Response Text Chunk (already defined from previous step) ---
+export interface FinalAgentResponseTextChunk extends BaseStreamChunk {
+  type: 'final_agent_response_text';
+  role: 'assistant';
+  content: string;
+  agent: string;
+}
+
+// Keep ToolCall if it's used (this is separate from StreamChunk usually)
 export interface ToolCall {
   id: string;
   type: 'function';
@@ -173,4 +247,13 @@ export type StreamChunk =
   | PlannerContentChunk
   | PlannerErrorChunk
   | PlannerEndChunk
-  | TurnBoundaryChunk; 
+  | TurnBoundaryChunk
+  | FinalAgentResponseTextChunk
+  | ReasoningStartChunk
+  | ReasoningChunkChunk
+  | ReasoningEndChunk
+  | ReflectionStartChunk
+  | ReflectionStepChunk
+  | ReflectionEndChunk
+  | ContentRefinementStartChunk
+  | ContentRefinementEndChunk; 

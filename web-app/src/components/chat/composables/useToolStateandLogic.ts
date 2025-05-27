@@ -6,12 +6,20 @@ import type { StreamChunk, ExecutionContext } from '@/types/api';
 // Import all necessary specific chunk types
 import type {
   ContentChunk,
-  SubAgentContentChunk, // If you use this specific type
-  PlannerContentChunk,
+  // SubAgentContentChunk, // If you use this specific type (can likely be removed if ContentChunk has is_refinement)
+  // PlannerContentChunk, // Not directly used in this file's updateSubAgentContent
   ToolStartChunk,
   ToolEndChunk,
-  ErrorChunk
-  // Import other specific chunk types if they are relevant to this file's logic
+  ErrorChunk,
+  ReasoningStartChunk,
+  ReasoningChunkChunk,
+  ReasoningEndChunk,
+  ReflectionStartChunk,
+  ReflectionStepChunk,
+  ReflectionEndChunk,
+  ContentRefinementStartChunk,
+  ContentRefinementEndChunk,
+  FinalAgentResponseTextChunk
 } from '@/types/api';
 import { v4 as uuidv4 } from 'uuid'; // Import a UUID generator
 
@@ -24,12 +32,58 @@ const PRIMARY_AGENT_NAME = "MasterAgent"; // Define locally or import
 // Let's use a more controllable debug flag for tool state, defaulting to false
 const DEBUG_TOOL_STATE = true; // Temporarily enable for detailed logs
 
-// Define these types at the module level or import if shared
+// --- Timeline Event Type Definitions ---
 type TimelineThoughtEvent = { type: 'thought'; id: string; content: string; status?: 'streaming' | 'completed' };
 type TimelineToolEvent = { type: 'tool'; id: string; data: DisplayToolResponse };
-type TimelineEvent = TimelineThoughtEvent | TimelineToolEvent;
 
-export function useToolStateAndLogic(messages: Ref<Message[]>) {
+// Reasoning Event Types for Timeline
+type TimelineReasoningStartEvent = { type: 'reasoning_start'; id: string; call_id?: string; };
+type TimelineReasoningContentEvent = { type: 'reasoning_chunk'; id: string; content: string; status?: 'streaming' | 'completed'; };
+type TimelineReasoningEndEvent = { type: 'reasoning_end'; id: string; call_id?: string; summary?: string; };
+
+// Define TimelineReasoningEvent as a union of the specific reasoning events
+type TimelineReasoningEvent = TimelineReasoningStartEvent | TimelineReasoningEndEvent;
+
+// Reflection and Refinement Event Types for Timeline
+type TimelineReflectionStartEvent = { type: 'reflection_start'; id: string; attempt?: number; max_attempts?: number; };
+type TimelineReflectionStepEvent = { type: 'reflection_step'; id: string; summary?: string; is_adequate?: boolean; }; // For assessment
+type TimelineRefinementStartEvent = { type: 'refinement_start'; id: string; };
+type TimelineRefinementContentEvent = { type: 'refinement_content'; id: string; content: string; status?: 'streaming_refinement' | 'completed_refinement'; }; // Distinct from 'thought'
+type TimelineRefinementEndEvent = { type: 'refinement_end'; id: string; };
+type TimelineReflectionEndEvent = { type: 'reflection_end'; id: string; status?: string; };
+
+// Define TimelineReflectionEvent as a union of specific reflection and refinement lifecycle events
+type TimelineReflectionEvent = 
+  | TimelineReflectionStartEvent 
+  | TimelineReflectionStepEvent 
+  | TimelineRefinementStartEvent 
+  | TimelineRefinementEndEvent 
+  | TimelineReflectionEndEvent;
+
+// Add the new type definition here
+type TimelineReflectionContentEvent = {
+  type: 'reflection_content';
+  id: string;
+  content: string;
+  is_refinement: boolean;
+  status?: 'streaming_refinement' | 'completed_refinement';
+};
+
+type TimelineEvent = 
+  | TimelineThoughtEvent 
+  | TimelineToolEvent 
+  | TimelineReasoningStartEvent
+  | TimelineReasoningContentEvent
+  | TimelineReasoningEndEvent
+  | TimelineReflectionStartEvent
+  | TimelineReflectionStepEvent
+  | TimelineReflectionContentEvent
+  | TimelineRefinementStartEvent
+  | TimelineRefinementContentEvent
+  | TimelineRefinementEndEvent
+  | TimelineReflectionEndEvent;
+
+export function useToolStateAndLogic(_messages: Ref<Message[]>) {
 
   // --- Tool Display State ---
   const expandedTools = ref<{ [key: string]: boolean }>({});
@@ -59,7 +113,7 @@ export function useToolStateAndLogic(messages: Ref<Message[]>) {
 
     if (!subAgentTimelines[parentToolCallId]) {
       subAgentTimelines[parentToolCallId] = {
-        events: [], // Initialize single events array
+        events: [],
         status: 'in_progress',
       };
       DEBUG_TOOL_STATE && console.log(`[ToolState SubAgent Timeline INIT for ${parentToolCallId}]`);
@@ -68,90 +122,216 @@ export function useToolStateAndLogic(messages: Ref<Message[]>) {
     const chunkType = chunk.type;
     const nestedToolContext = chunk.execution_context;
 
+    // Ensure last thought is completed if a new phase/tool starts
     const lastEvent = timeline.events[timeline.events.length - 1];
-    if ((chunkType === 'tool_start' || chunkType === 'tool_end' || chunkType === 'error' || chunkType === 'error_chunk') && 
+    if (chunkType !== 'reasoning_chunk' && chunkType !== 'content' /* for reflection content */ && 
         lastEvent?.type === 'thought' && lastEvent.status === 'streaming') {
-      lastEvent.status = 'completed';
+        lastEvent.status = 'completed';
     }
+     if (chunkType !== 'reasoning_chunk' && lastEvent?.type === 'reasoning_chunk' && (lastEvent as any).status === 'streaming') {
+        (lastEvent as any).status = 'completed';
+    }
+    // Similar for reflection content if you make it a distinct event type
 
-    if (chunkType === 'tool_start') {
-      const toolStartChunk = chunk as ToolStartChunk;
-      if (nestedToolContext?.agent_name === parentContextFromChunk?.tool_name && toolStartChunk.name) {
-        const existingToolCall = timeline.events.find(ev => ev.type === 'tool' && ev.id === toolStartChunk.tool_call_id);
-        if (!existingToolCall) {
-          timeline.events.push({ // Push to single events array
-            type: 'tool',
-            id: toolStartChunk.tool_call_id,
-            data: {
-              tool_call_id: toolStartChunk.tool_call_id,
-              name: toolStartChunk.name,
-              arguments: toolStartChunk.arguments,
-              status: 'processing',
-              result: null,
-              icon: toolStartChunk.icon,
-              execution_context: nestedToolContext,
-              call_id: nestedToolContext?.execution_id || toolStartChunk.tool_call_id,
-              parent_tool_call_id: parentToolCallId, // The sub-agent's invocation ID
-              retryCount: 0,
-              nestedToolResponses: [],
-            } as DisplayToolResponse,
-          });
-          DEBUG_TOOL_STATE && console.log(`[Timeline: ${parentToolCallId}] Added nested tool_start: ${toolStartChunk.name} (ID: ${toolStartChunk.tool_call_id})`);
-        }
-      }
-    } else if (chunkType === 'tool_end') {
-      const toolEndChunk = chunk as ToolEndChunk;
-      if (toolEndChunk.tool_call_id === parentToolCallId && toolEndChunk.name === parentContextFromChunk?.tool_name) {
-        timeline.status = toolEndChunk.has_error ? 'error' : 'completed';
-        if (lastEvent?.type === 'thought' && lastEvent.status === 'streaming') {
-          lastEvent.status = 'completed';
-        }
-        DEBUG_TOOL_STATE && console.log(`[Timeline: ${parentToolCallId}] Marked as ${timeline.status} (sub-agent itself ended).`);
-      } else if (nestedToolContext?.agent_name === parentContextFromChunk?.tool_name) {
-        const toolEvent = timeline.events.find(event => event.type === 'tool' && event.id === toolEndChunk.tool_call_id) as TimelineToolEvent | undefined;
-        if (toolEvent) {
-          toolEvent.data.status = toolEndChunk.has_error ? 'error' : 'completed';
-          toolEvent.data.result = toolEndChunk.content;
-          toolEvent.data.execution_context = nestedToolContext;
-          DEBUG_TOOL_STATE && console.log(`[Timeline: ${parentToolCallId}] Updated nested tool_end: ${toolEndChunk.name} (ID: ${toolEndChunk.tool_call_id}), Status: ${toolEvent.data.status}`);
+    switch (chunkType) {
+      case 'reasoning_start':
+        timeline.events.push({
+          type: 'reasoning_start',
+          id: generateTimelineItemId(),
+          call_id: (chunk as ReasoningStartChunk).call_id,
+        } as TimelineReasoningEvent);
+        DEBUG_TOOL_STATE && console.log(`[Timeline: ${parentToolCallId}] Added reasoning_start`);
+        break;
+
+      case 'reasoning_chunk':
+        const rChunk = chunk as ReasoningChunkChunk;
+        const lastRsnEvent = timeline.events[timeline.events.length - 1];
+        if (lastRsnEvent && lastRsnEvent.type === 'reasoning_chunk' && (lastRsnEvent as any).status === 'streaming') {
+            (lastRsnEvent as TimelineReasoningContentEvent).content += rChunk.content;
         } else {
-          DEBUG_TOOL_STATE && console.warn(`[Timeline: ${parentToolCallId}] No matching nested tool_start for tool_end: ${toolEndChunk.name} (ID: ${toolEndChunk.tool_call_id})`);
+            timeline.events.push({
+                type: 'reasoning_chunk',
+                id: generateTimelineItemId(),
+                content: rChunk.content,
+                status: 'streaming' // Mark as streaming
+            } as TimelineReasoningContentEvent);
         }
-      }
-    } else if (chunkType === 'content') {
-      const contentChunk = chunk as ContentChunk;
-      if (nestedToolContext?.agent_name === parentContextFromChunk?.tool_name &&
-          !nestedToolContext?.tool_name &&
-          contentChunk.content && typeof contentChunk.content === 'string' && contentChunk.content.trim().length > 0) {
+        DEBUG_TOOL_STATE && console.log(`[Timeline: ${parentToolCallId}] Added/Appended reasoning_chunk`);
+        break;
+
+      case 'reasoning_end':
+         const lastRsnEndEvent = timeline.events[timeline.events.length - 1];
+         if (lastRsnEndEvent && lastRsnEndEvent.type === 'reasoning_chunk' && (lastRsnEndEvent as any).status === 'streaming') {
+            (lastRsnEndEvent as any).status = 'completed'; // Mark previous chunk as completed
+         }
+        timeline.events.push({
+          type: 'reasoning_end',
+          id: generateTimelineItemId(),
+          call_id: (chunk as ReasoningEndChunk).call_id,
+          summary: (chunk as ReasoningEndChunk).reasoning_summary,
+        } as TimelineReasoningEvent);
+        DEBUG_TOOL_STATE && console.log(`[Timeline: ${parentToolCallId}] Added reasoning_end`);
+        break;
+
+      case 'reflection_start':
+        const reflectStartChunk = chunk as ReflectionStartChunk;
+        timeline.events.push({
+            type: 'reflection_start',
+            id: generateTimelineItemId(),
+            attempt: reflectStartChunk.attempt,
+            max_attempts: reflectStartChunk.max_attempts,
+        } as TimelineReflectionEvent);
+        DEBUG_TOOL_STATE && console.log(`[Timeline: ${parentToolCallId}] Added reflection_start`);
+        break;
+
+      case 'reflection_step':
+        const reflectStepChunk = chunk as ReflectionStepChunk;
+        timeline.events.push({
+            type: 'reflection_step', // You might want a more specific event type like 'reflection_assessment'
+            id: generateTimelineItemId(),
+            summary: reflectStepChunk.summary,
+            is_adequate: reflectStepChunk.is_adequate,
+        } as TimelineReflectionEvent); // Adapt TimelineReflectionEvent if needed
+        DEBUG_TOOL_STATE && console.log(`[Timeline: ${parentToolCallId}] Added reflection_step`);
+        break;
+      
+      case 'content_refinement_start':
+        timeline.events.push({ type: 'refinement_start', id: generateTimelineItemId()} as TimelineReflectionEvent);
+        DEBUG_TOOL_STATE && console.log(`[Timeline: ${parentToolCallId}] Added content_refinement_start`);
+        break;
+
+      case 'content': // This now also needs to handle refined content for sub-agents
+        const contentChunk = chunk as ContentChunk;
+        if (nestedToolContext?.agent_name === parentContextFromChunk?.tool_name &&
+            !nestedToolContext?.tool_name && // Ensure it's primary content of sub-agent
+            contentChunk.content && typeof contentChunk.content === 'string' && contentChunk.content.trim().length > 0) {
+            
+            const isRefinement = (contentChunk as any).is_refinement === true; // Check for refinement flag
+            const lastEv = timeline.events[timeline.events.length - 1];
+
+            // If it's refinement content, or if the last event was a refinement_start
+            if (isRefinement || (lastEv && lastEv.type === 'refinement_start')) {
+                 if (lastEv && (lastEv.type === 'reflection_content' || lastEv.type === 'refinement_start') && (lastEv as any).status === 'streaming_refinement') {
+                    (lastEv as TimelineReflectionContentEvent).content += contentChunk.content;
+                 } else {
+                    if (lastEv && (lastEv.type === 'refinement_start')) (lastEv as any).status = 'ended_to_make_way_for_content'; // Mark old start
+                    timeline.events.push({
+                        id: generateTimelineItemId(),
+                        type: 'reflection_content', // Or a new type like 'refinement_content_chunk'
+                        content: contentChunk.content,
+                        is_refinement: true,
+                        status: 'streaming_refinement' // Add a status for ongoing refinement content
+                    } as TimelineReflectionContentEvent);
+                 }
+            } else { // Standard sub-agent "thought" content
+                if (lastEv && lastEv.type === 'thought' && lastEv.status === 'streaming') {
+                    lastEv.content += contentChunk.content;
+                } else {
+                    timeline.events.push({
+                        id: generateTimelineItemId(),
+                        type: 'thought',
+                        content: contentChunk.content,
+                        status: 'streaming',
+                    } as TimelineThoughtEvent);
+                }
+            }
+            DEBUG_TOOL_STATE && console.log(`[Timeline: ${parentToolCallId}] Added/Appended sub-agent content (isRefinement: ${isRefinement})`);
+        }
+        break;
         
-        const currentContent = contentChunk.content;
-        const thoughtId = (nestedToolContext as any)?.message_id || (chunk as any)?.message_id || generateTimelineItemId();
+      case 'content_refinement_end':
+        const lastRefContentEvent = timeline.events[timeline.events.length - 1];
+        if (lastRefContentEvent && (lastRefContentEvent.type === 'reflection_content' || lastRefContentEvent.type === 'refinement_start') && (lastRefContentEvent as any).status === 'streaming_refinement') {
+            (lastRefContentEvent as any).status = 'completed_refinement';
+        }
+        timeline.events.push({ type: 'refinement_end', id: generateTimelineItemId() } as TimelineReflectionEvent);
+        DEBUG_TOOL_STATE && console.log(`[Timeline: ${parentToolCallId}] Added content_refinement_end`);
+        break;
 
-        if (lastEvent?.type === 'thought' && lastEvent.status === 'streaming') {
-          lastEvent.content += currentContent;
+      case 'reflection_end':
+        const reflectEndChunk = chunk as ReflectionEndChunk;
+        timeline.events.push({
+            type: 'reflection_end',
+            id: generateTimelineItemId(),
+            status: reflectEndChunk.status,
+        } as TimelineReflectionEvent);
+        DEBUG_TOOL_STATE && console.log(`[Timeline: ${parentToolCallId}] Added reflection_end`);
+        break;
+      
+      // Existing tool_start, tool_end, error handling for nested tools
+      case 'tool_start':
+        const toolStartChunk = chunk as ToolStartChunk;
+        if (nestedToolContext?.agent_name === parentContextFromChunk?.tool_name && toolStartChunk.name) {
+            const existingToolCall = timeline.events.find(ev => ev.type === 'tool' && ev.id === toolStartChunk.tool_call_id);
+            if (!existingToolCall) {
+              timeline.events.push({
+                type: 'tool',
+                id: toolStartChunk.tool_call_id,
+                data: {
+                  tool_call_id: toolStartChunk.tool_call_id,
+                  name: toolStartChunk.name,
+                  arguments: toolStartChunk.arguments,
+                  status: 'processing',
+                  result: null,
+                  icon: toolStartChunk.icon,
+                  execution_context: nestedToolContext,
+                  call_id: nestedToolContext?.execution_id || toolStartChunk.tool_call_id,
+                  parent_tool_call_id: parentToolCallId, // The sub-agent's invocation ID
+                  retryCount: 0,
+                  nestedToolResponses: [],
+                } as DisplayToolResponse,
+              } as TimelineToolEvent);
+              DEBUG_TOOL_STATE && console.log(`[Timeline: ${parentToolCallId}] Added nested tool_start: ${toolStartChunk.name} (ID: ${toolStartChunk.tool_call_id})`);
+            }
+        }
+        break;
+      case 'tool_end':
+        const toolEndChunk = chunk as ToolEndChunk;
+        if (toolEndChunk.tool_call_id === parentToolCallId && toolEndChunk.name === parentContextFromChunk?.tool_name) {
+            timeline.status = toolEndChunk.has_error ? 'error' : 'completed';
+             const lastThoughtEv = timeline.events[timeline.events.length -1];
+             if(lastThoughtEv?.type === 'thought' && lastThoughtEv.status === 'streaming') lastThoughtEv.status = 'completed';
+             if(lastThoughtEv?.type === 'reasoning_chunk' && (lastThoughtEv as any).status === 'streaming') (lastThoughtEv as any).status = 'completed';
+            DEBUG_TOOL_STATE && console.log(`[Timeline: ${parentToolCallId}] Sub-agent call itself ended. Status: ${timeline.status}`);
         } else {
-          timeline.events.push({ // Push to single events array
-            id: thoughtId,
-            type: 'thought',
-            content: currentContent,
-            status: 'streaming',
-          } as TimelineThoughtEvent);
+            // update nested tool
+            const toolEvent = timeline.events.find(event => event.type === 'tool' && event.id === toolEndChunk.tool_call_id) as TimelineToolEvent | undefined;
+            if (toolEvent) {
+                toolEvent.data.status = toolEndChunk.has_error ? 'error' : 'completed';
+                toolEvent.data.result = toolEndChunk.content;
+            }
         }
-        DEBUG_TOOL_STATE && console.log(`[Timeline: ${parentToolCallId}] Added/Appended thought from ${nestedToolContext?.agent_name}. ID: ${thoughtId}`);
-      }
-    } else if (chunkType === 'error' || chunkType === 'error_chunk') {
-      const errorChunk = chunk as ErrorChunk;
-      if (errorChunk.tool_call_id === parentToolCallId && errorChunk.name === parentContextFromChunk?.tool_name) {
-        timeline.status = 'error';
-        DEBUG_TOOL_STATE && console.error(`[Timeline: ${parentToolCallId}] Marked as ERROR (sub-agent itself failed). Error:`, errorChunk.error);
-      } else if (nestedToolContext?.agent_name === parentContextFromChunk?.tool_name) {
-        const toolEvent = timeline.events.find(event => event.type === 'tool' && event.id === errorChunk.tool_call_id) as TimelineToolEvent | undefined;
-        if (toolEvent) {
-          toolEvent.data.status = 'error';
-          toolEvent.data.result = errorChunk.error || { message: 'Unknown error in nested tool' };
-          DEBUG_TOOL_STATE && console.error(`[Timeline: ${parentToolCallId}] Error in nested tool: ${errorChunk.name} (ID: ${errorChunk.tool_call_id}). Error:`, errorChunk.error);
+        break;
+      case 'error':
+      case 'error_chunk':
+        const errorChunk = chunk as ErrorChunk;
+        if (errorChunk.tool_call_id === parentToolCallId) { // Error for the sub-agent tool itself
+            timeline.status = 'error';
+        } else { // Error for a nested tool
+            const toolEvent = timeline.events.find(event => event.type === 'tool' && event.id === errorChunk.tool_call_id) as TimelineToolEvent | undefined;
+            if (toolEvent) {
+                toolEvent.data.status = 'error';
+                toolEvent.data.result = errorChunk.error || { message: 'Unknown error in nested tool' };
+            }
         }
-      }
+        break;
+      
+      case 'final_agent_response_text': // Sub-agent's own final response text
+        // This signals the end of the sub-agent's primary output for *this specific turn* of the sub-agent.
+        // The ConversationManager on the backend will use this for history.
+        // On the frontend, we've already been building up content for the timeline.
+        // We just need to ensure any "streaming" status on the last thought/content event is marked completed.
+        const lastTimelineEvent = timeline.events[timeline.events.length - 1];
+        if (lastTimelineEvent) {
+            if ((lastTimelineEvent.type === 'thought' || lastTimelineEvent.type === 'reflection_content' || lastTimelineEvent.type === 'reasoning_chunk') && (lastTimelineEvent as any).status?.startsWith('streaming')) {
+                 (lastTimelineEvent as any).status = (lastTimelineEvent as any).status.replace('streaming', 'completed');
+            }
+        }
+        DEBUG_TOOL_STATE && console.log(`[Timeline: ${parentToolCallId}] Received final_agent_response_text from sub-agent.`);
+        break;
+
+      default:
+        DEBUG_TOOL_STATE && console.warn(`[Timeline: ${parentToolCallId}] Unhandled chunk type in updateSubAgentContent: ${chunkType}`);
     }
   };
 
