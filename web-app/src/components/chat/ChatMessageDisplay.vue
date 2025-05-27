@@ -92,6 +92,14 @@ const parsePlanContent = (text: string) => {
   return null;
 };
 
+const shouldShowPlanDetailsAtMainLevel = (message: Message) => {
+  return message.planDetails && (!message.toolResponses || message.toolResponses.length === 0 || (message.toolResponses[0] && message.toolResponses[0].execution_context?.agent_name === 'MasterAgent'));
+};
+
+const shouldShowReflectionAtMainLevel = (message: Message) => {
+  return message.reflectionDetails && message.reflectionDetails.steps.length > 0 && message.reflectionDetails.finalStatus;
+};
+
 </script>
 
 <template>
@@ -133,8 +141,8 @@ const parsePlanContent = (text: string) => {
           </div>
         </div>
 
-         <!-- 2. Display Planner Output -->
-         <div v-if="message.planDetails && (!message.toolResponses || message.toolResponses.length === 0 || (message.toolResponses[0] && message.toolResponses[0].execution_context?.agent_name === 'MasterAgent'))" class="my-2">
+         <!-- 2. Display Planner Output (Only for MasterAgent) -->
+         <div v-if="message.planDetails && shouldShowPlanDetailsAtMainLevel(message)" class="my-2">
            <div class="bg-gradient-to-r from-purple-50 to-indigo-50 rounded-lg shadow-sm border border-purple-200 overflow-hidden">
              <button 
                @click="message.planDetails && (message.planDetails.isExpanded = !message.planDetails.isExpanded)" 
@@ -192,8 +200,8 @@ const parsePlanContent = (text: string) => {
            </div>
          </div>
 
-         <!-- 3. Display Reflection details (if any) -->
-         <div v-if="message.reflectionDetails && message.reflectionDetails.steps.length > 0" class="my-2">
+         <!-- 3. Display Reflection details (Only for MasterAgent) -->
+         <div v-if="message.reflectionDetails && message.reflectionDetails.steps.length > 0 && shouldShowReflectionAtMainLevel(message)" class="my-2">
            <div class="bg-gradient-to-r from-amber-50 to-orange-50 rounded-lg shadow-sm border border-amber-200 overflow-hidden">
              <div class="px-4 py-3 flex items-center gap-2">
                <SparklesIcon class="h-5 w-5 text-amber-600" />

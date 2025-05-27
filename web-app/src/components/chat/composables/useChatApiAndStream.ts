@@ -22,8 +22,9 @@ import type {
   ContentRefinementEndChunk,
   FinalAgentResponseTextChunk
 } from '@/types/api';
+import type { TimelineEvent } from './useToolStateandLogic';
 // Import other composables or stores if needed directly (e.g., toolStore)
-import { useToolStore } from '@/stores/tools'; // Assuming toolStore is needed for fetch
+import { useToolStore } from '@/stores/tools';
 // *** Import SparklesIcon ***
 import { SparklesIcon } from '@heroicons/vue/24/outline'; // Or solid
 // *** Import CalculatorIcon, CloudIcon, RectangleGroupIcon, BeakerIcon ***
@@ -37,8 +38,7 @@ interface UseChatApiAndStreamOptions {
   newMessage: Ref<string>; // Needed for sending
   // *** UPDATE subAgentTimelines type from useToolStateAndLogic ***
   subAgentTimelines: UnwrapNestedRefs<Record<string, {
-    thought_messages: Array<{id: string, type: 'thought', content: string, status: 'streaming' | 'completed'}>;
-    tool_calls: Array<{id: string, type: 'tool', data: any}>;
+    events: Array<TimelineEvent>;
     status: 'in_progress' | 'completed' | 'error';
   }>>;
   // Functions from useToolStateAndLogic
@@ -70,8 +70,7 @@ const getIconComponent = (iconName: string | null | undefined) => {
 function computeGroupedTools(
   toolResponses: DisplayToolResponse[] | undefined,
   timelines: Record<string, {
-    thought_messages: Array<{id: string, type: 'thought', content: string, status: 'streaming' | 'completed'}>;
-    tool_calls: Array<{id: string, type: 'tool', data: any}>;
+    events: Array<TimelineEvent>;
     status: 'in_progress' | 'completed' | 'error';
   }>
 ): GroupedToolResponse[] {
@@ -155,11 +154,8 @@ function computeGroupedTools(
           // *** Calculate nestedToolCallCount ***
           if (group.subAgentCall?.tool_call_id) {
               const timelineData = timelines[group.subAgentCall.tool_call_id];
-              // *** UPDATE to use timelineData.tool_calls ***
-              // Ensure each event in tool_calls has a 'type' property if filter relies on it
-              // Based on useToolStateAndLogic, tool_calls items are { id: string, type: 'tool', data: any }
-              // So event.type should be 'tool' for these items.
-              group.nestedToolCallCount = timelineData?.tool_calls?.filter(event => event.type === 'tool').length || 0;
+              // *** UPDATE to use timelineData.events ***
+              group.nestedToolCallCount = timelineData?.events?.filter(event => event.type === 'tool').length || 0;
           } else {
               group.nestedToolCallCount = 0;
           }

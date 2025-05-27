@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
 // Import necessary types (ensure these are exported from useChatState.ts or a dedicated types file)
 import type { GroupedToolResponse, DisplayToolResponse } from './composables/useChatState';
 // Import Icons needed for display
@@ -77,6 +77,10 @@ marked.use({
   }
 });
 // --- End marked configuration ---
+
+// --- Local State ---
+const expandedReflections = ref<{ [key: string]: boolean }>({});
+const expandedPlans = ref<{ [key: string]: boolean }>({});
 
 // --- Local Helpers ---
 
@@ -174,33 +178,50 @@ const getTimelineEventsForGroup = (groupId: string | undefined): TimelineEvent[]
 const getReasoningPlan = (events: TimelineEvent[]) => {
   const reasoningStart = events.find(e => e.type === 'reasoning_start') as TimelineReasoningStartEvent | undefined;
   const reasoningChunks = events.filter(e => e.type === 'reasoning_chunk') as TimelineReasoningContentEvent[];
+  const reasoningEnd = events.find(e => e.type === 'reasoning_end') as TimelineReasoningEndEvent | undefined;
   
-  if (!reasoningStart && reasoningChunks.length === 0) return null;
+  if (!reasoningStart && reasoningChunks.length === 0 && !reasoningEnd) return null;
 
   const fullContent = reasoningChunks.map(chunk => chunk.content).join('');
   try {
     const planData = JSON.parse(fullContent);
     if (planData && (typeof planData.thoughts === 'string' || Array.isArray(planData.plan))) {
-        return planData;
+        return { ...planData, id: reasoningStart?.id || `reasoning_${Date.now()}` };
     }
-    return { raw: fullContent || "Processing reasoning..." }; // If JSON but not expected structure
+    return { raw: fullContent || "Processing reasoning...", id: reasoningStart?.id || `reasoning_${Date.now()}` };
   } catch {
-    return { raw: fullContent || "Processing reasoning..." }; // Not JSON or empty
+    return { raw: fullContent || "Processing reasoning...", id: reasoningStart?.id || `reasoning_${Date.now()}` };
   }
 };
 
 // Process reflection events
 const getReflectionInfo = (events: TimelineEvent[]) => {
   const reflectionEvents = events.filter(e => 
-    ['reflection_start', 'reflection_step', 'reflection_content', 'reflection_end'].includes(e.type)
+    ['reflection_start', 'reflection_step', 'reflection_content', 'refinement_start', 'refinement_content', 'refinement_end', 'reflection_end'].includes(e.type)
   );
   
   if (reflectionEvents.length === 0) return null;
   
+  const reflectionStart = reflectionEvents.find(e => e.type === 'reflection_start') as TimelineReflectionStartEvent | undefined;
+  
   return {
     hasReflection: true,
-    events: reflectionEvents as (TimelineReflectionStartEvent | TimelineReflectionStepEvent | TimelineReflectionContentEvent | TimelineReflectionEndEvent)[] // Added cast for clarity
+    events: reflectionEvents,
+    id: reflectionStart?.id || `reflection_${Date.now()}`
   };
+};
+
+// Format task delegation
+const formatTaskDelegation = (args: any): string => {
+  if (!args) return '';
+  
+  // Extract task_description specifically
+  if (args.task_description) {
+    return args.task_description;
+  }
+  
+  // Fallback to showing all args if no task_description
+  return prettyPrint(args);
 };
 
 // Format plan display
@@ -238,142 +259,234 @@ const formatPlanDisplay = (plan: { thoughts?: string; plan?: string[]; raw?: str
 
 <template>
   <!-- Container for all tool groups -->
-  <div class="pl-4 pt-2 space-y-1.5">
+  <div class="space-y-2">
     <template v-for="group in groupedToolResponses" :key="group.id">
-      <!-- Individual Tool Group Card -->
+      <!-- Tool/Sub-Agent Card -->
       <div :class="[
-          'tool-card bg-white border border-gray-200 rounded-md overflow-hidden',
-           // Conditional styling for sub-agents
-           { 'border-l-4 border-indigo-300': group.type === 'sub_agent' }
+          'rounded-lg border transition-all duration-200',
+          group.type === 'sub_agent' ? 'border-indigo-200 bg-indigo-50/30' : 'border-gray-200 bg-white'
       ]">
-        <!-- Tool/Sub-Agent Header Row (Accordion Trigger) -->
+        <!-- Header -->
         <div
           @click="emit('toggleToolExpansion', group.id)"
-          class="tool-header flex items-center justify-between px-3 py-1.5 hover:bg-gray-50 transition-colors duration-150 cursor-pointer"
+          class="flex items-center justify-between px-3 py-2 hover:bg-gray-50/50 transition-colors cursor-pointer rounded-t-lg"
         >
-          <!-- Left Side: Icon, Name, Count/Type -->
-          <div class="flex items-center space-x-1.5">
-            <component :is="expandedTools[group.id] ? ChevronDownIcon : ChevronRightIcon" class="h-3.5 w-3.5 text-gray-400 flex-shrink-0"></component>
+          <div class="flex items-center gap-2">
+            <component 
+              :is="expandedTools[group.id] ? ChevronDownIcon : ChevronRightIcon" 
+              class="h-4 w-4 text-gray-400 transition-transform duration-200"
+            />
             <component
               :is="getToolTypeIcon(group.icon || group.name, group.type as 'tool' | 'sub_agent' | undefined)"
-              :class="['h-4 w-4 flex-shrink-0', group.type === 'sub_agent' ? 'text-indigo-600' : 'text-gray-500']"
-              aria-hidden="true"
+              :class="['h-4 w-4', group.type === 'sub_agent' ? 'text-indigo-600' : 'text-gray-600']"
             />
-            <span class="font-medium text-gray-700 truncate" :title="group.name">{{ group.name }}</span>
-            <!-- Tool Count -->
-            <span v-if="group.type === 'tool' && group.count > 1" class="text-xs text-gray-500 whitespace-nowrap">({{ group.count }} calls)</span>
-            <!-- Sub-Agent Label -->
-            <span v-if="group.type === 'sub_agent'" class="text-xs text-indigo-600 font-medium whitespace-nowrap">(Sub-Agent)</span>
-            <!-- *** Display nestedToolCallCount for sub-agents *** -->
-            <span v-if="group.type === 'sub_agent' && group.nestedToolCallCount !== undefined && group.nestedToolCallCount > 0"
-                  class="text-xs text-gray-500 ml-1">
-               ({{ group.nestedToolCallCount }} tool {{ group.nestedToolCallCount === 1 ? 'call' : 'calls' }})
-            </span>
+            <span class="font-medium text-gray-900">{{ group.name }}</span>
+            <span v-if="group.type === 'tool' && group.count > 1" class="text-xs text-gray-500">({{ group.count }} calls)</span>
+            <span v-if="group.type === 'sub_agent'" class="text-xs text-indigo-600 font-medium">(Sub-Agent)</span>
           </div>
 
-          <!-- Right Side: Status Indicator -->
-          <span :class="['status-pill text-xs px-1.5 py-0.5 rounded-full flex items-center space-x-1 flex-shrink-0', getStatusColor(group.status)]">
-             <component 
-                v-if="group.status && ['processing', 'error', 'completed'].includes(group.status)" 
-                :is="getStatusOrThoughtIcon('tool_status', group.status)" 
-                :class="['h-3 w-3', {'animate-spin': group.status === 'processing'}]" 
-             />
-             <span v-if="getStatusText(group.status) && group.status !== 'completed'"> <!-- Don't show 'Done' text for group header -->
-               {{ getStatusText(group.status) }}
-             </span>
+          <span :class="['text-xs px-2 py-0.5 rounded-full', getStatusColor(group.status)]">
+            <component 
+              v-if="group.status" 
+              :is="getStatusOrThoughtIcon('tool_status', group.status)" 
+              :class="['inline h-3 w-3 mr-1', {'animate-spin': group.status === 'processing'}]" 
+            />
+            {{ getStatusText(group.status) }}
           </span>
         </div>
 
-        <!-- Expanded Accordion Content -->
+        <!-- Expanded Content -->
         <Transition name="accordion">
-          <div v-if="expandedTools[group.id]" class="tool-content-area border-t border-gray-200 p-3 space-y-3 bg-gray-50/50">
+          <div v-if="expandedTools[group.id]" class="border-t border-gray-100">
             
+            <!-- Regular Tool Calls -->
             <template v-if="group.type === 'tool'">
+              <div class="p-3 space-y-3">
                 <template v-for="(call, callIndex) in group.calls" :key="call.tool_call_id || `${group.id}_call_${callIndex}`">
-                  <div class="pb-2 last:pb-0 border-b border-gray-100 last:border-b-0">
-                     <p v-if="group.calls.length > 1" class="tool-content-sub-header">Call {{ callIndex + 1 }}</p>
-                     <div v-if="call.arguments && Object.keys(call.arguments).length > 0" class="mb-2">
-                       <h6 class="tool-content-header">Arguments:</h6>
-                       <div class="relative group/copy">
-                         <pre class="tool-data-display">{{ prettyPrint(call.arguments) }}</pre>
-                         <button @click="copyToClipboardLocal(prettyPrint(call.arguments))" class="copy-button">
-                           <ClipboardDocumentIcon class="h-3.5 w-3.5"/>
-                         </button>
-                       </div>
-                     </div>
-                     <div v-else class="mb-2">
-                        <h6 class="tool-content-header">Arguments:</h6>
-                        <p class="tool-data-display italic">[No arguments provided]</p>
-                     </div>
-                     <div v-if="call.status && call.status !== 'processing'">
-                          <h6 class="tool-content-header" :class="call.status === 'error' ? 'text-red-600' : 'text-gray-600'">
-                              {{ call.status === 'error' ? 'Error:' : 'Result:' }}
-                          </h6>
-                          <div class="relative group/copy">
-                            <pre :class="['tool-data-display', call.status === 'error' ? 'tool-error-display' : 'tool-result-display']">{{ prettyPrint(call.result) }}</pre>
-                            <button @click="copyToClipboardLocal(prettyPrint(call.result))" class="copy-button">
-                               <ClipboardDocumentIcon class="h-3.5 w-3.5"/>
-                            </button>
+                  <div v-if="group.calls.length > 1" class="text-xs font-medium text-gray-600 mb-1">
+                    Call {{ callIndex + 1 }}
+                  </div>
+                  
+                  <div class="space-y-2">
+                    <!-- Arguments -->
+                    <div v-if="call.arguments && Object.keys(call.arguments).length > 0">
+                      <div class="text-xs font-medium text-gray-600 mb-1">Arguments</div>
+                      <pre class="text-xs bg-gray-50 p-2 rounded border border-gray-200 overflow-x-auto">{{ prettyPrint(call.arguments) }}</pre>
+                    </div>
+                    
+                    <!-- Result -->
+                    <div v-if="call.status && call.status !== 'processing'">
+                      <div :class="['text-xs font-medium mb-1', call.status === 'error' ? 'text-red-600' : 'text-gray-600']">
+                        {{ call.status === 'error' ? 'Error' : 'Result' }}
+                      </div>
+                      <pre :class="[
+                        'text-xs p-2 rounded border overflow-x-auto',
+                        call.status === 'error' ? 'bg-red-50 border-red-200 text-red-800' : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                      ]">{{ prettyPrint(call.result) }}</pre>
+                    </div>
+                  </div>
+                  
+                  <div v-if="callIndex < group.calls.length - 1" class="border-b border-gray-100"></div>
+                </template>
+              </div>
+            </template>
+
+            <!-- Sub-Agent Content -->
+            <template v-else-if="group.type === 'sub_agent' && group.subAgentCall?.tool_call_id">
+              <div class="p-3 space-y-3">
+                <!-- Task Delegation -->
+                <div class="bg-white p-3 rounded-lg border border-indigo-100">
+                  <div class="text-xs font-medium text-gray-600 mb-1">Task delegated to {{ group.name }}:</div>
+                  <div class="text-sm text-gray-800">{{ formatTaskDelegation(group.subAgentCall.arguments) }}</div>
+                </div>
+                
+                <!-- Sub-Agent Activity Timeline -->
+                <template v-if="getTimelineEventsForGroup(group.subAgentCall.tool_call_id).length > 0">
+                  <div class="text-xs font-medium text-gray-600 mb-2">{{ group.name }}'s Activity:</div>
+                  
+                  <div class="space-y-2">
+                    <!-- Process reasoning first if it exists -->
+                    <template v-if="getReasoningPlan(getTimelineEventsForGroup(group.subAgentCall.tool_call_id))">
+                      <div class="bg-purple-50 rounded-lg border border-purple-200 overflow-hidden">
+                        <button 
+                          @click="expandedPlans[getReasoningPlan(getTimelineEventsForGroup(group.subAgentCall.tool_call_id))!.id] = !expandedPlans[getReasoningPlan(getTimelineEventsForGroup(group.subAgentCall.tool_call_id))!.id]"
+                          class="flex items-center justify-between w-full text-left px-3 py-2 hover:bg-purple-100/50 transition-colors"
+                        >
+                          <span class="flex items-center gap-2">
+                            <SparklesIconSolid class="h-4 w-4 text-purple-600" />
+                            <span class="text-sm font-medium text-gray-900">Agent Plan</span>
+                          </span>
+                          <ChevronDownIcon 
+                            :class="['h-4 w-4 text-gray-500 transition-transform duration-200', 
+                              expandedPlans[getReasoningPlan(getTimelineEventsForGroup(group.subAgentCall.tool_call_id))!.id] ? 'rotate-180' : '']" 
+                          />
+                        </button>
+                        
+                        <Transition name="plan-expand">
+                          <div v-if="expandedPlans[getReasoningPlan(getTimelineEventsForGroup(group.subAgentCall.tool_call_id))!.id]" 
+                               class="px-3 pb-3 pt-2 border-t border-purple-200 bg-white">
+                            <div v-if="getReasoningPlan(getTimelineEventsForGroup(group.subAgentCall.tool_call_id))?.raw" 
+                                 v-html="getMarkedContent(getReasoningPlan(getTimelineEventsForGroup(group.subAgentCall.tool_call_id))!.raw)" 
+                                 class="prose prose-sm max-w-none"></div>
+                            <div v-else class="space-y-2 text-sm">
+                              <div v-if="getReasoningPlan(getTimelineEventsForGroup(group.subAgentCall.tool_call_id))?.thoughts">
+                                <h4 class="font-semibold text-gray-700 flex items-center gap-1.5">
+                                  <LightBulbIcon class="h-4 w-4 text-amber-500" />Reasoning
+                                </h4>
+                                <p class="mt-1 text-gray-700">{{ getReasoningPlan(getTimelineEventsForGroup(group.subAgentCall.tool_call_id))!.thoughts }}</p>
+                              </div>
+                              <div v-if="getReasoningPlan(getTimelineEventsForGroup(group.subAgentCall.tool_call_id))?.plan">
+                                <h4 class="font-semibold text-gray-700 flex items-center gap-1.5">
+                                  <DocumentTextIcon class="h-4 w-4 text-blue-500" />Execution Plan
+                                </h4>
+                                <ol class="list-decimal list-inside space-y-1 mt-1">
+                                  <li v-for="(step, i) in getReasoningPlan(getTimelineEventsForGroup(group.subAgentCall.tool_call_id))!.plan" 
+                                      :key="i" class="text-gray-700">{{ step }}</li>
+                                </ol>
+                              </div>
+                            </div>
                           </div>
-                     </div>
+                        </Transition>
+                      </div>
+                    </template>
+
+                    <!-- Process reflection if it exists -->
+                    <template v-if="getReflectionInfo(getTimelineEventsForGroup(group.subAgentCall.tool_call_id))">
+                      <div class="bg-amber-50 rounded-lg border border-amber-200 overflow-hidden">
+                        <button 
+                          @click="expandedReflections[getReflectionInfo(getTimelineEventsForGroup(group.subAgentCall.tool_call_id))!.id] = !expandedReflections[getReflectionInfo(getTimelineEventsForGroup(group.subAgentCall.tool_call_id))!.id]"
+                          class="flex items-center justify-between w-full text-left px-3 py-2 hover:bg-amber-100/50 transition-colors"
+                        >
+                          <span class="flex items-center gap-2">
+                            <SparklesIcon class="h-4 w-4 text-amber-600" />
+                            <span class="text-sm font-medium text-gray-900">Self-Reflection</span>
+                          </span>
+                          <ChevronDownIcon 
+                            :class="['h-4 w-4 text-gray-500 transition-transform duration-200', 
+                              expandedReflections[getReflectionInfo(getTimelineEventsForGroup(group.subAgentCall.tool_call_id))!.id] ? 'rotate-180' : '']" 
+                          />
+                        </button>
+                        
+                        <Transition name="plan-expand">
+                          <div v-if="expandedReflections[getReflectionInfo(getTimelineEventsForGroup(group.subAgentCall.tool_call_id))!.id]" 
+                               class="px-3 pb-3 pt-2 border-t border-amber-200 bg-white space-y-2">
+                            <template v-for="event in getReflectionInfo(getTimelineEventsForGroup(group.subAgentCall.tool_call_id))!.events" :key="event.id">
+                              <div v-if="event.type === 'reflection_step'" class="flex items-start gap-2 text-sm">
+                                <AdjustmentsHorizontalIcon class="h-4 w-4 text-amber-600 mt-0.5 flex-shrink-0" />
+                                <div>
+                                  <span class="text-gray-700">{{ (event as TimelineReflectionStepEvent).summary || 'Assessment' }}</span>
+                                  <span v-if="(event as TimelineReflectionStepEvent).is_adequate !== undefined" 
+                                        :class="['ml-2 text-xs px-2 py-0.5 rounded-full font-medium', 
+                                          (event as TimelineReflectionStepEvent).is_adequate ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700']">
+                                    {{ (event as TimelineReflectionStepEvent).is_adequate ? 'Adequate' : 'Needs Refinement' }}
+                                  </span>
+                                </div>
+                              </div>
+                              
+                              <div v-else-if="event.type === 'refinement_content'" 
+                                   class="ml-6 text-sm text-gray-700 bg-amber-50/50 p-2 rounded border border-amber-100">
+                                <div v-html="getMarkedContent((event as TimelineRefinementContentEvent).content)" class="prose prose-sm max-w-none"></div>
+                              </div>
+                            </template>
+                          </div>
+                        </Transition>
+                      </div>
+                    </template>
+
+                    <!-- Regular timeline events (thoughts and tools) -->
+                    <template v-for="event in getTimelineEventsForGroup(group.subAgentCall.tool_call_id)" :key="event.id">
+                      <!-- Skip reasoning and reflection events as they're handled above -->
+                      <template v-if="!['reasoning_start', 'reasoning_chunk', 'reasoning_end', 'reflection_start', 'reflection_step', 'reflection_content', 'refinement_start', 'refinement_content', 'refinement_end', 'reflection_end'].includes(event.type)">
+                        
+                        <!-- Tool Events -->
+                        <div v-if="event.type === 'tool'" class="bg-white rounded-lg border border-gray-200 p-3">
+                          <div class="flex items-center justify-between mb-2">
+                            <div class="flex items-center gap-2">
+                              <component :is="getToolTypeIcon(event.data.icon || event.data.name, 'tool')" class="h-4 w-4 text-gray-600" />
+                              <span class="text-sm font-medium text-gray-900">{{ event.data.name }}</span>
+                            </div>
+                            <span :class="['text-xs px-2 py-0.5 rounded-full', getStatusColor(event.data.status, true)]">
+                              {{ getStatusText(event.data.status) }}
+                            </span>
+                          </div>
+                          
+                          <div class="space-y-2">
+                            <div v-if="event.data.arguments && Object.keys(event.data.arguments).length > 0">
+                              <div class="text-xs text-gray-600 mb-1">Arguments</div>
+                              <pre class="text-xs bg-gray-50 p-2 rounded border border-gray-200 overflow-x-auto">{{ prettyPrint(event.data.arguments) }}</pre>
+                            </div>
+                            
+                            <div v-if="event.data.result && event.data.status !== 'processing'">
+                              <div :class="['text-xs mb-1', event.data.status === 'error' ? 'text-red-600' : 'text-gray-600']">
+                                {{ event.data.status === 'error' ? 'Error' : 'Result' }}
+                              </div>
+                              <pre :class="[
+                                'text-xs p-2 rounded border overflow-x-auto',
+                                event.data.status === 'error' ? 'bg-red-50 border-red-200 text-red-800' : 'bg-gray-50 border-gray-200'
+                              ]">{{ prettyPrint(event.data.result) }}</pre>
+                            </div>
+                          </div>
+                        </div>
+                        
+                        <!-- Thought Events -->
+                        <div v-else-if="event.type === 'thought'" class="bg-gray-50 rounded-lg p-3">
+                          <div v-html="getMarkedContent(event.content)" class="prose prose-sm max-w-none"></div>
+                        </div>
+                        
+                      </template>
+                    </template>
                   </div>
                 </template>
-             </template>
-
-            <template v-else-if="group.type === 'sub_agent' && group.subAgentCall?.tool_call_id">
-               <div class="mb-3 bg-gray-50 p-2 rounded border border-gray-200">
-                 <h4 class="tool-content-header">Task delegated to {{ group.name }}:</h4>
-                 <pre class="tool-data-display">{{ prettyPrint(group.subAgentCall.arguments) }}</pre>
-               </div>
-               
-               <template v-if="getTimelineEventsForGroup(group.subAgentCall.tool_call_id).length > 0">
-                 <h4 class="tool-content-header mb-1">{{ group.name }}'s Activity:</h4>
-                 <div class="space-y-2">
-                   <template v-for="event in getTimelineEventsForGroup(group.subAgentCall.tool_call_id)" :key="event.id">
-                     <!-- Nested Tool Events -->
-                     <div v-if="event.type === 'tool'" class="nested-tool-event border-l-2 border-indigo-200 pl-2 py-1.5 bg-white rounded-r-md shadow-sm">
-                       <div class="flex items-center space-x-1.5 mb-1">
-                         <component :is="getToolTypeIcon(event.data.icon || event.data.name, 'tool')" class="h-3.5 w-3.5 text-indigo-500 flex-shrink-0" />
-                         <h5 class="font-medium text-gray-700">{{ event.data.name }}</h5>
-                         <!-- Status Pill for Nested Tool -->
-                         <span :class="['status-pill text-xs px-1.5 py-0.5 rounded-full flex items-center space-x-1 flex-shrink-0 ml-auto', getStatusColor(event.data.status, true)]">
-                            <component 
-                                v-if="event.data.status && ['processing', 'error', 'completed'].includes(event.data.status)" 
-                                :is="getStatusOrThoughtIcon('tool_status', event.data.status)" 
-                                :class="['h-3 w-3', {'animate-spin': event.data.status === 'processing'}]" 
-                            />
-                           <span v-if="getStatusText(event.data.status)">
-                             {{ getStatusText(event.data.status) }}
-                           </span>
-                         </span>
-                       </div>
-                       <div v-if="event.data.arguments && Object.keys(event.data.arguments).length > 0" class="mb-1">
-                         <h6 class="tool-content-header">Arguments:</h6>
-                         <pre class="tool-data-display nested-args">{{ prettyPrint(event.data.arguments) }}</pre>
-                       </div>
-                       <div v-if="event.data.result && event.data.status !== 'processing'">
-                         <h6 class="tool-content-header" :class="event.data.status === 'error' ? 'text-red-600' : 'text-gray-600'">
-                           {{ event.data.status === 'error' ? 'Error:' : 'Result:' }}
-                         </h6>
-                         <pre :class="['tool-data-display', event.data.status === 'error' ? 'tool-error-display' : 'tool-result-display']">{{ prettyPrint(event.data.result) }}</pre>
-                       </div>
-                     </div>
-                     <!-- Thought Events -->
-                     <div v-if="event.type === 'thought'" class="thought-event border-l-2 border-gray-300 pl-2 py-1.5 bg-gray-50/70 rounded-r-md">
-                        <div class="flex items-center space-x-1.5 mb-0.5">
-                           <component :is="getStatusOrThoughtIcon('thought')" class="h-3.5 w-3.5 text-gray-500 flex-shrink-0" />
-                           <h5 class="font-medium text-gray-600">Thought</h5>
-                        </div>
-                       <div v-html="getMarkedContent(event.content)" class="prose prose-sm prose-chatbot"></div>
-                     </div>
-                   </template>
-                 </div>
-               </template>
-               <p v-else class="text-xs text-gray-500 italic">
-                 [No detailed activity logged for {{ group.name }}]
-               </p>
-               
-             </template>
+                
+                <!-- Sub-agent final result if no timeline -->
+                <div v-else-if="group.subAgentCall.status === 'completed' && group.subAgentCall.result" 
+                     class="bg-emerald-50 p-3 rounded-lg border border-emerald-200">
+                  <div class="text-xs font-medium text-emerald-700 mb-1">Result</div>
+                  <pre class="text-xs text-emerald-800 overflow-x-auto">{{ prettyPrint(group.subAgentCall.result) }}</pre>
+                </div>
+                
+              </div>
+            </template>
 
           </div>
         </Transition>
@@ -387,8 +500,8 @@ const formatPlanDisplay = (plan: { thoughts?: string; plan?: string[]; raw?: str
 /* Ensure accordion transition styles are available (either globally or defined here) */
 .accordion-enter-active,
 .accordion-leave-active {
-  transition: all 0.3s ease-out;
-  max-height: 1000px; /* Adjust max-height if needed for large content */
+  transition: all 0.2s ease-out;
+  max-height: 2000px;
   overflow: hidden;
 }
 
@@ -398,32 +511,43 @@ const formatPlanDisplay = (plan: { thoughts?: string; plan?: string[]; raw?: str
   max-height: 0;
   padding-top: 0;
   padding-bottom: 0;
-  margin-top: 0;
-  margin-bottom: 0;
-   /* Ensure borders collapse too if needed */
-   border-top-width: 0;
-   border-bottom-width: 0;
 }
 
-.accordion-enter-to,
-.accordion-leave-from {
-  opacity: 1;
-  max-height: 1000px; /* Should match enter-active */
+.plan-expand-enter-active,
+.plan-expand-leave-active {
+  transition: all 0.2s ease-out;
+  max-height: 1000px;
+  overflow: hidden;
+}
+
+.plan-expand-enter-from,
+.plan-expand-leave-to {
+  opacity: 0;
+  max-height: 0;
+  padding-top: 0;
+  padding-bottom: 0;
 }
 
 /* Scoped prose styles if needed specifically here */
 .prose {
   max-width: none;
 }
-.prose pre {
-  background-color: #f8f9fa; /* Example */
-   padding: 0.5rem; /* Smaller padding */
-   margin: 0.25rem 0; /* Smaller margin */
-   /* ... other pre styles ... */
+.prose :deep(p) {
+  margin-top: 0.5em;
+  margin-bottom: 0.5em;
 }
-.prose code {
-  background-color: #f3f4f6; /* Example */
-  /* ... other code styles ... */
+.prose :deep(pre) {
+  background-color: #f8f9fa;
+  padding: 0.75rem;
+  margin: 0.5rem 0;
+  border-radius: 0.375rem;
+  overflow-x: auto;
+}
+.prose :deep(code) {
+  background-color: #f3f4f6;
+  padding: 0.125rem 0.25rem;
+  border-radius: 0.25rem;
+  font-size: 0.875em;
 }
 
 /* Ensure overflow styles are available */
@@ -448,5 +572,23 @@ const formatPlanDisplay = (plan: { thoughts?: string; plan?: string[]; raw?: str
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
   font-size: 0.75rem; /* 12px */
   line-height: 1rem;
+}
+
+/* Custom scrollbar styles */
+.custom-scrollbar::-webkit-scrollbar { 
+  width: 6px; 
+  height: 6px; 
+}
+
+.custom-scrollbar::-webkit-scrollbar-track { 
+  @apply bg-gray-100 rounded-full; 
+}
+
+.custom-scrollbar::-webkit-scrollbar-thumb { 
+  @apply bg-gray-300 rounded-full; 
+}
+
+.custom-scrollbar::-webkit-scrollbar-thumb:hover { 
+  @apply bg-gray-400; 
 }
 </style>
