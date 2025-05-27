@@ -33,27 +33,31 @@ const PRIMARY_AGENT_NAME = "MasterAgent"; // Define locally or import
 const DEBUG_TOOL_STATE = true; // Temporarily enable for detailed logs
 
 // --- Timeline Event Type Definitions ---
-type TimelineThoughtEvent = { type: 'thought'; id: string; content: string; status?: 'streaming' | 'completed' };
-type TimelineToolEvent = { type: 'tool'; id: string; data: DisplayToolResponse };
+export type TimelineThoughtEvent = { type: 'thought'; id: string; content: string; status?: 'streaming' | 'completed' };
+export type TimelineToolEvent = { type: 'tool'; id: string; data: DisplayToolResponse };
 
 // Reasoning Event Types for Timeline
-type TimelineReasoningStartEvent = { type: 'reasoning_start'; id: string; call_id?: string; };
-type TimelineReasoningContentEvent = { type: 'reasoning_chunk'; id: string; content: string; status?: 'streaming' | 'completed'; };
-type TimelineReasoningEndEvent = { type: 'reasoning_end'; id: string; call_id?: string; summary?: string; };
+export type TimelineReasoningStartEvent = { type: 'reasoning_start'; id: string; call_id?: string; };
+export type TimelineReasoningContentEvent = { type: 'reasoning_chunk'; id: string; content: string; status?: 'streaming' | 'completed'; };
+export type TimelineReasoningEndEvent = { type: 'reasoning_end'; id: string; call_id?: string; summary?: string; };
 
 // Define TimelineReasoningEvent as a union of the specific reasoning events
-type TimelineReasoningEvent = TimelineReasoningStartEvent | TimelineReasoningEndEvent;
+// This specific union might not be needed if TimelineEvent covers all uses and is imported.
+// However, if it's used internally or intended for more specific typing, it can remain.
+export type TimelineReasoningEvent = TimelineReasoningStartEvent | TimelineReasoningEndEvent;
 
 // Reflection and Refinement Event Types for Timeline
-type TimelineReflectionStartEvent = { type: 'reflection_start'; id: string; attempt?: number; max_attempts?: number; };
-type TimelineReflectionStepEvent = { type: 'reflection_step'; id: string; summary?: string; is_adequate?: boolean; }; // For assessment
-type TimelineRefinementStartEvent = { type: 'refinement_start'; id: string; };
-type TimelineRefinementContentEvent = { type: 'refinement_content'; id: string; content: string; status?: 'streaming_refinement' | 'completed_refinement'; }; // Distinct from 'thought'
-type TimelineRefinementEndEvent = { type: 'refinement_end'; id: string; };
-type TimelineReflectionEndEvent = { type: 'reflection_end'; id: string; status?: string; };
+export type TimelineReflectionStartEvent = { type: 'reflection_start'; id: string; attempt?: number; max_attempts?: number; };
+export type TimelineReflectionStepEvent = { type: 'reflection_step'; id: string; summary?: string; is_adequate?: boolean; }; // For assessment
+export type TimelineRefinementStartEvent = { type: 'refinement_start'; id: string; };
+export type TimelineRefinementContentEvent = { type: 'refinement_content'; id: string; content: string; is_refinement: boolean; status?: 'streaming_refinement' | 'completed_refinement'; };
+export type TimelineRefinementEndEvent = { type: 'refinement_end'; id: string; };
+export type TimelineReflectionEndEvent = { type: 'reflection_end'; id: string; status?: string; };
 
 // Define TimelineReflectionEvent as a union of specific reflection and refinement lifecycle events
-type TimelineReflectionEvent = 
+// Similar to TimelineReasoningEvent, review if this specific union export is necessary
+// if TimelineEvent is the primary type used externally.
+export type TimelineReflectionEvent = 
   | TimelineReflectionStartEvent 
   | TimelineReflectionStepEvent 
   | TimelineRefinementStartEvent 
@@ -61,7 +65,8 @@ type TimelineReflectionEvent =
   | TimelineReflectionEndEvent;
 
 // Add the new type definition here
-type TimelineReflectionContentEvent = {
+// Export this type
+export type TimelineReflectionContentEvent = {
   type: 'reflection_content';
   id: string;
   content: string;
@@ -69,7 +74,7 @@ type TimelineReflectionContentEvent = {
   status?: 'streaming_refinement' | 'completed_refinement';
 };
 
-type TimelineEvent = 
+export type TimelineEvent = 
   | TimelineThoughtEvent 
   | TimelineToolEvent 
   | TimelineReasoningStartEvent
@@ -83,7 +88,7 @@ type TimelineEvent =
   | TimelineRefinementEndEvent
   | TimelineReflectionEndEvent;
 
-export function useToolStateAndLogic(_messages: Ref<Message[]>) {
+export function useToolStateAndLogic() {
 
   // --- Tool Display State ---
   const expandedTools = ref<{ [key: string]: boolean }>({});
@@ -94,11 +99,10 @@ export function useToolStateAndLogic(_messages: Ref<Message[]>) {
   }>>({});
   const orphanedTimelineAdditions = reactive<Record<string, string[]>>({});
 
-  // --- DEFINE generateTimelineItemId HERE ---
+ 
   const generateTimelineItemId = (): string => {
     return `timeline_item_${uuidv4()}`; // Using uuid for better uniqueness
   };
-  // --- END DEFINE ---
 
   // --- Logic Functions (Moved from ChatInterface) ---
 

@@ -36,7 +36,6 @@ from core.config import (
     DEFAULT_REASONING_LLM_CONFIG,
     DEFAULT_ENABLE_REASONING,
     DEFAULT_ENABLE_REFLECTION,
-    DEFAULT_REASONING_MAX_THOUGHT_STEPS
 )
 
 # Use direct import from the top-level package ('agent-server')
@@ -75,7 +74,6 @@ logger = get_logger()
 # Constants
 MAX_DEPTH = 10
 MAX_REFLECTION_ATTEMPTS = 3  # Maximum reflection retry attempts
-THINKING_TAG_PATTERN = re.compile(r"<thinking>(.*?)</thinking>", re.DOTALL | re.IGNORECASE)
 
 
 # Define the structure for pending tool call data
@@ -213,26 +211,18 @@ class BaseAgent:
         # Handle reasoning config if enabled
         if config_data['enable_reasoning']:
             if 'reasoning_config' in config_overrides:
+                # If a full ReasoningConfig object is passed as an override, use it directly.
+                # This is an advanced override scenario.
                 config_data['reasoning_config'] = config_overrides['reasoning_config']
             elif decorator_config.get('enable_reasoning'):
-                # Build from decorator settings
                 
                 # Get llm_config for reasoning, ensuring it's not None
                 reasoning_llm_cfg_value = decorator_config.get('reasoning_llm_config')
                 actual_reasoning_llm_config = reasoning_llm_cfg_value if reasoning_llm_cfg_value is not None else DEFAULT_REASONING_LLM_CONFIG.copy()
-
-                # Get max_thought_steps for reasoning, ensuring it's not None
-                reasoning_max_steps_value = decorator_config.get('reasoning_max_thought_steps')
-                # Use the imported DEFAULT_REASONING_MAX_THOUGHT_STEPS
-                actual_reasoning_max_steps = reasoning_max_steps_value if reasoning_max_steps_value is not None else DEFAULT_REASONING_MAX_THOUGHT_STEPS
-
-                # Get prompt_template for reasoning (this can be None if not provided by decorator and ReasoningConfig allows it)
-                actual_reasoning_prompt_template = decorator_config.get('reasoning_prompt_template')
-
+                
                 config_data['reasoning_config'] = ReasoningConfig(
-                    llm_config=actual_reasoning_llm_config,
-                    prompt_template=actual_reasoning_prompt_template,
-                    max_thought_steps=actual_reasoning_max_steps
+                    llm_config=actual_reasoning_llm_config
+                    # prompt_template is intentionally omitted here (defaults to None in ReasoningConfig)
                 )
         
         # Handle reflection config if enabled  
@@ -762,9 +752,10 @@ class BaseAgent:
                                 reasoning_content_parts.append(chunk.get("content", ""))
                         if reasoning_content_parts:
                             # Add aggregated reasoning to history for subsequent LLM calls
+                            full_reasoning_json_string = ''.join(reasoning_content_parts)
                             final_history_for_llm.append({
                                 "role": MessageRole.ASSISTANT.value,
-                                "content": f"<thinking>\n{''.join(reasoning_content_parts)}\n</thinking>"
+                                "content": full_reasoning_json_string
                             })
                     else: # stream=False, but reasoning is enabled
                         # Perform reasoning internally
@@ -863,7 +854,8 @@ class BaseAgent:
             async for chunk in self.llm_service.create_stream(
                 messages=messages,
                 model=self.reasoning_llm_config['model'],
-                temperature=self.reasoning_llm_config.get('temperature')
+                temperature=self.reasoning_llm_config.get('temperature'),
+                response_format={"type": "json_object"}
             ):
                 if chunk.choices and chunk.choices[0].delta and chunk.choices[0].delta.content:
                     content = chunk.choices[0].delta.content
@@ -878,17 +870,30 @@ class BaseAgent:
             
             # Extract thinking content
             full_text = "".join(full_content)
-            match = THINKING_TAG_PATTERN.search(full_text)
-            extracted_thought = match.group(1).strip() if match else full_text.strip()
+            extracted_thought_json_str = full_text.strip() # This is the full JSON string
+            reasoning_summary_for_chunk = "Reasoning complete." # Default summary
+            try:
+                parsed_reasoning = json.loads(extracted_thought_json_str)
+                # Create a more meaningful summary, e.g., from the "thoughts" field
+                # or indicate if a plan was generated.
+                if "thoughts" in parsed_reasoning and parsed_reasoning["thoughts"]:
+                    summary_text = str(parsed_reasoning["thoughts"])
+                    reasoning_summary_for_chunk = summary_text[:200] + "..." if len(summary_text) > 200 else summary_text
+                elif "plan" in parsed_reasoning and parsed_reasoning["plan"]:
+                    reasoning_summary_for_chunk = f"Plan generated with {len(parsed_reasoning['plan'])} steps."
+
+            except json.JSONDecodeError:
+                logger.warning(f"Could not parse JSON for reasoning summary in stream for '{self.name}'. Raw: {extracted_thought_json_str[:100]}...")
+                reasoning_summary_for_chunk = "Reasoning output generated (unable to parse for summary)."
 
             yield {
                 "type": ChunkType.REASONING_END.value,
                 "role": MessageRole.ASSISTANT.value,
                 "agent": self.name,
-                "reasoning_summary": extracted_thought[:200] + "..." if len(extracted_thought) > 200 else extracted_thought,
+                "reasoning_summary": reasoning_summary_for_chunk, # Use the new summary
                 "call_id": reasoning_call_id
             }
-            self.call_tracker.end_call(execution_id=reasoning_call_id, result={"reasoning_length": len(extracted_thought)})
+            self.call_tracker.end_call(execution_id=reasoning_call_id, result={"reasoning_output_type": "json", "content_length": len(extracted_thought_json_str)})
         except Exception as e:
             logger.error(f"Error during reasoning stream for '{self.name}': {e}", exc_info=True)
             self.call_tracker.end_call(execution_id=reasoning_call_id, error=str(e))
@@ -1261,23 +1266,47 @@ class BaseAgent:
                 completion = await reasoning_llm_service.create_completion(
                     messages=messages_for_llm,
                     model=self.reasoning_llm_config['model'],
-                    temperature=self.reasoning_llm_config.get('temperature')
+                    temperature=self.reasoning_llm_config.get('temperature'),
+                    response_format={"type": "json_object"}
                 )
 
                 if completion.choices and completion.choices[0].message and completion.choices[0].message.content:
                     reasoning_text_raw = completion.choices[0].message.content.strip()
                     
                     # Extract thinking content
-                    think_match = THINKING_TAG_PATTERN.search(reasoning_text_raw)
-                    extracted_thought = think_match.group(1).strip() if think_match else reasoning_text_raw
-                    if extracted_thought:
+                    try:
+                        parsed_reasoning = json.loads(reasoning_text_raw)
+                        # Option 1: Store the raw JSON string
+                        # content_for_history = reasoning_text_raw
+                        
+                        # Option 2: Store a pretty-printed version for readability if desired
+                        # content_for_history = json.dumps(parsed_reasoning, indent=2)
+
+                        # Option 3: Create a custom string representation (more complex)
+                        # For simplicity, let's assume storing the raw JSON string or pretty-printed.
+                        # We'll use the raw JSON string here.
+                        content_for_history = reasoning_text_raw
+
+                        if content_for_history: # Ensure there's something to add
+                            reasoning_message_dict = {
+                                "role": MessageRole.ASSISTANT.value,
+                                "content": content_for_history, # Store the JSON string directly
+                            }
+                            injected_messages.append(reasoning_message_dict)
+                            logger.info(f"Reasoning produced JSON content for '{self.name}'.")
+                        else:
+                            logger.warning(f"Reasoning for '{self.name}' resulted in empty content after parsing.")
+
+                    except json.JSONDecodeError as e:
+                        logger.error(f"Failed to parse reasoning JSON for '{self.name}': {e}. Raw: {reasoning_text_raw}")
+                        # Decide how to handle: add raw string? add error message? For now, let's add the raw string
+                        # so it's not lost, but log the error.
                         reasoning_message_dict = {
                             "role": MessageRole.ASSISTANT.value,
-                            "content": f"<thinking>\n{extracted_thought}\n</thinking>",
+                            "content": f"[Unparseable Reasoning Output: {reasoning_text_raw}]",
                         }
                         injected_messages.append(reasoning_message_dict)
-                        logger.info(f"Reasoning produced content for '{self.name}'. Length: {len(extracted_thought)}")
-                
+
                 self.call_tracker.end_call(
                     execution_id=reasoning_call_id, 
                     result={"type": "native_text", "injected_message_count": len(injected_messages)}
@@ -1484,18 +1513,18 @@ class BaseAgent:
     
     @cached_property
     def reasoning_prompt_template(self) -> str:
-        """Get reasoning prompt template. Raises error if reasoning not configured."""
+        """
+        Get the reasoning prompt template.
+        This will always return DEFAULT_NATIVE_REASONING_PROMPT as custom templates are not supported.
+        Raises error if reasoning is not configured.
+        """
         if not self.config.enable_reasoning:
             raise RuntimeError(f"Attempted to get reasoning_prompt_template, but reasoning is not enabled for agent '{self.name}'.")
-        if not self.config.reasoning_config:
-            raise ValueError(f"Reasoning enabled for agent '{self.name}' but reasoning_config is missing.")
+        if not self.config.reasoning_config: # This check is still good to ensure reasoning_config itself exists
+            raise ValueError(f"Reasoning enabled for agent '{self.name}' but the reasoning_config object (which holds LLM settings for reasoning) is missing.")
         
-        template = self.config.reasoning_config.prompt_template
-        if template:
-            return template
-        
-        max_steps = self.config.reasoning_config.max_thought_steps
-        return DEFAULT_NATIVE_REASONING_PROMPT.format(max_thought_steps=max_steps)
+        # Always use the default native reasoning prompt.
+        return DEFAULT_NATIVE_REASONING_PROMPT
     
     @cached_property
     def reflection_prompt_template(self) -> str:

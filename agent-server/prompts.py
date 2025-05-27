@@ -41,45 +41,71 @@ It is crucial to think carefully and proceed step-by-step. This approach allows 
 By considering the response after each tool use, you can react accordingly and make informed decisions about how to proceed with the task. This iterative process helps ensure the overall success and accuracy of your work.
 </instructions>"""
 
+
 DEFAULT_NATIVE_REASONING_PROMPT = dedent("""\
-    You are a meticulous reasoning module specializing in decomposition and strategic planning.
-    
-    <reasoning_framework>
-    Apply the following structured approach:
-    
-    1. **Intent Recognition**: What is the user truly asking for? Look beyond surface request.
-    2. **Context Analysis**: What relevant information exists in the conversation history?
-    3. **Constraint Identification**: What limitations or requirements must be respected?
-    4. **Approach Selection**: Choose the most appropriate strategy:
-       - Direct execution (simple, single-step tasks)
-       - Sequential decomposition (multi-step, dependent tasks)
-       - Parallel decomposition (multi-step, independent tasks)
-       - Exploratory (when requirements are unclear)
-    5. **Risk Assessment**: What could go wrong? What are the fallback options?
-    6. **Success Criteria**: How will we know when the task is complete?
-    </reasoning_framework>
 
-    <thinking>
-    For complex tasks, use this structure:
-    - Prerequisites: What must be true/available before starting?
-    - Steps: Numbered, specific, actionable steps
-    - Checkpoints: After which steps should we validate progress?
-    - Alternatives: If a step fails, what's plan B?
-    </thinking>
+You are a helpful assistant preparing to handle a user request.
 
-    Output your reasoning within <thinking>...</thinking> tags.
-    Maximum {max_thought_steps} thought points. Be precise and actionable.
+You will not take any action or use any tools yet. Instead, reflect briefly on how to approach the task.
+
+Your goal is to:
+- Indicate whether a plan is needed (`true` or `false`)
+- Optionally include a list of reasoning steps, brainstorming notes, or a plan
+- Do not answer the user’s question directly or include tool calls
+
+Respond in the following JSON format:
+
+```json
+{
+  "requires_plan": true,  // or false
+  "thoughts": "Any initial thoughts or brainstorming notes here...",
+  "plan": [
+    "Your step 1",
+    "Your step 2",
+    "etc..."
+    ]
+}
 """)
 
+# DEFAULT_NATIVE_REASONING_PROMPT = dedent("""\
+#     You are a meticulous reasoning module specializing in decomposition and strategic planning.
+    
+#     <reasoning_framework>
+#     Apply the following structured approach:
+    
+#     1. **Intent Recognition**: What is the user truly asking for? Look beyond surface request.
+#     2. **Context Analysis**: What relevant information exists in the conversation history?
+#     3. **Constraint Identification**: What limitations or requirements must be respected?
+#     4. **Approach Selection**: Choose the most appropriate strategy:
+#        - Direct execution (simple, single-step tasks)
+#        - Sequential decomposition (multi-step, dependent tasks)
+#        - Parallel decomposition (multi-step, independent tasks)
+#        - Exploratory (when requirements are unclear)
+#     5. **Risk Assessment**: What could go wrong? What are the fallback options?
+#     6. **Success Criteria**: How will we know when the task is complete?
+#     </reasoning_framework>
+
+#     <thinking>
+#     For complex tasks, use this structure:
+#     - Prerequisites: What must be true/available before starting?
+#     - Steps: Numbered, specific, actionable steps
+#     - Checkpoints: After which steps should we validate progress?
+#     - Alternatives: If a step fails, what's plan B?
+#     </thinking>
+
+#     Output your reasoning within <thinking>...</thinking> tags.
+#     Maximum {max_thought_steps} thought points. Be precise and actionable.
+# """)
+
 DEFAULT_SELF_REFLECTION_PROMPT = dedent("""\
-    You are an expert quality assurance evaluator for an AI assistant. Your task is to assess the AI's response based on the original user query and conversation history. Focus on factual accuracy, relevance, and whether the response directly addresses the query.
+    You are an AI evaluator assistant. Your task is to assess another AI's response based on an original user query and some additional conversation history. Focus on factual accuracy, relevance, and whether the response directly addresses the query.
 
     Original User Query:
     <user_query>
     {original_user_query}
     </user_query>
 
-    Conversation History:
+    Conversation History (and potential tool calls):
     <conversation_history>
     {conversation_history_text}
     </conversation_history>
@@ -91,7 +117,7 @@ DEFAULT_SELF_REFLECTION_PROMPT = dedent("""\
     
     Provide your assessment as a JSON object with EXACTLY this structure:
     {{
-        "adequate": true,  // Boolean: true if the response is accurate, relevant, and directly addresses the query. False if it contains hallucinations, is irrelevant, or is a non-answer/evasive.
+        "adequate": true,  // Boolean: true if the response is good enough to be passed along. False if it contains obvious hallucinations, is irrelevant, or fails to answer the question entirely.
         "critique": "If 'adequate' is false, provide a brief one-sentence explanation of the primary issue. If true, this field can be omitted.'"
     }}
     

@@ -14,24 +14,40 @@ import {
   CloudIcon,
   RectangleGroupIcon,
   BeakerIcon,
-  ChatBubbleLeftEllipsisIcon // For thoughts/content from sub-agent
-} from '@heroicons/vue/24/solid'; // Or outline as preferred
+  ChatBubbleLeftEllipsisIcon, // For thoughts/content from sub-agent
+  LightBulbIcon,
+  SparklesIcon,
+  DocumentTextIcon,
+  AdjustmentsHorizontalIcon,
+  CommandLineIcon
+} from '@heroicons/vue/24/outline';
+import { SparklesIcon as SparklesIconSolid, LightBulbIcon as LightBulbIconSolid } from '@heroicons/vue/24/solid';
 // *** Need marked and hljs if using getMarkedContent locally ***
 import { marked } from 'marked';
 import hljs from 'highlight.js';
-import { watchEffect } from 'vue'; // We added this for logging
-
-// --- Define TimelineEvent type directly in the script setup ---
-type TimelineThoughtEvent = { type: 'thought'; id: string; content: string; status?: 'streaming' | 'completed' };
-type TimelineToolEvent = { type: 'tool'; id: string; data: DisplayToolResponse };
-type TimelineEvent = TimelineThoughtEvent | TimelineToolEvent;
+// Only import TimelineEvent if specific subtypes are not needed for casting in script logic
+import type { 
+  TimelineEvent, 
+  TimelineReasoningContentEvent, 
+  TimelineThoughtEvent, 
+  TimelineReflectionContentEvent, 
+  TimelineReflectionStepEvent, 
+  TimelineReflectionEndEvent, 
+  TimelineReflectionStartEvent,
+  TimelineRefinementStartEvent, // Make sure these are exported from useToolStateandLogic if used here
+  TimelineRefinementContentEvent,
+  TimelineRefinementEndEvent,
+  TimelineReasoningStartEvent,
+  TimelineReasoningEndEvent,
+  TimelineToolEvent
+} from './composables/useToolStateandLogic'; 
 
 // --- Props ---
 const props = defineProps<{
   groupedToolResponses: GroupedToolResponse[];
   expandedTools: { [key: string]: boolean };
   subAgentTimelines?: Record<string, {
-    events: Array<TimelineEvent>; // Changed to a single events array
+    events: Array<TimelineEvent>; // Now uses the imported TimelineEvent
     status: 'in_progress' | 'completed' | 'error';
   }>;
   prettyPrintFn: (data: any) => string;
@@ -52,13 +68,11 @@ marked.use({
   breaks: true,
   renderer: {
     code(code, language) {
-      if (language && hljs.getLanguage(language)) {
-        try {
-          return `<pre><code class="hljs language-${language}">${hljs.highlight(code, { language }).value}</code></pre>`
-        } catch { /* ignore */ }
-      }
-      try { return `<pre><code class="hljs">${hljs.highlightAuto(code).value}</code></pre>` } catch { /* ignore */ }
-      return `<pre><code>${code}</code></pre>`
+      const validLanguage = language && hljs.getLanguage(language);
+      const highlightedCode = validLanguage
+        ? hljs.highlight(code, { language, ignoreIllegals: true }).value
+        : hljs.highlightAuto(code).value;
+      return `<pre class="overflow-x-auto custom-scrollbar"><code class="hljs language-${validLanguage ? language : 'plaintext'}">${highlightedCode}</code></pre>`;
     }
   }
 });
@@ -78,29 +92,37 @@ const prettyPrint = props.prettyPrintFn;
 const getMarkedContent = (content: string): string => {
   if (!content || typeof content !== 'string') return ''; // Ensure content is a string
   try {
-    const rawHtml = marked(content) as string;
-    return rawHtml;
+    return marked(content) as string;
   } catch (e) {
     console.error('[ToolDisplay] Error rendering markdown:', e);
-    return `<p>Error rendering content.</p>`;
+    return `<p class="text-red-500">Error rendering content.</p>`;
   }
 };
 // *** End reinstate ***
 
 // Helper to determine icon based on group/call
-const getToolTypeIcon = (iconName: string | null | undefined, itemType?: 'tool' | 'sub_agent') => {
+const getToolTypeIcon = (iconName: string | null | undefined, itemType?: 'tool' | 'sub_agent' | 'reasoning' | 'reflection') => {
+    if (itemType === 'reasoning') return LightBulbIcon;
+    if (itemType === 'reflection') return AdjustmentsHorizontalIcon;
+    
     // For tool type icons
-    switch (iconName) {
+    switch (iconName?.toLowerCase()) {
         case 'calculator': return CalculatorIcon;
         case 'weather': return CloudIcon;
         case 'sub_agent_icon': return RectangleGroupIcon;
-        case 'run_soql_query': return BeakerIcon; // Example, assign a specific icon if desired
+        case 'run_soql_query': return CommandLineIcon; // Example, assign a specific icon if desired
+        case 'salesforceagent': return CloudIcon; // For SalesforceAgent
         default: return BeakerIcon; 
     }
 };
 
-const getStatusOrThoughtIcon = (itemType?: 'thought' | 'tool_status', status?: string) => {
+const getStatusOrThoughtIcon = (itemType?: 'thought' | 'tool_status' | 'reasoning' | 'reflection' | 'assessment' | 'refinement_start' | 'refinement_end' | 'reflection_end_status', status?: string) => {
     if (itemType === 'thought') return ChatBubbleLeftEllipsisIcon;
+    if (itemType === 'reasoning') return LightBulbIconSolid;
+    if (itemType === 'reflection') return SparklesIconSolid;
+    if (itemType === 'assessment') return AdjustmentsHorizontalIcon;
+    if (itemType === 'refinement_start') return DocumentTextIcon;
+    if (itemType === 'refinement_end' || itemType === 'reflection_end_status') return CheckCircleIcon;
     if (itemType === 'tool_status') {
         if (status === 'processing') return ArrowPathIcon;
         if (status === 'error') return XCircleIcon;
@@ -110,7 +132,7 @@ const getStatusOrThoughtIcon = (itemType?: 'thought' | 'tool_status', status?: s
 };
 
 // Constants (if needed, e.g., for retry logic display)
-const MAX_RETRIES = 3; // Or pass as prop if configurable
+// Removed MAX_RETRIES as it's not used here
 
 // Helper to safely get tool_activity data
 const getToolDataFromTimelineEvent = (timelineEventData: any): DisplayToolResponse | null => {
@@ -118,17 +140,18 @@ const getToolDataFromTimelineEvent = (timelineEventData: any): DisplayToolRespon
     if (timelineEventData && typeof timelineEventData === 'object' && 'name' in timelineEventData && 'status' in timelineEventData) {
         return timelineEventData as DisplayToolResponse;
     }
-    console.warn("Timeline event data does not conform to DisplayToolResponse structure", timelineEventData);
+    // console.warn("[ToolDisplay] Timeline event data does not conform to DisplayToolResponse structure", timelineEventData);
     return null;
 }
 
 // Helper for status color and text (copied from your provided file but ensure they exist)
 const getStatusColor = (status: string | undefined, isNested: boolean = false) => {
-  if (status === 'error') return isNested ? 'bg-red-400 text-white' : 'bg-red-100 text-red-700';
-  if (status === 'processing') return isNested ? 'bg-yellow-400 text-white' : 'bg-yellow-100 text-yellow-700';
-  if (status === 'completed') return isNested ? 'bg-green-400 text-white' : 'bg-green-100 text-green-700';
-  if (status === 'mixed') return 'bg-orange-100 text-orange-700';
-  return isNested ? 'bg-gray-400 text-white' : 'bg-gray-100 text-gray-700';
+  const baseClasses = 'border';
+  if (status === 'error') return `${baseClasses} ${isNested ? 'bg-red-500 text-white border-red-600' : 'bg-red-50 text-red-700 border-red-200'}`;
+  if (status === 'processing') return `${baseClasses} ${isNested ? 'bg-amber-500 text-white border-amber-600' : 'bg-amber-50 text-amber-700 border-amber-200'}`;
+  if (status === 'completed') return `${baseClasses} ${isNested ? 'bg-emerald-500 text-white border-emerald-600' : 'bg-emerald-50 text-emerald-700 border-emerald-200'}`;
+  if (status === 'mixed') return `${baseClasses} bg-orange-50 text-orange-700 border-orange-200`;
+  return `${baseClasses} ${isNested ? 'bg-gray-400 text-white border-gray-500' : 'bg-gray-50 text-gray-700 border-gray-200'}`;
 };
 
 const getStatusText = (status: string | undefined) => {
@@ -136,7 +159,7 @@ const getStatusText = (status: string | undefined) => {
   if (status === 'error') return 'Error';
   if (status === 'completed') return 'Done';
   if (status === 'mixed') return 'Mixed';
-  return status || '';
+  return status ? status.charAt(0).toUpperCase() + status.slice(1) : ''; // Capitalize status if unknown
 };
 
 // --- Computed property to get combined timeline events for a sub-agent group ---
@@ -145,6 +168,54 @@ const getTimelineEventsForGroup = (groupId: string | undefined): TimelineEvent[]
     return [];
   }
   return props.subAgentTimelines[groupId].events || []; // Directly return the events array
+};
+
+// Process reasoning chunks into a plan object
+const getReasoningPlan = (events: TimelineEvent[]) => {
+  const reasoningStart = events.find(e => e.type === 'reasoning_start') as TimelineReasoningStartEvent | undefined;
+  const reasoningChunks = events.filter(e => e.type === 'reasoning_chunk') as TimelineReasoningContentEvent[];
+  
+  if (!reasoningStart && reasoningChunks.length === 0) return null;
+
+  const fullContent = reasoningChunks.map(chunk => chunk.content).join('');
+  try {
+    const planData = JSON.parse(fullContent);
+    if (planData && (typeof planData.thoughts === 'string' || Array.isArray(planData.plan))) {
+        return planData;
+    }
+    return { raw: fullContent || "Processing reasoning..." }; // If JSON but not expected structure
+  } catch {
+    return { raw: fullContent || "Processing reasoning..." }; // Not JSON or empty
+  }
+};
+
+// Process reflection events
+const getReflectionInfo = (events: TimelineEvent[]) => {
+  const reflectionEvents = events.filter(e => 
+    ['reflection_start', 'reflection_step', 'reflection_content', 'reflection_end'].includes(e.type)
+  );
+  
+  if (reflectionEvents.length === 0) return null;
+  
+  return {
+    hasReflection: true,
+    events: reflectionEvents as (TimelineReflectionStartEvent | TimelineReflectionStepEvent | TimelineReflectionContentEvent | TimelineReflectionEndEvent)[] // Added cast for clarity
+  };
+};
+
+// Format plan display
+const formatPlanDisplay = (plan: { thoughts?: string; plan?: string[]; raw?: string } | null) => {
+  if (!plan) return "";
+  if (plan.raw) return getMarkedContent(plan.raw); // Render raw content as markdown
+
+  const parts = [];
+  if (plan.thoughts) {
+    parts.push(`**Reasoning:**\n${plan.thoughts}`);
+  }
+  if (plan.plan && Array.isArray(plan.plan)) {
+    parts.push(`**Plan:**\n${plan.plan.map((step, i) => `${i + 1}. ${step}`).join('\n')}`);
+  }
+  return getMarkedContent(parts.join('\n\n'));
 };
 
 // watchEffect(() => {
@@ -184,7 +255,7 @@ const getTimelineEventsForGroup = (groupId: string | undefined): TimelineEvent[]
           <div class="flex items-center space-x-1.5">
             <component :is="expandedTools[group.id] ? ChevronDownIcon : ChevronRightIcon" class="h-3.5 w-3.5 text-gray-400 flex-shrink-0"></component>
             <component
-              :is="getToolTypeIcon(group.icon, group.type as 'tool' | 'sub_agent' | undefined)"
+              :is="getToolTypeIcon(group.icon || group.name, group.type as 'tool' | 'sub_agent' | undefined)"
               :class="['h-4 w-4 flex-shrink-0', group.type === 'sub_agent' ? 'text-indigo-600' : 'text-gray-500']"
               aria-hidden="true"
             />

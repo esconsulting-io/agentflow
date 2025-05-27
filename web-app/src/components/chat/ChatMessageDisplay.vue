@@ -1,12 +1,18 @@
 <script setup lang="ts">
-import { ref, computed, watch, nextTick } from 'vue';
-import type { Message, DisplayToolResponse, GroupedToolResponse } from './composables/useChatState'; // Import shared types
-import { ChevronDownIcon, ChevronRightIcon, ArrowPathIcon, XCircleIcon, CalculatorIcon, CloudIcon, SparklesIcon } from '@heroicons/vue/24/outline'; // Keep outline icons here
-import { SparklesIcon as SparklesIconSolid } from '@heroicons/vue/24/solid'; // Import solid version separately
-import { marked } from 'marked'; // Needed for getMarkedContent
-import hljs from 'highlight.js'; // Needed for getMarkedContent
+import { ref, watch, nextTick } from 'vue';
+import type { Message, DisplayToolResponse, GroupedToolResponse } from './composables/useChatState';
+import type { TimelineEvent } from './composables/useToolStateandLogic';
+import { ChevronDownIcon, ChevronRightIcon, ArrowPathIcon, XCircleIcon, SparklesIcon } from '@heroicons/vue/24/outline';
+import { SparklesIcon as SparklesIconSolid } from '@heroicons/vue/24/solid';
+import { marked } from 'marked';
+import hljs from 'highlight.js';
+import { 
+  LightBulbIcon, 
+  DocumentTextIcon, 
+  AdjustmentsHorizontalIcon,
+  CheckCircleIcon 
+} from '@heroicons/vue/24/outline';
 
-// Import ToolDisplay component (will be created/populated later)
 import ToolDisplay from './ToolDisplay.vue';
 
 // --- Props ---
@@ -15,18 +21,19 @@ const props = defineProps<{
   isLoading: boolean;
   activeToolCallInfo: { name: string; iconComponent: any | null } | null;
   expandedTools: { [key: string]: boolean };
-  subAgentTimelines: Record<string, Array<{ type: 'thought' | 'tool'; data: any; id: string }>>;
+  subAgentTimelines?: Record<string, {
+    events: Array<TimelineEvent>;
+    status: 'in_progress' | 'completed' | 'error';
+  }>;
   prettyPrintFn: (data: any) => string;
-  hasFinalContentStarted: boolean; // Pass this down from the parent
+  hasFinalContentStarted: boolean;
 }>();
 
 // --- Emits ---
-// Define emits for actions needed in the parent, e.g., toggling tool expansion
 const emit = defineEmits<{
   (e: 'toggleToolExpansion', callId: string): void;
   (e: 'copyToClipboard', text: string): void;
   (e: 'retryToolCall', toolCall: DisplayToolResponse): void;
-  // Add other emits later if needed (e.g., for retry buttons)
 }>();
 
 // --- Configure marked ONCE during setup ---
@@ -35,46 +42,30 @@ marked.use({
   breaks: true,
   renderer: {
     code(code, language) {
-      if (language && hljs.getLanguage(language)) {
-        try {
-          return `<pre><code class="hljs language-${language}">${hljs.highlight(code, { language }).value}</code></pre>`
-        } catch { /* ignore */ }
-      }
-      try {
-         return `<pre><code class="hljs">${hljs.highlightAuto(code).value}</code></pre>`
-      } catch { /* ignore */ }
-      return `<pre><code>${code}</code></pre>` // Fallback
+      const validLanguage = language && hljs.getLanguage(language);
+      const highlightedCode = validLanguage
+        ? hljs.highlight(code, { language, ignoreIllegals: true }).value
+        : hljs.highlightAuto(code).value;
+      // Ensure hljs class is present for styling
+      return `<pre class="hljs custom-scrollbar"><code class="language-${validLanguage ? language : 'plaintext'}">${highlightedCode}</code></pre>`;
     }
   }
 });
-// --- End marked configuration ---
 
 // --- Local State & Logic for this component ---
 const messageContainer = ref<HTMLDivElement | null>(null);
-const autoScroll = ref(true); // Keep auto-scroll preference local
+const autoScroll = ref(true);
 
-// Helper function moved from ChatInterface
-// Consider moving to a shared utils or composable later
 const getMarkedContent = (content: string): string => {
   try {
-    // Explicitly cast the result to string
     const rawHtml = marked(content) as string;
-    // SANITIZE if needed
     return rawHtml;
   } catch (e) {
     console.error('[ChatMessageDisplay] Error rendering markdown:', e);
-    return `<p>Error rendering content.</p>`
+    return `<p class="text-red-500">Error rendering content.</p>`; // Added error styling
   }
 }
 
-// Helper function moved from ChatInterface
-// Consider moving to a shared utils or composable later
-const splitRunningText = (toolName: string | null | undefined): string[] => {
-  const text = `Running ${toolName || ''}...`;
-  return text.split('');
-};
-
-// Scroll logic moved from ChatInterface
 const scrollToBottom = async () => {
   if (!autoScroll.value || !messageContainer.value) return;
   await nextTick();
@@ -83,43 +74,28 @@ const scrollToBottom = async () => {
   }
 };
 
-// Watch for new messages to trigger scroll
-watch(() => props.messages.length, async () => {
-  await scrollToBottom();
-}, { flush: 'post' }); // Use flush: 'post' to wait for DOM updates
+watch(() => props.messages.length, () => scrollToBottom(), { flush: 'post' });
+watch(() => props.messages[props.messages.length - 1]?.content, () => scrollToBottom(), { flush: 'post' });
+watch(() => props.messages[props.messages.length - 1]?.toolResponses?.length, () => scrollToBottom(), { flush: 'post' });
+watch(() => props.messages[props.messages.length - 1]?.planDetails?.status, 
+  (newStatus) => { if (newStatus && newStatus !== 'pending') scrollToBottom(); }, 
+  { flush: 'post', deep: true }
+);
 
-// Also watch for changes within the last message (streaming content)
-watch(() => props.messages[props.messages.length - 1]?.content, async () => {
-    await scrollToBottom();
-}, { flush: 'post' });
-
-// Watch for tool responses appearing/changing in the last message
-watch(() => props.messages[props.messages.length - 1]?.toolResponses?.length, async () => {
-    await scrollToBottom();
-}, { flush: 'post' });
-
-// Watch for planDetails appearing or changing status in the last message
-watch(() => props.messages[props.messages.length - 1]?.planDetails?.status, async (newStatus, oldStatus) => {
-    if (newStatus && newStatus !== 'pending') { // Scroll when plan is completed or errored
-        await scrollToBottom();
+const parsePlanContent = (text: string) => {
+  try {
+    const parsed = JSON.parse(text);
+    if (parsed && (parsed.thoughts || parsed.plan)) {
+      return parsed;
     }
-}, { flush: 'post', deep: true });
-
-// Lifecycle hook if initial scroll is needed (e.g., on page load/reload)
-// onMounted(scrollToBottom); // Optional: Depends if initial scroll is desired
-
-// <<< Computed property to check if a message *has content or tools* >>>
-// Renaming slightly for clarity, but logic is the same
-const messageHasRenderableContent = (message: Message): boolean => {
-  const hasContent = message.content && message.content.trim() !== '';
-  const hasTools = !!(message.groupedToolResponses && message.groupedToolResponses.length > 0);
-  return hasContent || hasTools;
+  } catch {}
+  return null;
 };
 
 </script>
 
 <template>
-  <div ref="messageContainer" class="flex-1 overflow-y-auto p-4 space-y-4">
+  <div ref="messageContainer" class="flex-1 overflow-y-auto p-4 space-y-4 custom-scrollbar">
     <!-- Removed Indicator from here -->
 
     <template v-for="(message, messageIndex) in messages" :key="message.id">
@@ -138,58 +114,133 @@ const messageHasRenderableContent = (message: Message): boolean => {
       </div>
 
       <!-- Assistant Message Slot -->
-      <div v-else-if="message.role === 'assistant'" class="flex flex-col space-y-2">
+      <div v-else-if="message.role === 'assistant'" class="flex flex-col space-y-3">
 
          <!-- 1. Display Indicator (if applicable) -->
          <div v-if="messageIndex === messages.length - 1 && activeToolCallInfo"
-              class="flex items-center justify-start pl-0 p-2 text-sm text-gray-500 h-8 bg-white">
-              <div class="flex items-center space-x-1.5">
-                  <!-- Icon Rendering -->
-                  <component
-                    v-if="activeToolCallInfo.iconComponent"
-                    :is="activeToolCallInfo.iconComponent"
-                    :class="['h-5 w-5', activeToolCallInfo.name && activeToolCallInfo.name.toLowerCase().includes('planning') ? 'text-purple-500 animate-pulse' : activeToolCallInfo.name && activeToolCallInfo.name.toLowerCase().includes('thinking') ? 'text-blue-500 animate-pulse' : 'text-gray-400']"
-                    aria-hidden="true"
-                  />
-                  <!-- Text -->
-                  <span class="character-highlight-text">
-                      <span v-for="(char, index) in activeToolCallInfo.name.split('')" :key="index" :style="{ animationDelay: `${index * 0.08}s` }">
-                          {{ char === ' ' ? '&nbsp;' : char }}
-                      </span>
-                  </span>
-               </div>
-         </div>
+              class="flex items-center justify-start pl-1 py-2 text-sm text-gray-600 h-8">
+          <div class="flex items-center space-x-2 bg-white px-3 py-1.5 rounded-lg shadow-sm border border-gray-200">
+            <component
+              v-if="activeToolCallInfo.iconComponent"
+              :is="activeToolCallInfo.iconComponent"
+              :class="['h-5 w-5', activeToolCallInfo.name && activeToolCallInfo.name.toLowerCase().includes('planning') ? 'text-purple-500 animate-pulse' : activeToolCallInfo.name && activeToolCallInfo.name.toLowerCase().includes('thinking') ? 'text-blue-500 animate-pulse' : 'text-gray-400']"
+            />
+            <span class="character-highlight-text">
+              <span v-for="(char, index) in activeToolCallInfo.name.split('')" :key="index" :style="{ animationDelay: `${index * 0.08}s` }">
+                {{ char === ' ' ? '&nbsp;' : char }}
+              </span>
+            </span>
+          </div>
+        </div>
 
          <!-- 2. Display Planner Output -->
-         <div v-if="message.planDetails"
-              class="my-1 p-0">
-            <div class="bg-gray-50 rounded-lg shadow-sm border border-gray-200">
-                <button @click="message.planDetails && (message.planDetails.isExpanded = !message.planDetails.isExpanded)" class="flex items-center justify-between w-full text-left px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-100 focus:outline-none rounded-t-lg">
-                <span class="flex items-center">
-                    <SparklesIconSolid class="h-4 w-4 inline-block mr-2 text-purple-600" />
-                    Agent Plan {{ message.planDetails.status === 'error' ? '(Error Finalizing Plan)' : '' }}
+         <div v-if="message.planDetails && (!message.toolResponses || message.toolResponses.length === 0 || (message.toolResponses[0] && message.toolResponses[0].execution_context?.agent_name === 'MasterAgent'))" class="my-2">
+           <div class="bg-gradient-to-r from-purple-50 to-indigo-50 rounded-lg shadow-sm border border-purple-200 overflow-hidden">
+             <button 
+               @click="message.planDetails && (message.planDetails.isExpanded = !message.planDetails.isExpanded)" 
+               class="flex items-center justify-between w-full text-left px-4 py-3 hover:bg-purple-100/50 focus:outline-none focus:ring-2 focus:ring-purple-500 focus:ring-inset transition-colors"
+             >
+               <span class="flex items-center gap-2">
+                 <SparklesIconSolid class="h-5 w-5 text-purple-600" />
+                 <span class="font-medium text-gray-900">
+                   Agent Plan
+                   <span v-if="message.planDetails.status === 'error'" class="text-red-600 text-sm ml-2">(Error)</span>
+                 </span>
                 </span>
-                <ChevronDownIcon v-if="message.planDetails" :class="{'transform rotate-180': message.planDetails.isExpanded, 'h-5 w-5 text-gray-500 transition-transform duration-200': true}" />
+               <ChevronDownIcon 
+                 v-if="message.planDetails" 
+                 :class="['h-5 w-5 text-gray-500 transition-transform duration-200', message.planDetails.isExpanded ? 'rotate-180' : '']" 
+               />
                 </button>
-                <div v-if="message.planDetails && message.planDetails.isExpanded" class="px-3 pb-2 pt-1 border-t border-gray-200">
-                    <div v-if="message.planDetails.error" class="mt-2 text-red-600 prose prose-sm max-w-none">
-                        <p><strong>Planner Error:</strong> {{ typeof message.planDetails.error === 'string' ? message.planDetails.error : message.planDetails.error.message }}</p>
-                        <pre v-if="typeof message.planDetails.error === 'object' && message.planDetails.error.details" class="mt-1 text-xs whitespace-pre-wrap bg-red-50 p-1 rounded">{{ prettyPrintFn(message.planDetails.error.details) }}</pre>
-                    </div>
-                    <pre v-else-if="message.planDetails.text && message.planDetails.text.trim() !== ''" class="mt-2 text-xs whitespace-pre-wrap bg-white p-2 rounded border border-gray-200 max-h-60 overflow-y-auto">{{ message.planDetails.text }}</pre>
-                    <p v-else-if="!message.planDetails.error" class="mt-2 text-xs text-gray-500"><em>The planner ran but did not produce specific steps for this phase.</em></p>
+             
+             <Transition name="plan-expand">
+               <div v-if="message.planDetails && message.planDetails.isExpanded" class="px-4 pb-4 pt-3 border-t border-purple-200 bg-white">
+                 <!-- Error state -->
+                 <div v-if="message.planDetails.error" class="mt-2">
+                   <div class="bg-red-50 border border-red-200 rounded-lg p-3">
+                     <p class="text-sm font-medium text-red-800 mb-1">Planning Error:</p>
+                     <p class="text-sm text-red-700">{{ typeof message.planDetails.error === 'string' ? message.planDetails.error : message.planDetails.error.message }}</p>
+                     <pre v-if="typeof message.planDetails.error === 'object' && message.planDetails.error.details" class="mt-2 text-xs bg-red-100 p-2 rounded overflow-x-auto text-red-800 custom-scrollbar">{{ prettyPrintFn(message.planDetails.error.details) }}</pre>
+                   </div>
+                 </div>
+                 
+                 <!-- Plan content -->
+                 <div v-else-if="message.planDetails.text && message.planDetails.text.trim() !== ''" class="mt-2">
+                   <!-- Try to parse and format the plan -->
+                   <div v-if="parsePlanContent(message.planDetails.text)" class="space-y-3 text-sm text-gray-800">
+                     <div v-if="parsePlanContent(message.planDetails.text).thoughts" class="space-y-1">
+                       <h4 class="font-semibold text-gray-700 flex items-center gap-1.5"><LightBulbIcon class="h-4 w-4 text-amber-500" />Reasoning</h4>
+                       <p class="leading-relaxed pl-6">{{ parsePlanContent(message.planDetails.text).thoughts }}</p>
+                     </div>
+                     
+                     <div v-if="parsePlanContent(message.planDetails.text).plan && parsePlanContent(message.planDetails.text).plan.length > 0" class="space-y-1">
+                       <h4 class="font-semibold text-gray-700 flex items-center gap-1.5"><DocumentTextIcon class="h-4 w-4 text-blue-500" />Execution Plan</h4>
+                       <ol class="list-decimal list-inside space-y-1.5 pl-6">
+                         <li v-for="(step, index) in parsePlanContent(message.planDetails.text).plan" :key="index" class="leading-relaxed">{{ step }}</li>
+                       </ol>
+                     </div>
+                   </div>
+                   
+                   <!-- Fallback to raw display if parsing fails -->
+                   <pre v-else class="text-xs bg-gray-50 p-3 rounded-lg overflow-x-auto text-gray-700 border border-gray-200 custom-scrollbar">{{ message.planDetails.text }}</pre>
+                 </div>
+                 
+                 <!-- No plan message -->
+                 <p v-else-if="!message.planDetails.error" class="mt-2 text-sm text-gray-500 italic">The agent processed this request without requiring explicit planning steps.</p>
+               </div>
+             </Transition>
+           </div>
+         </div>
+
+         <!-- 3. Display Reflection details (if any) -->
+         <div v-if="message.reflectionDetails && message.reflectionDetails.steps.length > 0" class="my-2">
+           <div class="bg-gradient-to-r from-amber-50 to-orange-50 rounded-lg shadow-sm border border-amber-200 overflow-hidden">
+             <div class="px-4 py-3 flex items-center gap-2">
+               <SparklesIcon class="h-5 w-5 text-amber-600" />
+               <span class="font-medium text-gray-900">Self-Reflection</span>
+               <span v-if="message.reflectionDetails.finalStatus" class="text-sm text-gray-600">
+                 ({{ message.reflectionDetails.finalStatus.replace(/_/g, ' ') }})
+               </span>
+             </div>
+             <div class="px-4 pb-4 pt-3 space-y-2 bg-white border-t border-amber-200">
+               <template v-for="(step, index) in message.reflectionDetails.steps" :key="index">
+                 <div v-if="step.type === 'assessment'" class="flex items-start gap-2 text-sm">
+                   <AdjustmentsHorizontalIcon class="h-4 w-4 text-amber-600 mt-0.5 flex-shrink-0" />
+                   <div>
+                     <span class="font-medium text-gray-700">{{ step.summary || 'Assessment' }}</span>
+                     <span v-if="step.is_adequate !== undefined" :class="['ml-2 text-xs px-2 py-0.5 rounded-full font-medium', step.is_adequate ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700']">
+                       {{ step.is_adequate ? 'Adequate' : 'Needs Refinement' }}
+                     </span>
+                   </div>
+                 </div>
+                 
+                 <div v-else-if="step.type === 'refinement_start'" class="flex items-center gap-2 text-sm text-gray-700">
+                   <DocumentTextIcon class="h-4 w-4 text-blue-600 flex-shrink-0" />
+                   <span>Refining response...</span>
+                 </div>
+                 
+                 <div v-else-if="step.type === 'refinement_end'" class="flex items-center gap-2 text-sm text-gray-700">
+                   <CheckCircleIcon class="h-4 w-4 text-green-600 flex-shrink-0" />
+                   <span>Refinement complete.</span>
+                 </div>
+                 
+                 <div v-else-if="step.type === 'reflection_end'" class="flex items-center gap-2 text-sm text-gray-700">
+                   <CheckCircleIcon class="h-4 w-4 text-green-600 flex-shrink-0" />
+                   <span>Reflection {{ step.status || 'completed' }}.</span>
+                 </div>
+               </template>
                 </div>
             </div>
          </div>
 
-         <!-- 3. Assistant Text Content (Now after plan) -->
+         <!-- 4. Assistant Text Content (Now after plan) -->
          <!-- Only render this div if there's actual content OR if there's no plan and no tools (to avoid empty assistant bubbles) -->
          <div v-if="message.content && message.content.trim() !== ''" 
-              class="bg-gray-100 rounded-lg px-4 py-2 max-w-3xl">
-              <div v-html="getMarkedContent(message.content)" class="prose prose-sm"></div>
+              class="bg-gray-100 rounded-lg px-4 py-3 max-w-none">
+              <div v-html="getMarkedContent(message.content)" class="prose prose-sm max-w-none"></div>
          </div>
 
-         <!-- 4. Tool Display Area (Now after plan and content) -->
+         <!-- 5. Tool Display Area (Now after plan and content) -->
          <ToolDisplay
               v-if="message.groupedToolResponses && message.groupedToolResponses.length > 0"
               :grouped-tool-responses="message.groupedToolResponses"
@@ -204,7 +255,7 @@ const messageHasRenderableContent = (message: Message): boolean => {
          <!-- Fallback for an assistant message that has no plan, no content, and no tools -->
          <!-- This can happen if the stream ends prematurely or if an error occurs before any output -->
          <div v-if="!message.planDetails && (!message.content || message.content.trim() === '') && (!message.groupedToolResponses || message.groupedToolResponses.length === 0) && messageIndex === messages.length - 1 && !isLoading && !activeToolCallInfo"
-              class="text-sm text-gray-500 italic ml-0 md:ml-8">
+              class="text-sm text-gray-500 italic py-2">
            Assistant is finalizing...
          </div>
 
@@ -255,5 +306,93 @@ const messageHasRenderableContent = (message: Message): boolean => {
 
 .h-8 {
     height: 2rem;
+}
+
+/* Plan expansion animation */
+.plan-expand-enter-active,
+.plan-expand-leave-active {
+  transition: all 0.3s ease-out;
+  max-height: 1000px; /* Increased for potentially long content */
+}
+
+.plan-expand-enter-from,
+.plan-expand-leave-to {
+  opacity: 0;
+  max-height: 0;
+  padding-top: 0;
+  padding-bottom: 0;
+  margin-top: 0;
+  margin-bottom: 0;
+  overflow: hidden;
+}
+
+/* Tool card styles */
+.tool-content-header {
+  @apply text-xs font-semibold text-gray-600 uppercase tracking-wide mb-1.5;
+}
+
+.tool-data-display {
+  @apply bg-gray-50 text-gray-800 p-3 rounded-md text-xs font-mono overflow-x-auto border border-gray-200;
+}
+
+.tool-error-display {
+  @apply bg-red-50 text-red-800 border-red-200;
+}
+
+.tool-result-display {
+  @apply bg-emerald-50 text-emerald-800 border-emerald-200;
+}
+
+.copy-button {
+  @apply absolute top-2 right-2 p-1.5 bg-white/80 hover:bg-white rounded-md shadow-sm opacity-0 transition-all duration-200 border border-gray-200;
+}
+
+.relative:hover .copy-button {
+  @apply opacity-100;
+}
+
+/* Nested tool styles */
+.nested-tool-event {
+  @apply relative;
+}
+
+.nested-args {
+  @apply text-xs bg-gray-100;
+}
+
+/* Status pill improvements */
+.status-pill {
+  @apply inline-flex items-center justify-center min-w-[60px];
+}
+
+.custom-scrollbar::-webkit-scrollbar { width: 6px; height: 6px; }
+.custom-scrollbar::-webkit-scrollbar-track { @apply bg-gray-100 rounded-full; }
+.custom-scrollbar::-webkit-scrollbar-thumb { @apply bg-gray-300 rounded-full; }
+.custom-scrollbar::-webkit-scrollbar-thumb:hover { @apply bg-gray-400; }
+
+/* Adjusted prose pre/code styling for highlight.js compatibility */
+.prose :deep(pre.hljs) { /* Target pre with hljs class */
+  background-color: #f3f4f6; /* Tailwind gray-100 */
+  color: #1f2937; /* Tailwind gray-800 */
+  padding: 1rem;
+  border-radius: 0.375rem; /* 6px */
+  overflow-x: auto;
+  margin-top: 1em;
+  margin-bottom: 1em;
+}
+
+.prose :deep(pre.hljs code) {
+  background-color: transparent;
+  color: inherit;
+  padding: 0;
+}
+
+/* Fallback for non-highlighted code if any, can be removed if hljs always applies */
+.prose :deep(code:not(.hljs)) { 
+  background-color: #e5e7eb; /* Tailwind gray-200 */
+  color: #111827; /* Tailwind gray-900 */
+  padding: 0.125rem 0.25rem;
+  border-radius: 0.25rem;
+  font-size: 0.875em;
 }
 </style>
