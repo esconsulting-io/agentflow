@@ -279,9 +279,40 @@ export function useChatApiAndStream({
   const handleStreamChunk = (data: StreamChunk, targetMessage: Message) => {
       const originalContext = data.execution_context;
       const parentContext = (data as any).parent_execution_context; 
-      const isForwardedSubAgentChunk = originalContext?.agent_name &&
+      
+      // Check if this chunk is from a sub-agent
+      // For reasoning/reflection chunks, we need to check if there's an active sub-agent call
+      let isSubAgentChunk = false;
+      
+      if (originalContext?.agent_name && originalContext.agent_name !== PRIMARY_AGENT_NAME) {
+          // This chunk is from a sub-agent
+          isSubAgentChunk = true;
+      } else if (['reasoning_start', 'reasoning_chunk', 'reasoning_end', 'reflection_start', 
+                  'reflection_step', 'content_refinement_start', 'content_refinement_end', 
+                  'reflection_end'].includes(data.type)) {
+          // Check if we have an active sub-agent call that would own these chunks
+          // Look through active tool calls to see if any are sub-agents
+          if (targetMessage.toolResponses) {
+              const activeSubAgent = targetMessage.toolResponses.find(tr => 
+                  tr.status === 'processing' && 
+                  tr.execution_context?.callable_type === 'sub_agent'
+              );
+              if (activeSubAgent) {
+                  // These reasoning/reflection chunks belong to the sub-agent
+                  isSubAgentChunk = true;
+                  // Set the parent context manually so updateSubAgentContent can process it
+                  (data as any).parent_execution_context = {
+                      tool_call_id: activeSubAgent.tool_call_id,
+                      tool_name: activeSubAgent.name,
+                      agent_name: PRIMARY_AGENT_NAME
+                  };
+              }
+          }
+      }
+      
+      const isForwardedSubAgentChunk = isSubAgentChunk || (originalContext?.agent_name &&
                                    originalContext.agent_name !== PRIMARY_AGENT_NAME &&
-                                   parentContext;
+                                   parentContext);
 
       if (isForwardedSubAgentChunk) {
           // Delegate to updateSubAgentContent, which now also needs to handle these new chunk types
@@ -291,15 +322,15 @@ export function useChatApiAndStream({
 
           // Indicator logic for sub-agent's internal reasoning/reflection
           if (data.type === 'reasoning_start') {
-              setIndicator(`Reasoning (${originalContext?.agent_name})...`, 'thinking');
+              setIndicator(`Reasoning (${originalContext?.agent_name || 'Sub-Agent'})...`, 'thinking');
           } else if (data.type === 'reflection_start') {
-              setIndicator(`Reflecting (${originalContext?.agent_name})...`, 'thinking');
+              setIndicator(`Reflecting (${originalContext?.agent_name || 'Sub-Agent'})...`, 'thinking');
           } else if (data.type === 'reasoning_end' || data.type === 'reflection_end') {
               // If sub-agent finishes reasoning/reflection, what should indicator show?
               // Probably back to the sub-agent running or its next tool.
               // This requires a bit more state or context. For now, maybe:
-              if (parentContext?.agent_name) {
-                  setIndicator(`Running ${parentContext.agent_name}...`, 'sub_agent_icon');
+              if (parentContext?.agent_name || originalContext?.agent_name) {
+                  setIndicator(`Running ${originalContext?.agent_name || 'Sub-Agent'}...`, 'sub_agent_icon');
               }
           }
           // Tool start/end for sub-agent's tools are already handled.
