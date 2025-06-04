@@ -1014,8 +1014,19 @@ export function useChatApiAndStream({
                               }
                               assistantMessageReactive.groupedToolResponses = computeGroupedTools(
                                   assistantMessageReactive.toolResponses,
-                                  subAgentTimelines // Pass reactive state directly
+                                  subAgentTimelines // Pass reactive state directly for computation
                               );
+                              // PERSIST subAgentTimelines to the message
+                              if (Object.keys(subAgentTimelines).length > 0) {
+                                  try {
+                                      assistantMessageReactive.subAgentTimelines = JSON.parse(JSON.stringify(subAgentTimelines));
+                                      DEBUG && console.log(`[API Stream] Persisted subAgentTimelines for message ${assistantMessageReactive.id}`, assistantMessageReactive.subAgentTimelines);
+                                  } catch (cloneError) {
+                                      console.error("[API Stream] Error cloning subAgentTimelines for persistence:", cloneError);
+                                      // Fallback: store a reference, though this is not ideal for historical state
+                                      // assistantMessageReactive.subAgentTimelines = subAgentTimelines; 
+                                  }
+                              }
                               break; // Exit stream reading loop
                           }
                           if (buffer.length > MAX_BUFFER_SIZE) { // Buffer overflow protection
@@ -1050,6 +1061,17 @@ export function useChatApiAndStream({
                       groupedToolResponses: grouped,
                       // planDetails: data.planDetails // If non-streaming includes plan details
                   });
+
+                  // PERSIST subAgentTimelines to the message for non-streaming
+                  if (Object.keys(subAgentTimelines).length > 0) {
+                      try {
+                          assistantMessageReactive.subAgentTimelines = JSON.parse(JSON.stringify(subAgentTimelines));
+                          DEBUG && console.log(`[API Stream] Persisted subAgentTimelines for non-streaming message ${assistantMessageReactive.id}`, assistantMessageReactive.subAgentTimelines);
+                      } catch (cloneError) {
+                          console.error("[API Stream] Error cloning subAgentTimelines for non-streaming persistence:", cloneError);
+                      }
+                  }
+
                   setIndicator(null, null); // Clear indicator after non-streaming response
               }
               isRetrying.value = false; // Reset retry state on success

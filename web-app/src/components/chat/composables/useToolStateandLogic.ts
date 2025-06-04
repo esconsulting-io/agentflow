@@ -625,7 +625,18 @@ export function useToolStateAndLogic() {
             const toolEvent = timeline.events.find(event => event.type === 'tool' && event.id === toolEndChunk.tool_call_id) as TimelineToolEvent | undefined;
             if (toolEvent) {
                 toolEvent.data.status = toolEndChunk.has_error ? 'error' : 'completed';
-                toolEvent.data.result = toolEndChunk.result;
+                
+                // Consistent result parsing for nested tools
+                let parsedNestedResult = toolEndChunk.result;
+                if (typeof toolEndChunk.result === 'string') {
+                    try {
+                        parsedNestedResult = JSON.parse(toolEndChunk.result);
+                    } catch (e) {
+                        // If parsing fails, keep the original string result
+                        DEBUG_TOOL_STATE && console.warn(`[Timeline: ${parentToolCallId}] Failed to parse nested tool result string for ${toolEndChunk.tool_name}:`, e, toolEndChunk.result);
+                    }
+                }
+                toolEvent.data.result = parsedNestedResult;
                 toolEvent.data.timestamp_end = toolEndChunk.timestamp ? new Date(toolEndChunk.timestamp).getTime() : Date.now();
             }
         }

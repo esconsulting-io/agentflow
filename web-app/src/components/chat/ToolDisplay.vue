@@ -29,6 +29,8 @@ import {
   MagnifyingGlassIcon
 } from '@heroicons/vue/24/outline';
 import { SparklesIcon as SparklesIconSolid, LightBulbIcon as LightBulbIconSolid } from '@heroicons/vue/24/solid';
+// Import the new AgentTimelineDisplay component
+import AgentTimelineDisplay from './AgentTimelineDisplay.vue';
 // Note: Using AcademicCapIcon as brain icon substitute
 import { marked } from 'marked';
 import hljs from 'highlight.js';
@@ -49,12 +51,9 @@ import type {
   TimelineToolEvent,
   TimelinePlanningStartEvent,
   TimelinePlanningContentEvent,
-  TimelinePlanningEndEvent,
-  // Import the result and error types for cognitive phases
-  PlanResult,
-  ThinkingResult,
-  ReflectionResult,
-  CognitivePhaseError
+  TimelinePlanningEndEvent
+  // We no longer need PlanResult, ThinkingResult, ReflectionResult, CognitivePhaseError here
+  // as they are handled by AgentTimelineDisplay
 } from './composables/useToolStateandLogic'; 
 
 // --- Props ---
@@ -76,9 +75,10 @@ const emit = defineEmits<{
 }>();
 
 // --- Local State ---
-const expandedReasoningBlocks = ref<{ [key: string]: boolean }>({});
-const expandedReflectionBlocks = ref<{ [key: string]: boolean }>({});
-const expandedSubAgentSections = ref<{ [key: string]: boolean }>({});
+// These are no longer needed here as AgentTimelineDisplay handles its internal expansion states
+// const expandedReasoningBlocks = ref<{ [key: string]: boolean }>({});
+// const expandedReflectionBlocks = ref<{ [key: string]: boolean }>({});
+// const expandedSubAgentSections = ref<{ [key: string]: boolean }>({});
 
 // --- Configure marked ---
 marked.use({
@@ -150,9 +150,6 @@ const getStatusOrThoughtIcon = (itemType?: 'thought' | 'tool_status' | 'reasonin
     return BeakerIcon; // Fallback, though ideally this path isn't hit for status/thought
 };
 
-// Constants (if needed, e.g., for retry logic display)
-// Removed MAX_RETRIES as it's not used here
-
 // Helper to safely get tool_activity data
 const getToolDataFromTimelineEvent = (timelineEventData: any): DisplayToolResponse | null => {
     // Check for essential properties of a DisplayToolResponse-like object
@@ -189,6 +186,10 @@ const getTimelineEventsForGroup = (groupId: string | undefined): TimelineEvent[]
 };
 
 // Process reasoning chunks into a plan object
+// This helper is likely NOT needed here anymore if AgentTimelineDisplay handles its own content parsing.
+// However, if ToolDisplay itself renders any reasoning from Master Agent directly, it might be.
+// For now, assuming it's for sub-agent display, so removing.
+/*
 const getReasoningPlan = (events: TimelineEvent[]) => {
   const reasoningStart = events.find(e => e.type === 'reasoning_start') as TimelineReasoningStartEvent | undefined;
   const reasoningChunks = events.filter(e => e.type === 'reasoning_chunk') as TimelineReasoningContentEvent[];
@@ -207,8 +208,11 @@ const getReasoningPlan = (events: TimelineEvent[]) => {
     return { raw: fullContent || "Processing reasoning...", id: reasoningStart?.id || `reasoning_${Date.now()}` };
   }
 };
+*/
 
 // Process reflection events
+// Also likely not needed here if AgentTimelineDisplay handles it.
+/*
 const getReflectionInfo = (events: TimelineEvent[]) => {
   const reflectionEvents = events.filter(e => 
     ['reflection_start', 'reflection_step', 'reflection_content', 'refinement_start', 'refinement_content', 'refinement_end', 'reflection_end'].includes(e.type)
@@ -224,6 +228,7 @@ const getReflectionInfo = (events: TimelineEvent[]) => {
     id: reflectionStart?.id || `reflection_${Date.now()}`
   };
 };
+*/
 
 // Format task delegation
 const formatTaskDelegation = (args: any): string => {
@@ -239,6 +244,8 @@ const formatTaskDelegation = (args: any): string => {
 };
 
 // Parse reasoning content from a single event
+// Not needed here, moved to AgentTimelineDisplay
+/*
 const parseReasoningContent = (event: TimelineEvent) => {
   if (event.type !== 'reasoning_chunk') return null;
   
@@ -255,8 +262,11 @@ const parseReasoningContent = (event: TimelineEvent) => {
     return null;
   }
 };
+*/
 
 // Format plan display
+// Not needed here, AgentTimelineDisplay handles plan formatting
+/*
 const formatPlanDisplay = (plan: { thoughts?: string; plan?: string[]; raw?: string } | null) => {
   if (!plan) return "";
   if (plan.raw) return getMarkedContent(plan.raw); // Render raw content as markdown
@@ -270,8 +280,11 @@ const formatPlanDisplay = (plan: { thoughts?: string; plan?: string[]; raw?: str
   }
   return getMarkedContent(parts.join('\n\n'));
 };
+*/
 
 // Helper to check if reasoning content should be shown
+// Not needed here, internal to AgentTimelineDisplay's logic for its own sections
+/*
 const shouldShowReasoningContent = (event: TimelineEvent, events: TimelineEvent[]): boolean => {
   if (event.type !== 'reasoning_chunk') return false;
   
@@ -284,177 +297,18 @@ const shouldShowReasoningContent = (event: TimelineEvent, events: TimelineEvent[
   }
   return false;
 };
+*/
 
 // Helper to check if reasoning is expanded
+// Not needed here
+/*
 const isReasoningExpanded = (event: TimelineEvent, events: TimelineEvent[]): boolean => {
   return shouldShowReasoningContent(event, events);
 };
+*/
 
-// Helper to check if reflection content should be shown
-const isReflectionExpanded = (event: TimelineEvent, events: TimelineEvent[]): boolean => {
-  if (!['reflection_step', 'reflection_content', 'refinement_start', 'refinement_content', 'refinement_end', 'reflection_end'].includes(event.type)) {
-    return false;
-  }
-  
-  // Find the most recent reflection_start event before this event
-  const eventIndex = events.findIndex(e => e.id === event.id);
-  for (let i = eventIndex - 1; i >= 0; i--) {
-    if (events[i].type === 'reflection_start') {
-      return expandedReflectionBlocks.value[events[i].id] ?? false;
-    }
-  }
-  return false;
-};
-
-// NEW HELPER FUNCTION to parse reasoning/thinking content from sub-agent timeline events
-const getParsedReasoningForEvent = (parsedResult: ThinkingResult | CognitivePhaseError | undefined): {
-  thoughts?: string;
-  summary?: string;
-  key_insights?: string[];
-  reasoning_steps?: Array<{ step: string; rationale?: string; evidence?: string[] }>;
-  rawContent?: string; // To hold original if parsing fails or error
-  isError?: boolean;
-  errorMessage?: string;
-} | null => {
-  if (!parsedResult) return null;
-
-  if ('isError' in parsedResult && parsedResult.isError) {
-    return { 
-      rawContent: parsedResult.originalContent ?? undefined, 
-      isError: true, 
-      errorMessage: parsedResult.message 
-    };
-  }
-
-  const result = parsedResult as ThinkingResult;
-  // Accommodate structures like ThinkingResult or simpler thoughts objects
-  if (result && (result.thoughts || result.summary || result.key_insights || result.reasoning_steps)) {
-    return {
-      thoughts: result.thoughts,
-      summary: result.summary,
-      key_insights: result.key_insights,
-      reasoning_steps: result.reasoning_steps,
-    };
-  }
-  // Fallback if the structure is not as expected, but not an explicit CognitivePhaseError
-  return { rawContent: JSON.stringify(parsedResult) }; 
-};
-
-// NEW HELPER FUNCTION to parse plan content from sub-agent timeline events
-const getParsedPlanForEvent = (parsedResult: PlanResult | CognitivePhaseError | undefined): { 
-  thoughts?: string; 
-  plan_steps?: Array<{ description: string; [key: string]: any }>;
-  rawContent?: string;
-  isError?: boolean;
-  errorMessage?: string;
-} | null => {
-  if (!parsedResult) return null;
-
-  if ('isError' in parsedResult && parsedResult.isError) {
-    return { 
-      rawContent: parsedResult.originalContent ?? undefined, 
-      isError: true, 
-      errorMessage: parsedResult.message 
-    };
-  }
-
-  const result = parsedResult as PlanResult;
-  
-  const thoughts = result.thoughts;
-  let processed_plan_steps: Array<{ description: string; [key: string]: any }> | undefined = undefined;
-
-  let source_plan_data: any = result.plan_steps;
-
-  // Fallback to legacy 'plan' field if plan_steps is not available or is not the primary structure expected
-  if (!source_plan_data && (result as any).plan && Array.isArray((result as any).plan)) {
-    source_plan_data = (result as any).plan;
-  }
-
-  if (source_plan_data && Array.isArray(source_plan_data)) {
-    processed_plan_steps = source_plan_data.map((step: any) => {
-      if (typeof step === 'string') {
-        return { description: step };
-      }
-      if (step && typeof step.description === 'string') {
-        return step; // It's already in the desired object format
-      }
-      // If it's an object but no description, or some other unexpected type, stringify it into description
-      return { description: String(step) }; 
-    }).filter(step => step.description); // Ensure steps have a description
-  }
-
-  if (thoughts || (processed_plan_steps && processed_plan_steps.length > 0)) {
-    return { thoughts, plan_steps: processed_plan_steps };
-  }
-  // Fallback to raw content if no structured thoughts or plan steps are found
-  return { rawContent: JSON.stringify(parsedResult) }; 
-};
-
-// NEW HELPER FUNCTION to parse reflection content from sub-agent timeline events
-const getParsedReflectionForEvent = (parsedResult: ReflectionResult | CognitivePhaseError | undefined): {
-  is_adequate?: boolean;
-  refined_response?: string;
-  critique?: string;
-  improvements?: string[];
-  quality_score?: number;
-  refinement_reasoning?: string;
-  raw_critique_text?: string; 
-  raw_refinement_text?: string;
-  rawContent?: string; 
-  isError?: boolean;
-  errorMessage?: string;
-} | null => {
-  if (!parsedResult) return null;
-
-  if ('isError' in parsedResult && parsedResult.isError) {
-    return { 
-      rawContent: parsedResult.originalContent ?? undefined, 
-      isError: true, 
-      errorMessage: parsedResult.message 
-    };
-  }
-  
-  const result = parsedResult as ReflectionResult;
-
-  // Check for ReflectionResult structure primarily
-  if (result && typeof result.is_adequate === 'boolean') {
-    return {
-      is_adequate: result.is_adequate,
-      refined_response: result.refined_response ?? undefined,
-      critique: result.critique ?? undefined,
-      improvements: result.improvements,
-      quality_score: result.quality_score,
-      refinement_reasoning: result.refinement_reasoning,
-    };
-  // This else-if block might be for handling simpler, non-standard reflection objects.
-  // Depending on strictness of backend, it might not be necessary.
-  } else if (result && ((result as any).critique || (result as any).refinementText)) {
-      const critiqueVal = (result as any).critique || (result as any).critiqueText;
-      const refinementVal = (result as any).refinementText;
-
-      return {
-          raw_critique_text: typeof critiqueVal === 'string' ? critiqueVal : undefined,
-          raw_refinement_text: typeof refinementVal === 'string' ? refinementVal : undefined,
-      };
-  }
-  return { rawContent: JSON.stringify(parsedResult) };
-};
-
-// watchEffect(() => {
-//   if (props.groupedToolResponses && props.subAgentTimelines) {
-//     const subAgentGroup = props.groupedToolResponses.find(g => g.type === 'sub_agent' && g.subAgentCall?.tool_call_id);
-//     if (subAgentGroup && subAgentGroup.subAgentCall?.tool_call_id) {
-//       const timelineKey = subAgentGroup.subAgentCall.tool_call_id;
-//       const timelineArray = getCombinedTimelineEvents(timelineKey); // Use the computed helper
-//       console.log(`[ToolDisplay] Combined Timeline for ${subAgentGroup.name} (Key: ${timelineKey}):`, JSON.parse(JSON.stringify(timelineArray || null)));
-//       if (timelineArray) {
-//         timelineArray.forEach(event => {
-//           console.log(`[ToolDisplay Combined Event for ${timelineKey}] type: ${event.type}, id: ${event.id}, data/content:`, JSON.parse(JSON.stringify(event)));
-//         });
-//       }
-//     }
-//   }
-// });
+// PARSING HELPERS (getParsedPlanForEvent, getParsedReasoningForEvent, getParsedReflectionForEvent)
+// ARE NOW IN AgentTimelineDisplay.vue AND SHOULD BE REMOVED FROM HERE.
 
 // Simple status indicators
 const getStatusIcon = (status: string | undefined) => {
@@ -463,7 +317,7 @@ const getStatusIcon = (status: string | undefined) => {
   return WrenchScrewdriverIcon;
 };
 
-// Format result for display
+// Format result for display (This one IS used for top-level tool calls by MasterAgent)
 const formatResult = (result: any): string => {
   if (!result) return 'No result';
   if (typeof result === 'string') return result;
@@ -478,12 +332,12 @@ const formatResult = (result: any): string => {
 };
 
 // --- Sub-agent section toggle ---
-const toggleSubAgentSection = (sectionType: string, groupId: string) => {
-  const key = `${sectionType}_${groupId}`;
-  expandedSubAgentSections.value[key] = !expandedSubAgentSections.value[key];
-};
+// The toggleSubAgentSection that managed specific internal sections (planning, thinking, reflection)
+// for a sub-agent's timeline has been effectively moved into AgentTimelineDisplay.vue.
+// This ToolDisplay component uses `emit('toggleToolExpansion', group.id)` for the main tool/sub-agent blocks.
 
 // --- Filtered timeline events (remove unnecessary start/end blocks) ---
+// This is used to feed events to AgentTimelineDisplay.vue
 const getFilteredTimelineEventsForGroup = (groupId: string | undefined): TimelineEvent[] => {
   if (!groupId || !props.subAgentTimelines || !props.subAgentTimelines[groupId]) {
     return [];
@@ -522,21 +376,35 @@ const getFilteredTimelineEventsForGroup = (groupId: string | undefined): Timelin
       // Keep all tool and thought events
       filteredEvents.push(...events);
     }
+    // Explicitly add request if it's the first event and a 'thought'
+    // This is typically handled by AgentTimelineDisplay now, but check if any top-level request thought needs to be preserved here
+    // For sub-agents, the first event is often the MasterAgent's request added in useToolStateAndLogic.
+    // AgentTimelineDisplay should render its received `timelineEvents` as is.
   });
   
   // Sort chronologically by timestamp if available, otherwise by original order
-  return filteredEvents.sort((a, b) => {
-    // For thought events, prioritize completed ones at the end
-    if (a.type === 'thought' && b.type === 'thought') {
-      const aCompleted = (a as TimelineThoughtEvent).status === 'completed';
-      const bCompleted = (b as TimelineThoughtEvent).status === 'completed';
-      if (aCompleted && !bCompleted) return 1; // a goes after b
-      if (!aCompleted && bCompleted) return -1; // b goes after a
-    }
-    
-    // Default chronological order (events are typically in the right order already)
-    return 0;
+  // The existing sort logic in ToolDisplay was basic (prioritizing completed thoughts at end)
+  // AgentTimelineDisplay receives events that are generally in order.
+  // If more complex sorting is needed per timeline, it can be added to AgentTimelineDisplay or here.
+  // For now, rely on the order from useToolStateAndLogic and the filtering above.
+  const sortedEvents = filteredEvents.sort((a, b) => {
+    const getTimestamp = (event: TimelineEvent): number => {
+        if ('timestamp_start' in event && typeof (event as any).timestamp_start === 'number') return (event as any).timestamp_start;
+        if ('timestamp' in event && typeof (event as any).timestamp === 'string') return new Date((event as any).timestamp).getTime();
+        if ('data' in event && (event as any).data && typeof (event as any).data.timestamp_start === 'number') return (event as any).data.timestamp_start;
+        return 0; // Fallback for events without a clear timestamp for sorting
+    };
+    return getTimestamp(a) - getTimestamp(b);
   });
+
+  // Ensure the initial request (if it's a 'thought' type from the subAgentTimelines setup) is first.
+  const firstEvent = allEvents[0];
+  if (firstEvent && firstEvent.type === 'thought' && (firstEvent as TimelineThoughtEvent).content?.startsWith('**Request:**')) {
+    if (!sortedEvents.find(e => e.id === firstEvent.id)) {
+      return [firstEvent, ...sortedEvents];
+    }
+  }
+  return sortedEvents;
 };
 
 </script>
@@ -586,20 +454,15 @@ const getFilteredTimelineEventsForGroup = (groupId: string | undefined): Timelin
         <div v-if="expandedTools[group.id]" class="border-t border-gray-200 bg-gray-50 p-3">
           <!-- Sub-agent timeline content -->
           <div v-if="group.type === 'sub_agent' && group.subAgentCall?.tool_call_id">
-            <!-- Remove the redundant Enhanced Sub-Agent Header -->
-            
-            <!-- Sub-agent timeline events -->
-            <div class="space-y-3">
-              <!-- 1. Show the actual request from master agent first -->
-              <div v-if="group.subAgentCall?.arguments" class="bg-gray-50 rounded-lg p-3 border border-gray-200">
+            <!-- Master agent's request to the sub-agent -->
+             <div v-if="group.subAgentCall?.arguments" class="bg-gray-50 rounded-lg p-3 border border-gray-200 mb-3">
                 <div class="flex items-center gap-2 mb-2">
                   <svg class="h-4 w-4 text-gray-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" 
                           d="M17 8l4 4m0 0l-4 4m4-4H3" />
                   </svg>
-                  <div class="text-xs font-medium text-gray-700">Request</div>
+                  <div class="text-xs font-medium text-gray-700">Request to {{ group.name }}</div>
                 </div>
-                
                 <div class="text-sm text-gray-800 break-words">
                   <div class="mb-2">{{ group.subAgentCall.arguments.message || 'Request content' }}</div>
                   <div v-if="group.subAgentCall.arguments.additional_context" class="text-xs text-gray-600 pt-2 border-t border-gray-200">
@@ -607,255 +470,20 @@ const getFilteredTimelineEventsForGroup = (groupId: string | undefined): Timelin
                   </div>
                 </div>
               </div>
-
-              <!-- 2. Show filtered timeline events with consistent styling -->
-              <template v-for="event in getFilteredTimelineEventsForGroup(group.subAgentCall.tool_call_id)" :key="event.id">
-                
-                <!-- Unified Planning Section -->
-                <div v-if="event.type === 'planning_content'" class="bg-gray-50/70 rounded-lg p-3 border border-gray-100/50">
-                  <button 
-                    @click="toggleSubAgentSection('planning', group.subAgentCall.tool_call_id)"
-                    class="flex items-center text-sm text-gray-500 hover:text-gray-700 mb-2 w-full text-left"
-                  >
-                    <component 
-                      :is="expandedSubAgentSections[`planning_${group.subAgentCall.tool_call_id}`] ? ChevronDownIcon : ChevronRightIcon" 
-                      class="h-3 w-3 mr-1" 
-                    />
-                    <span>Generated a plan</span>
-                  </button>
-                  
-                  <div v-if="expandedSubAgentSections[`planning_${group.subAgentCall.tool_call_id}`]" class="space-y-2">
-                    <div class="flex items-center space-x-2 mb-2 pb-2 border-b border-gray-200/50">
-                      <DocumentTextIcon class="h-3 w-3 text-gray-400" />
-                      <span class="text-xs font-medium text-gray-500 uppercase tracking-wide">Internal Planning</span>
-                    </div>
-                    <div class="planning-content text-sm text-gray-800 prose prose-sm break-words">
-                      <!-- MODIFIED SECTION for structured plan display -->
-                      <template v-if="(() => { const plan = getParsedPlanForEvent((event as TimelinePlanningContentEvent).parsedResult); return plan && !plan.rawContent && !plan.isError; })()">
-                        <div v-if="getParsedPlanForEvent((event as TimelinePlanningContentEvent).parsedResult)?.thoughts"
-                             v-html="getMarkedContent(getParsedPlanForEvent((event as TimelinePlanningContentEvent).parsedResult)!.thoughts!)"
-                             class="mb-2">
-                        </div>
-                        <ul v-if="getParsedPlanForEvent((event as TimelinePlanningContentEvent).parsedResult)?.plan_steps && getParsedPlanForEvent((event as TimelinePlanningContentEvent).parsedResult)!.plan_steps!.length > 0"
-                            class="list-decimal pl-5 space-y-1">
-                          <li v-for="(step, index) in getParsedPlanForEvent((event as TimelinePlanningContentEvent).parsedResult)!.plan_steps!" :key="index"
-                              v-html="getMarkedContent(step.description || String(step))">
-                          </li>
-                        </ul>
-                      </template>
-                      <div v-else-if="getParsedPlanForEvent((event as TimelinePlanningContentEvent).parsedResult)?.isError" 
-                           class="text-red-500 text-xs p-2 bg-red-50 border border-red-200 rounded">
-                        Error: {{ getParsedPlanForEvent((event as TimelinePlanningContentEvent).parsedResult)?.errorMessage }}
-                        <details v-if="getParsedPlanForEvent((event as TimelinePlanningContentEvent).parsedResult)?.rawContent" class="mt-1">
-                          <summary class="cursor-pointer">Show raw error content</summary>
-                          <pre class="text-xs whitespace-pre-wrap">{{ getParsedPlanForEvent((event as TimelinePlanningContentEvent).parsedResult)?.rawContent }}</pre>
-                        </details>
-                      </div>
-                      <div v-else v-html="getMarkedContent('Raw content: ' + (getParsedPlanForEvent((event as TimelinePlanningContentEvent).parsedResult)?.rawContent || (event as TimelinePlanningContentEvent).content || 'No planning content.'))">
-                      </div>
-                      <!-- END MODIFIED SECTION -->
-                    </div>
-                  </div>
-                </div>
-                
-                <!-- Unified Reasoning Section -->
-                <div v-if="event.type === 'reasoning_chunk'" class="bg-gray-50/70 rounded-lg p-3 border border-gray-100/50">
-                  <button 
-                    @click="toggleSubAgentSection('thinking', group.subAgentCall.tool_call_id)"
-                    class="flex items-center text-sm text-gray-500 hover:text-gray-700 mb-2 w-full text-left"
-                  >
-                    <component 
-                      :is="expandedSubAgentSections[`thinking_${group.subAgentCall.tool_call_id}`] ? ChevronDownIcon : ChevronRightIcon" 
-                      class="h-3 w-3 mr-1" 
-                    />
-                    <span>Thought for a few seconds</span>
-                  </button>
-                  
-                  <div v-if="expandedSubAgentSections[`thinking_${group.subAgentCall.tool_call_id}`]" class="space-y-2">
-                    <div class="flex items-center space-x-2 mb-2 pb-2 border-b border-gray-200/50">
-                      <LightBulbIcon class="h-3 w-3 text-gray-400" />
-                      <span class="text-xs font-medium text-gray-500 uppercase tracking-wide">Internal Reasoning</span>
-                    </div>
-                    <div class="reasoning-content text-sm text-gray-800 prose prose-sm break-words">
-                      <!-- MODIFIED SECTION for structured reasoning display -->
-                      <template v-if="(() => { const reasoning = getParsedReasoningForEvent((event as TimelineReasoningContentEvent).parsedResult); return reasoning && !reasoning.rawContent && !reasoning.isError; })()">
-                        <div v-if="getParsedReasoningForEvent((event as TimelineReasoningContentEvent).parsedResult)?.thoughts" 
-                             v-html="getMarkedContent(getParsedReasoningForEvent((event as TimelineReasoningContentEvent).parsedResult)!.thoughts!)" 
-                             class="mb-2">
-                        </div>
-                        <div v-if="getParsedReasoningForEvent((event as TimelineReasoningContentEvent).parsedResult)?.summary" 
-                             v-html="getMarkedContent('**Summary:** ' + getParsedReasoningForEvent((event as TimelineReasoningContentEvent).parsedResult)!.summary!)" 
-                             class="mb-2">
-                        </div>
-                        <ul v-if="getParsedReasoningForEvent((event as TimelineReasoningContentEvent).parsedResult)?.key_insights && getParsedReasoningForEvent((event as TimelineReasoningContentEvent).parsedResult)!.key_insights!.length > 0"
-                            class="list-disc pl-5 space-y-1 mb-2">
-                            <div class="font-semibold text-xs text-gray-600">Key Insights:</div>
-                          <li v-for="(insight, index) in getParsedReasoningForEvent((event as TimelineReasoningContentEvent).parsedResult)!.key_insights!" :key="index"
-                              v-html="getMarkedContent(insight)">
-                          </li>
-                        </ul>
-                        <div v-if="getParsedReasoningForEvent((event as TimelineReasoningContentEvent).parsedResult)?.reasoning_steps && getParsedReasoningForEvent((event as TimelineReasoningContentEvent).parsedResult)!.reasoning_steps!.length > 0">
-                            <div class="font-semibold text-xs text-gray-600 mb-1">Reasoning Steps:</div>
-                            <ul class="list-none pl-0 space-y-2">
-                                <li v-for="(step, index) in getParsedReasoningForEvent((event as TimelineReasoningContentEvent).parsedResult)!.reasoning_steps!" :key="index" class="relative pl-5 before:absolute before:left-0 before:top-2 before:h-1.5 before:w-1.5 before:rounded-full before:bg-gray-300">
-                                    <div v-html="getMarkedContent(step.step)"></div>
-                                    <div v-if="step.rationale" class="text-xs text-gray-600 pl-2 italic" v-html="getMarkedContent(step.rationale)"></div>
-                                </li>
-                            </ul>
-                        </div>
-                      </template>
-                      <div v-else-if="getParsedReasoningForEvent((event as TimelineReasoningContentEvent).parsedResult)?.isError"
-                           class="text-red-500 text-xs p-2 bg-red-50 border border-red-200 rounded">
-                           Error: {{ getParsedReasoningForEvent((event as TimelineReasoningContentEvent).parsedResult)?.errorMessage }}
-                        <details v-if="getParsedReasoningForEvent((event as TimelineReasoningContentEvent).parsedResult)?.rawContent" class="mt-1">
-                          <summary class="cursor-pointer">Show raw error content</summary>
-                          <pre class="text-xs whitespace-pre-wrap">{{ getParsedReasoningForEvent((event as TimelineReasoningContentEvent).parsedResult)?.rawContent }}</pre>
-                        </details>
-                      </div>
-                      <div v-else v-html="getMarkedContent('Raw content: ' + (getParsedReasoningForEvent((event as TimelineReasoningContentEvent).parsedResult)?.rawContent || (event as TimelineReasoningContentEvent).content || 'No reasoning content.'))">
-                      </div>
-                      <!-- END MODIFIED SECTION -->
-                    </div>
-                  </div>
-                </div>
-                
-                <!-- Unified Reflection Section -->
-                <div v-if="event.type === 'reflection_content'" class="bg-gray-50/70 rounded-lg p-3 border border-gray-100/50">
-                  <button 
-                    @click="toggleSubAgentSection('reflection', group.subAgentCall.tool_call_id)"
-                    class="flex items-center text-sm text-gray-500 hover:text-gray-700 mb-2 w-full text-left"
-                  >
-                    <component 
-                      :is="expandedSubAgentSections[`reflection_${group.subAgentCall.tool_call_id}`] ? ChevronDownIcon : ChevronRightIcon" 
-                      class="h-3 w-3 mr-1" 
-                    />
-                    <span>Reflection</span>
-                  </button>
-                  
-                  <div v-if="expandedSubAgentSections[`reflection_${group.subAgentCall.tool_call_id}`]" class="space-y-2">
-                    <div class="flex items-center space-x-2 mb-2 pb-2 border-b border-gray-200/50">
-                      <MagnifyingGlassIcon class="h-3 w-3 text-gray-400" />
-                      <span class="text-xs font-medium text-gray-500 uppercase tracking-wide">Internal Reflection</span>
-                    </div>
-                    <div class="reflection-content text-sm text-gray-800 prose prose-sm break-words">
-                      <!-- MODIFIED SECTION for structured reflection display -->
-                      <template v-if="(() => { const reflection = getParsedReflectionForEvent((event as TimelineReflectionContentEvent).parsedResult); return reflection && !reflection.rawContent && !reflection.isError; })()">
-                        <template v-if="(() => { const r = getParsedReflectionForEvent((event as TimelineReflectionContentEvent).parsedResult); return r && typeof r.is_adequate === 'boolean'; })()">
-                           <div v-if="getParsedReflectionForEvent((event as TimelineReflectionContentEvent).parsedResult)?.is_adequate === false && getParsedReflectionForEvent((event as TimelineReflectionContentEvent).parsedResult)?.refined_response" 
-                                class="mb-2 p-2 bg-yellow-50 border border-yellow-200 rounded-md flex items-center text-yellow-700 text-xs">
-                              <ExclamationTriangleIcon class="h-4 w-4 mr-2 flex-shrink-0" />
-                              <span class="font-medium">Response was refined.</span>
-                           </div>
-                           <div class="mb-2 flex items-center text-xs font-medium">
-                            <CheckCircleIcon v-if="getParsedReflectionForEvent((event as TimelineReflectionContentEvent).parsedResult)?.is_adequate" class="h-4 w-4 mr-1.5 text-green-500 flex-shrink-0" />
-                            <XCircleIcon v-else class="h-4 w-4 mr-1.5 text-red-500 flex-shrink-0" />
-                            <span :class="getParsedReflectionForEvent((event as TimelineReflectionContentEvent).parsedResult)?.is_adequate ? 'text-green-700' : 'text-red-700'">
-                                {{ getParsedReflectionForEvent((event as TimelineReflectionContentEvent).parsedResult)?.is_adequate ? 'Response deemed adequate' : 'Response deemed inadequate' }}
-                            </span>
-                           </div>
-                           <div v-if="getParsedReflectionForEvent((event as TimelineReflectionContentEvent).parsedResult)?.critique" class="mb-2">
-                            <strong class="text-xs text-gray-600">Critique:</strong>
-                            <div v-html="getMarkedContent(getParsedReflectionForEvent((event as TimelineReflectionContentEvent).parsedResult)!.critique!)"></div>
-                           </div>
-                           <ul v-if="getParsedReflectionForEvent((event as TimelineReflectionContentEvent).parsedResult)?.improvements && getParsedReflectionForEvent((event as TimelineReflectionContentEvent).parsedResult)!.improvements!.length > 0"
-                                class="list-disc pl-5 space-y-1 mb-2">
-                            <strong class="text-xs text-gray-600">Suggested Improvements:</strong>
-                            <li v-for="(improvement, index) in getParsedReflectionForEvent((event as TimelineReflectionContentEvent).parsedResult)!.improvements!" :key="index"
-                                v-html="getMarkedContent(improvement)">
-                            </li>
-                           </ul>
-                           <div v-if="getParsedReflectionForEvent((event as TimelineReflectionContentEvent).parsedResult)?.refinement_reasoning" class="mb-2">
-                            <strong class="text-xs text-gray-600">Refinement Reasoning:</strong>
-                            <div v-html="getMarkedContent(getParsedReflectionForEvent((event as TimelineReflectionContentEvent).parsedResult)!.refinement_reasoning!)"></div>
-                           </div>
-                        </template>
-                        <!-- Handle simpler reflection structures (just critique/refinement text) -->
-                        <template v-else-if="(() => { const r = getParsedReflectionForEvent((event as TimelineReflectionContentEvent).parsedResult); return r && (r.raw_critique_text || r.raw_refinement_text); })()">
-                            <div v-if="getParsedReflectionForEvent((event as TimelineReflectionContentEvent).parsedResult)?.raw_critique_text" class="mb-2">
-                               <strong class="text-xs text-gray-600">Critique:</strong>
-                               <div v-html="getMarkedContent(getParsedReflectionForEvent((event as TimelineReflectionContentEvent).parsedResult)!.raw_critique_text!)"></div>
-                            </div>
-                            <div v-if="getParsedReflectionForEvent((event as TimelineReflectionContentEvent).parsedResult)?.raw_refinement_text" class="mt-1">
-                               <strong class="text-xs text-gray-600">Refinement:</strong>
-                               <div v-html="getMarkedContent(getParsedReflectionForEvent((event as TimelineReflectionContentEvent).parsedResult)!.raw_refinement_text!)"></div>
-                            </div>
-                        </template>
-                      </template>
-                      <div v-else-if="getParsedReflectionForEvent((event as TimelineReflectionContentEvent).parsedResult)?.isError"
-                           class="text-red-500 text-xs p-2 bg-red-50 border border-red-200 rounded">
-                           Error: {{ getParsedReflectionForEvent((event as TimelineReflectionContentEvent).parsedResult)?.errorMessage }}
-                        <details v-if="getParsedReflectionForEvent((event as TimelineReflectionContentEvent).parsedResult)?.rawContent" class="mt-1">
-                          <summary class="cursor-pointer">Show raw error content</summary>
-                          <pre class="text-xs whitespace-pre-wrap">{{ getParsedReflectionForEvent((event as TimelineReflectionContentEvent).parsedResult)?.rawContent }}</pre>
-                        </details>
-                      </div>
-                      <div v-else v-html="getMarkedContent('Raw content: ' + (getParsedReflectionForEvent((event as TimelineReflectionContentEvent).parsedResult)?.rawContent || (event as TimelineReflectionContentEvent).content || 'No reflection content.'))">
-                      </div>
-                      <!-- END MODIFIED SECTION -->
-                    </div>
-                  </div>
-                </div>
-                
-                <!-- Tool calls by sub-agent -->
-                <div v-if="event.type === 'tool'" class="bg-green-50 rounded-lg p-3 border border-green-200">
-                  <div class="text-xs text-green-600 mb-1">Tool Call</div>
-                  <div class="text-sm">
-                    <div><strong>Tool:</strong> {{ (event as TimelineToolEvent).data.name || 'Unknown' }}</div>
-                    
-                    <!-- Arguments -->
-                    <div v-if="(event as TimelineToolEvent).data.arguments && Object.keys((event as TimelineToolEvent).data.arguments).length > 0" class="mt-2">
-                      <div class="text-xs font-medium text-gray-600 mb-1">Arguments:</div>
-                      <div class="bg-white p-2 rounded text-xs font-mono text-gray-700 border border-gray-200 break-words overflow-x-auto">
-                        {{ JSON.stringify((event as TimelineToolEvent).data.arguments, null, 2) }}
-                      </div>
-                    </div>
-                    
-                    <!-- Result -->
-                    <div v-if="(event as TimelineToolEvent).data.result" class="mt-2">
-                      <div class="text-xs font-medium text-gray-600 mb-1">Result:</div>
-                      <div class="bg-white p-2 rounded text-xs font-mono text-gray-700 border border-gray-200 break-words overflow-x-auto">
-                        {{ formatResult((event as TimelineToolEvent).data.result) }}
-                      </div>
-                    </div>
-                    
-                    <!-- Status -->
-                    <div class="mt-2">
-                      <span class="text-xs px-2 py-1 rounded"
-                            :class="{
-                              'bg-green-100 text-green-800': (event as TimelineToolEvent).data.status === 'completed',
-                              'bg-red-100 text-red-800': (event as TimelineToolEvent).data.status === 'error',
-                              'bg-yellow-100 text-yellow-800': (event as TimelineToolEvent).data.status === 'processing'
-                            }">
-                        {{ (event as TimelineToolEvent).data.status || 'processing' }}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-                
-                <!-- Final sub-agent response - Show only the LAST completed thought to avoid duplication -->
-                <div v-if="event.type === 'thought' && (event as TimelineThoughtEvent).status === 'completed' && 
-                           event === getTimelineEventsForGroup(group.subAgentCall.tool_call_id).filter(e => e.type === 'thought' && (e as TimelineThoughtEvent).status === 'completed').slice(-1)[0]" 
-                     class="bg-gray-50 rounded-lg p-3 border border-gray-200">
-                  <div class="flex items-center gap-2 mb-2">
-                    <svg class="h-4 w-4 text-gray-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" 
-                            d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
-                    </svg>
-                    <div class="text-xs font-medium text-gray-700">Response</div>
-                  </div>
-                  
-                  <div class="text-sm text-gray-800 prose prose-sm break-words">
-                    <div v-html="getMarkedContent((event as TimelineThoughtEvent).content || '')"></div>
-                  </div>
-                </div>
-                
-              </template>
-              
-              <!-- Show message if no timeline events -->
-              <div v-if="getTimelineEventsForGroup(group.subAgentCall.tool_call_id).length === 0" class="text-center py-4 text-gray-500 text-sm">
-                No sub-agent execution details available
-              </div>
-              
+            
+            <!-- Sub-agent timeline events - NOW DELEGATED TO AgentTimelineDisplay -->
+            <AgentTimelineDisplay 
+              v-if="group.subAgentCall?.tool_call_id && props.subAgentTimelines && props.subAgentTimelines[group.subAgentCall.tool_call_id]"
+              :timelineEvents="getFilteredTimelineEventsForGroup(group.subAgentCall.tool_call_id)"
+              :subAgentTimelines="props.subAgentTimelines || {}" 
+              :parentGroupId="group.subAgentCall.tool_call_id"
+              :nestingLevel="0"
+            />
+             <div v-else-if="group.subAgentCall?.tool_call_id && props.subAgentTimelines && !props.subAgentTimelines[group.subAgentCall.tool_call_id]" class="text-center py-4 text-gray-500 text-sm italic">
+                Loading execution details for {{ group.name }}...
+            </div>
+            <div v-else class="text-center py-4 text-gray-500 text-sm italic">
+                No execution details available for {{ group.name }}.
             </div>
           </div>
           

@@ -1,5 +1,6 @@
 import { ref, reactive } from 'vue';
 import type { StreamChunk, ToolResponse as ApiToolResponse, AgentResponse, ExecutionContext } from '@/types/api'; // Keep type imports needed for Message/DisplayToolResponse
+import type { PlanResult, ThinkingResult, ReflectionResult, CognitivePhaseError, TimelineEvent } from './useToolStateandLogic';
 
 // --- Type Definitions (Moved from ChatInterface.vue) ---
 // It's often good practice to move shared interfaces to a dedicated types file (e.g., src/types/chat.ts or augment api.ts)
@@ -41,13 +42,13 @@ export interface ReflectionDetails {
 }
 
 export interface Message {
-  role: 'user' | 'assistant' | 'error';
+  role: 'user' | 'assistant' | 'system' | 'error';
   content: string;
   toolResponses?: DisplayToolResponse[];
   isRetryMessage?: boolean;
   groupedToolResponses?: GroupedToolResponse[];
   id: string;
-  timestamp?: number;
+  timestamp: number;
   planDetails?: {
     text: string;
     isExpanded: boolean;
@@ -86,7 +87,7 @@ export interface Message {
       error?: string | null;
     };
   };
-  tool_calls?: { id: string; type: 'function'; function: { name: string; arguments: string } }[] | null;
+  tool_calls?: any[]; // For backend compatibility if needed
   // Timeline metadata for chronological reconstruction
   timelineEvents?: Array<{
     sequence_id: number;
@@ -97,6 +98,11 @@ export interface Message {
     response_status?: string;
     is_final?: boolean;
     data?: any;
+  }>;
+  // Persisted Sub-Agent Timelines for this specific message
+  subAgentTimelines?: Record<string, {
+    events: Array<TimelineEvent>;
+    status: 'in_progress' | 'completed' | 'error';
   }>;
 }
 
