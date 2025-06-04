@@ -24,12 +24,14 @@ class ToolError(FrameworkError):
         is_retryable: bool | None = None,
         error_type: str | None = None,
         inputs: dict[str, Any] | None = None,
+        documentation_content: str | None = None,
     ):
         super().__init__(message, details)
         self.tool_name = tool_name
         self.error_type = error_type
         self.inputs = inputs
         self._is_retryable = is_retryable
+        self.documentation_content = documentation_content
 
     @property
     def is_retryable(self) -> bool | None:
@@ -48,10 +50,15 @@ class ToolValidationError(ToolError):
         message: str,
         tool_name: str | None = None,
         details: dict[str, Any] | None = None,
+        documentation_content: str | None = None,
     ):
         # Validation errors are typically not retryable with the same input
         super().__init__(
-            message=message, tool_name=tool_name, details=details, is_retryable=False
+            message=message, 
+            tool_name=tool_name, 
+            details=details, 
+            is_retryable=False,
+            documentation_content=documentation_content,
         )
 
 
@@ -67,6 +74,7 @@ class ToolExecutionError(ToolError):
         execution_id: str | None = None,
         error_type: str | None = None,
         inputs: dict[str, Any] | None = None,
+        documentation_content: str | None = None,
     ):
         super().__init__(
             message=message,
@@ -75,6 +83,7 @@ class ToolExecutionError(ToolError):
             is_retryable=is_retryable,
             error_type=error_type,
             inputs=inputs,
+            documentation_content=documentation_content,
         )
         self.execution_id = execution_id
 
@@ -92,6 +101,7 @@ class ToolRetryFailedError(ToolExecutionError):
         execution_id: str | None = None,
         error_type: str | None = None,
         inputs: dict[str, Any] | None = None,
+        documentation_content: str | None = None,
     ):
         final_message = f"Tool '{tool_name}' failed after {attempts} attempt(s). Last error: {last_exception}. Original Message: {message}"
         base_details = {"attempts": attempts, "last_exception": str(last_exception)}
@@ -106,6 +116,11 @@ class ToolRetryFailedError(ToolExecutionError):
         if final_error_type is None and hasattr(last_exception, 'error_type'):
             final_error_type = getattr(last_exception, 'error_type', None)
 
+        # Inherit documentation_content from last_exception if not provided
+        final_documentation_content = documentation_content
+        if final_documentation_content is None and hasattr(last_exception, 'documentation_content'):
+            final_documentation_content = getattr(last_exception, 'documentation_content', None)
+
         super().__init__(
             message=final_message,
             tool_name=tool_name,
@@ -114,6 +129,7 @@ class ToolRetryFailedError(ToolExecutionError):
             execution_id=execution_id,
             error_type=final_error_type,
             inputs=final_inputs,
+            documentation_content=final_documentation_content,
         )
         self.attempts = attempts
         self.last_exception = last_exception
@@ -127,9 +143,14 @@ class ToolNotFoundError(ToolError):
         message: str,
         tool_name: str | None = None,
         details: dict[str, Any] | None = None,
+        documentation_content: str | None = None,
     ):
         super().__init__(
-            message=message, tool_name=tool_name, details=details, is_retryable=False
+            message=message, 
+            tool_name=tool_name, 
+            details=details, 
+            is_retryable=False,
+            documentation_content=documentation_content,
         )
 
 

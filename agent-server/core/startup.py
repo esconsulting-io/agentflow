@@ -12,7 +12,7 @@ from framework.registry import agent_registry, deferred_registrations
 from framework.llm_service import OpenAICompletionService
 from framework.call_tracker import CallTracker
 from framework.tool_manager import ToolManager
-from framework.models import AgentConfig, ReasoningConfig, ReflectionConfig
+from framework.models import AgentConfig, PlanningConfig, ReflectionConfig
 from framework.services import ServiceRegistry
 from agents.master_agent import MasterAgent
 from openai import AsyncOpenAI

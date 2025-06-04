@@ -37,40 +37,44 @@ export interface AgentRequest {
   stream?: boolean
 }
 
-// Define the ExecutionContext interface
+// NEW: Updated ExecutionContext to match backend structure
 export interface ExecutionContext {
+  conversation_id: string;
+  message_id: string;
+  run_id: string;
+  call_id: string;
   agent_name: string;
-  agent_call_id: string;
-  callable_type?: 'tool' | 'sub_agent' | 'master' | 'unknown' | 'sub_agent_content' | null; // Type of the callable generating the chunk or status
-  tool_name?: string | null;          // Specific tool/sub-agent name for tool_* chunks
-  tool_call_id?: string | null;       // Specific tool_call_id for tool_* chunks
-  parent_agent_name?: string | null;  // Name of the agent that invoked a sub-agent
-  parent_tool_call_id?: string | null;// ID of the call that invoked a sub-agent
-  error_origin?: string | null;     // Optional indicator for where an error originated
-  execution_call_id?: string | null; // ID of the call that invoked a sub-agent
-  execution_id?: string;
-  parent_execution_id?: string | null;
-  master_invoking_tool_call_id?: string;
+  // Optional fields that may be present depending on context
+  parent_call_id?: string;
+  tool_name?: string;
+  tool_call_id?: string;
+  execution_level?: 'master_agent' | 'sub_agent' | 'standard_tool';
+  current_depth?: number;
 }
 
-// Add new specific string literal types for planner chunks
-export type PlannerChunkType = 
-  | 'planner_start'
-  | 'planner_content_chunk'
-  | 'planner_step'
-  | 'planner_error'
-  | 'planner_end';
-
+// UPDATED: Simplified BaseStreamChunk to match actual backend structure
 export interface BaseStreamChunk {
-  type: string; // Base type, will be narrowed by specific interfaces
-  conversation_id?: string;
-  message_id?: string;
-  execution_context?: ExecutionContext | null;
-  parent_execution_context?: ExecutionContext | null; // Add parent context for sub-agent forwarding
-  role?: 'user' | 'assistant' | 'tool' | 'error' | 'system'; 
-  tool_call_id?: string | null;
+  type: string;
+  conversation_id: string;
+  message_id: string;
+  agent_name: string;
+  execution_level: 'master_agent' | 'sub_agent' | 'standard_tool';
+  call_id: string;
+  root_call_id?: string;
+  parent_call_id?: string;
+  role?: 'user' | 'assistant' | 'tool' | 'system';
+  timestamp?: string;
+  global_sequence?: number;
+  agent_sequence?: number;
+  chunk_id?: string;
+  is_final_chunk?: boolean;
+  content?: string | null;
+  error?: any;
+  result?: any;
+  agent_metadata?: Record<string, any>;
 }
 
+// UPDATED: All chunk interfaces now extend the updated BaseStreamChunk
 export interface ContentChunk extends BaseStreamChunk {
   type: 'content';
   content: string;
@@ -78,29 +82,31 @@ export interface ContentChunk extends BaseStreamChunk {
 
 export interface ToolStartChunk extends BaseStreamChunk {
   type: 'tool_start';
-  name: string;
+  tool_name: string;  // Changed from 'name' to 'tool_name' to match backend
   tool_call_id: string;
+  parent_tool_call_id?: string;
   arguments?: any;
   icon?: string | null;
 }
 
 export interface ToolEndChunk extends BaseStreamChunk {
   type: 'tool_end';
-  name: string;
+  tool_name: string;  // Changed from 'name' to 'tool_name' to match backend  
   tool_call_id: string;
-  content?: string | null; // Tool result, often serialized JSON
-  icon?: string | null;
+  parent_tool_call_id?: string;
   has_error?: boolean;
+  icon?: string | null;
 }
 
 export interface ErrorChunk extends BaseStreamChunk {
-  type: 'error' | 'error_chunk'; // 'error' seems to be used, 'error_chunk' is from Python
+  type: 'error';
   error: {
     message: string;
     type?: string;
-    details?: any; // Based on Python create_error_chunk
+    details?: any;
   };
-  name?: string; // Tool name if error is tool-related
+  tool_name?: string; // Changed from 'name' to 'tool_name'
+  tool_call_id?: string;
 }
 
 export interface StreamStartChunk extends BaseStreamChunk {
@@ -109,131 +115,122 @@ export interface StreamStartChunk extends BaseStreamChunk {
 
 export interface StreamEndChunk extends BaseStreamChunk {
   type: 'stream_end';
+  error?: string; // If stream ended due to error
+  is_final?: boolean;
 }
 
-// --- Planner Chunk Interfaces (Simplified) ---
-export interface PlannerStartChunk extends BaseStreamChunk {
-  type: 'planner_start';
+// UPDATED: Planning chunk interfaces to match actual backend structure
+export interface PlanningStartChunk extends BaseStreamChunk {
+  type: 'planning_start';
 }
 
-export interface PlannerContentChunk extends BaseStreamChunk {
-  type: 'planner_content_chunk';
-  content: string; // This is the raw text delta of the plan
-}
-
-export interface PlannerErrorChunk extends BaseStreamChunk {
-  type: 'planner_error';
-  error: string | { message: string; type?: string; details?: any };
-  details?: string; 
-}
-
-export interface PlannerEndChunk extends BaseStreamChunk {
-  type: 'planner_end';
-  full_plan_text?: string;    // If backend might send a pre-formatted full string
-  plan_needed?: boolean;      // From your log
-  plan_steps?: string[];      // From your log (array of strings)
-  reasoning?: string;         // From your log
-}
-
-// Existing types from your file, ensure they align or adapt
-export interface SubAgentContentChunk extends BaseStreamChunk {
-  type: 'sub_agent_content';
-  content?: string | null;
-}
-
-export interface SubAgentRawChunk extends BaseStreamChunk {
-  type: 'sub_agent_raw_chunk';
-  content?: string | null; // Or 'chunk: any;' if it's truly raw
-}
-
-export interface TurnBoundaryChunk extends BaseStreamChunk {
-  type: 'turn_boundary';
-}
-
-// --- Reasoning Chunk Interfaces ---
-export interface ReasoningStartChunk extends BaseStreamChunk {
-  type: 'reasoning_start';
-  call_id?: string; 
-  // agent is typically in execution_context
-}
-
-export interface ReasoningChunkChunk extends BaseStreamChunk { // Named this way to avoid conflict with a general "ReasoningChunk"
-  type: 'reasoning_chunk';
+export interface PlanningDataChunk extends BaseStreamChunk {
+  type: 'planning_data';
   content: string;
-  // agent is typically in execution_context
 }
 
-export interface ReasoningEndChunk extends BaseStreamChunk {
-  type: 'reasoning_end';
-  reasoning_summary?: string;
-  call_id?: string;
-  // agent is typically in execution_context
+export interface PlanningResultChunk extends BaseStreamChunk {
+  type: 'planning_result';
+  result: {
+    requires_plan: boolean;
+    thoughts: string;
+    plan_steps: string[];
+    error?: string | null;
+  };
 }
 
-// --- Reflection Chunk Interfaces ---
+export interface PlanningEndChunk extends BaseStreamChunk {
+  type: 'planning_end';
+}
+
+// UPDATED: Thinking chunk interfaces to match actual backend structure  
+export interface ThinkingStartChunk extends BaseStreamChunk {
+  type: 'thinking_start';
+}
+
+export interface ThinkingDataChunk extends BaseStreamChunk {
+  type: 'thinking_data';
+  content: string;
+}
+
+export interface ThinkingResultChunk extends BaseStreamChunk {
+  type: 'thinking_result';
+  result: {
+    thoughts: string;
+    error?: string | null;
+  };
+}
+
+export interface ThinkingEndChunk extends BaseStreamChunk {
+  type: 'thinking_end';
+}
+
+// UPDATED: Reflection chunk interfaces to match actual backend structure
 export interface ReflectionStartChunk extends BaseStreamChunk {
   type: 'reflection_start';
-  attempt?: number;
-  max_attempts?: number;
-  // agent is typically in execution_context
 }
 
-export interface ReflectionStepChunk extends BaseStreamChunk { // For the assessment part
-  type: 'reflection_step';
-  is_adequate?: boolean;
-  summary?: string; // This was the 'critique' or 'critique_summary'
-  // agent is typically in execution_context
+export interface ReflectionCritiqueDataChunk extends BaseStreamChunk {
+  type: 'reflection_critique_data';
+  content: string;
+}
+
+export interface ReflectionRefinementDataChunk extends BaseStreamChunk {
+  type: 'reflection_refinement_data';
+  content: string;
+}
+
+export interface ReflectionResultChunk extends BaseStreamChunk {
+  type: 'reflection_result';
+  result: {
+    is_adequate: boolean;
+    critique?: string | null;
+    refined_response?: string | null;
+    error?: string | null;
+  };
 }
 
 export interface ReflectionEndChunk extends BaseStreamChunk {
   type: 'reflection_end';
-  status?: 'approved' | 'max_attempts_reached' | 'error_assessment' | 'error_processing' | 'skipped_no_assessment' | 'skipped_no_critique';
-  // agent is typically in execution_context
 }
 
-// --- Refinement Chunk Interfaces (often part of Reflection) ---
-export interface ContentRefinementStartChunk extends BaseStreamChunk {
-  type: 'content_refinement_start';
-  call_id?: string;
-  // agent is typically in execution_context
+// UPDATED: Sub-agent chunk interfaces
+export interface SubAgentStartChunk extends BaseStreamChunk {
+  type: 'sub_agent_start';
 }
 
-// For actual refined content, we re-use ContentChunk but add a flag.
-// So, modify ContentChunk slightly if you haven't already:
-// export interface ContentChunk extends BaseStreamChunk {
-//   type: 'content';
-//   content: string;
-//   is_refinement?: boolean; // Add this optional flag
-// }
-// If ContentChunk is already defined elsewhere and you can't modify it,
-// you might need a new specific type like RefinementContentChunk.
-// For now, I'll assume you can add `is_refinement` to `ContentChunk`.
-
-export interface ContentRefinementEndChunk extends BaseStreamChunk {
-  type: 'content_refinement_end';
-  call_id?: string;
-  // agent is typically in execution_context
+export interface SubAgentStepChunk extends BaseStreamChunk {
+  type: 'sub_agent_step';
+  content?: string;
 }
 
-// --- Final Agent Response Text Chunk (already defined from previous step) ---
-export interface FinalAgentResponseTextChunk extends BaseStreamChunk {
-  type: 'final_agent_response_text';
-  role: 'assistant';
+export interface SubAgentEndChunk extends BaseStreamChunk {
+  type: 'sub_agent_end';
+}
+
+export interface SubAgentFinalResponseChunk extends BaseStreamChunk {
+  type: 'sub_agent_final_response';
   content: string;
+}
+
+// UPDATED: Status chunk interface
+export interface StatusChunk extends BaseStreamChunk {
+  type: 'status';
+  content: string;
+  level: 'info' | 'warning' | 'error';
   agent: string;
 }
 
-// Keep ToolCall if it's used (this is separate from StreamChunk usually)
-export interface ToolCall {
-  id: string;
-  type: 'function';
-  function: {
-    name: string;
-    arguments: string; // JSON string
-  };
+// System chunk interface
+export interface SystemChunk extends BaseStreamChunk {
+  type: 'system';
+  content?: string;
 }
 
-// Update the main StreamChunk union type
+// REMOVED: Legacy chunk interfaces that don't match new backend structure
+// (These will be gradually replaced)
+
+// UPDATED: Main StreamChunk union type
 export type StreamChunk =
   | ContentChunk
   | ToolStartChunk
@@ -241,19 +238,79 @@ export type StreamChunk =
   | ErrorChunk
   | StreamStartChunk
   | StreamEndChunk
-  | SubAgentContentChunk
-  | SubAgentRawChunk
-  | PlannerStartChunk
-  | PlannerContentChunk
-  | PlannerErrorChunk
-  | PlannerEndChunk
-  | TurnBoundaryChunk
-  | FinalAgentResponseTextChunk
-  | ReasoningStartChunk
-  | ReasoningChunkChunk
-  | ReasoningEndChunk
+  | PlanningStartChunk
+  | PlanningDataChunk
+  | PlanningResultChunk
+  | PlanningEndChunk
+  | ThinkingStartChunk
+  | ThinkingDataChunk
+  | ThinkingResultChunk
+  | ThinkingEndChunk
   | ReflectionStartChunk
-  | ReflectionStepChunk
+  | ReflectionCritiqueDataChunk
+  | ReflectionRefinementDataChunk
+  | ReflectionResultChunk
   | ReflectionEndChunk
-  | ContentRefinementStartChunk
-  | ContentRefinementEndChunk; 
+  | SubAgentStartChunk
+  | SubAgentStepChunk
+  | SubAgentEndChunk
+  | SubAgentFinalResponseChunk
+  | StatusChunk
+  | SystemChunk;
+
+// Utility functions to extract data from execution_context
+export function getAgentName(chunk: BaseStreamChunk): string {
+  return chunk.agent_name;
+}
+
+export function getConversationId(chunk: BaseStreamChunk): string {
+  return chunk.conversation_id;
+}
+
+export function getMessageId(chunk: BaseStreamChunk): string {
+  return chunk.message_id;
+}
+
+export function getCallId(chunk: BaseStreamChunk): string {
+  return chunk.call_id;
+}
+
+export function getRunId(chunk: BaseStreamChunk): string {
+  return chunk.call_id; // Assuming run_id is the same as call_id
+}
+
+// Additional utility types
+export type CallResultStatus = 
+  | 'success'
+  | 'error';
+
+export interface StructuredCallResult {
+  status: CallResultStatus;
+  message?: string;
+}
+
+export interface CallTrackingData {
+  call_id: string;
+  call_type: string;
+  status: 'started' | 'completed' | 'error';
+  start_time: string;
+  end_time?: string;
+  duration_ms?: number;
+  result_status?: CallResultStatus;
+  result_data?: Record<string, any>;
+  result_message?: string;
+  result_summary?: string;
+  error_summary?: string;
+  
+  // Context
+  conversation_id?: string;
+  message_id?: string;
+  run_id?: string;
+  agent_name?: string;
+  agent_depth?: number;
+  execution_level?: 'master_agent' | 'sub_agent' | 'standard_tool';
+  
+  // Tool specific
+  tool_name?: string;
+  llm_tool_call_id?: string;
+} 

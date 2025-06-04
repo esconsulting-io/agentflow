@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from typing import Any
 import pydantic
 
-from .models import ToolResponse
+# from .models import ToolResponse
 
 
 # Define log event types for filtering
@@ -19,6 +19,11 @@ class LogEventType:
     TOOL_START = "tool_start"
     TOOL_END = "tool_end"
     TOOL_ERROR = "tool_error"
+
+    # Sub-agent events (for tools that call other agents)
+    SUB_AGENT_START = "sub_agent_start"
+    SUB_AGENT_END = "sub_agent_end"
+    SUB_AGENT_ERROR = "sub_agent_error"
 
     # LLM events
     LLM_REQUEST = "llm_request"
@@ -49,12 +54,19 @@ call_id_var = ContextVar("call_id", default=None)
 
 
 def json_serialize_default(obj):
-    """JSON serializer for objects not serializable by default json code"""
+    """Default serializer for JSON encoding that handles special objects."""
     if isinstance(obj, bytes):
         try:
             return obj.decode("utf-8")
         except UnicodeDecodeError:
             return f"<bytes of len {len(obj)}>"
+    # Handle dataclasses (like StreamChunk) before Pydantic models
+    if hasattr(obj, '__dataclass_fields__'):
+        from dataclasses import asdict
+        try:
+            return asdict(obj)
+        except Exception:
+            pass
     if isinstance(obj, pydantic.BaseModel):
         try:
             return obj.model_dump(mode='json')

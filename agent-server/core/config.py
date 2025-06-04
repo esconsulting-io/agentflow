@@ -7,19 +7,24 @@ from typing import Dict, Any, Optional
 
 # ============ CONSTANTS  ============
 # These can be imported by decorators.py without causing circular imports
-DEFAULT_AGENT_LLM_MODEL = "gpt-4o-mini"
-DEFAULT_AGENT_LLM_TEMPERATURE = 0.2
+DEFAULT_AGENT_LLM_MODEL = "gpt-4o"
+DEFAULT_AGENT_LLM_TEMPERATURE = 0.1
 # DEFAULT_AGENT_MAX_TOKENS = 2048 # Example: Add if you want a default max_tokens
 
 DEFAULT_ENABLE_REFLECTION = False
 DEFAULT_REFLECTION_LLM_MODEL = "gpt-4o"
-DEFAULT_REFLECTION_LLM_TEMPERATURE = 0.1
+DEFAULT_REFLECTION_LLM_TEMPERATURE = 0.0
+DEFAULT_MAX_REFLECTION_ATTEMPTS = 1
 # DEFAULT_REFLECTION_MAX_TOKENS = 1024
 
-DEFAULT_ENABLE_REASONING = False
-DEFAULT_REASONING_LLM_MODEL = "o3-mini"
-DEFAULT_REASONING_LLM_TEMPERATURE = 1.0
-# DEFAULT_REASONING_MAX_TOKENS = 768
+DEFAULT_ENABLE_PLANNING = False
+DEFAULT_PLANNING_LLM_MODEL = "gpt-4o"
+DEFAULT_PLANNING_LLM_TEMPERATURE = 0.5
+# DEFAULT_PLANNING_MAX_TOKENS = 768
+
+DEFAULT_ENABLE_THINKING = False
+DEFAULT_THINKING_LLM_MODEL = "gpt-4o"
+DEFAULT_THINKING_LLM_TEMPERATURE = 1.0
 
 MASTER_AGENT_NAME = "MasterAgent"
 CALL_TRACKER_MAX_HISTORY = 1000
@@ -37,36 +42,41 @@ DEFAULT_REFLECTION_LLM_CONFIG: Dict[str, Any] = { # Added type hint
     # "max_tokens": DEFAULT_REFLECTION_MAX_TOKENS, # Uncomment if using
 }
 
-DEFAULT_REASONING_LLM_CONFIG: Dict[str, Any] = { # Added type hint
-    "model": DEFAULT_REASONING_LLM_MODEL,
-    "temperature": DEFAULT_REASONING_LLM_TEMPERATURE,
-    # "max_tokens": DEFAULT_REASONING_MAX_TOKENS, # Uncomment if using
+DEFAULT_PLANNING_LLM_CONFIG: Dict[str, Any] = { # Added type hint
+    "model": DEFAULT_PLANNING_LLM_MODEL,
+    "temperature": DEFAULT_PLANNING_LLM_TEMPERATURE,
+    # "max_tokens": DEFAULT_PLANNING_MAX_TOKENS, # Uncomment if using
+}
+
+DEFAULT_THINKING_LLM_CONFIG: Dict[str, Any] = {
+    "model": DEFAULT_THINKING_LLM_MODEL,
+    "temperature": DEFAULT_THINKING_LLM_TEMPERATURE,
 }
 
 # ERROR RECOVERY CONFIGURATION (TODO: Implement in BaseAgent)
-# When enabled, agents will use reasoning to recover from tool/sub-agent errors
-DEFAULT_ERROR_RECOVERY_LLM_CONFIG = {
-    "model": "gpt-4o-mini",  
-    "temperature": 0.3,
-}
-DEFAULT_ERROR_RECOVERY_MAX_ATTEMPTS = 2
-DEFAULT_ERROR_RECOVERY_PROMPT = """
-You are an error recovery specialist. A tool or sub-agent has failed with the following error:
+# When enabled, agents will use planning to recover from tool/sub-agent errors
+# DEFAULT_ERROR_RECOVERY_LLM_CONFIG = {
+#     "model": "gpt-4o-mini",  
+#     "temperature": 0.3,
+# }
+# DEFAULT_ERROR_RECOVERY_MAX_ATTEMPTS = 1
+# DEFAULT_ERROR_RECOVERY_PROMPT = """
+# You are an error recovery specialist. A tool or sub-agent has failed with the following error:
 
-Error Type: {error_type}
-Error Message: {error_message}
-Tool/Agent Name: {tool_name}
-Original Task: {original_task}
-Number of Attempts: {attempts}
+# Error Type: {error_type}
+# Error Message: {error_message}
+# Tool/Agent Name: {tool_name}
+# Original Task: {original_task}
+# Number of Attempts: {attempts}
 
-Analyze this error and determine the best recovery strategy:
-1. Can this be resolved by modifying the input parameters?
-2. Is there an alternative tool or approach that could accomplish the same goal?
-3. Should we break down the task into smaller steps?
-4. Is this a permanent failure that requires user intervention?
+# Analyze this error and determine the best recovery strategy:
+# 1. Can this be resolved by modifying the input parameters?
+# 2. Is there an alternative tool or approach that could accomplish the same goal?
+# 3. Should we break down the task into smaller steps?
+# 4. Is this a permanent failure that requires user intervention?
 
-Provide your analysis and recommended next steps.
-"""
+# Provide your analysis and recommended next steps.
+# """
 
 # ============ NOW SAFE TO IMPORT ============
 import os
@@ -113,9 +123,12 @@ __all__ = [
     # Constants (available immediately)
     "DEFAULT_AGENT_LLM_CONFIG",
     "DEFAULT_REFLECTION_LLM_CONFIG", 
-    "DEFAULT_REASONING_LLM_CONFIG",
-    "DEFAULT_ENABLE_REASONING",
+    "DEFAULT_PLANNING_LLM_CONFIG",
+    "DEFAULT_THINKING_LLM_CONFIG",
+    "DEFAULT_ENABLE_PLANNING",
     "DEFAULT_ENABLE_REFLECTION",
+    "DEFAULT_ENABLE_THINKING",
+    "DEFAULT_MAX_REFLECTION_ATTEMPTS",
     "MASTER_AGENT_NAME",
     
     # Settings instance

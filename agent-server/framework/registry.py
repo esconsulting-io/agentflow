@@ -6,7 +6,9 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from .base_agent import BaseAgent
 
-logger = logging.getLogger(__name__)
+from .enhanced_logger import get_logger
+
+logger = get_logger()
 
 # --- Central Registries ---
 # Stores agent instances keyed by their name

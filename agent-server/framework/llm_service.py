@@ -43,7 +43,7 @@ from tenacity import (
     wait_exponential,
 )
 
-from .models import LLMParams
+from .models import DirectLLMParams
 
 # logger = logging.getLogger(__name__)
 
@@ -133,9 +133,9 @@ class OpenAICompletionService:
         tools: Optional[list[dict]] = None,
         tool_choice: str = "auto",
         response_format: Optional[Dict[str, str]] = None,
-    ) -> LLMParams:
+    ) -> DirectLLMParams:
         """Prepare parameters for LLM request."""
-        return LLMParams(
+        return DirectLLMParams(
             model=model,
             temperature=temperature,
             messages=messages,

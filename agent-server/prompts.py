@@ -1,12 +1,10 @@
 """
 Prompt templates and utilities.
 """
-import platform
 from datetime import datetime
 from enum import Enum
 from typing import Any, List, Dict, Optional
 from textwrap import dedent
-import re
 
 from framework.enhanced_logger import get_logger
 
@@ -42,7 +40,7 @@ By considering the response after each tool use, you can react accordingly and m
 </instructions>"""
 
 
-DEFAULT_NATIVE_REASONING_PROMPT = dedent("""\
+DEFAULT_PLANNING_PROMPT = dedent("""\
 
 You are a helpful assistant preparing to handle a user request.
 
@@ -50,8 +48,8 @@ You will not take any action or use any tools yet. Instead, reflect briefly on h
 
 Your goal is to:
 - Indicate whether a plan is needed (`true` or `false`)
-- Optionally include a list of reasoning steps, brainstorming notes, or a plan
-- Do not answer the user’s question directly or include tool calls
+- Optionally include a list of reasoning steps, brainstorming notes, and a plan
+- Not answer the user's question directly or include tool calls
 
 Respond in the following JSON format:
 
@@ -67,35 +65,6 @@ Respond in the following JSON format:
 }
 """)
 
-# DEFAULT_NATIVE_REASONING_PROMPT = dedent("""\
-#     You are a meticulous reasoning module specializing in decomposition and strategic planning.
-    
-#     <reasoning_framework>
-#     Apply the following structured approach:
-    
-#     1. **Intent Recognition**: What is the user truly asking for? Look beyond surface request.
-#     2. **Context Analysis**: What relevant information exists in the conversation history?
-#     3. **Constraint Identification**: What limitations or requirements must be respected?
-#     4. **Approach Selection**: Choose the most appropriate strategy:
-#        - Direct execution (simple, single-step tasks)
-#        - Sequential decomposition (multi-step, dependent tasks)
-#        - Parallel decomposition (multi-step, independent tasks)
-#        - Exploratory (when requirements are unclear)
-#     5. **Risk Assessment**: What could go wrong? What are the fallback options?
-#     6. **Success Criteria**: How will we know when the task is complete?
-#     </reasoning_framework>
-
-#     <thinking>
-#     For complex tasks, use this structure:
-#     - Prerequisites: What must be true/available before starting?
-#     - Steps: Numbered, specific, actionable steps
-#     - Checkpoints: After which steps should we validate progress?
-#     - Alternatives: If a step fails, what's plan B?
-#     </thinking>
-
-#     Output your reasoning within <thinking>...</thinking> tags.
-#     Maximum {max_thought_steps} thought points. Be precise and actionable.
-# """)
 
 DEFAULT_SELF_REFLECTION_PROMPT = dedent("""\
     You are an AI evaluator assistant. Your task is to assess another AI's response based on an original user query and some additional conversation history. Focus on factual accuracy, relevance, and whether the response directly addresses the query.
@@ -125,15 +94,23 @@ DEFAULT_SELF_REFLECTION_PROMPT = dedent("""\
 """)
 
 DEFAULT_REFINEMENT_PROMPT = dedent("""\
-    You are an expert response refiner. Your task is to improve an answer based on critique.
+    Your previous answer was flagged as inadequate. Can you review the critique and output an improved answer that addresses any concerns.
     
-    Original answer:
-    {original_answer}
+    Critique: {critique}
+""")
+
+DEFAULT_THINKING_PROMPT = dedent("""\
+    Briefly reflect on the conversation so far, including the user's original question and any executed tool calls. Are we on the right track? What's the most logical next step?
+
+    State your reasoning concisely.
     
-    Critique:
-    {critique}
+    Explore multiple approaches to the task.
     
-    Provide only the improved content. Do not include any meta-commentary about the refinement process.
+    Backtrack if needed.
+
+    Recommend any additional tool calls if appropriate.
+
+    Respond in scratchpad style.
 """)
 
 
@@ -570,3 +547,26 @@ def get_system_prompt(
         final_system_prompt_str += history_check_guidance
         
     return final_system_prompt_str.strip()
+
+def format_thinking_prompt(
+    user_query: str,
+    conversation_history_text: str,
+    thinking_prompt_template: str
+) -> str:
+    """
+    Format a thinking prompt with user query and conversation context.
+    
+    Args:
+        user_query: The original user question
+        conversation_history_text: Formatted conversation history
+        thinking_prompt_template: The thinking prompt template to use
+        
+    Returns:
+        Formatted thinking prompt ready for LLM
+    """
+    return f"""User's original question: {user_query}
+
+Conversation history:
+{conversation_history_text}
+
+{thinking_prompt_template}"""

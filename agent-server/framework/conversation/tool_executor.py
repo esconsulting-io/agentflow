@@ -9,88 +9,105 @@ lifecycle of tool and sub-agent executions within a conversation. It handles:
 2.  Concurrent Execution: Manages the concurrent execution of multiple tools,
     supporting both streaming and non-streaming modes.
 3.  Streaming & Sub-Agent Handling: For tools that stream results (e.g., sub-agents
-    returning an AsyncGenerator), it utilizes a SubAgentStreamProcessor to adapt
-    the sub-agent's output into standardized chunks for the framework.
+    or tools returning an AsyncGenerator), it directly forwards or wraps chunks for the framework.
 4.  Error Handling: Provides robust error handling for all stages of tool
-    execution, including validation failures, execution errors, and issues
-    during stream processing. It generates standardized error chunks.
-5.  Chunk Generation: Creates and queues standardized chunks (tool_start,
-    tool_end, error, etc.) to report the status and results of tool executions.
+    execution, generating standardized error chunks.
+5.  Chunk Generation: Creates TOOL_START, TOOL_END, and ERROR chunks to report status and results.
 
 The ToolExecutor is designed to be used by a higher-level orchestrator (like a
-ConversationManager or an agent) to offload the complexities of the tool
-execution phase.
+BaseAgent) to offload the complexities of the tool execution phase.
 """
 
 import asyncio
 import json
 from collections.abc import AsyncGenerator
-from asyncio import Queue
-from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
-from enum import Enum
+# from collections.abc import Callable
+from typing import TYPE_CHECKING, Any, Dict
+# from datetime import datetime
+# import inspect
+# import uuid
 
 from pydantic import ValidationError
 
 from error_handling import (
-    FrameworkError,
     ToolError,
     ToolExecutionError,
     ToolNotFoundError,
     ToolValidationError,
+    ToolRetryFailedError
 )
 
 # Framework imports
 from ..enhanced_logger import get_logger
-from ..models import CallableType, ChunkType, ErrorOrigin, MessageRole, ToolResponse
-from ..openai_utils import create_error_chunk
+from ..models import CallableType, ChunkType, MessageRole, ToolResponse, StreamChunk, ExecutionLevel, RetryStrategy
 from ..utils.serialization import serialize_tool_result
-from .stream_processor import SubAgentFinalStatus, SubAgentStreamProcessor
+from ..retry_manager import RetryManager
 
 # Type checking imports
 if TYPE_CHECKING:
-    from openai.types.chat import ChatCompletionMessageToolCall
-
-    from ..base_agent import BaseAgent
     from ..base_tool import BaseTool
 
 logger = get_logger()
 
+DEFAULT_TOOL_TIMEOUT = 300.0 # Default timeout for tool execution in seconds
 
 class ToolExecutor:
     """
-    Handles the execution of tools and sub-agents requested by the LLM.
-
-    Manages argument validation via Pydantic, concurrent execution,
-    error handling, and interaction with stream processors for sub-agents.
-    Uses asyncio.Queue for managing tasks and channeling streaming results.
+    Tool executor.
+    
+    Key features:
+    - Direct streaming 
+    - Enables direct tool invocation
+    - Handles retry, cancellation, and timeout for tool executions.
     """
-
-    def __init__(
-        self,
-        agent: "BaseAgent",
-        conversation_id: str,
-        context_creator: Callable[..., dict[str, Any]],
-    ):
+    
+    def __init__(self, tool_manager, stream_handler=None):
         """
-        Initializes the ToolExecutor.
+        Initialize tool executor.
+        
+        Args:
+            tool_manager: ToolManager instance for tool access
+            stream_handler: Optional stream handler for chunk output
+        """
+        self.tool_manager = tool_manager
+        self.stream_handler = stream_handler
+        self.logger = get_logger()
+        self._cancellation_events: Dict[str, asyncio.Event] = {}
+        self._running_tasks: Dict[str, asyncio.Task] = {}
+
+    async def cancel_tool(self, tool_execution_id: str) -> bool:
+        """
+        Attempt to cancel a running tool execution.
 
         Args:
-            agent: The BaseAgent instance that owns this ToolExecutor.
-            conversation_id: The ID of the current conversation.
-            context_creator: A callable (e.g., from ConversationManager) used to 
-                             create execution_context for generated chunks.
+            tool_execution_id: The ID of the tool execution to cancel (typically the llm_tool_call_id).
+        
+        Returns:
+            True if cancellation was initiated, False otherwise.
         """
-        if not hasattr(agent, "tool_manager"):
-            raise TypeError("Agent instance must have a 'tool_manager' attribute.")
-        if not hasattr(agent, "call_tool"):
-            raise TypeError("Agent instance must have a 'call_tool' method.")
-
-        self.agent = agent
-        self.conversation_id = conversation_id
-        self._create_execution_context = context_creator
-        self.logger = logger
-        self.logger.debug("ToolExecutor initialized.")
+        self.logger.info(f"Attempting to cancel tool execution ID: {tool_execution_id}")
+        cancelled = False
+        if tool_execution_id in self._cancellation_events:
+            self._cancellation_events[tool_execution_id].set()
+            self.logger.debug(f"Cancellation event set for {tool_execution_id}")
+            cancelled = True
+        
+        if tool_execution_id in self._running_tasks:
+            task = self._running_tasks[tool_execution_id]
+            if not task.done():
+                if task.cancel(): # asyncio.Task.cancel() returns True if successful
+                    self.logger.debug(f"asyncio.Task cancelled for {tool_execution_id}")
+                    cancelled = True
+                else:
+                    self.logger.warning(f"asyncio.Task.cancel() returned False for {tool_execution_id}")
+            else:
+                 self.logger.debug(f"Task for {tool_execution_id} was already done, no explicit cancellation needed.")
+        
+        if cancelled:
+            self.logger.info(f"Cancellation initiated for tool execution ID: {tool_execution_id}")
+        else:
+            self.logger.warning(f"Could not initiate cancellation for tool ID {tool_execution_id} (not found or already completed).")
+        return cancelled
 
     def _validate_tool_arguments(
         self, tool_name: str, llm_tool_call_id: str, args_str: str
@@ -114,7 +131,7 @@ class ToolExecutor:
         """
         args: dict | None = None
         error_instance: ToolError | None = None
-        tool: BaseTool | None = self.agent.tool_manager.get_tool(tool_name)
+        tool: BaseTool | None = self.tool_manager.get_tool(tool_name)
 
         # --- Find Tool First ---
         if not tool:
@@ -208,778 +225,371 @@ class ToolExecutor:
 
         return args, error_instance
 
-    async def _prepare_non_streaming_tasks(
+    async def execute_tool(
         self,
-        tool_calls: list["ChatCompletionMessageToolCall"],
-        parent_run_execution_id: str | None,
-    ) -> tuple[list[ToolResponse], dict[str, asyncio.Task]]:
-        """
-        Validates arguments and prepares asyncio tasks for non-streaming tool calls.
-
-        This method handles the "Task Creation Phase (with Pre-validation)".
-        It iterates through tool_calls, validates arguments, and either creates
-        an asyncio.Task for successful validations or an error ToolResponse
-        for validation failures.
-
-        Args:
-            tool_calls: List of tool calls from the LLM.
-            parent_run_execution_id: The execution ID of the parent run.
-
-        Returns:
-            A tuple containing:
-                - A list of ToolResponse objects for any tools that failed validation.
-                - A dictionary mapping llm_tool_call_id to the created asyncio.Task
-                  for tools that passed validation.
-        """
-        initial_error_responses: list[ToolResponse] = []
-        tasks_to_run: dict[str, asyncio.Task] = {}
-
-        for tool_call in tool_calls:
-            tool_name = tool_call.function.name
-            llm_tool_call_id = tool_call.id
-            args_str = tool_call.function.arguments
-
-            validated_args, validation_error = self._validate_tool_arguments(
-                tool_name=tool_name,
-                llm_tool_call_id=llm_tool_call_id,
-                args_str=args_str,
-            )
-
-            if validation_error:
-                self.logger.warning(
-                    f"Validation failed for non-streaming tool '{tool_name}' (LLM ID: {llm_tool_call_id}): {validation_error}"
-                )
-                initial_error_responses.append(
-                    ToolResponse(
-                        name=tool_name,
-                        error=validation_error.message,
-                        error_type=type(validation_error).__name__,
-                        details=validation_error.details,
-                        conversation_id=self.conversation_id,
-                        llm_tool_call_id=llm_tool_call_id
-                    )
-                )
-                continue
-
-            if validated_args is None:
-                err_msg = f"Internal validation error: Validated args are None but no error for tool '{tool_name}'."
-                initial_error_responses.append(
-                    ToolResponse(
-                        name=tool_name,
-                        error=err_msg,
-                        error_type="InternalValidationError",
-                        conversation_id=self.conversation_id,
-                        llm_tool_call_id=llm_tool_call_id
-                    )
-                )
-                continue
-            
-            try:
-                task = asyncio.create_task(
-                    self.agent.call_tool(
-                        tool_name=tool_name,
-                        validated_args=validated_args,
-                        tool_call_id=llm_tool_call_id,
-                        parent_execution_id=parent_run_execution_id,
-                        conversation_id=self.conversation_id,
-                        stream=False,
-                    ),
-                    name=f"non_streaming_tool_{llm_tool_call_id}",
-                )
-                tasks_to_run[llm_tool_call_id] = task
-                self.logger.debug(
-                    f"Created non-streaming task for '{tool_name}' (LLM ID: {llm_tool_call_id})"
-                )
-            except Exception as e:
-                err_msg = f"Failed to create task for tool '{tool_name}' post-validation: {e}"
-                initial_error_responses.append(
-                    ToolResponse(
-                        name=tool_name,
-                        error=err_msg,
-                        error_type=type(e).__name__,
-                        conversation_id=self.conversation_id,
-                        llm_tool_call_id=llm_tool_call_id
-                    )
-                )
-        
-        self.logger.debug(f"Prepared {len(tasks_to_run)} non-streaming tasks, found {len(initial_error_responses)} validation errors.")
-        return initial_error_responses, tasks_to_run
-
-    def _process_gathered_non_streaming_results(
-        self,
-        gathered_task_results: list[Any], # Results from asyncio.gather
-        task_llm_ids: list[str], # llm_tool_call_ids corresponding to gathered_task_results
-        llm_tool_call_details: dict[str, "ChatCompletionMessageToolCall"],
-    ) -> tuple[list[ToolResponse], bool]:
-        """
-        Processes the results from asyncio.gather for non-streaming tool calls.
-
-        This method handles the "Result Processing Phase". It iterates through the
-        gathered results, constructs ToolResponse objects for successes or errors,
-        and determines if any tool succeeded.
-
-        Args:
-            gathered_task_results: The list of results (or exceptions) from asyncio.gather.
-            task_llm_ids: A list of llm_tool_call_ids, in the same order as gathered_task_results.
-            llm_tool_call_details: A dictionary mapping llm_tool_call_id to the original
-                                   ChatCompletionMessageToolCall object.
-
-        Returns:
-            A tuple containing:
-                - A list of processed ToolResponse objects.
-                - A boolean indicating if at least one tool execution was successful.
-        """
-        processed_responses: list[ToolResponse] = []
-        any_tool_succeeded_in_gather = False
-
-        for llm_tool_call_id, gather_result in zip(task_llm_ids, gathered_task_results):
-            tool_name = llm_tool_call_details[llm_tool_call_id].function.name
-            tool_response: ToolResponse | None = None
-            current_execution_id: str | None = None 
-
-            try:
-                if isinstance(gather_result, Exception):
-                    self.logger.error(
-                        f"Tool '{tool_name}' (LLM ID: {llm_tool_call_id}) execution failed with exception: {gather_result}",
-                        exc_info=isinstance(gather_result, Exception),
-                    )
-                    error_message = str(gather_result)
-                    error_type_str = type(gather_result).__name__
-                    error_details = None
-
-                    # Extract details if it's a known FrameworkError or ToolError
-                    if isinstance(gather_result, (FrameworkError, ToolError)):
-                        error_message = gather_result.message or error_message
-                        error_details = getattr(gather_result, 'details', None)
-                        # Attempt to get execution_id if the error object carries it (e.g., from CallTracker)
-                        current_execution_id = getattr(gather_result, 'execution_id', None)
-
-
-                    tool_response = ToolResponse(
-                        name=tool_name,
-                        result=None, # Explicitly None for error cases
-                        error=error_message,
-                        error_type=error_type_str,
-                        execution_id=current_execution_id,
-                        llm_tool_call_id=llm_tool_call_id,
-                        conversation_id=self.conversation_id,
-                        details=error_details,
-                    )
-                # Assuming self.agent.call_tool (non-streaming, successful) 
-                # now directly returns a ToolResponse object where ToolResponse.execution_id 
-                # (or ToolResponse.call_id) is the relevant internal execution ID.
-                elif isinstance(gather_result, ToolResponse):
-                    tool_response = gather_result
-                    
-                    # Ensure llm_tool_call_id and conversation_id are set from ToolExecutor's context
-                    tool_response.llm_tool_call_id = llm_tool_call_id 
-                    tool_response.conversation_id = self.conversation_id
-
-                    # The execution_id (or call_id) should have been set by self.agent.call_tool
-                    # within the returned ToolResponse object. BaseAgent.call_tool populates
-                    # the 'call_id' field of ToolResponse with the internal execution ID.
-                    # Using tool_response.call_id for logging the execution ID.
-                    
-                    if not tool_response.error:
-                        any_tool_succeeded_in_gather = True
-                        self.logger.debug(
-                            f"Tool '{tool_name}' (LLM ID: {llm_tool_call_id}, ExecID: {tool_response.call_id}) completed successfully."
-                        )
-                    else: # ToolResponse itself indicates an error
-                         self.logger.warning(
-                            f"Tool '{tool_name}' (LLM ID: {llm_tool_call_id}, ExecID: {tool_response.call_id}) returned a ToolResponse with error: Type={tool_response.error_type}, Error={tool_response.error}"
-                        )
-
-                else: # Unexpected result type from asyncio.gather for this task
-                    err_msg = f"Unexpected result type from gather for tool '{tool_name}': {type(gather_result)}"
-                    self.logger.error(err_msg)
-                    tool_response = ToolResponse(
-                        name=tool_name,
-                        result=None,
-                        error=err_msg,
-                        error_type="InternalGatherResultError",
-                        execution_id=current_execution_id, # May or may not be available
-                        llm_tool_call_id=llm_tool_call_id,
-                        conversation_id=self.conversation_id,
-                    )
-                
-                processed_responses.append(tool_response)
-
-            except Exception as processing_e: # Error during the processing of a single result
-                self.logger.error(
-                    f"Error processing result for tool '{tool_name}' (LLM ID: {llm_tool_call_id}): {processing_e}",
-                    exc_info=True,
-                )
-                # Ensure an error response is added if one wasn't already from the gather_result
-                if not any(r.llm_tool_call_id == llm_tool_call_id for r in processed_responses):
-                    processed_responses.append(
-                        ToolResponse(
-                            name=tool_name,
-                            result=None,
-                            error=f"Result processing error: {processing_e}",
-                            error_type="ResultProcessingLoopError",
-                            execution_id=current_execution_id,
-                            llm_tool_call_id=llm_tool_call_id,
-                            conversation_id=self.conversation_id,
-                        )
-                    )
-        
-        self.logger.debug(f"Processed {len(processed_responses)} non-streaming results. Overall success in gather: {any_tool_succeeded_in_gather}.")
-        return processed_responses, any_tool_succeeded_in_gather
-
-    async def execute_tools_non_streaming(
-        self,
-        tool_calls: list["ChatCompletionMessageToolCall"],
-        parent_run_execution_id: str | None = None,
-    ) -> tuple[list[ToolResponse], bool]:
-        """
-        Orchestrates the validation, execution, and result processing for
-        multiple non-streaming tool calls.
-
-        It prepares tasks using `_prepare_non_streaming_tasks`, awaits their
-        completion, and then processes the results using 
-        `_process_gathered_non_streaming_results`.
-
-        Args:
-            tool_calls: List of tool calls from the LLM.
-            parent_run_execution_id: The execution ID of the parent run.
-
-        Returns:
-            A tuple containing:
-                - A list of processed ToolResponse objects.
-                - A boolean indicating if at least one tool execution was successful.
-        """
-        self.logger.debug(
-            f"ToolExecutor: Executing {len(tool_calls)} tool(s) non-streaming."
-        )
-        if not tool_calls:
-            return [], False
-
-        all_tool_responses: list[ToolResponse] = []
-        
-        llm_tool_call_details: dict[str, "ChatCompletionMessageToolCall"] = {
-            tc.id: tc for tc in tool_calls
-        }
-
-        # --- Task Preparation Phase (delegated) ---
-        initial_error_responses, tasks_to_await = await self._prepare_non_streaming_tasks(
-            tool_calls, parent_run_execution_id
-        )
-        all_tool_responses.extend(initial_error_responses)
-
-        if not tasks_to_await:
-            self.logger.warning(
-                "No valid non-streaming tool tasks created for execution.",
-                extra={"initial_call_count": len(tool_calls)},
-            )
-            # Determine overall_success: if any of initial_error_responses were actually successes (should not happen with this structure)
-            # For now, assuming if tasks_to_await is empty, overall_success is false unless an initial_error_response was a success.
-            # This part might need a slight tweak depending on what _prepare_non_streaming_tasks can return in initial_error_responses.
-            # If it strictly returns errors, then success is False.
-            return all_tool_responses, False 
-
-        self.logger.debug(f"Awaiting {len(tasks_to_await)} non-streaming tool task(s).")
-        
-        # --- Task Execution & Gathering Phase ---
-        task_llm_ids = list(tasks_to_await.keys())
-        gathered_task_results = await asyncio.gather(
-            *tasks_to_await.values(), return_exceptions=True
-        )
-        self.logger.debug("Gather complete for non-streaming tasks.")
-
-        # --- Result Processing Phase (delegated) ---
-        processed_responses_from_gather, any_tool_succeeded_in_gather = self._process_gathered_non_streaming_results(
-            gathered_task_results, task_llm_ids, llm_tool_call_details
-        )
-        all_tool_responses.extend(processed_responses_from_gather)
-        
-        overall_success = any_tool_succeeded_in_gather
-
-        self.logger.info(
-            f"ToolExecutor: Non-streaming execution finished for {len(tool_calls)} request(s). Overall success: {overall_success}"
-        )
-        return all_tool_responses, overall_success
-
-    async def execute_tools_streaming(
-        self,
-        tool_calls: dict[str, dict[str, str]],
-        chunk_queue: Queue,
-        parent_run_execution_id: str,
-    ) -> list[asyncio.Task]:
-        """
-        Validates arguments and launches execution tasks concurrently.
-        Returns the list of created tasks immediately.
-        Puts validation/creation error chunks directly onto the queue.
-        """
-        self.logger.debug(
-            f"ToolExecutor: Launching {len(tool_calls)} tool task(s) for streaming."
-        )
-        if not tool_calls:
-            return []
-
-        tasks: list[asyncio.Task] = []
-        for llm_tool_call_id, tool_info in tool_calls.items():
-            tool_name = tool_info.get("name")
-            args_str = tool_info.get("args_str", "{}")
-
-            if not tool_name:
-                # Create the specific error object to pass to the handler
-                error_to_handle = ToolNotFoundError(message="Tool name missing in request.", tool_name="unknown_tool")
-                await self._handle_tool_launch_error(
-                    chunk_queue=chunk_queue,
-                    llm_tool_call_id=llm_tool_call_id,
-                    tool_name=None, # tool_name is indeed None here
-                    error_obj=error_to_handle,
-                    parent_run_execution_id=parent_run_execution_id,
-                    error_origin=ErrorOrigin.TOOL_TASK_INSTANTIATION_ERROR
-                )
-                continue
-
-            # Validate arguments before creating the task
-            validated_args, validation_error = self._validate_tool_arguments(
-                tool_name=tool_name,
-                llm_tool_call_id=llm_tool_call_id,
-                args_str=args_str,
-            )
-
-            if validation_error: # validation_error is already a ToolError instance
-                await self._handle_tool_launch_error(
-                    chunk_queue=chunk_queue,
-                    llm_tool_call_id=llm_tool_call_id,
-                    tool_name=tool_name,
-                    error_obj=validation_error, # Pass the error object directly
-                    parent_run_execution_id=parent_run_execution_id,
-                    error_origin=ErrorOrigin.TOOL_TASK_INSTANTIATION_ERROR
-                )
-                continue
-            
-            # Safety check: _validate_tool_arguments should return an error if validated_args is None
-            if validated_args is None: 
-                internal_error = ToolValidationError(
-                    message=f"Internal validation error: Validated args are None but no validation error was returned for tool '{tool_name}'.",
-                    tool_name=tool_name
-                )
-                await self._handle_tool_launch_error(
-                    chunk_queue=chunk_queue,
-                    llm_tool_call_id=llm_tool_call_id,
-                    tool_name=tool_name,
-                    error_obj=internal_error,
-                    parent_run_execution_id=parent_run_execution_id,
-                    error_origin=ErrorOrigin.TOOL_TASK_INSTANTIATION_ERROR
-                )
-                continue
-
-            # If validation succeeded, create the task
-            try:
-                task = asyncio.create_task(
-                    self._execute_single_tool_streaming(
-                        llm_tool_call_id=llm_tool_call_id,
-                        tool_name=tool_name,
-                        validated_args=validated_args,
-                        chunk_queue=chunk_queue,
-                        parent_run_execution_id=parent_run_execution_id,
-                    ),
-                    name=f"streaming_tool_{llm_tool_call_id}",
-                )
-                tasks.append(task) 
-                self.logger.debug(
-                    f"Launched streaming task for '{tool_name}' (LLM ID: {llm_tool_call_id})"
-                )
-            except Exception as creation_error: # Catch synchronous errors during asyncio.create_task
-                await self._handle_tool_launch_error(
-                    chunk_queue=chunk_queue,
-                    llm_tool_call_id=llm_tool_call_id,
-                    tool_name=tool_name,
-                    error_obj=creation_error, # Pass the actual exception
-                    parent_run_execution_id=parent_run_execution_id,
-                    error_origin=ErrorOrigin.TOOL_TASK_INSTANTIATION_ERROR
-                )
-                # Do not add to tasks list
-
-        self.logger.info(f"ToolExecutor: Launched {len(tasks)} streaming tool task(s).")
-        return tasks
-
-    async def _process_async_generator_tool_result(
-        self,
-        tool_call_result_generator: AsyncGenerator,
-        chunk_queue: Queue,
-        llm_tool_call_id: str,
         tool_name: str,
-        execution_id: str | None, # From agent.call_tool
-        parent_run_execution_id: str,
-        callable_type: str | None # From agent.call_tool
-    ):
-        """
-        Processes a tool result that is an AsyncGenerator (typically a streaming sub-agent).
-
-        Uses SubAgentStreamProcessor to adapt the generator's output into standard chunks
-        and queues a final TOOL_END or ERROR chunk.
-        """
-        self.logger.debug(
-            f"Tool '{tool_name}' (LLM ID: {llm_tool_call_id}, ExecID: {execution_id}) returned stream. Processing...",
-            extra={"llm_tool_call_id": llm_tool_call_id, "tool_name": tool_name},
-        )
-        processor = SubAgentStreamProcessor(
-            parent_llm_tool_call_id=llm_tool_call_id,
-            sub_agent_execution_id=execution_id,
-            sub_agent_name=tool_name,
-            master_agent_name=self.agent.name,
-            master_agent_execution_id=parent_run_execution_id,
-            agent_call_tracker=self.agent.call_tracker,
-            context_creator=self._create_execution_context,
-            queue=chunk_queue, # SubAgentStreamProcessor puts intermediate chunks here
-        )
-        # Process the stream and get the final status
-        final_status: SubAgentFinalStatus = await processor.process_stream(
-            gen=tool_call_result_generator
-        )
-        self.logger.debug(
-            f"SubAgentStreamProcessor finished for tool '{tool_name}' (LLM ID: {llm_tool_call_id}). Status: {final_status.success}",
-            extra={"llm_tool_call_id": llm_tool_call_id, "tool_name": tool_name},
-        )
-
-        # --- Create Final Chunk based on Status ---
-        final_context_type = ChunkType.TOOL_END if final_status.success else ChunkType.ERROR
-        final_context = self._create_execution_context(
-            parent_execution_id=parent_run_execution_id,
-            chunk_type=final_context_type,
-            callable_type=callable_type or CallableType.UNKNOWN,
-            tool_name=tool_name,
-            llm_tool_call_id=llm_tool_call_id,
-            execution_id=execution_id,
-            sub_agent_name=tool_name,
-            sub_agent_execution_id=execution_id,
-        )
-
-        final_chunk: dict[str, Any]
-        if final_status.success:
-            final_content_obj = {
-                "status": "success", 
-                "type": "sub_agent_stream_completed",
-                "sub_agent_output": ""  # Empty since it was already forwarded chunk by chunk
-            }
-            content_str = serialize_tool_result(final_content_obj, tool_name)
-            final_chunk = {
-                "type": ChunkType.TOOL_END,
-                "role": MessageRole.TOOL,
-                "tool_call_id": llm_tool_call_id,
-                "name": tool_name,
-                "content": content_str,
-                "execution_context": final_context,
-            }
-            self.logger.debug(
-                f"Creating tool_end chunk for parent call {llm_tool_call_id} based on sub-agent success."
-            )
-        else:
-            error_msg = final_status.error_message or "Sub-agent failed with unknown error."
-            error_type = final_status.error_type or "SUBAGENT_FAILURE"
-            self.logger.warning(
-                f"Creating error chunk for parent call {llm_tool_call_id} based on sub-agent failure: {error_msg} (Type: {error_type})"
-            )
-            final_chunk = create_error_chunk(
-                tool_call_id=llm_tool_call_id,
-                error_message=error_msg,
-                name=tool_name,
-                execution_context=final_context,
-            )
-            final_chunk["error"]["type"] = error_type
-        
-        await self._safe_put_queue(chunk_queue, final_chunk)
-
-
-    async def _execute_single_tool_streaming(
-        self,
         llm_tool_call_id: str,
-        tool_name: str,
-        validated_args: dict[str, Any],
-        chunk_queue: Queue,
-        parent_run_execution_id: str,
-    ):
-        """
-        Helper coroutine that executes a single tool/sub-agent for streaming mode.
-        Assumes arguments have already been parsed and validated by the caller.
-        (Docstring remains largely the same, or slightly updated for brevity)
-        """
-        execution_id: str | None = None
-        callable_type: str | None = None
-        tool_icon: str | None = None 
-
-        self.logger.debug(
-            f"Executing validated streaming tool: Name='{tool_name}', LLM ID={llm_tool_call_id}"
+        args_str: str,
+        conversation_id: str,
+        message_id: str,
+        agent_call_id: str,
+        agent_parent_call_id: str | None,
+        agent_root_call_id: str,
+        invoking_agent_name: str
+    ) -> ToolResponse:
+        self.logger.debug(f"Executing tool: {tool_name} (LLM ID: {llm_tool_call_id}) for agent_call_id: {agent_call_id} by agent: {invoking_agent_name}")
+        
+        validated_args, validation_error = self._validate_tool_arguments(
+            tool_name=tool_name, llm_tool_call_id=llm_tool_call_id, args_str=args_str
         )
+
+        current_execution_level = ExecutionLevel.STANDARD_TOOL 
+        tool_instance = self.tool_manager.get_tool(tool_name)
+
+        if tool_instance:
+            if tool_instance.callable_type == CallableType.SUB_AGENT:
+                current_execution_level = ExecutionLevel.SUB_AGENT
+        
+        if validation_error:
+            self.logger.warning(f"Validation failed for tool {tool_name}: {validation_error.message}")
+            if self.stream_handler:
+                error_chunk = StreamChunk(
+                    type=ChunkType.ERROR,
+                    role=MessageRole.TOOL,
+                    error={"message": validation_error.message, "type": type(validation_error).__name__, "details": validation_error.details},
+                    conversation_id=conversation_id, message_id=message_id, call_id=agent_call_id,
+                    parent_call_id=agent_parent_call_id, root_call_id=agent_root_call_id,
+                    agent_name=invoking_agent_name,
+                    execution_level=current_execution_level, 
+                    tool_name=tool_name, tool_call_id=llm_tool_call_id
+                )
+                try:
+                    await self.stream_handler(error_chunk)
+                except Exception as e_stream:
+                    self.logger.error(f"Error streaming validation error chunk for {tool_name}: {e_stream}")
+            return ToolResponse(
+                name=tool_name, llm_tool_call_id=llm_tool_call_id, error=validation_error.message,
+                error_type=type(validation_error).__name__, details=validation_error.details, 
+                conversation_id=conversation_id, call_id=agent_call_id 
+            )
+
+        if not tool_instance:
+            err_msg = f"Tool '{tool_name}' not found after validation passed (unexpected)."
+            self.logger.error(err_msg)
+            if self.stream_handler:
+                error_chunk = StreamChunk(
+                    type=ChunkType.ERROR, role=MessageRole.TOOL, error={"message": err_msg, "type": "ToolNotFoundError"},
+                    conversation_id=conversation_id, message_id=message_id, call_id=agent_call_id,
+                    parent_call_id=agent_parent_call_id, root_call_id=agent_root_call_id,
+                    agent_name=invoking_agent_name,
+                    execution_level=current_execution_level, tool_name=tool_name, tool_call_id=llm_tool_call_id
+                )
+                try:
+                    await self.stream_handler(error_chunk)
+                except Exception as e_stream:
+                    self.logger.error(f"Error streaming tool not found error chunk for {tool_name}: {e_stream}")
+            return ToolResponse(name=tool_name, llm_tool_call_id=llm_tool_call_id, error=err_msg, error_type="ToolNotFoundError", conversation_id=conversation_id, call_id=agent_call_id)
+
+        final_result_for_agent_history: Any = None
+        tool_icon = getattr(tool_instance, 'icon', None)
+        should_stream_to_handler = bool(self.stream_handler)
+        current_tool_execution_id = llm_tool_call_id
 
         try:
-            # --- Get Tool Instance to access metadata ---
-            tool_instance: BaseTool | None = self.agent.tool_manager.get_tool(tool_name)
-            if not tool_instance: # Check for tool existence FIRST
-                 self.logger.error(f"Tool '{tool_name}' instance not found during execution planning!")
-                 # This specific error will be caught by the broader try-except and handled by _handle_streaming_execution_error
-                 raise ToolNotFoundError(message=f"Tool '{tool_name}' not found during execution.", tool_name=tool_name)
+            if should_stream_to_handler:
+                self.logger.debug(f"Streaming tool_start for {tool_name} (Exec ID: {current_tool_execution_id})")
+                start_chunk = StreamChunk(
+                    type=ChunkType.TOOL_START, role=MessageRole.TOOL, arguments=validated_args, icon=tool_icon,
+                    conversation_id=conversation_id, message_id=message_id, call_id=agent_call_id,
+                    parent_call_id=agent_parent_call_id, root_call_id=agent_root_call_id,
+                    agent_name=invoking_agent_name,
+                    execution_level=current_execution_level, tool_name=tool_name, tool_call_id=current_tool_execution_id
+                )
+                self.logger.info(f"🚀 EMITTING TOOL_START CHUNK: {tool_name} (ID: {current_tool_execution_id}) to stream_handler: {self.stream_handler is not None}")
+                await self.stream_handler(start_chunk)
             
-            tool_icon = tool_instance.icon # Now safe to access icon
-
-            # 1. Call Agent's Tool Method
-            tool_call_result, execution_id, callable_type = await self.agent.call_tool(
-                tool_name=tool_name,
-                validated_args=validated_args,
-                tool_call_id=llm_tool_call_id,
-                parent_execution_id=parent_run_execution_id,
-                conversation_id=self.conversation_id,
-                stream=True,
-            )
-
-            # 2. Put 'tool_start' Chunk (including icon)
-            start_chunk_context = self._create_execution_context(
-                parent_execution_id=parent_run_execution_id,
-                chunk_type=ChunkType.TOOL_START,
-                callable_type=callable_type or CallableType.UNKNOWN,
-                tool_name=tool_name,
-                llm_tool_call_id=llm_tool_call_id,
-                execution_id=execution_id,
-            )
-            start_chunk = {
-                "type": ChunkType.TOOL_START,
-                "role": MessageRole.TOOL,
-                "tool_call_id": llm_tool_call_id,
-                "name": tool_name,
-                "arguments": validated_args,
-                "content": None,
-                "icon": tool_icon,
-                "execution_context": start_chunk_context,
+            retry_params = {
+                "strategy": tool_instance.retry_strategy or RetryStrategy.NONE,
+                "max_retries": tool_instance.max_retries if tool_instance.max_retries is not None else 0, # Default to 0 if None
+                "retry_delay": tool_instance.retry_delay if tool_instance.retry_delay is not None else 1.0,
+                "backoff_factor": tool_instance.backoff_factor if tool_instance.backoff_factor is not None else 2.0,
+                "retry_on_exceptions": tool_instance.retry_on_exceptions, # Can be None
+                "max_retry_time": tool_instance.max_retry_time, # Can be None
             }
-            await self._safe_put_queue(chunk_queue, start_chunk)
-
-            # 3. Process Result (Generator or Direct Response)
-            if isinstance(tool_call_result, AsyncGenerator):
-                await self._process_async_generator_tool_result(
-                    tool_call_result_generator=tool_call_result,
-                    chunk_queue=chunk_queue,
-                    llm_tool_call_id=llm_tool_call_id,
-                    tool_name=tool_name,
-                    execution_id=execution_id,
-                    parent_run_execution_id=parent_run_execution_id,
-                    callable_type=callable_type
-                )
-            elif isinstance(tool_call_result, ToolResponse):
-                # --- Handle Direct ToolResponse (Remains Inline) ---
-                self.logger.debug(
-                    f"Tool '{tool_name}' (LLM ID: {llm_tool_call_id}, ExecID: {execution_id}) returned direct ToolResponse.",
-                    extra={"llm_tool_call_id": llm_tool_call_id, "tool_name": tool_name},
-                )
-                end_chunk_context = self._create_execution_context(
-                    parent_execution_id=parent_run_execution_id,
-                    chunk_type=(
-                        ChunkType.TOOL_END
-                        if not tool_call_result.error
-                        else ChunkType.ERROR
-                    ),
-                    callable_type=callable_type or CallableType.UNKNOWN,
-                    tool_name=tool_name,
-                    llm_tool_call_id=llm_tool_call_id,
-                    execution_id=execution_id,
-                )
-                if tool_call_result.error:
-                    self.logger.warning(
-                        f"Tool '{tool_name}' (LLM ID: {llm_tool_call_id}, ExecID: {execution_id}) returned error directly: {tool_call_result.error}",
-                        extra={"llm_tool_call_id": llm_tool_call_id,"tool_name": tool_name,},
-                    )
-                    error_chunk = create_error_chunk(
-                        tool_call_id=llm_tool_call_id,
-                        error_message=tool_call_result.error,
-                        name=tool_name,
-                        execution_context=end_chunk_context,
-                    )
-                    error_chunk["error"]["type"] = (
-                        tool_call_result.error_type or "ToolExecutionError"
-                    ) 
-                    if (hasattr(tool_call_result, "details") and tool_call_result.details): 
-                        error_chunk["error"]["details"] = tool_call_result.details
-                    await self._safe_put_queue(chunk_queue, error_chunk)
+            self.logger.debug(f"Tool '{tool_name}' (Exec ID: {current_tool_execution_id}) retry config: {retry_params}")
+            
+            active_retry_params = {k: v for k, v in retry_params.items() if v is not None or k == 'retry_on_exceptions'} 
+            if 'strategy' not in active_retry_params: active_retry_params['strategy'] = RetryStrategy.NONE
+            if 'max_retries' not in active_retry_params: active_retry_params['max_retries'] = 0
+            retry_config = RetryManager.configure_retry(**active_retry_params)
+            async def actual_tool_execution_func():
+                # For sub-agent tools, pass the tool_call_id as invoking_agent_call_id so sub-agent can use it as parent_call_id
+                # For regular tools, pass the agent_call_id
+                if tool_instance.callable_type == CallableType.SUB_AGENT:
+                    effective_invoking_agent_call_id = current_tool_execution_id  # Pass tool_call_id for sub-agents
+                    self.logger.info(f"Sub-agent tool '{tool_name}': passing tool_call_id '{current_tool_execution_id}' as invoking_agent_call_id")
                 else:
-                    result_content_str = serialize_tool_result(
-                        tool_call_result, tool_name 
-                    )
-                    result_chunk = {
-                        "type": ChunkType.TOOL_END,
-                        "role": MessageRole.TOOL,
-                        "tool_call_id": llm_tool_call_id,
-                        "name": tool_name,
-                        "content": result_content_str,
-                        "execution_context": end_chunk_context,
-                    }
-                    await self._safe_put_queue(chunk_queue, result_chunk)
-            else:
-                # agent.call_tool returned an unexpected type
-                err_msg = f"Unexpected result type from agent.call_tool for '{tool_name}': {type(tool_call_result)}"
-                self.logger.error(
-                    err_msg,
-                    extra={"llm_tool_call_id": llm_tool_call_id, "tool_name": tool_name,},
+                    effective_invoking_agent_call_id = agent_call_id  # Pass agent_call_id for regular tools
+                    self.logger.info(f"Regular tool '{tool_name}': passing agent_call_id '{agent_call_id}' as invoking_agent_call_id")
+                
+                return await tool_instance.execute(
+                    args=validated_args,
+                    conversation_id=conversation_id,
+                    message_id=message_id,
+                    invoking_agent_call_id=effective_invoking_agent_call_id,
+                    llm_tool_call_id=current_tool_execution_id,
+                    stream=should_stream_to_handler 
                 )
-                raise ToolExecutionError(
-                    message=err_msg,
-                    tool_name=tool_name,
-                    details={"returned_type": type(tool_call_result).__name__},
-                )
+            cancellation_event = asyncio.Event()
+            self._cancellation_events[current_tool_execution_id] = cancellation_event
+            tool_timeout_seconds = getattr(tool_instance, 'timeout', DEFAULT_TOOL_TIMEOUT)
+            execution_task = asyncio.create_task(RetryManager.execute_with_retry(actual_tool_execution_func, retry_config))
+            self._running_tasks[current_tool_execution_id] = execution_task
+            timeout_task = asyncio.create_task(asyncio.sleep(tool_timeout_seconds))
+            cancellation_wait_task = asyncio.create_task(cancellation_event.wait())
+            done, pending = await asyncio.wait([execution_task, timeout_task, cancellation_wait_task], return_when=asyncio.FIRST_COMPLETED)
+            for task_to_cancel in pending:
+                task_to_cancel.cancel()
+                try: await task_to_cancel
+                except asyncio.CancelledError: pass
+            
+            if execution_task in done: # ... (handle execution_task done) ...
+                if execution_task.cancelled(): raise asyncio.CancelledError(f"Tool {tool_name} (Exec ID: {current_tool_execution_id}) was cancelled by task.cancel().")
+                raw_tool_output = await execution_task
+            elif timeout_task in done: # ... (handle timeout) ...
+                execution_task.cancel(); # ... (cancel execution) ...
+                try: await execution_task 
+                except asyncio.CancelledError: pass
+                except Exception: pass 
+                raise TimeoutError(f"Tool {tool_name} (Exec ID: {current_tool_execution_id}) timed out after {tool_timeout_seconds}s.")
+            elif cancellation_wait_task in done: # ... (handle cancellation event) ...
+                execution_task.cancel(); # ... (cancel execution) ...
+                try: await execution_task
+                except asyncio.CancelledError: pass
+                except Exception: pass
+                raise asyncio.CancelledError(f"Tool {tool_name} (Exec ID: {current_tool_execution_id}) was cancelled via API call.")
+            else: raise ToolExecutionError(f"Unexpected state in tool execution for {tool_name} (Exec ID: {current_tool_execution_id}).")
 
-        except (ToolError, FrameworkError) as fe:
-            await self._handle_streaming_execution_error(
-                fe, chunk_queue, llm_tool_call_id, tool_name, execution_id,
-                parent_run_execution_id, callable_type, ErrorOrigin.TOOL_EXECUTOR_STREAMING
-            )
-            raise ToolExecutionError( # Re-raise for the task to be seen as failed
-                message=f"Tool '{tool_name}' (LLM ID: {llm_tool_call_id}) failed during streaming.",
-                tool_name=tool_name,
-            ) from fe
+            if isinstance(raw_tool_output, AsyncGenerator):
+                # Check if the original tool function is designed to return AsyncGenerator
+                # vs being wrapped by decorator to become AsyncGenerator
+                import inspect
+                from typing import get_type_hints
+                
+                original_func_returns_async_gen = False
+                try:
+                    # Check return annotation of original function
+                    type_hints = get_type_hints(tool_instance.func)
+                    return_annotation = type_hints.get('return')
+                    if return_annotation:
+                        # Check if return type includes AsyncGenerator
+                        origin = getattr(return_annotation, '__origin__', None)
+                        if origin is not None:
+                            # Handle Union types (like Union[AsyncGenerator, str])
+                            if hasattr(return_annotation, '__args__'):
+                                for arg in return_annotation.__args__:
+                                    arg_origin = getattr(arg, '__origin__', None)
+                                    if arg_origin is AsyncGenerator:
+                                        original_func_returns_async_gen = True
+                                        break
+                        elif origin is AsyncGenerator:
+                            original_func_returns_async_gen = True
+                except Exception as e:
+                    # If we can't determine, default to treating it as wrapped
+                    self.logger.debug(f"Could not determine original return type for tool '{tool_name}': {e}")
+                    original_func_returns_async_gen = False
+                
+                # Also check if it's a sub-agent (sub-agents always handle their own streaming)
+                is_sub_agent = tool_instance.callable_type == CallableType.SUB_AGENT
+                
+                # Only tools that are NATIVELY AsyncGenerator (or sub-agents) should handle their own emission
+                # Tools that return dict/str should NOT emit - let base agent handle it
+                should_emit_responses = original_func_returns_async_gen or is_sub_agent
+                
+                self.logger.debug(f"Tool '{tool_name}': original_async_gen={original_func_returns_async_gen}, is_sub_agent={is_sub_agent}, should_emit={should_emit_responses}")
+                
+                async for yielded_item in raw_tool_output:
+                    if isinstance(yielded_item, StreamChunk):
+                        # Collect results for conversation history
+                        if yielded_item.type == ChunkType.CONTENT and isinstance(yielded_item.content, str):
+                            final_result_for_agent_history = yielded_item.content
+                        elif yielded_item.type == ChunkType.TOOL_END and yielded_item.result is not None:
+                             final_result_for_agent_history = yielded_item.result
+                    elif isinstance(yielded_item, dict):
+                        content_str = json.dumps(yielded_item) if not isinstance(yielded_item.get("content"), str) else yielded_item.get("content")
+                        if not isinstance(content_str, str): content_str = json.dumps(content_str)
+                        
+                        # Only emit content chunks for natively AsyncGenerator tools
+                        if should_emit_responses and should_stream_to_handler:
+                            chunk = StreamChunk(
+                                type=ChunkType.CONTENT, role=MessageRole.TOOL, content=content_str,
+                                conversation_id=conversation_id, message_id=message_id, call_id=agent_call_id,
+                                parent_call_id=agent_parent_call_id, root_call_id=agent_root_call_id,
+                                agent_name=invoking_agent_name,
+                                execution_level=current_execution_level, tool_name=tool_name, tool_call_id=current_tool_execution_id
+                            )
+                            await self.stream_handler(chunk)
+                        final_result_for_agent_history = content_str
+                    elif isinstance(yielded_item, str):
+                        # Only emit content chunks for natively AsyncGenerator tools
+                        if should_emit_responses and should_stream_to_handler:
+                            chunk = StreamChunk(
+                                type=ChunkType.CONTENT, role=MessageRole.TOOL, content=yielded_item,
+                                conversation_id=conversation_id, message_id=message_id, call_id=agent_call_id,
+                                parent_call_id=agent_parent_call_id, root_call_id=agent_root_call_id,
+                                agent_name=invoking_agent_name,
+                                execution_level=current_execution_level, tool_name=tool_name, tool_call_id=current_tool_execution_id
+                            )
+                            await self.stream_handler(chunk)
+                        final_result_for_agent_history = yielded_item
+            else: # Direct, non-streaming result from tool
+                final_result_for_agent_history = raw_tool_output
+                # Note: Don't send tool results as content chunks since they get concatenated
+                # with agent responses. Tool results should only appear in tool_end chunks.
+            
+            if should_stream_to_handler:
+                self.logger.debug(f"Streaming tool_end for {tool_name} (LLM ID: {current_tool_execution_id})")
+                tool_end_result_display = serialize_tool_result(final_result_for_agent_history)
+                end_chunk = StreamChunk(
+                    type=ChunkType.TOOL_END, role=MessageRole.TOOL, result=tool_end_result_display,
+                    conversation_id=conversation_id, message_id=message_id, call_id=agent_call_id,
+                    parent_call_id=agent_parent_call_id, root_call_id=agent_root_call_id,
+                    agent_name=invoking_agent_name,
+                    execution_level=current_execution_level, tool_name=tool_name, tool_call_id=current_tool_execution_id,
+                    is_final_chunk=True 
+                )
+                self.logger.info(f"🏁 EMITTING TOOL_END CHUNK: {tool_name} (ID: {current_tool_execution_id}) result: {tool_end_result_display[:100]}")
+                await self.stream_handler(end_chunk)
+
+        except ToolRetryFailedError as e_retry:
+            self.logger.error(f"Tool '{tool_name}' (Exec ID: {current_tool_execution_id}) failed after all retries: {e_retry.last_exception}", exc_info=False)
+            err_msg = f"Tool '{tool_name}' failed after {e_retry.attempts} attempts. Last error: {e_retry.last_exception}"
+            error_details_dict = {"message": err_msg, "type": type(e_retry.last_exception).__name__ if e_retry.last_exception else "RetryFailed", "details": str(e_retry.last_exception), "attempts": e_retry.attempts}
+            if self.stream_handler:
+                error_chunk = StreamChunk(
+                    type=ChunkType.ERROR, role=MessageRole.TOOL, error=error_details_dict,
+                    conversation_id=conversation_id, message_id=message_id, call_id=agent_call_id,
+                    parent_call_id=agent_parent_call_id, root_call_id=agent_root_call_id,
+                    agent_name=invoking_agent_name,
+                    execution_level=current_execution_level, tool_name=tool_name, tool_call_id=current_tool_execution_id
+                )
+                try: await self.stream_handler(error_chunk)
+                except Exception as e_stream: self.logger.error(f"Error streaming retry-failed error chunk for {tool_name}: {e_stream}")
+            return ToolResponse(name=tool_name, llm_tool_call_id=current_tool_execution_id, error=err_msg, error_type=type(e_retry.last_exception).__name__ if e_retry.last_exception else "RetryFailed", details=error_details_dict, conversation_id=conversation_id, call_id=agent_call_id)
+
+        except TimeoutError as e_timeout:
+            self.logger.warning(f"Tool '{tool_name}' (Exec ID: {current_tool_execution_id}) timed out: {e_timeout}")
+            err_msg = str(e_timeout)
+            error_details_dict = {"message": err_msg, "type": "TimeoutError"}
+            if self.stream_handler:
+                error_chunk = StreamChunk(
+                    type=ChunkType.ERROR, role=MessageRole.TOOL, error=error_details_dict,
+                    conversation_id=conversation_id, message_id=message_id, call_id=agent_call_id,
+                    parent_call_id=agent_parent_call_id, root_call_id=agent_root_call_id,
+                    agent_name=invoking_agent_name,
+                    execution_level=current_execution_level, tool_name=tool_name, tool_call_id=current_tool_execution_id
+                )
+                try: await self.stream_handler(error_chunk)
+                except Exception as e_stream: self.logger.error(f"Error streaming timeout error chunk for {tool_name}: {e_stream}")
+            return ToolResponse(name=tool_name, llm_tool_call_id=current_tool_execution_id, error=err_msg, error_type="TimeoutError", conversation_id=conversation_id, call_id=agent_call_id)
+
+        except asyncio.CancelledError as e_cancel:
+            self.logger.info(f"Tool '{tool_name}' (Exec ID: {current_tool_execution_id}) was cancelled: {e_cancel}")
+            err_msg = f"Tool '{tool_name}' was cancelled."
+            error_details_dict = {"message": err_msg, "type": "CancelledError", "details": str(e_cancel)}
+            if self.stream_handler:
+                error_chunk = StreamChunk(
+                    type=ChunkType.ERROR, 
+                    role=MessageRole.TOOL, 
+                    error=error_details_dict,
+                    conversation_id=conversation_id, message_id=message_id, call_id=agent_call_id,
+                    parent_call_id=agent_parent_call_id, root_call_id=agent_root_call_id,
+                    agent_name=invoking_agent_name,
+                    execution_level=current_execution_level, tool_name=tool_name, tool_call_id=current_tool_execution_id
+                )
+                try: await self.stream_handler(error_chunk)
+                except Exception as e_stream: self.logger.error(f"Error streaming cancellation error chunk for {tool_name}: {e_stream}")
+            return ToolResponse(name=tool_name, llm_tool_call_id=current_tool_execution_id, error=err_msg, error_type="CancelledError", details={"reason": str(e_cancel)}, conversation_id=conversation_id, call_id=agent_call_id)
+        
         except Exception as e:
-            await self._handle_streaming_execution_error(
-                e, chunk_queue, llm_tool_call_id, tool_name, execution_id,
-                parent_run_execution_id, callable_type, ErrorOrigin.TOOL_EXECUTOR_STREAMING_UNEXPECTED
+            self.logger.error(f"Error during execution of tool {tool_name}: {e}", exc_info=True)
+            err_msg = f"Execution error in tool '{tool_name}': {str(e)}"
+            error_details_dict = {"message": err_msg, "type": type(e).__name__, "details": str(e)}
+            if self.stream_handler:
+                error_chunk = StreamChunk(
+                    type=ChunkType.ERROR, role=MessageRole.TOOL, error=error_details_dict,
+                    conversation_id=conversation_id, message_id=message_id, call_id=agent_call_id,
+                    parent_call_id=agent_parent_call_id, root_call_id=agent_root_call_id,
+                    agent_name=invoking_agent_name,
+                    execution_level=current_execution_level, tool_name=tool_name, tool_call_id=current_tool_execution_id
+                )
+                try:
+                    await self.stream_handler(error_chunk)
+                except Exception as e_stream:
+                    self.logger.error(f"Error streaming execution error chunk for {tool_name}: {e_stream}")
+            
+            return ToolResponse(
+                name=tool_name, llm_tool_call_id=current_tool_execution_id, error=err_msg, error_type=type(e).__name__, 
+                details={"exception_str": str(e)}, conversation_id=conversation_id, call_id=agent_call_id
             )
-            raise ToolExecutionError( # Re-raise for the task to be seen as failed
-                message=f"Tool '{tool_name}' (LLM ID: {llm_tool_call_id}) failed unexpectedly during streaming.",
-                tool_name=tool_name,
-            ) from e
         finally:
-            self.logger.debug(f"Executing finally block for tool '{tool_name}' (LLM ID: {llm_tool_call_id}). Putting sentinel.")
-            await self._safe_put_queue(chunk_queue, None)
+            self._cancellation_events.pop(current_tool_execution_id, None)
+            self._running_tasks.pop(current_tool_execution_id, None)
+            self.logger.debug(f"Cleaned up cancellation resources for tool exec ID: {current_tool_execution_id}")
 
-    async def _safe_put_queue(self, queue: Queue, item: dict | None):
-        """Safely put item onto the queue, handling potential QueueFull."""
-        try:
-            await queue.put(item)
-        except asyncio.QueueFull:
-            self.logger.error(
-                f"Chunk queue full! Failed to put item: {str(item)[:100]}..."
+        return ToolResponse(
+            name=tool_name, result=final_result_for_agent_history, llm_tool_call_id=current_tool_execution_id, 
+            conversation_id=conversation_id, call_id=agent_call_id
+        )
+
+    async def execute_tools_concurrently(
+        self,
+        tool_calls: dict[str, dict[str, str]], # Format: {llm_tool_call_id: {"name": str, "arguments": str}}
+        conversation_id: str,
+        message_id: str,
+        agent_call_id: str,
+        agent_parent_call_id: str | None,
+        agent_root_call_id: str,
+        invoking_agent_name: str
+    ) -> dict[str, Any]:
+        """Executes multiple tools concurrently and returns their collated results."""
+        self.logger.debug(f"Executing {len(tool_calls)} tools concurrently for agent_call_id: {agent_call_id}")
+        tasks = []
+        for llm_tc_id, tool_info in tool_calls.items():
+            task = self.execute_tool(
+                tool_name=tool_info["name"],
+                llm_tool_call_id=llm_tc_id,
+                args_str=tool_info["arguments"],
+                conversation_id=conversation_id,
+                message_id=message_id,
+                agent_call_id=agent_call_id,
+                agent_parent_call_id=agent_parent_call_id,
+                agent_root_call_id=agent_root_call_id,
+                invoking_agent_name=invoking_agent_name
             )
-        except Exception as e:
-            self.logger.error(f"Failed to put item on queue: {e}", exc_info=True)
-
-    async def _handle_tool_launch_error(
-        self,
-        chunk_queue: Queue,
-        llm_tool_call_id: str,
-        tool_name: str | None,
-        error_obj: Exception, 
-        parent_run_execution_id: str,
-        error_origin: ErrorOrigin
-    ):
-        """
-        Handles errors that occur before a tool task is created (e.g., validation).
-
-        Logs the error, creates a standardized error chunk, and puts it onto the
-        provided chunk_queue along with a sentinel.
-
-        Args:
-            chunk_queue: The queue to put the error chunk and sentinel onto.
-            llm_tool_call_id: The ID of the tool call from the LLM.
-            tool_name: The name of the tool, if known.
-            error_obj: The exception object that was raised.
-            parent_run_execution_id: The execution ID of the parent agent run.
-            error_origin: The origin of the error (e.g., argument validation).
-        """
-        actual_tool_name = tool_name or "unknown_tool"
-        error_message = getattr(error_obj, 'message', str(error_obj))
-
-        self.logger.error(
-            f"Failed to launch/validate tool '{actual_tool_name}': {error_message}",
-            extra={
-                "llm_tool_call_id": llm_tool_call_id,
-                "tool_name": actual_tool_name,
-                "parent_run_execution_id": parent_run_execution_id,
-                "error_origin": error_origin.value if isinstance(error_origin, Enum) else str(error_origin),
-            }
-        )
-
-        # Constructing the execution_context for create_error_chunk
-        error_chunk_exec_context = self._create_execution_context(
-            parent_execution_id=parent_run_execution_id,
-            chunk_type=ChunkType.ERROR,
-            llm_tool_call_id=llm_tool_call_id,
-            tool_name=actual_tool_name,
-            error_origin=error_origin,
-        )
-
-        error_chunk_dict = create_error_chunk(
-            error_message=getattr(error_obj, 'message', str(error_obj)),
-            error_type=type(error_obj).__name__,
-            tool_call_id=llm_tool_call_id,
-            name=actual_tool_name,
-            details=getattr(error_obj, 'details', None),
-            execution_context=error_chunk_exec_context
-        )
+            tasks.append(task)
         
-        await self._safe_put_queue(chunk_queue, error_chunk_dict)
-        await self._safe_put_queue(chunk_queue, None) 
-
-    async def _handle_streaming_execution_error(
-        self,
-        e: Exception, 
-        chunk_queue: Queue,
-        llm_tool_call_id: str,
-        tool_name: str,
-        execution_id: str | None, 
-        parent_run_execution_id: str,
-        callable_type: str | None, 
-        error_origin: ErrorOrigin
-    ):
-        """
-        Handles errors that occur during the streaming execution of a tool.
-
-        Logs the error and creates a standardized error chunk, putting it onto the
-        provided chunk_queue. It does not put a sentinel; the caller's finally
-        block is responsible for that.
-
-        Args:
-            e: The exception object.
-            chunk_queue: The queue to put the error chunk onto.
-            llm_tool_call_id: The ID of the tool call from the LLM.
-            tool_name: The name of the tool.
-            execution_id: The execution ID of this specific tool invocation, if available.
-            parent_run_execution_id: The execution ID of the parent agent run.
-            callable_type: The type of the callable (e.g., 'tool', 'sub_agent').
-            error_origin: The specific origin of the error during streaming.
-        """
-        self.logger.error(
-            f"Error during streaming execution of tool '{tool_name}' (LLM ID: {llm_tool_call_id}): {e}",
-            exc_info=True, 
-            extra={
-                "llm_tool_call_id": llm_tool_call_id, 
-                "tool_name": tool_name,
-                "execution_id": execution_id
-            },
-        )
+        tool_responses: list[ToolResponse] = await asyncio.gather(*tasks, return_exceptions=True)
         
-        error_message = getattr(e, 'message', str(e))
-        error_type_str = type(e).__name__
-        error_details = None
-        actual_tool_name_for_chunk = tool_name 
+        results_for_agent_history: dict[str, Any] = {}
+        for i, response_or_exc in enumerate(tool_responses):
+            # Need to find the original llm_tool_call_id for this response
+            # This assumes tasks are ordered the same as tool_calls.items()
+            llm_tool_call_id_for_response = list(tool_calls.keys())[i]
+            tool_name_for_response = tool_calls[llm_tool_call_id_for_response]["name"]
+            if isinstance(response_or_exc, ToolResponse):
+                if response_or_exc.error:
+                    results_for_agent_history[llm_tool_call_id_for_response] = {"error": response_or_exc.error, "error_type": response_or_exc.error_type}
+                    self.logger.warning(f"Tool '{tool_name_for_response}' (LLM ID: {llm_tool_call_id_for_response}) failed: {response_or_exc.error}")
+                else:
+                    results_for_agent_history[llm_tool_call_id_for_response] = response_or_exc.result
+                    self.logger.debug(f"Tool '{tool_name_for_response}' (LLM ID: {llm_tool_call_id_for_response}) succeeded.")
+            elif isinstance(response_or_exc, Exception):
+                self.logger.error(f"Tool '{tool_name_for_response}' (LLM ID: {llm_tool_call_id_for_response}) raised an exception during asyncio.gather: {response_or_exc}", exc_info=True)
+                results_for_agent_history[llm_tool_call_id_for_response] = {"error": str(response_or_exc), "error_type": type(response_or_exc).__name__}
+            else:
+                self.logger.error(f"Tool '{tool_name_for_response}' (LLM ID: {llm_tool_call_id_for_response}) returned unexpected type from gather: {type(response_or_exc)}")
+                results_for_agent_history[llm_tool_call_id_for_response] = {"error": "Unexpected return type from tool execution", "error_type": "UnknownExecutionError"}
 
-        if isinstance(e, FrameworkError): 
-            error_message = e.message or error_message 
-            error_details = getattr(e, 'details', None)
-            if isinstance(e, ToolError):
-                actual_tool_name_for_chunk = e.tool_name or tool_name 
-
-        error_chunk_context = self._create_execution_context(
-            parent_execution_id=parent_run_execution_id,
-            chunk_type=ChunkType.ERROR,
-            callable_type=callable_type or CallableType.UNKNOWN,
-            tool_name=actual_tool_name_for_chunk, 
-            llm_tool_call_id=llm_tool_call_id,
-            execution_id=execution_id,
-            error_origin=error_origin,
-        )
-
-        error_chunk_dict = create_error_chunk(
-            tool_call_id=llm_tool_call_id,
-            error_message=error_message,
-            name=actual_tool_name_for_chunk,
-            execution_context=error_chunk_context
-        )
-        if "error" not in error_chunk_dict:
-             error_chunk_dict["error"] = {"message": error_message}
-        error_chunk_dict["error"]["type"] = error_type_str
-        if error_details:
-            error_chunk_dict["error"]["details"] = error_details
-        
-        await self._safe_put_queue(chunk_queue, error_chunk_dict)
+        self.logger.debug(f"Finished concurrent execution of {len(tool_calls)} tools. {len(results_for_agent_history)} results processed.")
+        return results_for_agent_history

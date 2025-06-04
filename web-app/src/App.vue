@@ -7,19 +7,20 @@ const isSideNavCollapsed = ref(false)
 </script>
 
 <template>
-  <div class="h-screen flex flex-col bg-gray-50">
-    <!-- Top Navigation Bar -->
-    <TopBar />
+  <!-- ChatGPT-inspired ultra-clean layout -->
+  <div class="h-screen flex bg-white">
+    <!-- Side Navigation - minimal styling -->
+    <SideNav 
+      :is-collapsed="isSideNavCollapsed"
+      @toggle-collapse="isSideNavCollapsed = !isSideNavCollapsed"
+    />
     
-    <div class="flex-1 flex overflow-hidden">
-      <!-- Side Navigation -->
-      <SideNav 
-        :is-collapsed="isSideNavCollapsed"
-        @toggle-collapse="isSideNavCollapsed = !isSideNavCollapsed"
-      />
+    <div class="flex-1 flex flex-col">
+      <!-- Top Bar - minimal -->
+      <TopBar />
       
-      <!-- Main Content Area -->
-      <main class="flex-1 overflow-auto bg-white rounded-tl-lg shadow-lg">
+      <!-- Main Content Area - no shadows, minimal styling -->
+      <main class="flex-1 overflow-auto">
         <router-view></router-view>
       </main>
     </div>

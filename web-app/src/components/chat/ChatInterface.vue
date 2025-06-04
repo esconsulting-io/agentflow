@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted } from 'vue'
+import { onMounted, onUnmounted, computed, nextTick } from 'vue'
 import { debounce, DebouncedFunc } from 'lodash-es'
-import { useChatState } from './composables/useChatState'
+import { useChatState, type IndicatorState, type Message } from './composables/useChatState'
 import { useToolStateAndLogic } from './composables/useToolStateandLogic'
 import { useChatApiAndStream } from './composables/useChatApiAndStream'
 import ChatInput from './ChatInput.vue'
@@ -12,7 +12,14 @@ const {
   newMessage,
   isLoading,
   isRetrying,
+  thinkingState,
+  plannerState,
+  reflectionState,
+  indicatorState
 } = useChatState()
+
+// Helper to generate unique IDs (if not available from useChatState)
+const generateMsgId = () => `msg_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
 
 const {
   expandedTools,
@@ -22,33 +29,95 @@ const {
   addToolCallPlaceholder,
   toggleToolResult,
   clearToolState
-} = useToolStateAndLogic(messages)
+} = useToolStateAndLogic()
 
 const {
-  activeToolCallInfo,
   hasFinalContentStarted,
-  plannerState,
   sendMessage,
   retryToolCall,
   prettyPrint,
-  clearPendingIndicator
+  clearPendingIndicator,
+  setIndicator
 } = useChatApiAndStream({
   messages,
   isLoading,
   isRetrying,
-  newMessage,
   subAgentTimelines,
   addToolCallPlaceholder,
   updateToolResponse,
   updateSubAgentContent,
   clearToolState,
+  thinkingState,
+  plannerState,
+  reflectionState,
+  indicatorState
 })
 
+const activeToolCallInfoForDisplay = computed(() => {
+  if (indicatorState.name && indicatorState.activity) {
+    const result = {
+      name: indicatorState.name,
+      iconComponent: indicatorState.iconComponent
+    };
+    return result;
+  }
+  return null;
+});
+
+// This function will handle the actual submission logic
+const handleActualSubmit = async () => {
+  const currentMessageContent = newMessage.value.trim();
+  if (!currentMessageContent) return;
+
+  console.log('🚀 handleActualSubmit called');
+
+  // Step 1: Create user message
+  const userMessage: Message = {
+    id: generateMsgId(),
+    role: 'user',
+    content: currentMessageContent,
+    timestamp: Date.now()
+  };
+
+  // Step 2: Create assistant message placeholder
+  const assistantPlaceholder: Message = {
+    id: generateMsgId(),
+    role: 'assistant',
+    content: '',
+    toolResponses: [],
+    groupedToolResponses: [],
+    timestamp: Date.now(),
+    planDetails: undefined, 
+    thinkingDetails: undefined,
+    reflectionDetails: undefined,
+  };
+
+  // Step 3: Add both to messages array (user first, assistant second)
+  messages.value.push(userMessage, assistantPlaceholder);
+  console.log('📝 Added user message:', userMessage.id, 'and assistant placeholder:', assistantPlaceholder.id);
+
+  // Step 4: Set initial thinking indicator & loading state
+  setIndicator('Thinking...', 'thinking_start');
+  isLoading.value = true; 
+  console.log('🧠 Indicator state after setIndicator:', indicatorState);
+  console.log('⏳ isLoading set to:', isLoading.value);
+  
+  // Ensure DOM updates and prop changes are processed before calling sendMessage
+  await nextTick();
+  console.log('⏭️ nextTick has completed');
+
+  const messageToSendToApi = userMessage.content; // Use content from created userMessage
+  newMessage.value = ''; 
+
+  // Step 5: Initiate API call
+  await sendMessage(messageToSendToApi, assistantPlaceholder.id);
+};
+
 let debouncedSubmit: DebouncedFunc<() => Promise<void>> | null = null
-const DEBOUNCE_MS = 300
+const DEBOUNCE_MS = 0
 
 onMounted(() => {
-  debouncedSubmit = debounce(sendMessage, DEBOUNCE_MS)
+  debouncedSubmit = debounce(handleActualSubmit, DEBOUNCE_MS, { leading: true, trailing: false })
 })
 
 onUnmounted(() => {
@@ -60,19 +129,30 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="flex flex-col h-full">
-    <ChatMessageDisplay
-      :messages="messages"
-      :is-loading="isLoading"
-      :active-tool-call-info="activeToolCallInfo"
-      :expanded-tools="expandedTools"
-      :sub-agent-timelines="subAgentTimelines"
-      :has-final-content-started="hasFinalContentStarted"
-      @toggle-tool-expansion="toggleToolResult"
-      @retry-tool-call="retryToolCall"
-      :pretty-print-fn="prettyPrint"
-    />
+  <!-- ChatGPT-inspired layout with generous spacing -->
+  <div class="flex flex-col h-full bg-white">
+    <!-- Messages area with ChatGPT's max-width and centering -->
+    <div class="flex-1 overflow-auto">
+      <div class="max-w-4xl mx-auto">
+        <ChatMessageDisplay
+          :messages="messages"
+          :is-loading="isLoading"
+          :active-tool-call-info="activeToolCallInfoForDisplay"
+          :expanded-tools="expandedTools"
+          :sub-agent-timelines="subAgentTimelines"
+          :has-final-content-started="hasFinalContentStarted"
+          :thinking-state="thinkingState"
+          :planner-state="plannerState"
+          :reflection-state="reflectionState"
+          @toggle-tool-expansion="toggleToolResult"
+          @retry-tool-call="retryToolCall"
+          @suggestion-click="newMessage = $event; debouncedSubmit?.()"
+          :pretty-print-fn="prettyPrint"
+        />
+      </div>
+    </div>
 
+    <!-- Input area -->
     <ChatInput
       v-model:newMessage="newMessage"
       :is-loading="isLoading"

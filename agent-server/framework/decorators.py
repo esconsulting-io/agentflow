@@ -13,7 +13,7 @@ Decorators included:
 
 - @agent: Configures a class that inherits from BaseAgent. It allows setting
   core agent properties like name, description, system_prompt, default LLM
-  configuration, UI icon, examples, and reasoning/self-reflection settings.
+  configuration, UI icon, examples, and planning/self-reflection settings.
   This configuration is stored on the class and used by BaseAgent.__init__
   during instantiation, with a defined precedence for how arguments from
   instantiation, decorator, and BaseAgent defaults are applied.
@@ -32,8 +32,11 @@ process.
 import ast
 import asyncio
 import inspect
+import logging
 import re
 import threading
+import uuid
+import warnings
 from collections.abc import Callable, AsyncGenerator
 from dataclasses import dataclass, field
 from enum import Enum
@@ -48,9 +51,13 @@ if TYPE_CHECKING:
     from .models import AgentResponse
 
 from .registry import deferred_registrations
-from .models import RetryStrategy, RetryConfig, ToolExample, AgentResponse, ChunkType
+from .models import RetryStrategy, RetryConfig, ToolExample, AgentResponse, ChunkType, CallResult
 from core.config import DEFAULT_AGENT_LLM_CONFIG
 from framework.enhanced_logger import get_logger
+
+# Import for documentation injection
+from .documentation import extract_documentation_link, get_documentation_content
+from error_handling import ToolError
 
 logger = get_logger()
 
@@ -408,12 +415,68 @@ def tool(
             
             @wraps(func)
             async def wrapper(*args, **kwargs):
-                # logger.debug(f"Executing tool '{registration['name']}' via wrapper") # Redundant if BaseTool logs
-                if asyncio.iscoroutinefunction(func):
-                    return await func(*args, **kwargs)
-                else:
-                    loop = asyncio.get_running_loop()
-                    return await loop.run_in_executor(None, func, *args, **kwargs) # Pass args correctly
+                try:
+                    # logger.debug(f"Executing tool '{registration['name']}' via wrapper") # Redundant if BaseTool logs
+                    if asyncio.iscoroutinefunction(func):
+                        return await func(*args, **kwargs)
+                    else:
+                        loop = asyncio.get_running_loop()
+                        return await loop.run_in_executor(None, func, *args, **kwargs) # Pass args correctly
+                except Exception as e:
+                    # Check if we should inject documentation content into the error
+                    logger.debug(f"Tool '{registration['name']}' raised exception: {type(e).__name__}: {e}")
+                    logger.debug(f"inject_context_on_error = {inject_context_on_error}")
+                    
+                    if inject_context_on_error:
+                        # Extract documentation link from the original function's docstring
+                        if func.__doc__:
+                            doc_link = None
+                            doc_content = None
+                            try:
+                                logger.debug(f"Extracting documentation link from docstring for tool '{registration['name']}'")
+                                doc_link = extract_documentation_link(func.__doc__)
+                                logger.debug(f"Found documentation link: {doc_link}")
+                                if doc_link:
+                                    doc_content = await get_documentation_content(doc_link)
+                                    logger.debug(f"Retrieved documentation content: {doc_content[:100] if doc_content else None}...")
+                            except Exception as doc_error:
+                                # Don't let documentation extraction errors break the original error
+                                logger.warning(f"Failed to inject documentation for tool '{registration['name']}': {doc_error}")
+                                
+                            # Now handle the error wrapping outside the documentation extraction try-catch
+                            if doc_content:
+                                # If it's already a ToolError, enhance it with documentation
+                                if isinstance(e, ToolError) and not hasattr(e, 'documentation_content'):
+                                    logger.debug("Enhancing existing ToolError with documentation")
+                                    # Create a new ToolError with documentation content
+                                    new_error = type(e)(
+                                        message=e.message,
+                                        tool_name=e.tool_name,
+                                        details=e.details,
+                                        is_retryable=e.is_retryable,
+                                        error_type=e.error_type,
+                                        inputs=getattr(e, 'inputs', None),
+                                        documentation_content=doc_content
+                                    )
+                                    # Copy any additional attributes
+                                    for attr in dir(e):
+                                        if not attr.startswith('_') and attr not in ['message', 'tool_name', 'details', 'is_retryable', 'error_type', 'inputs', 'documentation_content']:
+                                            if hasattr(e, attr) and not hasattr(new_error, attr):
+                                                setattr(new_error, attr, getattr(e, attr))
+                                    raise new_error from e
+                                # If it's not a ToolError, wrap it in one with documentation
+                                elif not isinstance(e, ToolError):
+                                    logger.debug("Wrapping exception in ToolError with documentation")
+                                    
+                                    # Create ToolError with documentation
+                                    tool_error = ToolError(
+                                        message=str(e),
+                                        tool_name=registration['name'],
+                                        error_type=type(e).__name__,
+                                        documentation_content=doc_content
+                                    )
+                                    raise tool_error from e
+                    raise
             
             wrapper.__tool_metadata__ = builder.metadata # type: ignore
             return wrapper
@@ -435,15 +498,19 @@ def agent(
     llm_config: Optional[Dict[str, Any]] = None,
     examples: Optional[List[Dict[str, Any]]] = None,
     icon: Optional[str] = None,
-    enable_reasoning: bool = False,
-    reasoning_llm_config: Optional[Dict[str, Any]] = None,
-    reasoning_prompt_template: Optional[str] = None,
-    reasoning_max_thought_steps: Optional[int] = None,
+    enable_planning: bool = False,
+    planning_llm_config: Optional[Dict[str, Any]] = None,
+    planning_prompt_template: Optional[str] = None,
+    planning_max_thought_steps: Optional[int] = None,
     custom_instructions: Optional[str] = None,
     additional_context_for_prompt: Optional[Dict[str, Any]] = None,
     enable_self_reflection: bool = False,
     reflection_llm_config: Optional[Dict[str, Any]] = None,
     reflection_prompt_template: Optional[str] = None,
+    max_reflection_attempts: Optional[int] = None,
+    enable_thinking: bool = False,
+    thinking_llm_config: Optional[Dict[str, Any]] = None,
+    thinking_prompt_template: Optional[str] = None,
     sub_agent_tool_context_description: Optional[str] = None
 ) -> Callable:
     """Decorator to configure an agent class.
@@ -458,15 +525,20 @@ def agent(
         llm_config: Configuration for the LLM (model, temperature, etc.)
         examples: List of example interactions showing how the agent should behave
         icon: Optional UI icon identifier.
-        enable_reasoning: If True, enables the pre-run reasoning phase.
-        reasoning_llm_config: Optional LLM config for the reasoning phase.
-        reasoning_prompt_template: Optional custom prompt for the reasoning LLM.
-        reasoning_max_thought_steps: Optional max steps/points for reasoning output.
+        enable_planning: If True, enables the pre-run planning phase.
+        planning_llm_config: Optional LLM config for the planning phase.
+        planning_prompt_template: Optional custom prompt for the planning LLM.
+        planning_max_thought_steps: Optional max steps/points for planning output.
         custom_instructions: Agent-specific instructions appended to the base system prompt.
         additional_context_for_prompt: Agent-specific structured context for the system prompt.
         enable_self_reflection: If True, enables a post-response self-reflection/verification step.
         reflection_llm_config: Optional LLM config for the self-reflection LLM.
         reflection_prompt_template: Optional custom prompt for the self-reflection LLM.
+        max_reflection_attempts: Optional max attempts for reflection before accepting response.
+        enable_thinking: If True, enables thinking steps between tool calls.
+        thinking_llm_config: Optional LLM config for the thinking phase.
+        thinking_prompt_template: Optional custom prompt for the thinking phase.
+        sub_agent_tool_context_description: Optional description for sub-agent tool context.
     """
     
     def decorator(cls):
@@ -481,21 +553,29 @@ def agent(
             "name": name,
             "description": description,
             "system_prompt": system_prompt,
-            "llm_config": llm_config, 
             "examples": examples,
             "icon": icon,
             "agent_class": cls, 
-            "enable_reasoning": enable_reasoning,
-            "reasoning_llm_config": reasoning_llm_config,
-            "reasoning_prompt_template": reasoning_prompt_template,
-            "reasoning_max_thought_steps": reasoning_max_thought_steps,
+            "enable_planning": enable_planning,
+            "planning_llm_config": planning_llm_config,
+            "planning_prompt_template": planning_prompt_template,
+            "planning_max_thought_steps": planning_max_thought_steps,
             "custom_instructions": custom_instructions,
             "additional_context_for_prompt": additional_context_for_prompt,
             "enable_self_reflection": enable_self_reflection,
             "reflection_llm_config": reflection_llm_config,
             "reflection_prompt_template": reflection_prompt_template,
+            "max_reflection_attempts": max_reflection_attempts,
+            "enable_thinking": enable_thinking,
+            "thinking_llm_config": thinking_llm_config,
+            "thinking_prompt_template": thinking_prompt_template,
             "sub_agent_tool_context_description": sub_agent_tool_context_description,
         }
+        
+        # Only include llm_config if it's not None, so Pydantic default factory can work
+        if llm_config is not None:
+            cls._agent_config["llm_config"] = llm_config
+
         logger.debug(f"Configured agent class '{cls.__name__}' with name '{name}'")
         return cls
     return decorator
@@ -511,7 +591,7 @@ def _create_sub_agent_schema(
         "Optional. Relevant background or situational awareness from the broader "
         "user conversation that could help this specialized agent perform its task "
         "more effectively. This agent has no memory of prior turns beyond what's "
-        "provided here and in the task_description. Use this field for supplementary "
+        "provided here and in the message. Use this field for supplementary "
         "information only."
     )
     final_context_description = custom_context_desc or default_context_desc
@@ -523,11 +603,11 @@ def _create_sub_agent_schema(
         # The 'stream' parameter for the wrapper should not be part of the LLM-facing schema.
         # It's a control parameter for how the tool (sub-agent) is executed by the framework.
         fields_for_model: Dict[str, Tuple[Type, Any]] = {
-            "task_description": (
+            "message": (
                 str,
                 Field(
                     ...,
-                    description="The specific, detailed task or question to delegate "
+                    description="The specific task, request, or question to delegate "
                                "to this specialized agent."
                 )
             ),
@@ -560,30 +640,44 @@ def _create_sub_agent_wrapper_factory() -> Callable:
         """Factory that creates the actual tool wrapper."""
         
         async def sub_agent_tool_wrapper(
-            task_description: str,
+            message: str,
             additional_context: Optional[str] = None,
-            conversation_id: Optional[str] = None, 
-            # stream and execution_id are injected by BaseAgent.call_tool into kwargs
+            conversation_id: Optional[str] = None,
+            invoking_agent_call_id: Optional[str] = None,  # Now explicitly accept this parameter
+            stream: bool = True,  # Explicitly accept stream parameter
             **kwargs 
-        ) -> Union[AsyncGenerator[Dict[str, Any], None], AgentResponse, str]: # Adjusted return type
+        ) -> Union[AsyncGenerator[Dict[str, Any], None], AgentResponse, str]:
             
-            should_stream_sub_agent = kwargs.get('stream', True) 
-            parent_call_execution_id = kwargs.get('execution_id') 
+            should_stream_sub_agent = stream  # Use the explicit stream parameter
+            parent_call_id = invoking_agent_call_id  # Use the explicit invoking_agent_call_id parameter
+            # Get the original message_id from the kwargs - message_id is still passed via kwargs
+            original_message_id = kwargs.get('message_id')
 
             logger.info(
-                # Corrected log to show actual master agent name if available, or current agent if not.
-                f"Agent '{target_master_agent.name if target_master_agent else sub_agent_tool_wrapper.__self__.name}' " 
-                f"(ExecID: {parent_call_execution_id}) invoking "
-                f"sub-agent '{sub_agent_instance.name}' (stream={should_stream_sub_agent})"
+                f"Invoking sub-agent '{sub_agent_instance.name}' (stream={should_stream_sub_agent})"
             )
-            logger.debug(f"Task for sub-agent '{sub_agent_instance.name}': {task_description[:100]}...")
+            logger.info(f"Sub-agent kwargs: invoking_agent_call_id={parent_call_id}, message_id={original_message_id}")
+            logger.debug(f"Message for sub-agent '{sub_agent_instance.name}': {message[:100]}...")
             if additional_context: logger.debug(f"Additional context for sub-agent '{sub_agent_instance.name}': {additional_context[:100]}...")
             
-            message_for_sub_agent = task_description
+            # CRITICAL FIX: Inherit stream_handler from the calling agent
+            # The target_master_agent is the agent that called this sub-agent
+            if should_stream_sub_agent and hasattr(target_master_agent, '_stream_handler') and target_master_agent._stream_handler:
+                logger.info(f"🔗 INHERITING STREAM_HANDLER: Sub-agent '{sub_agent_instance.name}' inheriting stream_handler from '{target_master_agent.name}'")
+                sub_agent_instance.set_stream_handler(target_master_agent._stream_handler)
+            else:
+                logger.warning(f"⚠️ NO STREAM_HANDLER: Sub-agent '{sub_agent_instance.name}' will NOT inherit stream_handler (stream={should_stream_sub_agent}, has_handler={hasattr(target_master_agent, '_stream_handler') and target_master_agent._stream_handler is not None})")
+            
+            # Prepare the message for the sub-agent
+            # The primary message goes to the 'message' parameter of BaseAgent.run()
+            # Additional context can be included in the message or handled separately
+            message_for_sub_agent = message
             if additional_context:
+                # Include additional context in the message itself since BaseAgent.run() doesn't have 
+                # a separate additional_context parameter
                 message_for_sub_agent = (
-                    f"Task:\n{task_description}\n\n"
-                    f"Supplementary Context:\n"
+                    f"{message}\n\n"
+                    f"Additional Context:\n"
                     f"{additional_context}"
                 )
             
@@ -591,10 +685,11 @@ def _create_sub_agent_wrapper_factory() -> Callable:
             # The type of items yielded depends on its own 'stream' argument.
             sub_agent_run_output = sub_agent_instance.run(
                 message=message_for_sub_agent,
+                conversation_id=conversation_id,
+                message_id=original_message_id,  # Use the original message_id, not a generated one
                 history=[], 
                 stream=should_stream_sub_agent, 
-                parent_call_id=parent_call_execution_id, 
-                conversation_id=conversation_id,
+                parent_call_id=parent_call_id
             )
 
             if should_stream_sub_agent:
@@ -673,4 +768,171 @@ def register_agent(master_agent: str) -> Callable:
             raise InvalidAgentDefinitionError(sub_agent_name, f"Registration failed: {str(e)}") from e
         
         return cls
+    return decorator
+
+# === Call Tracking Decorators ===
+
+def track_call(
+    call_type: str,
+    success_message: Optional[str] = None,
+    extract_call_id_from: str = "call_id",
+    auto_generate_call_id: bool = False
+):
+    """
+    Decorator for full call lifecycle tracking (start + end).
+    
+    Args:
+        call_type: Type of call for tracking (e.g., "conversation_run", "tool_execution")
+        success_message: Message to log on successful completion
+        extract_call_id_from: Parameter name to extract call_id from (default: "call_id")
+        auto_generate_call_id: If True, generate a new call_id if none provided
+        
+    Usage:
+        @track_call("conversation_run", "Conversation completed")
+        async def some_method(self, message: str, call_id: str = None):
+            # call_tracker.start_call() is called automatically
+            # Your method logic here
+            # call_tracker.end_call() is called automatically on success/error
+    """
+    def decorator(func):
+        @wraps(func)
+        async def wrapper(self, *args, **kwargs):
+            import inspect
+            import uuid
+            from collections.abc import AsyncGenerator
+            
+            # Extract or generate call_id
+            call_id = kwargs.get(extract_call_id_from)
+            if not call_id and extract_call_id_from != "call_id":
+                # Try standard call_id parameter
+                call_id = kwargs.get("call_id")
+            
+            if not call_id:
+                # Try to find in args by parameter name
+                sig = inspect.signature(func)
+                param_names = list(sig.parameters.keys())
+                if extract_call_id_from in param_names:
+                    param_index = param_names.index(extract_call_id_from)
+                    if param_index < len(args):
+                        call_id = args[param_index]
+            
+            # Auto-generate if requested and still no call_id
+            if not call_id and auto_generate_call_id:
+                call_id = f"{call_type}_{uuid.uuid4().hex[:8]}"
+                kwargs[extract_call_id_from] = call_id
+            
+            # Skip tracking if no call tracker or call_id
+            if not (hasattr(self, 'call_tracker') and self.call_tracker and call_id):
+                return await func(self, *args, **kwargs)
+            
+            # Extract parent_call_id if available
+            parent_call_id = kwargs.get('parent_call_id')
+            
+            # Start call tracking
+            actual_call_id = self.call_tracker.start_call(
+                call_type=call_type,
+                parent_call_id=parent_call_id
+            )
+            
+            # Update the call_id in kwargs to use the actual ID from tracker
+            kwargs[extract_call_id_from] = actual_call_id
+            
+            # Check if the function is an async generator
+            result = func(self, *args, **kwargs)
+            
+            if inspect.isasyncgen(result):
+                # For async generators, we need to wrap the generator to handle cleanup
+                async def async_generator_wrapper():
+                    try:
+                        async for item in result:
+                            yield item
+                        # End call with success when generator is exhausted
+                        if actual_call_id in self.call_tracker.active_calls:
+                            self.call_tracker.end_call(
+                                call_id=actual_call_id, 
+                                result=CallResult.success(success_message or f"{call_type} completed successfully")
+                            )
+                    except Exception as e:
+                        # End call with error
+                        if actual_call_id in self.call_tracker.active_calls:
+                            self.call_tracker.end_call(call_id=actual_call_id, error=str(e))
+                        raise
+                
+                return async_generator_wrapper()
+            else:
+                # For regular async functions, await the result
+                try:
+                    result = await result
+                    
+                    # End call with success
+                    if actual_call_id in self.call_tracker.active_calls:
+                        self.call_tracker.end_call(
+                            call_id=actual_call_id, 
+                            result=CallResult.success(success_message or f"{call_type} completed successfully")
+                        )
+                    
+                    return result
+                    
+                except Exception as e:
+                    # End call with error
+                    if actual_call_id in self.call_tracker.active_calls:
+                        self.call_tracker.end_call(call_id=actual_call_id, error=str(e))
+                    raise
+        
+        return wrapper
+    return decorator
+
+def end_call_tracking(success_message: str = "Operation completed"):
+    """
+    Decorator for ending call tracking only (assumes call already started).
+    
+    Args:
+        success_message: Message to log on successful completion
+        
+    Usage:
+        @end_call_tracking("Streaming conversation completed")
+        async def some_method(self, ..., call_id: str):
+            # call_id should already be an active call
+            # Your method logic here
+            # call_tracker.end_call() is called automatically on success/error
+    """
+    def decorator(func):
+        @wraps(func)
+        async def wrapper(self, *args, **kwargs):
+            import inspect
+            
+            # Extract call_id from kwargs or args
+            call_id = kwargs.get('call_id')
+            if not call_id:
+                # Try to find in args
+                sig = inspect.signature(func)
+                param_names = list(sig.parameters.keys())
+                if 'call_id' in param_names:
+                    call_id_index = param_names.index('call_id')
+                    if call_id_index < len(args):
+                        call_id = args[call_id_index]
+            
+            # Skip tracking if no call tracker or call_id
+            if not (hasattr(self, 'call_tracker') and self.call_tracker and call_id):
+                return await func(self, *args, **kwargs)
+            
+            try:
+                result = await func(self, *args, **kwargs)
+                
+                # Only end call if it's still active
+                if call_id in self.call_tracker.active_calls:
+                    self.call_tracker.end_call(
+                        call_id=call_id, 
+                        result=CallResult.success(success_message)
+                    )
+                
+                return result
+                
+            except Exception as e:
+                # End call with error
+                if call_id in self.call_tracker.active_calls:
+                    self.call_tracker.end_call(call_id=call_id, error=str(e))
+                raise
+        
+        return wrapper
     return decorator
