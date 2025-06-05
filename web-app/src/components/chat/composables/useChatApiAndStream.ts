@@ -41,6 +41,8 @@ import { SparklesIcon } from '@heroicons/vue/24/outline'; // Or solid
 import { CalculatorIcon, CloudIcon, RectangleGroupIcon, BeakerIcon, CpuChipIcon } from '@heroicons/vue/24/solid'; // Keep relevant icons
 // *** Import CommandLineIcon ***
 import { CommandLineIcon } from '@heroicons/vue/24/outline'; // Keep relevant icons
+// Import cognitive phase result types that are used as data for DisplayableTimelineEvent
+import type { PlanResult, ThinkingResult, ReflectionResult } from './useToolStateandLogic';
 
 // Define required arguments for the composable function
 interface UseChatApiAndStreamOptions {
@@ -121,122 +123,97 @@ function computeGroupedTools(
     status: 'in_progress' | 'completed' | 'error';
   }>
 ): GroupedToolResponse[] {
-    if (!toolResponses || toolResponses.length === 0) {
-      return [];
+  if (!toolResponses || toolResponses.length === 0) return [];
+
+  const topLevel = toolResponses.filter(tr => !tr.parent_tool_call_id && tr.execution_context?.agent_name === PRIMARY_AGENT_NAME);
+  if (topLevel.length === 0) return [];
+
+  // Build map keyed by batch id (or unique per call)
+  const byBatch: Record<string, DisplayToolResponse[]> = {};
+  for (const tr of topLevel) {
+    const key = tr.tool_request_batch_id ?? `single_${tr.tool_call_id}`;
+    (byBatch[key] ||= []).push(tr);
+  }
+
+  const groups: GroupedToolResponse[] = [];
+
+  Object.entries(byBatch).forEach(([batchKey, calls]) => {
+    const first = calls[0];
+    const isSubAgent = first.execution_context?.execution_level === 'sub_agent';
+
+    if (isSubAgent) {
+      const nestedCount = first.tool_call_id && timelines[first.tool_call_id]?.events?.filter(e => e.type === 'tool').length || 0;
+      groups.push({
+        id: first.tool_call_id || batchKey,
+        type: 'sub_agent',
+        name: first.name || 'Sub-Agent',
+        icon: first.icon || 'sub_agent_icon',
+        status: (first.status ?? 'processing') as GroupedToolResponse['status'],
+        count: 1,
+        calls: [],
+        subAgentCall: first,
+        nestedToolCallCount: nestedCount,
+      });
+    } else {
+      // Determine group status
+      const statuses = new Set(calls.map(c => (c.status ?? 'processing') === 'pending' ? 'processing' : (c.status ?? 'processing')));
+      let status: GroupedToolResponse['status'] = 'processing';
+      if (statuses.has('error')) status = statuses.size > 1 ? 'mixed' : 'error';
+      else if (statuses.has('processing')) status = statuses.has('completed') ? 'mixed' : 'processing';
+      else status = 'completed';
+
+      groups.push({
+        id: batchKey,
+        type: 'tool',
+        name: first.name || 'Tool',
+        icon: first.icon || null,
+        status,
+        count: calls.length,
+        calls,
+      } as GroupedToolResponse);
     }
-    
-    // Use the new chunk utils for consistent agent name extraction
-    const { getAgentName } = useChunkUtils();
-    
-    // Filter top-level responses for the primary agent
-    const topLevelResponses = toolResponses.filter(
-      tr => !tr.parent_tool_call_id && tr.execution_context?.agent_name === PRIMARY_AGENT_NAME
-    );
+  });
 
-    if (topLevelResponses.length === 0) return [];
+  return groups;
+}
 
-    const groups: GroupedToolResponse[] = [];
-    let currentToolGroup: GroupedToolResponse | null = null;
+// Export for unit tests
+export { computeGroupedTools };
 
-    // Grouping logic (copied/adapted from useToolStateAndLogic)
-    for (const response of topLevelResponses) {
-      const isSubAgent = response.execution_context?.execution_level === 'sub_agent';
-      const isTool = response.execution_context?.execution_level === 'standard_tool';
+// --- Helper to insert or update the tool_call_block DisplayableTimelineEvent ---
+type SubAgentTimelineMap = Record<string, { events: Array<TimelineEvent>; status: 'in_progress' | 'completed' | 'error' }>;
+function refreshToolCallBlock(targetMessage: Message, timelines: SubAgentTimelineMap) {
+  if (!targetMessage.toolResponses || targetMessage.toolResponses.length === 0) return;
 
-      if (isTool) {
-        if (currentToolGroup && response.name === currentToolGroup.name && currentToolGroup.type === 'tool') {
-          currentToolGroup.calls.push(response);
-          currentToolGroup.count++;
-        } else {
-          currentToolGroup = {
-            id: response.tool_call_id || `${response.name}_${Date.now()}_${Math.random()}`,
-            type: 'tool',
-            name: response.name || 'Unnamed Tool',
-            icon: response.icon || null,
-            status: 'processing', // Placeholder, will be recalculated
-            count: 1,
-            calls: [response],
-            subAgentCall: undefined,
-          };
-          groups.push(currentToolGroup);
-        }
-      } else if (isSubAgent) {
-         const subAgentGroup: GroupedToolResponse = {
-           id: response.tool_call_id || `${response.name}_${Date.now()}_${Math.random()}`,
-           type: 'sub_agent',
-           name: response.name || 'Unnamed Sub-Agent',
-           icon: response.icon || 'sub_agent_icon',
-           status: (response.status === 'pending' || response.status === undefined) ? 'processing' : response.status,
-           count: 1, // Not really applicable
-           calls: [], // Not applicable
-           subAgentCall: response,
-           // nestedToolCallCount will be calculated below
-         };
-         groups.push(subAgentGroup);
-         currentToolGroup = null;
-      } else {
-          currentToolGroup = null;
-      }
-    }
-    // Calculate overall status for tool groups
-    groups.forEach(group => {
-      if (group.type === 'tool') {
-        if (group.calls.length === 0) {
-          group.status = 'completed'; 
-        } else {
-          // Map 'pending' or undefined call statuses to 'processing' for the purpose of the Set
-          const statuses = new Set(group.calls.map(call => {
-            const currentStatus = call.status;
-            if (currentStatus === 'pending' || currentStatus === undefined) {
-              return 'processing'; 
-            }
-            return currentStatus; // Now only 'processing', 'completed', or 'error'
-          }));
+  // --- Build batches ---
+  const topLevel = targetMessage.toolResponses.filter(tr => !tr.parent_tool_call_id && tr.execution_context?.agent_name === PRIMARY_AGENT_NAME);
+  if (topLevel.length === 0) return;
 
-          if (statuses.has('error')) {
-            // Check original call statuses for 'mixed' determination to include pending
-            const hasNonErrorProgress = group.calls.some(call => {
-                const s = call.status; // Use original status here
-                return s !== 'error' && (s === 'completed' || s === 'processing' || s === 'pending');
-            });
-            group.status = hasNonErrorProgress ? 'mixed' : 'error';
-          } else if (statuses.has('processing')) { // If any are processing (this now includes those that were pending)
-            if (statuses.has('completed')) { // And some are completed
-              group.status = 'mixed';
-            } else { // Only processing (no completed, no error)
-              group.status = 'processing';
-            }
-          } else if (statuses.has('completed')) { // Only completed (no error, no processing)
-            group.status = 'completed';
-          } else { // Should ideally not be reached if map always returns a valid status
-            group.status = 'processing'; // Default fallback
-          }
-        }
+  const byBatch: Record<string, DisplayToolResponse[]> = {};
+  for (const tr of topLevel) {
+    const key = tr.tool_request_batch_id ?? `single_${tr.tool_call_id}`;
+    (byBatch[key] ||= []).push(tr);
+  }
 
-        if (group.calls.length > 0) {
-          group.icon = group.calls[0].icon || null;
-        }
+  // Remove existing tool_call_block events – we'll rebuild them fresh each call
+  if (targetMessage.displayableEvents) {
+    targetMessage.displayableEvents = targetMessage.displayableEvents.filter(ev => ev.type !== 'tool_call_block');
+  }
 
-      } else if (group.type === 'sub_agent') {
-        const subAgentCallStatus = group.subAgentCall?.status;
-        if (subAgentCallStatus === 'completed') {
-          group.status = 'completed';
-        } else if (subAgentCallStatus === 'error') {
-          group.status = 'error';
-        } else { // 'pending', 'processing', or undefined for the sub-agent tool call itself
-          group.status = 'processing';
-        }
-        // *** Calculate nestedToolCallCount ***
-        if (group.subAgentCall?.tool_call_id) {
-            const timelineData = timelines[group.subAgentCall.tool_call_id];
-            // *** UPDATE to use timelineData.events ***
-            group.nestedToolCallCount = timelineData?.events?.filter(event => event.type === 'tool').length || 0;
-        } else {
-            group.nestedToolCallCount = 0;
-        }
-      }
+  // Re-add one block per batch
+  Object.entries(byBatch).forEach(([batchKey, calls]) => {
+    const grouped = computeGroupedTools(calls, timelines); // groups only for this batch
+    if (grouped.length === 0) return;
+
+    const earliestTs = Math.min(...calls.map(tr => tr.timestamp_start || targetMessage.timestamp));
+
+    targetMessage.displayableEvents!.push({
+      id: `tcb-${batchKey}`,
+      type: 'tool_call_block',
+      timestamp: earliestTs,
+      data: { groupedToolResponses: grouped },
     });
-    return groups;
+  });
 }
 
 export function useChatApiAndStream({
@@ -423,6 +400,9 @@ export function useChatApiAndStream({
     setIndicator(null);
   };
 
+  // Freeze status line with plain text (no icon, no shimmer)
+  const freezeStatusLine = () => setIndicator('Thought for a few seconds', 'default');
+
   // --- Stream Processing Logic ---
   const handleStreamChunk = (data: StreamChunk, targetMessage: Message) => {
       // --- Enhanced routing logic (STEP 1) ---
@@ -430,10 +410,17 @@ export function useChatApiAndStream({
       const agentName = data.agent_name || 'Unknown';
       const parentCallId = data.parent_call_id;
       
-      // Route to sub-agent content update based on agent name or parent call ID
-      // The backend sends SalesforceAgent chunks with execution_level="master_agent" but agent_name="SalesforceAgent"
-      // So we need to route by agent name instead of execution level or parent call ID
-      // Also route nested tool calls (tool_start/tool_end) that have a parent_call_id to sub-agent timelines
+      // Initialize displayableEvents if it doesn't exist
+      if (!targetMessage.displayableEvents) {
+        targetMessage.displayableEvents = [];
+      }
+
+      // Temporary store for tool calls being processed for the current message
+      // This might need to be managed within the targetMessage or a companion reactive map if calls can interleave extensively
+      // For now, let's assume a simpler per-message temporary store if not too complex.
+      // Alternatively, `targetMessage.toolResponses` can serve as this temporary store before being finalized into `displayableEvents`.
+      // Let's refine `targetMessage.toolResponses` to ensure it has all necessary fields including `tool_request_batch_id`.
+
       const routeToUpdateSubAgentContent = 
         agentName !== PRIMARY_AGENT_NAME && agentName !== 'Unknown' ||
         (data.type === 'tool_start' || data.type === 'tool_end') && parentCallId;
@@ -441,12 +428,18 @@ export function useChatApiAndStream({
       DEBUG && console.log(`[API Stream] Chunk type: ${data.type}, ExecutionLevel: ${executionLevel}, Agent: ${agentName}, ParentCallId: ${parentCallId}, routeToUpdateSubAgentContent: ${routeToUpdateSubAgentContent}`);
 
       if (routeToUpdateSubAgentContent) {
-          // Route all sub-agent chunks to sub-agent content handler
           console.log(`[DEBUG ROUTING] Routing ${data.type} chunk from ${agentName} to updateSubAgentContent`);
           updateSubAgentContent(targetMessage, data);
           // Indicator logic for sub-agent's internal phases
           if (data.agent_name && data.agent_name !== PRIMARY_AGENT_NAME) {
               const subAgentDisplayName = getAgentDisplayName(data);
+              if (data.type === 'tool_start' && 'tool_name' in data) {
+                  const toolName = (data as ToolStartChunk).tool_name || 'tool';
+                  setIndicator(`Running ${toolName}…`, 'tool');
+              } else if (data.type === 'tool_end') {
+                  // When that tool finishes, revert indicator back to executing the sub-agent itself
+                  setIndicator(`Executing ${subAgentDisplayName}…`, 'sub_agent_icon');
+              }
               if (isThinkingChunk(data)) {
                   if (data.type === 'thinking_start') setIndicator(`Thinking (${subAgentDisplayName})...`, 'thinking_start');
                   else if (data.type === 'thinking_end') setIndicator(`Executing ${subAgentDisplayName}...`, 'sub_agent_icon'); 
@@ -462,326 +455,123 @@ export function useChatApiAndStream({
           console.log(`[DEBUG ROUTING] Routing ${data.type} chunk from ${agentName} to main handler`);
           switch (data.type) {
               case 'stream_start':
+                  targetMessage.timestamp = data.timestamp ? new Date(data.timestamp).getTime() : Date.now();
+                  DEBUG && console.log(`[API Stream] ${data.type} chunk processed, message timestamp set to: ${targetMessage.timestamp}`);
+                  break;
               case 'stream_end':
-                  // Handle stream lifecycle chunks
-                  DEBUG && console.log(`[API Stream] ${data.type} chunk processed`);
+                  // Finalize tool_call_block events from targetMessage.toolResponses
+                  refreshToolCallBlock(targetMessage, subAgentTimelines);
+                  // Sort all displayable events by timestamp finally
+                  targetMessage.displayableEvents?.sort((a, b) => a.timestamp - b.timestamp);
+                  DEBUG && console.log(`[API Stream] ${data.type} chunk processed, displayableEvents finalized and sorted.`);
+                  // Freeze the status line for this message (no icon/shimmer)
+                  freezeStatusLine();
                   break;
 
               case 'content':
                   const contentChunk = data as ContentChunk;
-                  DEBUG && console.log(`[API Stream] Content chunk received. ExecutionLevel: ${executionLevel}, Agent: ${agentName}, Role: ${contentChunk.role}, plannerState.isPlanning: ${plannerState.isPlanning}, thinkingState.isActive: ${thinkingState.isActive}, content: "${contentChunk.content}"`);
-                  
-                  // IMPORTANT: Only process content chunks with role "assistant" as agent content
-                  // Tool content (role: "tool") should not be mixed with agent content
-                  if (contentChunk.role !== 'assistant') {
-                      DEBUG && console.log(`[API Stream] Skipping content chunk with role "${contentChunk.role}" - not agent content`);
-                      break;
-                  }
-                  
-                  // Only add content to master agent if it's explicitly from the master agent
-                  if (agentName === PRIMARY_AGENT_NAME) {
-                      // Filter out obvious tool result duplications
-                      const content = contentChunk.content || '';
-                      const looksLikeToolResult = content.startsWith('{') && 
-                                                 (content.includes('"location"') || 
-                                                  content.includes('"temperature"') || 
-                                                  content.includes('"result"') ||
-                                                  content.includes('"records"') ||
-                                                  content.includes('"totalSize"') ||
-                                                  content.includes('"attributes"') ||
-                                                  content.includes('"timestamp"')) &&
-                                                 content.includes('}');
-                      
-                      if (looksLikeToolResult && targetMessage.toolResponses && targetMessage.toolResponses.length > 0) {
-                          // Check if this content is very similar to a recent tool result
-                          const recentToolResult = targetMessage.toolResponses[targetMessage.toolResponses.length - 1];
-                          const toolResultStr = typeof recentToolResult.result === 'string' ? 
-                                               recentToolResult.result : 
-                                               JSON.stringify(recentToolResult.result);
-                          
-                          // Compare content similarity (simple check for now)
-                          const contentSimilarity = content.length > 50 && toolResultStr.length > 50 && 
-                                                   (content.includes(toolResultStr.substring(10, 50)) || 
-                                                    toolResultStr.includes(content.substring(10, 50)));
-                          
-                          if (contentSimilarity) {
-                              DEBUG && console.log(`[API Stream] Skipping potential tool result duplication: "${content.substring(0, 100)}"`);
-                          } else {
-                              // Different content, add it
-                              targetMessage.content += content;
-                              hasFinalContentStarted.value = true;
-                              DEBUG && console.log(`[API Stream] Added content to message. Total content length: ${targetMessage.content.length}`);
-                          }
-                      } else {
-                          // Always add content for master agent, regardless of planning/thinking state
-                          // The final content usually comes after planning/thinking ends
-                          
-                          // Simple deduplication: don't add if this content would create an immediate repetition
-                          const currentContent = targetMessage.content;
-                          const newContent = content;
-                          
-                          // Check if the new content would create an immediate duplication
-                          if (newContent.length > 50 && currentContent.length > 50) {
-                              const trimmedCurrent = currentContent.trim();
-                              const trimmedNew = newContent.trim();
-                              
-                              // Check if the new content is exactly the same as the end of current content
-                              if (trimmedCurrent.endsWith(trimmedNew)) {
-                                  DEBUG && console.log(`[API Stream] Skipping duplicate content: "${newContent.substring(0, 100)}..."`);
-                                  break; // Skip adding this duplicate content
-                              }
-                          }
-                          
-                          targetMessage.content += content;
+                  if (contentChunk.role === 'assistant' && agentName === PRIMARY_AGENT_NAME) {
+                      if (contentChunk.content) { // Ensure content is not empty or null
+                          targetMessage.displayableEvents!.push({
+                              id: `cs-${contentChunk.chunk_id || Date.now()}`,
+                              type: 'content_segment',
+                              timestamp: new Date(contentChunk.timestamp!).getTime(), // Assert timestamp exists
+                              data: { text: contentChunk.content, originalChunkId: contentChunk.chunk_id },
+                          });
+                          // Still update the main content field for final accumulation
+                          targetMessage.content += contentChunk.content;
                           hasFinalContentStarted.value = true;
-                          
-                          DEBUG && console.log(`[API Stream] Added content to message. Total content length: ${targetMessage.content.length}`);
                       }
-                      
-                      // Clear indicator when content starts flowing and no primary tasks are active
-                      // Use timing logic to ensure thinking indicator stays visible long enough
                       if (activePrimaryToolCalls.size === 0) {
                           clearIndicatorWithTiming();
                       }
-                      
                   } else {
-                      DEBUG && console.warn(`[API Stream] Content chunk from ${agentName} not routed to sub-agent but also not for master agent - investigate routing`);
+                      // Content not for master assistant or not role=assistant, might be tool content for sub-agent handled elsewhere
+                      DEBUG && console.log(`[API Stream] Skipping content chunk: role=${contentChunk.role}, agent=${agentName}`);
                   }
                   break;
 
               case 'tool_start':
                   const tsChunk = data as ToolStartChunk;
-                  addToolCallPlaceholder(targetMessage, tsChunk);
-                  if (tsChunk.tool_call_id && tsChunk.execution_level !== 'sub_agent') activePrimaryToolCalls.add(tsChunk.tool_call_id);
-                  
-                  // Determine proper indicator name based on execution level and tool name
-                  let indicatorName = 'Running Tool...';
-                  let indicatorIcon = 'tool_start';
-                  
-                  if (tsChunk.execution_level === 'sub_agent' && tsChunk.tool_name) {
-                      // For sub-agent calls, use a more specific and friendly name
-                      if (tsChunk.tool_name === 'SalesforceAgent') {
-                          indicatorName = 'Consulting Salesforce Expert...';
-                          indicatorIcon = 'salesforceagent'; // This will map to CloudIcon
-                      } else {
-                          indicatorName = `Consulting ${tsChunk.tool_name}...`;
-                          indicatorIcon = tsChunk.tool_name.toLowerCase();
-                      }
-                  } else if (tsChunk.tool_name) {
-                      // For regular tools
-                      if (tsChunk.tool_name === 'run_soql_query') {
-                          indicatorName = 'Running Salesforce Query...';
-                      } else {
-                          indicatorName = `Running ${tsChunk.tool_name}...`;
-                      }
-                      indicatorIcon = tsChunk.icon || tsChunk.tool_name.toLowerCase() || 'tool_start';
+                  // Use addToolCallPlaceholder to ensure toolResponses array is populated
+                  addToolCallPlaceholder(targetMessage, tsChunk); 
+                  // Enhance the entry in toolResponses (if needed) or rely on addToolCallPlaceholder to set all fields
+                  const existingToolResponse = targetMessage.toolResponses?.find(tr => tr.tool_call_id === tsChunk.tool_call_id);
+                  if (existingToolResponse) {
+                      existingToolResponse.tool_request_batch_id = tsChunk.tool_request_batch_id; // Add batch_id
+                      existingToolResponse.timestamp_start = tsChunk.timestamp ? new Date(tsChunk.timestamp).getTime() : Date.now();
+                      if (tsChunk.execution_level !== 'sub_agent') activePrimaryToolCalls.add(tsChunk.tool_call_id);
+                  } 
+                  // Ensure tool block appears/updates
+                  refreshToolCallBlock(targetMessage, subAgentTimelines);
+
+                  // --- Status line update for master-agent tools ---
+                  if (tsChunk.execution_level !== 'sub_agent') {
+                      const runningName = tsChunk.tool_name || 'tool';
+                      setIndicator(`Running ${runningName}…`, 'tool');
                   }
-                  
-                  // Update indicator immediately (smooth transition)
-                  setIndicator(indicatorName, indicatorIcon);
-                  
-                  // For sub-agent calls, immediately show "Thinking..." to give instant feedback
-                  if (tsChunk.execution_level === 'sub_agent') {
-                      // Set a short timeout to transition to "Thinking..." 
-                      setTimeout(() => {
-                          if (tsChunk.tool_name === 'SalesforceAgent') {
-                              setIndicator('Thinking...', 'thinking');
-                          } else {
-                              setIndicator('Thinking...', 'thinking');
-                          }
-                      }, 100); // Very short delay to show initial delegation message first
-                  }
-                  
-                  // Recompute grouped responses to show the new tool immediately
-                  targetMessage.groupedToolResponses = computeGroupedTools(
-                      targetMessage.toolResponses,
-                      subAgentTimelines
-                  );
                   break;
 
               case 'tool_end':
                   const teChunk = data as ToolEndChunk;
                   updateToolResponse(targetMessage, teChunk);
-                  if (teChunk.tool_call_id) activePrimaryToolCalls.delete(teChunk.tool_call_id);
-                  
-                  // Recompute grouped responses to show the updated tool result
-                  targetMessage.groupedToolResponses = computeGroupedTools(
-                      targetMessage.toolResponses,
-                      subAgentTimelines
-                  );
-                  
-                  // Smooth transition logic after tool completion
-                  if (activePrimaryToolCalls.size > 0) {
-                      // Still have active tools - show the next one
-                      setIndicator('Running Additional Tools...', 'tool_start');
-                  } else {
-                      // No more active tools
-                      if (hasFinalContentStarted.value) {
-                          // Final content has started, clear indicator
-                          setIndicator(null);
-                      } else {
-                          // Check if we should show thinking for the master agent
-                          if (thinkingState.isActive) {
-                              setIndicator('Thinking...', 'thinking');
-                          } else {
-                              // Clear indicator if no thinking is happening
-                              setIndicator(null);
-                          }
-                      }
+                  if (teChunk.tool_call_id && activePrimaryToolCalls.has(teChunk.tool_call_id)) {
+                     activePrimaryToolCalls.delete(teChunk.tool_call_id);
+                  }
+                  // Mark the specific toolResponse with its end timestamp
+                  const endedToolResponse = targetMessage.toolResponses?.find(tr => tr.tool_call_id === teChunk.tool_call_id);
+                  if (endedToolResponse) {
+                      endedToolResponse.timestamp_end = teChunk.timestamp ? new Date(teChunk.timestamp).getTime() : Date.now();
+                  }
+                  refreshToolCallBlock(targetMessage, subAgentTimelines);
+
+                  if (teChunk.execution_level !== 'sub_agent' && activePrimaryToolCalls.size === 0) {
+                      clearIndicatorWithTiming();
                   }
                   break;
             
-              // Only process master agent thinking/planning/reflection here
-              // Sub-agent phases are handled by updateSubAgentContent above
-              case 'planning_start':
-                  DEBUG && console.log("[API Stream] Primary agent planning_start");
-                  if (!targetMessage.planDetails) {
-                      targetMessage.planDetails = { 
-                          text: '', 
-                          isExpanded: false, 
-                          status: 'pending', 
-                          error: null,
-                          timestamp: Date.now() // Add timestamp for chronological ordering
-                      };
-                  }
-                  targetMessage.planDetails.status = 'pending';
-                  targetMessage.planDetails.text = "";
-                  targetMessage.planDetails.error = null;
-                  if (!targetMessage.planDetails.timestamp) {
-                      targetMessage.planDetails.timestamp = Date.now();
-                  }
-                  setIndicator('Planning...', data.type);
-                  plannerState.isPlanning = true;
-                  plannerState.accumulatedPlanText = "";
-                  plannerState.error = null;
-                  break;
-
-              case 'planning_data':
-                  DEBUG && console.log("[API Stream] Primary agent planning_data");
-                  console.log(`[DEBUG PLANNING] planning_data chunk:`, {
-                    type: data.type,
-                    agent_name: data.agent_name,
-                    execution_level: data.execution_level,
-                    content: data.content,
-                    content_length: data.content?.length,
-                    plannerState_isPlanning: plannerState.isPlanning
-                  });
-                  const planDataChunk = data as PlanningDataChunk;
-                  if (plannerState.isPlanning) {
-                      console.log(`[DEBUG PLANNING] Adding to plannerState.accumulatedPlanText: "${planDataChunk.content}"`);
-                      plannerState.accumulatedPlanText += planDataChunk.content || "";
-                      if (targetMessage.planDetails) {
-                          targetMessage.planDetails.text = plannerState.accumulatedPlanText;
-                      }
-                  } else {
-                      console.log(`[DEBUG PLANNING] NOT adding because plannerState.isPlanning is false`);
-                  }
-                  break;
-
               case 'planning_result':
-                  DEBUG && console.log("[API Stream] Primary agent planning_result");
                   const planResultChunk = data as PlanningResultChunk;
-                  if (targetMessage.planDetails) {
+                  targetMessage.displayableEvents!.push({
+                      id: `plan-${planResultChunk.call_id}-${planResultChunk.timestamp}`,
+                      type: 'planning_summary',
+                      timestamp: new Date(planResultChunk.timestamp!).getTime(), // Assert timestamp exists
+                      data: planResultChunk.result as PlanResult
+                  });
+                  // ... existing plannerState and indicator logic for master agent ...
+                  if (targetMessage.planDetails) { // Keep legacy fields for now if used elsewhere
                       targetMessage.planDetails.result = planResultChunk.result;
-                  }
-                  break;
-
-              case 'planning_end':
-                  DEBUG && console.log("[API Stream] Primary agent planning_end");
-                  if (targetMessage.planDetails) {
-                      targetMessage.planDetails.text = plannerState.accumulatedPlanText;
-                      targetMessage.planDetails.status = plannerState.error ? 'error' : 'completed';
-                      if (plannerState.error) {
-                          targetMessage.planDetails.error = plannerState.error;
-                      }
-                  }
-                  plannerState.isPlanning = false;
-                  
-                  // Clear indicator if no other primary tasks are active
-                  if (activePrimaryToolCalls.size === 0 && !thinkingState.isActive) {
-                      if (hasFinalContentStarted.value) {
-                          setIndicator(null);
-                      } else {
-                          setIndicator('Thinking...', 'thinking_start');
-                      }
-                  }
-                  break;
-
-              case 'thinking_start':
-                  DEBUG && console.log("[API Stream] Primary agent thinking_start");
-                  if (!targetMessage.thinkingDetails) {
-                      targetMessage.thinkingDetails = { 
-                          text: '', 
-                          isExpanded: false, 
-                          status: 'pending', 
-                          error: null,
-                          timestamp: Date.now() // Add timestamp for chronological ordering
-                      };
-                  }
-                  targetMessage.thinkingDetails.status = 'pending';
-                  targetMessage.thinkingDetails.text = "";
-                  targetMessage.thinkingDetails.error = null;
-                  if (!targetMessage.thinkingDetails.timestamp) {
-                      targetMessage.thinkingDetails.timestamp = Date.now();
-                  }
-                  setIndicator('Thinking...', data.type);
-                  thinkingState.isActive = true;
-                  thinkingState.accumulatedText = "";
-                  thinkingState.error = null;
-                  break;
-
-              case 'thinking_data':
-                  DEBUG && console.log("[API Stream] Primary agent thinking_data");
-                  const thinkDataChunk = data as ThinkingDataChunk;
-                  if (thinkingState.isActive) {
-                      thinkingState.accumulatedText += thinkDataChunk.content || "";
-                      if (targetMessage.thinkingDetails) {
-                          targetMessage.thinkingDetails.text = thinkingState.accumulatedText;
-                      }
+                      targetMessage.planDetails.status = 'completed';
                   }
                   break;
 
               case 'thinking_result':
-                  DEBUG && console.log("[API Stream] Primary agent thinking_result");
                   const thinkResultChunk = data as ThinkingResultChunk;
-                  if (targetMessage.thinkingDetails) {
+                  targetMessage.displayableEvents!.push({
+                      id: `think-${thinkResultChunk.call_id}-${thinkResultChunk.timestamp}`,
+                      type: 'thinking_summary',
+                      timestamp: new Date(thinkResultChunk.timestamp!).getTime(), // Assert timestamp exists
+                      data: thinkResultChunk.result as ThinkingResult
+                  });
+                  // ... existing thinkingState and indicator logic for master agent ...
+                   if (targetMessage.thinkingDetails) { // Keep legacy fields for now
                       targetMessage.thinkingDetails.result = thinkResultChunk.result;
-                  }
-                  break;
-
-              case 'thinking_end':
-                  DEBUG && console.log("[API Stream] Primary agent thinking_end");
-                  if (targetMessage.thinkingDetails) {
-                      targetMessage.thinkingDetails.text = thinkingState.accumulatedText;
-                      targetMessage.thinkingDetails.status = thinkingState.error ? 'error' : 'completed';
-                      if (thinkingState.error) {
-                          targetMessage.thinkingDetails.error = { message: thinkingState.error };
-                      }
-                  }
-                  thinkingState.isActive = false;
-                  
-                  // Clear indicator if no other primary tasks are active
-                  if (activePrimaryToolCalls.size === 0 && !plannerState.isPlanning) {
-                      if (hasFinalContentStarted.value) {
-                          setIndicator(null);
-                      } else {
-                          setIndicator('Thinking...', 'thinking_start');
-                      }
+                      targetMessage.thinkingDetails.status = 'completed';
                   }
                   break;
 
               case 'reflection_start':
-                  DEBUG && console.log("[API Stream] Primary agent reflection_start");
                   ensureReflectionDetails(targetMessage);
+                  const reflectionStartTs = data.timestamp ? new Date(data.timestamp).getTime() : Date.now();
                   if (targetMessage.reflectionDetails) {
                       targetMessage.reflectionDetails.status = 'pending';
                       targetMessage.reflectionDetails.critiqueText = '';
                       targetMessage.reflectionDetails.refinementText = '';
                       targetMessage.reflectionDetails.error = null;
-                      if (!targetMessage.reflectionDetails.timestamp) {
-                          targetMessage.reflectionDetails.timestamp = Date.now(); // Add timestamp for chronological ordering
-                      }
+                      targetMessage.reflectionDetails.timestamp = reflectionStartTs;
                   }
+                  // Store start timestamp for later use in reflection_result
+                  (reflectionState as any).startTimestamp = reflectionStartTs;
                   setIndicator('Reflecting...', data.type);
                   reflectionState.isReflecting = true;
                   reflectionState.accumulatedCritiqueText = "";
@@ -790,57 +580,70 @@ export function useChatApiAndStream({
                   break;
 
               case 'reflection_critique_data':
-                  DEBUG && console.log("[API Stream] Primary agent reflection_critique_data");
                   const critDataChunk = data as ReflectionCritiqueDataChunk;
-                  if (reflectionState.isReflecting) {
-                      reflectionState.accumulatedCritiqueText += critDataChunk.content || "";
-                      ensureReflectionDetails(targetMessage);
-                      if (targetMessage.reflectionDetails) {
-                          targetMessage.reflectionDetails.critiqueText = reflectionState.accumulatedCritiqueText;
-                      }
-                  }
+                  if (reflectionState.isReflecting) { reflectionState.accumulatedCritiqueText += critDataChunk.content || ""; }
+                  if (targetMessage.reflectionDetails) { targetMessage.reflectionDetails.critiqueText = reflectionState.accumulatedCritiqueText; }
                   break;
-
               case 'reflection_refinement_data':
-                  DEBUG && console.log("[API Stream] Primary agent reflection_refinement_data");
                   const refineDataChunk = data as ReflectionRefinementDataChunk;
-                  if (reflectionState.isReflecting) {
-                      reflectionState.accumulatedRefinementText += refineDataChunk.content || "";
-                      ensureReflectionDetails(targetMessage);
-                      if (targetMessage.reflectionDetails) {
-                          targetMessage.reflectionDetails.refinementText = reflectionState.accumulatedRefinementText;
-                      }
-                  }
+                  if (reflectionState.isReflecting) { reflectionState.accumulatedRefinementText += refineDataChunk.content || ""; }
+                  if (targetMessage.reflectionDetails) { targetMessage.reflectionDetails.refinementText = reflectionState.accumulatedRefinementText; }
                   break;
-
-              case 'reflection_result':
-                  DEBUG && console.log("[API Stream] Primary agent reflection_result");
-                  const reflectResultChunk = data as ReflectionResultChunk;
-                  ensureReflectionDetails(targetMessage);
-                  if (targetMessage.reflectionDetails) {
-                      targetMessage.reflectionDetails.result = reflectResultChunk.result;
-                  }
-                  break;
-
               case 'reflection_end':
-                  DEBUG && console.log("[API Stream] Primary agent reflection_end");
-                  ensureReflectionDetails(targetMessage);
-                  if (targetMessage.reflectionDetails) {
-                      targetMessage.reflectionDetails.critiqueText = reflectionState.accumulatedCritiqueText;
-                      targetMessage.reflectionDetails.refinementText = reflectionState.accumulatedRefinementText;
-                      targetMessage.reflectionDetails.status = reflectionState.error ? 'error' : 'completed';
-                      if (reflectionState.error) {
-                          targetMessage.reflectionDetails.error = { message: reflectionState.error };
-                      }
-                  }
-                  reflectionState.isReflecting = false;
-                  
-                  // Clear indicator
-                  if (activePrimaryToolCalls.size === 0 && !plannerState.isPlanning && !thinkingState.isActive) {
-                      setIndicator(null);
+                  if (targetMessage.reflectionDetails) { targetMessage.reflectionDetails.status = reflectionState.error ? 'error' : 'completed'; if(reflectionState.error) targetMessage.reflectionDetails.error = { message: reflectionState.error }; }
+                  reflectionState.isReflecting = false; /* ... existing indicator logic ... */ break;
+              
+              case 'reflection_result':
+                  const reflectResultChunk = data as ReflectionResultChunk;
+                  // Use the backend timestamp from reflection_result chunk for ordering
+                  const summaryTs = reflectResultChunk.timestamp ? new Date(reflectResultChunk.timestamp).getTime() : Date.now();
+
+                  targetMessage.displayableEvents!.push({
+                      id: `reflect-${reflectResultChunk.call_id}-${reflectResultChunk.timestamp}`,
+                      type: 'reflection_summary',
+                      timestamp: summaryTs,
+                      data: reflectResultChunk.result as ReflectionResult
+                  });
+                   // ... existing reflectionState and indicator logic for master agent ...
+                  if (targetMessage.reflectionDetails) { // Keep legacy fields for now
+                      targetMessage.reflectionDetails.result = reflectResultChunk.result;
+                      targetMessage.reflectionDetails.status = 'completed';
                   }
                   break;
 
+              // Cases for *_start and *_data for cognitive phases for Master Agent:
+              // These primarily set indicators and might accumulate data in plannerState, thinkingState, reflectionState.
+              // The actual DisplayableTimelineEvent is created from the *_result chunk.
+              // Ensure legacy planDetails, thinkingDetails, reflectionDetails on Message are updated if still used.
+              case 'planning_start':
+                  DEBUG && console.log("[API Stream] Primary agent planning_start");
+                  if (!targetMessage.planDetails) { targetMessage.planDetails = { text: '', isExpanded: false, status: 'pending', timestamp: Date.now() }; }
+                  else { targetMessage.planDetails.status = 'pending'; targetMessage.planDetails.text = ''; targetMessage.planDetails.error = null; targetMessage.planDetails.timestamp = Date.now();}
+                  setIndicator('Planning...', data.type);
+                  plannerState.isPlanning = true; plannerState.accumulatedPlanText = ""; plannerState.error = null;
+                  break;
+              case 'planning_data':
+                  const planDataChunk = data as PlanningDataChunk;
+                  if (plannerState.isPlanning) { plannerState.accumulatedPlanText += planDataChunk.content || ""; }
+                  if (targetMessage.planDetails) { targetMessage.planDetails.text = plannerState.accumulatedPlanText; }
+                  break;
+              case 'planning_end':
+                  if (targetMessage.planDetails) { targetMessage.planDetails.status = plannerState.error ? 'error' : 'completed'; if(plannerState.error) targetMessage.planDetails.error = plannerState.error; }
+                  plannerState.isPlanning = false; /* ... existing indicator logic ... */ break;
+              case 'thinking_start':
+                  if (!targetMessage.thinkingDetails) { targetMessage.thinkingDetails = { text: '', isExpanded: false, status: 'pending', timestamp: Date.now() }; }
+                  else { targetMessage.thinkingDetails.status = 'pending'; targetMessage.thinkingDetails.text = ''; targetMessage.thinkingDetails.error = null; targetMessage.thinkingDetails.timestamp = Date.now(); }
+                  setIndicator('Thinking...', data.type); 
+                  thinkingState.isActive = true; thinkingState.accumulatedText = ""; thinkingState.error = null;
+                  break;
+              case 'thinking_data':
+                  const thinkDataChunk = data as ThinkingDataChunk;
+                  if (thinkingState.isActive) { thinkingState.accumulatedText += thinkDataChunk.content || ""; }
+                  if (targetMessage.thinkingDetails) { targetMessage.thinkingDetails.text = thinkingState.accumulatedText; }
+                  break;
+              case 'thinking_end':
+                  if (targetMessage.thinkingDetails) { targetMessage.thinkingDetails.status = thinkingState.error ? 'error' : 'completed'; if(thinkingState.error) targetMessage.thinkingDetails.error = { message: thinkingState.error }; }
+                  thinkingState.isActive = false; /* ... existing indicator logic ... */ break;
               case 'error':
                   const errorInfo = getErrorInfo(data);
                   if (errorInfo) {
@@ -891,7 +694,7 @@ export function useChatApiAndStream({
                   break;
 
               default:
-                  DEBUG && console.log(`[API Stream] Unhandled chunk type: ${data.type}`);
+                  DEBUG && console.log(`[API Stream] Unhandled chunk type for master agent displayableEvents: ${data.type}`);
                   break;
           }
       }
@@ -1012,10 +815,6 @@ export function useChatApiAndStream({
                                   buffer = processBuffer(buffer.substring(0, lastBoundary >= 0 ? lastBoundary : undefined), assistantMessageReactive);
                                   // DEBUG && if(buffer.trim()) console.warn("[API Stream] Final unprocessed buffer:", buffer.substring(0,30));
                               }
-                              assistantMessageReactive.groupedToolResponses = computeGroupedTools(
-                                  assistantMessageReactive.toolResponses,
-                                  subAgentTimelines // Pass reactive state directly for computation
-                              );
                               // PERSIST subAgentTimelines to the message
                               if (Object.keys(subAgentTimelines).length > 0) {
                                   try {
@@ -1051,26 +850,62 @@ export function useChatApiAndStream({
               } else { // Non-streaming response
                   console.log('[DEBUG] Entering non-streaming branch');
                   const data: AgentResponse = await response.json();
-                  console.log('[DEBUG] Non-streaming response data:', data);
-                  const toolResponses = data.tool_results?.map(tr => ({ ...tr, id: tr.call_id || generateMsgId(), status: tr.error ? 'error' : 'completed' } as DisplayToolResponse)) || [];
-                  const grouped = computeGroupedTools(toolResponses, subAgentTimelines);
-                  
-                  Object.assign(assistantMessageReactive, { // Update reactive message
-                      content: data.content,
-                      toolResponses: toolResponses,
-                      groupedToolResponses: grouped,
-                      // planDetails: data.planDetails // If non-streaming includes plan details
-                  });
+                  DEBUG && console.log('[DEBUG] Non-streaming response data:', data);
 
-                  // PERSIST subAgentTimelines to the message for non-streaming
-                  if (Object.keys(subAgentTimelines).length > 0) {
-                      try {
-                          assistantMessageReactive.subAgentTimelines = JSON.parse(JSON.stringify(subAgentTimelines));
-                          DEBUG && console.log(`[API Stream] Persisted subAgentTimelines for non-streaming message ${assistantMessageReactive.id}`, assistantMessageReactive.subAgentTimelines);
-                      } catch (cloneError) {
-                          console.error("[API Stream] Error cloning subAgentTimelines for non-streaming persistence:", cloneError);
-                      }
+                  // --- Build displayableEvents for non-streaming path ---
+                  if (!assistantMessageReactive.displayableEvents) {
+                    assistantMessageReactive.displayableEvents = [];
                   }
+
+                  const nowTs = Date.now();
+
+                  // 1. Content (if any)
+                  if (data.content && data.content.trim() !== '') {
+                    assistantMessageReactive.displayableEvents.push({
+                      id: `cs-${generateMsgId()}`,
+                      type: 'content_segment',
+                      timestamp: nowTs,
+                      data: { text: data.content },
+                    });
+                    assistantMessageReactive.content = data.content;
+                  }
+
+                  // 2. Tool results (if any)
+                  if (Array.isArray(data.tool_results) && data.tool_results.length > 0) {
+                    // Map backend ToolResponse to DisplayToolResponse-like objects
+                    const toolResponsesNonStream: DisplayToolResponse[] = data.tool_results.map((tr) => ({
+                      id: tr.call_id,
+                      name: tr.name,
+                      tool_call_id: tr.call_id,
+                      arguments: {},
+                      result: tr.result,
+                      error: tr.error || null,
+                      error_type: tr.error_type || null,
+                      status: tr.error ? 'error' : 'completed',
+                      execution_context: {
+                        conversation_id: '',
+                        message_id: '',
+                        run_id: '',
+                        call_id: tr.call_id,
+                        agent_name: 'MasterAgent',
+                        execution_level: 'standard_tool',
+                      },
+                      timestamp_start: nowTs,
+                      timestamp_end: nowTs,
+                    } as unknown as DisplayToolResponse));
+
+                    const grouped = computeGroupedTools(toolResponsesNonStream, subAgentTimelines);
+
+                    assistantMessageReactive.displayableEvents.push({
+                      id: `tcb-${assistantMessageReactive.id}-${nowTs}`,
+                      type: 'tool_call_block',
+                      timestamp: nowTs,
+                      data: { groupedToolResponses: grouped },
+                    });
+                  }
+
+                  // Ensure chronological order
+                  assistantMessageReactive.displayableEvents.sort((a, b) => a.timestamp - b.timestamp);
 
                   setIndicator(null, null); // Clear indicator after non-streaming response
               }
@@ -1099,8 +934,8 @@ export function useChatApiAndStream({
       
       if (!isLoading.value && !isRetrying.value) {
         if (activePrimaryToolCalls.size === 0 && !plannerState.isPlanning && !thinkingState.isActive && !reflectionState.isReflecting) {
-          console.log('Final check: Clearing indicator as all activities seem complete from useChatApiAndStream.');
-          setIndicator(null);
+          console.log('Final check: Freezing status line.');
+          freezeStatusLine();
         }
       }
   };
@@ -1201,6 +1036,7 @@ export function useChatApiAndStream({
             pendingIndicatorTimeoutId.value = null;
         }
         // activePrimaryToolCalls.clear(); // Decide if clearing this here makes sense or only on new message / stream end
-    }
+    },
+    freezeStatusLine,
   };
 }

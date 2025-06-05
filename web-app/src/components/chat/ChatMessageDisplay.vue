@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, watch, nextTick, onUnmounted, computed } from 'vue';
-import type { Message, DisplayToolResponse, GroupedToolResponse } from './composables/useChatState';
+import type { Message, DisplayToolResponse, GroupedToolResponse, DisplayableTimelineEvent } from './composables/useChatState';
 import { ChevronDownIcon, ChevronRightIcon, ArrowPathIcon, XCircleIcon, SparklesIcon } from '@heroicons/vue/24/outline';
 import { SparklesIcon as SparklesIconSolid } from '@heroicons/vue/24/solid';
 import { marked } from 'marked';
@@ -10,13 +10,13 @@ import {
   DocumentTextIcon, 
   AdjustmentsHorizontalIcon,
   CheckCircleIcon,
-  WrenchScrewdriverIcon,
-  RectangleGroupIcon,
   MagnifyingGlassIcon,
-  ExclamationTriangleIcon
+  ExclamationTriangleIcon,
+  WrenchScrewdriverIcon
 } from '@heroicons/vue/24/outline';
 
 import ToolDisplay from './ToolDisplay.vue';
+import type { PlanResult, ThinkingResult, ReflectionResult, TimelineEvent } from './composables/useToolStateandLogic';
 
 // --- Props ---
 const props = defineProps<{
@@ -25,20 +25,13 @@ const props = defineProps<{
   activeToolCallInfo: { name: string; iconComponent: any | null } | null;
   expandedTools: { [key: string]: boolean };
   prettyPrintFn: (data: any) => string;
-  hasFinalContentStarted: boolean;
-  thinkingState: {
-    isActive: boolean;
-    accumulatedText: string;
-    error?: string | null;
-    summary?: string | null;
-    call_id?: string | null;
-  } | null;
-  plannerState: {
-    isPlanning: boolean;
-  } | null;
-  reflectionState: {
-    isReflecting: boolean;
-  } | null;
+  thinkingState: { isActive: boolean; } | null;
+  plannerState: { isPlanning: boolean; } | null;
+  reflectionState: { isReflecting: boolean; } | null;
+  subAgentTimelines: Record<string, {
+    events: Array<TimelineEvent>;
+    status: 'in_progress' | 'completed' | 'error';
+  }>;
 }>();
 
 // --- Emits ---
@@ -59,7 +52,6 @@ marked.use({
       const highlightedCode = validLanguage
         ? hljs.highlight(code, { language, ignoreIllegals: true }).value
         : hljs.highlightAuto(code).value;
-      // Ensure hljs class is present for styling
       return `<pre class="hljs custom-scrollbar"><code class="language-${validLanguage ? language : 'plaintext'}">${highlightedCode}</code></pre>`;
     }
   }
@@ -69,7 +61,6 @@ marked.use({
 const messageContainer = ref<HTMLDivElement | null>(null);
 const autoScroll = ref(true);
 
-// Simple suggestions following ChatGPT's approach
 const suggestions = ref([
   "What tools are available?",
   "Add two numbers using calculator",
@@ -78,14 +69,14 @@ const suggestions = ref([
 ]);
 
 const getMarkedContent = (content: string): string => {
+  if (!content || typeof content !== 'string') return '';
   try {
-    const rawHtml = marked(content) as string;
-    return rawHtml;
+    return marked(content) as string;
   } catch (e) {
     console.error('[ChatMessageDisplay] Error rendering markdown:', e);
     return `<p class="text-red-500">Error rendering content.</p>`;
   }
-}
+};
 
 const scrollToBottom = async () => {
   if (!autoScroll.value || !messageContainer.value) return;
@@ -98,350 +89,96 @@ const scrollToBottom = async () => {
 watch(() => props.messages.length, () => scrollToBottom(), { flush: 'post' });
 watch(() => props.messages[props.messages.length - 1]?.content, () => scrollToBottom(), { flush: 'post' });
 
-const parsePlanContent = (text: string) => {
-  try {
-    const parsed = JSON.parse(text);
-    if (parsed && (parsed.thoughts || parsed.plan)) {
-      return parsed;
-    }
-  } catch {}
-  return null;
+// Expandable sections state (for planning, thinking, reflection summaries within a message)
+const expandedItems = ref<{ [key: string]: boolean }>({});
+const toggleExpansionForKey = (key: string) => {
+  expandedItems.value[key] = !expandedItems.value[key];
 };
 
-const shouldShowPlan = (message: Message) => !!(message.planDetails && message.planDetails.timestamp);
-const shouldShowThinking = (message: Message) => !!(message.thinkingDetails && message.thinkingDetails.timestamp);
-const shouldShowTools = (message: Message) => !!(message.groupedToolResponses && message.groupedToolResponses.length > 0);
-const shouldShowReflection = (message: Message) => !!(message.reflectionDetails && message.reflectionDetails.timestamp && message.reflectionDetails.status !== 'pending');
-
-const isSimpleAdequateJson = (text: string): boolean => {
-  if (!text) return false;
-  try {
-    const parsed = JSON.parse(text);
-    return parsed && typeof parsed === 'object' && parsed.adequate === true;
-  } catch {
-    return false;
-  }
-};
-
-// Helper to format thinking content as markdown
-const formatThinkingContent = (content: string): string => {
-  if (!content) return '';
-  
-  // If it looks like JSON, try to parse and format it
-  if (content.trim().startsWith('{') && content.trim().endsWith('}')) {
-    try {
-      const parsed = JSON.parse(content);
-      if (parsed.thoughts) {
-        return getMarkedContent(parsed.thoughts);
-      }
-      if (parsed.plan) {
-        const planText = Array.isArray(parsed.plan) 
-          ? parsed.plan.map((step: any, i: number) => `${i + 1}. ${step}`).join('\n')
-          : String(parsed.plan);
-        return getMarkedContent(planText);
-      }
-    } catch {
-      // Fall through to treat as regular text
-    }
-  }
-  
-  return getMarkedContent(content);
-};
-
-interface DisplayItem {
-  type: 'planning' | 'thinking' | 'tools' | 'content' | 'reflection';
-  key: string;
-  timestamp: number;
-  data: any;
-}
-
-const getSortedDisplayItems = (message: Message): DisplayItem[] => {
-  const items: DisplayItem[] = [];
-  const baseMessageTimestamp = message.timestamp || Date.now(); 
-
-  let itemTimestamp = baseMessageTimestamp;
-
-  // 1. Planning
-  if (shouldShowPlan(message) && 
-      message.planDetails && 
-      (message.planDetails.status === 'completed' || message.planDetails.status === 'error')) {
-    itemTimestamp = message.planDetails.timestamp || itemTimestamp;
-    items.push({
-      type: 'planning',
-      key: `plan-${message.id}`,
-      data: message.planDetails,
-      timestamp: itemTimestamp
-    });
-  }
-
-  // 2. Tool Executions
-  if (shouldShowTools(message) && message.groupedToolResponses) {
-    itemTimestamp = (items.length > 0 ? items[items.length - 1].timestamp + 1 : baseMessageTimestamp + 1);
-    // A more sophisticated tool timestamp would use the earliest tool_start if available from message.toolResponses
-    items.push({
-      type: 'tools',
-      key: `tools-${message.id}`,
-      data: message.groupedToolResponses,
-      timestamp: itemTimestamp
-    });
-  }
-
-  // 3. Thinking
-  if (shouldShowThinking(message) && message.thinkingDetails) {
-    itemTimestamp = (items.length > 0 ? items[items.length - 1].timestamp + 1 : baseMessageTimestamp + 2);
-    if (message.thinkingDetails.timestamp) {
-        itemTimestamp = message.thinkingDetails.timestamp;
-    }
-    items.push({
-      type: 'thinking',
-      key: `thinking-${message.id}`,
-      data: message.thinkingDetails,
-      timestamp: itemTimestamp
-    });
-  }
-
-  // 4. Content
-  let mainContentData = message.content;
-  let contentItemTimestamp = (items.length > 0 ? items[items.length - 1].timestamp + 100 : baseMessageTimestamp + 3);
-  const reflectionResult = message.reflectionDetails?.result;
-  const reflectionTimestamp = message.reflectionDetails?.timestamp;
-
-  if (reflectionResult?.is_adequate === false && reflectionResult.refined_response) {
-    mainContentData = reflectionResult.refined_response;
-    // If content is refined, its effective display time is just before the final reflection block.
-    if (reflectionTimestamp) {
-         contentItemTimestamp = reflectionTimestamp -1; // Position refined content just before its reflection block if possible
-    } else {
-        // fallback if reflection timestamp is somehow missing
-        contentItemTimestamp = (items.length > 0 ? items[items.length - 1].timestamp + 100 : baseMessageTimestamp + 500);
-    }
-  }
-  
-  if (mainContentData) {
-    items.push({
-      type: 'content',
-      key: `content-${message.id}`,
-      data: mainContentData,
-      timestamp: contentItemTimestamp
-    });
-  }
-
-  // 5. Reflection Section Display
-  if (shouldShowReflection(message) && message.reflectionDetails && reflectionTimestamp) {
-    let reflectionSectionDisplayTimestamp = reflectionTimestamp;
-
-    if (reflectionResult?.is_adequate === true) {
-      // Adequate: Reflection section should appear AFTER the main content.
-      const contentItemReference = items.find(it => it.type === 'content');
-      if (contentItemReference) {
-        reflectionSectionDisplayTimestamp = contentItemReference.timestamp + 1; // Ensure it's after content
-      } else {
-        // No content item, but reflection is adequate, place it after all other items.
-        reflectionSectionDisplayTimestamp = (items.length > 0 ? Math.max(...items.map(it => it.timestamp)) +1 : baseMessageTimestamp + 400);
-      }
-    } else if (reflectionResult?.is_adequate === false) {
-      // Refinement occurred or suggested (is_adequate is false): Reflection section itself appears absolutely last.
-      reflectionSectionDisplayTimestamp = Date.now() + 100000; // Force it to be very, very last by a large margin
-    }
-    // If reflection is ongoing (no result yet), it uses its natural start timestamp (reflectionTimestamp).
-    
-    items.push({
-      type: 'reflection',
-      key: `reflection-${message.id}`,
-      data: message.reflectionDetails,
-      timestamp: reflectionSectionDisplayTimestamp
-    });
-  }
-  return items.sort((a, b) => a.timestamp - b.timestamp);
-};
-
-// Status tracking with minimum display times - fixed to avoid recursive updates
-const currentDisplayedStatus = ref<{text: string; type: string}>({ text: 'Processing...', type: 'default' });
-const statusChangeTimer = ref<ReturnType<typeof setTimeout> | null>(null);
-const lastStatusChangeTime = ref<number>(0);
-
-const MIN_STATUS_DISPLAY_TIME = 800; // milliseconds
-
-const clearStatusTimer = () => {
-  if (statusChangeTimer.value) {
-    clearTimeout(statusChangeTimer.value);
-    statusChangeTimer.value = null;
-  }
-};
-
-const detectActiveStatusInternal = (): {text: string; type: string} | null => {
+// Minimal status tracking logic for the last message indicator
+const lastMessageStatusContext = computed(() => {
   if (props.activeToolCallInfo?.name) {
     const indicatorName = props.activeToolCallInfo.name;
-    if (indicatorName.includes('Thinking')) return { text: "Thinking...", type: 'thinking' };
-    if (indicatorName.includes('Planning')) return { text: "Planning...", type: 'planning' };
-    if (indicatorName.includes('Reflecting')) return { text: "Reflecting...", type: 'reflection' };
-    if (indicatorName.includes('Running') || indicatorName.includes('Agent')) {
-      const isSubAgent = indicatorName.toLowerCase().includes('agent');
-      let displayText = indicatorName.endsWith('...') ? indicatorName : `${indicatorName}...`;
-      if (indicatorName.includes('run_soql_query')) displayText = 'Running Salesforce Query...';
-      return { text: displayText, type: isSubAgent ? 'sub_agent' : 'tool' };
-    }
-    return { text: indicatorName.endsWith('...') ? indicatorName : `${indicatorName}...`, type: 'default' };
+    let type = 'tool';
+    if (indicatorName.includes('Thinking')) type = 'thinking';
+    else if (indicatorName.includes('Planning')) type = 'planning';
+    else if (indicatorName.includes('Reflecting')) type = 'reflection';
+    else if (indicatorName.includes('Thought for a few seconds')) type = 'default';
+    return { text: indicatorName.endsWith('...') ? indicatorName : `${indicatorName}...`, type };
   }
   if (props.thinkingState?.isActive) return { text: "Thinking...", type: 'thinking' };
   if (props.plannerState?.isPlanning) return { text: "Planning...", type: 'planning' };
   if (props.reflectionState?.isReflecting) return { text: "Reflecting...", type: 'reflection' };
-  return null;
-};
-
-watch(
-  () => [props.activeToolCallInfo, props.thinkingState, props.plannerState, props.reflectionState, props.isLoading],
-  () => {
-    const activeStatus = detectActiveStatusInternal();
-    let newStatusToDisplay: {text: string; type: string} | null = null;
-
-    if (activeStatus) {
-      newStatusToDisplay = activeStatus;
-    } else if (props.isLoading) { // Global loading, but no specific phase detected by activeToolCallInfo yet
-      newStatusToDisplay = { text: "Processing...", type: 'default' };
-    }
-    
-    const currentText = currentDisplayedStatus.value?.text || null;
-    const newText = newStatusToDisplay?.text || null;
-
-    if (currentText !== newText) {
-      const now = Date.now();
-      const timeSinceLastChange = now - lastStatusChangeTime.value;
-      clearStatusTimer();
-
-      if (newStatusToDisplay && timeSinceLastChange < MIN_STATUS_DISPLAY_TIME && lastStatusChangeTime.value > 0) {
-        const remainingTime = MIN_STATUS_DISPLAY_TIME - timeSinceLastChange;
-        statusChangeTimer.value = setTimeout(() => {
-          currentDisplayedStatus.value = newStatusToDisplay as {text: string; type: string}; // newStatusToDisplay is checked
-          lastStatusChangeTime.value = Date.now();
-        }, remainingTime);
-      } else {
-        currentDisplayedStatus.value = newStatusToDisplay || { text: "", type: "empty" }; // Fallback to empty if null
-        lastStatusChangeTime.value = newStatusToDisplay ? now : 0;
-      }
-    }
-  },
-  { deep: true, immediate: true }
-);
-
-const lastMessageStatusContext = computed(() => {
-  const activeStatus = detectActiveStatusInternal();
-  if (activeStatus) {
-    return activeStatus;
-  }
-
-  // If globally loading (props.isLoading) and no specific active phase from detectActiveStatusInternal,
-  // this typically means the initial request is being processed.
-  if (props.isLoading) {
-      return { text: "Processing...", type: 'default' };
-  }
-
-  // If no active status and not globally loading, default to "Thought for a few seconds"
-  // for the last message's indicator slot. This ensures the space is always occupied.
-  return { text: "Thought for a few seconds", type: 'placeholder-thought' };
+  if (props.isLoading) return { text: "Processing...", type: 'default' };
+  return { text: "", type: 'empty' }; // Default empty state if nothing is active
 });
 
 const getStatusIcon = (iconType: string) => {
   switch (iconType) {
     case 'thinking': return SparklesIcon;
     case 'tool': return WrenchScrewdriverIcon;
-    case 'sub_agent': return RectangleGroupIcon;
     case 'planning': return LightBulbIcon;
     case 'reflection': return MagnifyingGlassIcon;
-    case 'placeholder-thought': return SparklesIcon; // Icon for "Thought for a few seconds"
-    case 'default': return SparklesIcon;
+    case 'default': return null;
     case 'empty': return null;
     default: return SparklesIcon;
   }
 };
 
-// Expandable sections state
-const expandedItems = ref<{ [key: string]: boolean }>({});
-const toggleExpansionForKey = (key: string) => {
-  expandedItems.value[key] = !expandedItems.value[key];
-};
+// --- Strongly-typed helpers to avoid `any` casts in the template ---
+type ToolBlockData = { groupedToolResponses: GroupedToolResponse[] };
+const asContent = (e: DisplayableTimelineEvent) => e.data as { text: string };
+const asPlan    = (e: DisplayableTimelineEvent) => e.data as PlanResult;
+const asThink   = (e: DisplayableTimelineEvent) => e.data as ThinkingResult;
+const asReflect = (e: DisplayableTimelineEvent) => e.data as ReflectionResult;
+const asTool    = (e: DisplayableTimelineEvent) => e.data as ToolBlockData;
 
-// Cleanup timer on unmount
-onUnmounted(() => {
-  clearStatusTimer();
-});
+// Use the timelines passed down from ChatInterface (single source of truth)
+const liveSubAgentTimelines = computed(() => props.subAgentTimelines);
+
 </script>
 
 <template>
-  <!-- ChatGPT-inspired Ultra-Clean Design -->
   <div ref="messageContainer" class="flex-1 overflow-y-auto">
-    
-    <!-- Welcome State - ChatGPT Style -->
     <div v-if="messages.length === 0" class="flex items-center justify-center min-h-[60vh] px-6">
       <div class="text-center max-w-md">
-        <!-- Simple logo/icon -->
         <div class="w-12 h-12 mx-auto mb-8 bg-black rounded-full flex items-center justify-center">
           <SparklesIconSolid class="h-6 w-6 text-white" />
         </div>
-        
-        <!-- Clean welcome text -->
-        <h1 class="text-2xl font-normal text-gray-900 mb-8">
-          How can I help you today?
-        </h1>
-        
-        <!-- Simple suggestion pills -->
+        <h1 class="text-2xl font-normal text-gray-900 mb-8">How can I help you today?</h1>
         <div class="flex flex-wrap gap-2 justify-center">
           <button 
-            v-for="suggestion in suggestions" 
-            :key="suggestion"
-            @click="$emit('suggestion-click', suggestion)"
+            v-for="suggestionItem in suggestions" 
+            :key="suggestionItem"
+            @click="$emit('suggestion-click', suggestionItem)"
             class="px-4 py-2 bg-gray-100 hover:bg-gray-200 rounded-2xl text-sm text-gray-700 transition-colors"
           >
-            {{ suggestion }}
+            {{ suggestionItem }}
           </button>
         </div>
       </div>
     </div>
     
-    <!-- Messages - ChatGPT spacing and layout -->
     <div v-else class="py-8">
       <template v-for="(message, messageIndex) in messages" :key="message.id">
         
-        <!-- User Message - Right aligned gray bubble -->
         <div v-if="message.role === 'user'" class="mb-6 px-6">
           <div class="flex justify-end">
             <div class="max-w-2xl bg-gray-100 rounded-2xl px-4 py-3">
-              <p class="text-gray-900">{{ message && message.content ? message.content : '' }}</p>
+              <p class="text-gray-900">{{ message.content || '' }}</p>
             </div>
           </div>
         </div>
 
-        <!-- Assistant Message - Simple left-aligned -->
-        <div 
-          v-else-if="message.role === 'assistant' && 
-                     ( 
-                       (messageIndex === messages.length - 1 && (isLoading || activeToolCallInfo || lastMessageStatusContext)) || 
-                       message.content || 
-                       shouldShowPlan(message) || 
-                       shouldShowThinking(message) || 
-                       shouldShowReflection(message) || 
-                       shouldShowTools(message)
-                     )"
-          class="mb-6 px-6"
-        >
-          <!-- Avatar -->
+        <div v-else-if="message.role === 'assistant'" class="mb-6 px-6">
           <div class="flex items-start space-x-4">
             <div class="w-8 h-8 bg-black rounded-full flex items-center justify-center flex-shrink-0">
               <SparklesIconSolid class="h-4 w-4 text-white" />
             </div>
             
             <div class="flex-1 space-y-4">
-              
-              <!-- This div always reserves space for the last message -->
-              <div 
-                v-if="messageIndex === messages.length - 1" 
-                class="h-8 mb-3" 
-              >
-                <!-- Actual Status Indicator (content) -->
-                <div 
-                  v-if="lastMessageStatusContext" 
-                  class="flex items-center h-full"
-                >
+              <div v-if="messageIndex === messages.length - 1 && lastMessageStatusContext.text" class="h-8 mb-3">
+                <div class="flex items-center h-full">
                   <div class="flex items-center space-x-2">
                     <component 
                       :is="getStatusIcon(lastMessageStatusContext.type)" 
@@ -450,10 +187,7 @@ onUnmounted(() => {
                       aria-hidden="true" 
                     />
                     <div 
-                      :class="{
-                        'status-text-animated': lastMessageStatusContext.type !== 'placeholder-thought',
-                        'text-gray-600 text-sm': lastMessageStatusContext.type === 'placeholder-thought' // Default styling for placeholder
-                      }"
+                      :class="{ 'status-text-animated': ['thinking','planning','tool','reflection'].includes(lastMessageStatusContext.type) }"
                       :data-text="lastMessageStatusContext.text"
                     >
                       {{ lastMessageStatusContext.text }}
@@ -462,154 +196,120 @@ onUnmounted(() => {
                 </div>
               </div>
               
-              <!-- UNCOMMENTED Unified Loop -->
-              <template v-for="item in getSortedDisplayItems(message)" :key="item.key">
-                <div v-if="item.type === 'planning' && item.data" class="mb-4">
-                  <button @click="toggleExpansionForKey(item.key)" class="flex items-center text-sm text-gray-500 hover:text-gray-700 mb-2">
-                    <component :is="expandedItems[item.key] ? ChevronDownIcon : ChevronRightIcon" class="h-3 w-3 mr-1" />
-                    <span>Generated a plan</span>
-                  </button>
-                  <div v-if="expandedItems[item.key]" class="bg-gray-50/70 rounded-lg p-3 border border-gray-100/50">
-                    <div class="flex items-center space-x-2 mb-2 pb-2 border-b border-gray-200/50">
-                      <DocumentTextIcon class="h-3 w-3 text-gray-400" />
-                      <span class="text-xs font-medium text-gray-500 uppercase tracking-wide">Internal Planning</span>
-                    </div>
-                    <div class="planning-content">
-                      <div v-if="item.data.result?.plan_steps && item.data.result.plan_steps.length > 0">
-                        <div v-for="(step, index) in item.data.result.plan_steps" :key="index" class="mb-2">
-                          <strong>{{ index + 1 }}.</strong> {{ step }}
-                        </div>
+              <template v-if="message.displayableEvents && message.displayableEvents.length > 0">
+                <template v-for="eventItem in message.displayableEvents.slice().sort((a,b) => a.timestamp - b.timestamp)" :key="eventItem.id">
+                  
+                  <div v-if="eventItem.type === 'content_segment'" 
+                       class="prose prose-gray max-w-none"
+                       v-html="getMarkedContent(asContent(eventItem).text)">
+                  </div>
+
+                  <div v-else-if="eventItem.type === 'planning_summary' && eventItem.data" class="mb-4">
+                    <button @click="toggleExpansionForKey(eventItem.id)" class="flex items-center text-sm text-gray-500 hover:text-gray-700 mb-2 w-full text-left">
+                      <component :is="expandedItems[eventItem.id] ? ChevronDownIcon : ChevronRightIcon" class="h-3 w-3 mr-1" />
+                      <span>Generated a plan</span>
+                    </button>
+                    <div v-if="expandedItems[eventItem.id]" class="bg-gray-50/70 rounded-lg p-3 border border-gray-100/50">
+                      <div class="flex items-center space-x-2 mb-2 pb-2 border-b border-gray-200/50">
+                        <DocumentTextIcon class="h-3 w-3 text-gray-400" />
+                        <span class="text-xs font-medium text-gray-500 uppercase tracking-wide">Internal Planning</span>
                       </div>
-                      <div v-else-if="item.data.result?.thoughts">
-                        {{ item.data.result.thoughts }}
-                      </div>
-                      <div v-else-if="item.data.text"> 
-                        {{ item.data.text }}
-                      </div>
-                      <div v-else>
-                        No planning steps or thoughts recorded.
+                      <div class="planning-content text-sm text-gray-800 prose prose-sm break-words">
+                        <div v-if="asPlan(eventItem).thoughts" v-html="getMarkedContent(asPlan(eventItem).thoughts)" class="mb-2"></div>
+                        <ul v-if="asPlan(eventItem).plan_steps && asPlan(eventItem).plan_steps.length > 0" class="list-decimal pl-5 space-y-1">
+                          <li v-for="(step, index) in asPlan(eventItem).plan_steps" :key="index" v-html="getMarkedContent(typeof step === 'string' ? step : (step as any).description || String(step))"></li>
+                        </ul>
+                        <div v-if="asPlan(eventItem).error" class="text-red-500 text-xs">Error: {{ asPlan(eventItem).error }}</div>
                       </div>
                     </div>
                   </div>
-                </div>
 
-                <div v-if="item.type === 'thinking' && item.data" class="mb-4">
-                  <button @click="toggleExpansionForKey(item.key)" class="flex items-center text-sm text-gray-500 hover:text-gray-700 mb-2">
-                    <component :is="expandedItems[item.key] ? ChevronDownIcon : ChevronRightIcon" class="h-3 w-3 mr-1" />
-                    <span>Internal Reasoning</span>
-                  </button>
-                  <div v-if="expandedItems[item.key]" class="bg-gray-50/70 rounded-lg p-3 border border-gray-100/50">
-                    <div class="flex items-center space-x-2 mb-2 pb-2 border-b border-gray-200/50">
-                      <LightBulbIcon class="h-3 w-3 text-gray-400" />
-                      <span class="text-xs font-medium text-gray-500 uppercase tracking-wide">Internal Reasoning</span>
-                    </div>
-                    <div class="thinking-content prose prose-sm text-gray-700">
-                      <ul v-if="item.data.result && item.data.result.reasoning_steps && item.data.result.reasoning_steps.length > 0" class="reasoning-steps-list list-none pl-0 space-y-0">
-                        <li v-for="(reasoningStep, index) in item.data.result.reasoning_steps" :key="index" class="reasoning-step-item relative pl-8 pb-3">
-                          <div v-if="reasoningStep.step" v-html="getMarkedContent(reasoningStep.step)"></div>
-                          <div v-if="reasoningStep.rationale" class="mt-1 pl-4 text-xs text-gray-600" v-html="getMarkedContent(reasoningStep.rationale)"></div>
-                        </li>
-                      </ul>
-                      <div v-else v-html="formatThinkingContent(item.data.text || item.data.result?.thoughts || (item.data.status === 'pending' ? 'Processing thoughts...' : 'No reasoning steps available.'))"></div>
-                    </div>
-                  </div>
-                </div>
-
-                <div v-if="item.type === 'tools' && item.data" class="mb-4">
-                  <ToolDisplay
-                    :grouped-tool-responses="item.data" 
-                    :expanded-tools="expandedTools"
-                    :sub-agent-timelines="message.subAgentTimelines"
-                    @toggle-tool-expansion="$emit('toggleToolExpansion', $event)"
-                    @retry-tool-call="$emit('retryToolCall', $event)"
-                    :pretty-print-fn="prettyPrintFn"
-                  />
-                </div>
-
-                <div 
-                  v-if="item.type === 'content' && item.data"
-                  class="prose prose-gray max-w-none"
-                  v-html="getMarkedContent(String(item.data || ''))"  
-                ></div>
-
-                <div v-if="item.type === 'reflection' && item.data" class="mb-4">
-                  <button @click="toggleExpansionForKey(item.key)" class="flex items-center text-sm text-gray-500 hover:text-gray-700 mb-2">
-                    <component :is="expandedItems[item.key] ? ChevronDownIcon : ChevronRightIcon" class="h-3 w-3 mr-1" />
-                    <span>Reflection</span>
-                  </button>
-                  <div v-if="expandedItems[item.key]" class="bg-gray-50/70 rounded-lg p-3 border border-gray-100/50">
-                    <div class="flex items-center space-x-2 mb-2 pb-2 border-b border-gray-200/50">
-                      <MagnifyingGlassIcon class="h-3 w-3 text-gray-400" />
-                      <span class="text-xs font-medium text-gray-500 uppercase tracking-wide">Internal Reflection</span>
-                    </div>
-                    <div class="reflection-content prose prose-sm">
-                      <div v-if="item.data.result?.is_adequate === false" class="mb-2 p-2 bg-yellow-50 border border-yellow-200 rounded-md flex items-center text-yellow-700">
-                        <ExclamationTriangleIcon class="h-4 w-4 mr-2 flex-shrink-0" />
-                        <span class="text-xs font-medium">Response was refined based on critique.</span>
+                  <div v-else-if="eventItem.type === 'thinking_summary' && eventItem.data" class="mb-4">
+                     <button @click="toggleExpansionForKey(eventItem.id)" class="flex items-center text-sm text-gray-500 hover:text-gray-700 mb-2 w-full text-left">
+                      <component :is="expandedItems[eventItem.id] ? ChevronDownIcon : ChevronRightIcon" class="h-3 w-3 mr-1" />
+                      <span>Internal Reasoning</span>
+                    </button>
+                    <div v-if="expandedItems[eventItem.id]" class="bg-gray-50/70 rounded-lg p-3 border border-gray-100/50">
+                       <div class="flex items-center space-x-2 mb-2 pb-2 border-b border-gray-200/50">
+                        <LightBulbIcon class="h-3 w-3 text-gray-400" />
+                        <span class="text-xs font-medium text-gray-500 uppercase tracking-wide">Internal Reasoning</span>
                       </div>
-                      <div v-if="typeof item.data.result?.is_adequate === 'boolean'" class="mb-2 flex items-center text-xs font-medium">
-                        <CheckCircleIcon v-if="item.data.result.is_adequate" class="h-4 w-4 mr-1.5 text-green-500 flex-shrink-0" />
-                        <XCircleIcon v-else class="h-4 w-4 mr-1.5 text-red-500 flex-shrink-0" />
-                        <span :class="item.data.result.is_adequate ? 'text-green-700' : 'text-red-700'">
-                          {{ item.data.result.is_adequate ? 'Response deemed adequate' : 'Response deemed inadequate' }}
-                        </span>
-                      </div>
-                      <div v-if="item.data.result?.critique" class="mb-2">
-                        <strong class="text-xs text-gray-600">Critique:</strong>
-                        <div class="text-gray-700" v-html="getMarkedContent(item.data.result.critique)"></div>
-                      </div>
-                      <div v-if="item.data.result?.error" class="mb-2 p-2 bg-red-50 border border-red-200 rounded-md text-red-700 text-xs">
-                        <strong class="font-medium">Reflection Error:</strong>
-                        <div v-html="getMarkedContent(item.data.result.error)"></div>
-                      </div>
-                      <div v-if="!item.data.result && (item.data.critiqueText || item.data.refinementText)">
-                        <div v-if="item.data.critiqueText" class="mb-1">
-                           <strong class="text-xs text-gray-600">Reviewing (Critique)...</strong>
-                           <div class="text-gray-700" v-html="getMarkedContent(item.data.critiqueText)"></div>
-                        </div>
-                        <div v-if="item.data.refinementText" class="mt-1">
-                           <strong class="text-xs text-gray-600">Reviewing (Refinement)...</strong>
-                           <div class="text-gray-700" v-html="getMarkedContent(item.data.refinementText)"></div>
-                        </div>
-                      </div>
-                      <div v-if="!item.data.result && !item.data.critiqueText && !item.data.refinementText" class="text-xs text-gray-500">
-                        Reviewing response...
+                      <div class="thinking-content prose prose-sm text-gray-700">
+                        <div v-if="asThink(eventItem).thoughts" v-html="getMarkedContent(asThink(eventItem).thoughts)"></div>
+                        <div v-if="asThink(eventItem).error" class="text-red-500 text-xs">Error: {{ asThink(eventItem).error }}</div>
                       </div>
                     </div>
                   </div>
-                </div>
+
+                  <div v-else-if="eventItem.type === 'reflection_summary' && eventItem.data" class="mb-4">
+                    <button @click="toggleExpansionForKey(eventItem.id)" class="flex items-center text-sm text-gray-500 hover:text-gray-700 mb-2 w-full text-left">
+                      <component :is="expandedItems[eventItem.id] ? ChevronDownIcon : ChevronRightIcon" class="h-3 w-3 mr-1" />
+                      <span>Reflection</span>
+                    </button>
+                    <div v-if="expandedItems[eventItem.id]" class="bg-gray-50/70 rounded-lg p-3 border border-gray-100/50">
+                      <div class="flex items-center space-x-2 mb-2 pb-2 border-b border-gray-200/50">
+                        <MagnifyingGlassIcon class="h-3 w-3 text-gray-400" />
+                        <span class="text-xs font-medium text-gray-500 uppercase tracking-wide">Internal Reflection</span>
+                      </div>
+                      <div class="reflection-content prose prose-sm">
+                        <div v-if="asReflect(eventItem).is_adequate === false && asReflect(eventItem).refined_response" 
+                             class="mb-2 p-2 bg-yellow-50 border border-yellow-200 rounded-md flex items-center text-yellow-700 text-xs">
+                           <ExclamationTriangleIcon class="h-4 w-4 mr-2 flex-shrink-0" />
+                           <span class="font-medium">Response was refined.</span>
+                        </div>
+                        <div class="mb-2 flex items-center text-xs font-medium">
+                          <CheckCircleIcon v-if="asReflect(eventItem).is_adequate" class="h-4 w-4 mr-1.5 text-green-500 flex-shrink-0" />
+                          <XCircleIcon v-else class="h-4 w-4 mr-1.5 text-red-500 flex-shrink-0" />
+                          <span :class="asReflect(eventItem).is_adequate ? 'text-green-700' : 'text-red-700'">
+                            {{ asReflect(eventItem).is_adequate ? 'Response deemed adequate' : 'Response deemed inadequate' }}
+                          </span>
+                        </div>
+                        <div v-if="asReflect(eventItem).critique" class="mb-2">
+                          <strong class="text-xs text-gray-600">Critique:</strong>
+                          <div class="text-gray-700" v-html="getMarkedContent(asReflect(eventItem).critique!)"></div>
+                        </div>
+                        <div v-if="asReflect(eventItem).error" class="text-red-500 text-xs">Error: {{ asReflect(eventItem).error }}</div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div v-else-if="eventItem.type === 'tool_call_block' && eventItem.data" class="mb-4">
+                    <ToolDisplay
+                      :expanded-tools="props.expandedTools" 
+                      :sub-agent-timelines="messageIndex === messages.length - 1 ? liveSubAgentTimelines : message.subAgentTimelines" 
+                      @toggle-tool-expansion="$emit('toggleToolExpansion', $event)" 
+                      @retry-tool-call="$emit('retryToolCall', $event)" 
+                      :pretty-print-fn="props.prettyPrintFn"
+                      :grouped-tool-responses="asTool(eventItem).groupedToolResponses"
+                    />
+                  </div>
+                </template>
               </template>
-
+              <div v-else-if="message.content" class="prose prose-gray max-w-none" v-html="getMarkedContent(message.content || '')">
+              </div>
             </div>
           </div>
         </div>
 
-        <!-- Error Message -->
         <div v-else-if="message.role === 'error'" class="mb-6 px-6">
           <div class="bg-red-50 border border-red-200 text-red-700 rounded-lg px-4 py-3">
             <div class="flex items-center gap-2">
               <XCircleIcon class="h-4 w-4" />
-              <span class="text-sm">{{ message && message.content ? message.content : '' }}</span>
+              <span class="text-sm">{{ message.content || '' }}</span>
             </div>
           </div>
         </div>
       </template>
     </div>
-
-    <!-- Enhanced Loading Indicator with Status Tracking - Single Line -->
-    <!-- Only show this when there's no assistant message yet (waiting for first response) -->
-    <div v-if="(isLoading || currentDisplayedStatus.text !== '' && currentDisplayedStatus.type !== 'empty') && !messages.some(m => m.role === 'assistant')" class="px-6 mb-6">
+    <div v-if="(isLoading || (lastMessageStatusContext.text !== '' && lastMessageStatusContext.type !== 'empty')) && !messages.some(m => m.role === 'assistant')" class="px-6 mb-6">
       <div class="flex items-start space-x-4">
         <div class="w-8 h-8 bg-black rounded-full flex items-center justify-center flex-shrink-0">
           <SparklesIconSolid class="h-4 w-4 text-white" />
         </div>
-        
         <div class="flex-1">
-          <!-- Single line status indicator -->
           <div class="flex items-center space-x-3">
-            <!-- Status text with character-by-character highlight animation -->
             <div class="status-text-animated">
-              {{ currentDisplayedStatus.text || "Processing..." }}
+              {{ lastMessageStatusContext.text || "Processing..." }}
             </div>
           </div>
         </div>

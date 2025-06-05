@@ -227,11 +227,11 @@ export function useToolStateAndLogic() {
         lastEvent?.type === 'thought' && lastEvent.status === 'streaming') {
         lastEvent.status = 'completed';
     }
-     if (chunkType !== 'thinking_data' && lastEvent?.type === 'reasoning_chunk' && (lastEvent as any).status === 'streaming') {
-        (lastEvent as any).status = 'completed';
+     if (chunkType !== 'thinking_data' && lastEvent && lastEvent.type === 'reasoning_chunk' && lastEvent.status === 'streaming') {
+        lastEvent.status = 'completed';
     }
-     if (chunkType !== 'planning_data' && lastEvent?.type === 'planning_content' && (lastEvent as any).status === 'streaming') {
-        (lastEvent as any).status = 'completed';
+     if (chunkType !== 'planning_data' && lastEvent && lastEvent.type === 'planning_content' && lastEvent.status === 'streaming') {
+        lastEvent.status = 'completed';
     }
     // Similar for reflection content if you make it a distinct event type
 
@@ -242,6 +242,17 @@ export function useToolStateAndLogic() {
           id: generateTimelineItemId(),
           call_id: (chunk as ThinkingStartChunk).call_id,
         } as TimelineReasoningEvent);
+
+        // Create an empty streaming reasoning_chunk placeholder so the UI shows the block immediately
+        const lastEvt = timeline.events[timeline.events.length - 1];
+        if (!lastEvt || lastEvt.type !== 'reasoning_chunk') {
+          timeline.events.push({
+            type: 'reasoning_chunk',
+            id: generateTimelineItemId(),
+            content: '',
+            status: 'streaming'
+          } as TimelineReasoningContentEvent);
+        }
         DEBUG_TOOL_STATE && console.log(`[Timeline: ${parentToolCallId}] Added thinking_start`);
         break;
 
@@ -265,8 +276,8 @@ export function useToolStateAndLogic() {
 
       case 'thinking_end':
          const lastRsnEndEvent = timeline.events[timeline.events.length - 1];
-         if (lastRsnEndEvent && lastRsnEndEvent.type === 'reasoning_chunk' && (lastRsnEndEvent as any).status === 'streaming') {
-            (lastRsnEndEvent as any).status = 'completed'; // Mark previous chunk as completed
+         if (lastRsnEndEvent && lastRsnEndEvent.type === 'reasoning_chunk' && lastRsnEndEvent.status === 'streaming') {
+            lastRsnEndEvent.status = 'completed'; // Mark previous chunk as completed
          }
         timeline.events.push({
           type: 'reasoning_end',
@@ -289,9 +300,8 @@ export function useToolStateAndLogic() {
       case 'reflection_critique_data':
         const reflectCritiqueChunk = chunk as ReflectionCritiqueDataChunk;
         const lastReflectionEvent = timeline.events[timeline.events.length - 1];
-        if (lastReflectionEvent && lastReflectionEvent.type === 'reflection_content' && (lastReflectionEvent as any).status === 'streaming_refinement') {
-            // Append to existing streaming reflection content
-            (lastReflectionEvent as TimelineReflectionContentEvent).content += reflectCritiqueChunk.content;
+        if (lastReflectionEvent && lastReflectionEvent.type === 'reflection_content' && lastReflectionEvent.status === 'streaming_refinement') {
+            lastReflectionEvent.content += reflectCritiqueChunk.content;
         } else {
             // Create new reflection content event
             timeline.events.push({
@@ -308,8 +318,8 @@ export function useToolStateAndLogic() {
       case 'reflection_refinement_data':
         const refineChunk = chunk as ReflectionRefinementDataChunk;
         const lastRefEvent = timeline.events[timeline.events.length - 1];
-        if (lastRefEvent && (lastRefEvent.type === 'reflection_content' || lastRefEvent.type === 'refinement_start') && (lastRefEvent as any).status === 'streaming_refinement') {
-            (lastRefEvent as TimelineReflectionContentEvent).content += refineChunk.content;
+        if (lastRefEvent && lastRefEvent.type === 'reflection_content' && lastRefEvent.status === 'streaming_refinement') {
+            lastRefEvent.content += refineChunk.content;
         } else {
             timeline.events.push({
                 id: generateTimelineItemId(),
@@ -450,8 +460,8 @@ export function useToolStateAndLogic() {
 
       case 'planning_end':
          const lastPlanningEndEvent = timeline.events[timeline.events.length - 1];
-         if (lastPlanningEndEvent && lastPlanningEndEvent.type === 'planning_content' && (lastPlanningEndEvent as any).status === 'streaming') {
-            (lastPlanningEndEvent as any).status = 'completed';
+         if (lastPlanningEndEvent && lastPlanningEndEvent.type === 'planning_content' && lastPlanningEndEvent.status === 'streaming') {
+            lastPlanningEndEvent.status = 'completed';
          }
         timeline.events.push({
           type: 'planning_end', // Use proper planning end type!
@@ -617,8 +627,8 @@ export function useToolStateAndLogic() {
         if (toolEndChunk.tool_call_id === parentToolCallId && toolEndChunk.tool_name) {
             timeline.status = toolEndChunk.has_error ? 'error' : 'completed';
              const lastThoughtEv = timeline.events[timeline.events.length -1];
-             if(lastThoughtEv?.type === 'thought' && lastThoughtEv.status === 'streaming') lastThoughtEv.status = 'completed';
-             if(lastThoughtEv?.type === 'reasoning_chunk' && (lastThoughtEv as any).status === 'streaming') (lastThoughtEv as any).status = 'completed';
+             if(lastThoughtEv && lastThoughtEv.type === 'thought' && lastThoughtEv.status === 'streaming') lastThoughtEv.status = 'completed';
+             if(lastThoughtEv && lastThoughtEv.type === 'reasoning_chunk' && lastThoughtEv.status === 'streaming') lastThoughtEv.status = 'completed';
             DEBUG_TOOL_STATE && console.log(`[Timeline: ${parentToolCallId}] Sub-agent call itself ended. Status: ${timeline.status}`);
         } else {
             // update nested tool

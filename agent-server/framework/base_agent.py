@@ -403,6 +403,7 @@ class BaseAgent(PlanningMixin, ThinkingMixin, ReflectionMixin):
         normalized_history = self._normalize_history(history)
         current_messages_for_turn = normalized_history + [{"role": "user", "content": message}]
         llm_turn = 1
+        reflection_attempt = 0  # counts how many candidate answers we've produced
         
         # Agent's own call context for emitting chunks consistently
         agent_chunk_context = {
@@ -627,6 +628,18 @@ class BaseAgent(PlanningMixin, ThinkingMixin, ReflectionMixin):
             final_reflection_outcome: Optional[ReflectionOutcome] = None
             reflection_error_from_stream: Optional[str] = None
 
+            # --- Emit candidate content immediately (attempt N) ---
+            if current_candidate_content:
+                yield StreamChunk(
+                    type=ChunkType.CONTENT,
+                    role=MessageRole.ASSISTANT,
+                    content=current_candidate_content,
+                    reflection_attempt=reflection_attempt,
+                    is_final_chunk=False,
+                    **agent_chunk_context
+                )
+                current_messages_for_turn.append({"role": MessageRole.ASSISTANT.value, "content": current_candidate_content})
+
             if self.has_reflection and current_candidate_content: 
                 # START/END chunks are now handled by self.reflect(stream=True)
                 history_for_reflection = current_messages_for_turn[:] 
@@ -638,7 +651,7 @@ class BaseAgent(PlanningMixin, ThinkingMixin, ReflectionMixin):
                         original_user_query=message, 
                         conversation_history=history_for_reflection,
                         agent_answer=current_candidate_content, 
-                        execution_context=agent_chunk_context,
+                        execution_context={**agent_chunk_context, "reflection_attempt": reflection_attempt},
                         stream=True # Ensure we call the streaming version
                     ):
                         # Enrich and emit reflection chunks through _emit_chunk instead of yielding
@@ -684,10 +697,7 @@ class BaseAgent(PlanningMixin, ThinkingMixin, ReflectionMixin):
             
             # Decision point: stream final content and break, or continue loop if reflection deemed inadequate
             if reflection_passed_or_not_enabled:
-                if current_candidate_content: # This is now original or refined_from_reflection
-                    yield StreamChunk(type=ChunkType.CONTENT, role=MessageRole.ASSISTANT, content=current_candidate_content, **agent_chunk_context)
-                    current_messages_for_turn.append({"role": MessageRole.ASSISTANT.value, "content": current_candidate_content})
-                # This turn is complete: adequate response, or reflection not enabled, or reflection errored.
+                # The last emitted CONTENT chunk is the final answer; mark turn complete.
                 break 
             else: # Reflection occurred and deemed content inadequate (final_reflection_outcome exists and is_adequate is False)
                 if final_reflection_outcome and final_reflection_outcome.critique: # Add the latest critique to history
@@ -707,6 +717,7 @@ class BaseAgent(PlanningMixin, ThinkingMixin, ReflectionMixin):
                              current_messages_for_turn.append({"role": MessageRole.ASSISTANT.value, "content": current_candidate_content})
                     break 
                 else:
+                    reflection_attempt += 1
                     llm_turn += 1
                     yield StreamChunk(type=ChunkType.SYSTEM, content="Attempting to generate a new response based on reflection critique.", role=MessageRole.SYSTEM, **agent_chunk_context)
         

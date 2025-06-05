@@ -85,7 +85,6 @@ const handleActualSubmit = async () => {
     role: 'assistant',
     content: '',
     toolResponses: [],
-    groupedToolResponses: [],
     timestamp: Date.now(),
     planDetails: undefined, 
     thinkingDetails: undefined,

@@ -1,5 +1,8 @@
 # Frontend Streaming System Implementation Specification
 
+## 0. Guiding Principles
+The primary goal for rendering conversation flow is to achieve **strict chronological accuracy** based on backend-provided event timestamps. Frontend-derived timestamps for ordering major display blocks should be eliminated. Content and operations should interleave naturally as they occur in the agent's execution process.
+
 ## 1. System Architecture Overview
 
 ### 1.1 Core Concepts
@@ -9,6 +12,7 @@ This specification defines a real-time streaming chat interface that supports:
 - **Standard Tools**: Individual functions/APIs called by any agent
 - **Cognitive Phases**: Planning, thinking, and reflection phases for any agent
 - **Nested Execution**: Unlimited nesting depth of sub-agents calling other sub-agents
+- **Chronological Display**: All agent outputs and operational phases are displayed strictly by backend-provided timestamps.
 
 ### 1.2 Agent Registry
 
@@ -67,31 +71,32 @@ The backend streams Server-Sent Events (SSE) with JSON chunks following this str
   "call_id": "uuid",
   "root_call_id": "uuid",
   "parent_call_id": "uuid|null",
-  "content": "string|null",
+  "content": "string|null", // For 'content' chunks, this is the text. For 'planning_data', 'thinking_data', etc., this is phase-specific data.
   "role": "system|assistant|tool",
-  "timestamp": "string", // UTC ISO 8601, e.g., "2024-01-15T14:30:00.123456" (Z may not be present)
+  "timestamp": "string", // **MANDATORY & CRUCIAL**: UTC ISO 8601 (e.g., "2024-01-15T14:30:00.123456Z"). Used for all frontend ordering.
   "global_sequence": "number", // Monotonic sequence (Note: often observed as 0 in practice across multiple chunks; its precise global incrementing behavior needs verification based on backend implementation goals).
   "agent_sequence": "number",  // Sequence within specific agent context
-  "chunk_id": "string",
-  "is_final_chunk": "boolean",
-  "tool_call_id": "string|null",
-  "parent_tool_call_id": "string|null",
+  "chunk_id": "string", // Unique ID for this specific chunk
+  "is_final_chunk": "boolean", // For chunks that represent the end of a logical unit (e.g., final content chunk for a segment)
+  "tool_call_id": "string|null", // ID for a specific tool invocation
+  "tool_request_batch_id": "string|null", // **NEW**: Shared ID for all 'tool_start' chunks part of a single concurrent/parallel tool execution request from the LLM. Null or absent if not part of a batch.
+  "parent_tool_call_id": "string|null", // For nested tool calls (e.g. sub-agent's tool)
   "tool_name": "string|null",
-  "arguments": "object|null",
-  "result": "any|null", 
-  "error": "any|null",
-  "icon": "string|null",
-  "agent_metadata": "object"
+  "arguments": "object|null", // For 'tool_start'
+  "result": "any|null", // For 'tool_end', also for 'planning_result', 'thinking_result', 'reflection_result'
+  "error": "any|null", // For 'error' chunks or error indication in 'tool_end'
+  "icon": "string|null", // Suggested icon for tools or agents
+  "agent_metadata": "object" // Other agent-specific metadata
 }
 ```
 
 #### Timestamp Handling
 ```typescript
 interface TimestampRequirements {
-  format: "ISO 8601, typically UTC. Example: '2024-01-15T14:30:00.123456'",
-  example: "2024-01-15T14:30:00.123Z",
-  parsing: "Parse to JavaScript Date object for chronological ordering",
-  ordering_rule: "Always use timestamp value for section ordering, ignore arrival order"
+  format: "ISO 8601 UTC. Example: '2024-01-15T14:30:00.123Z' (Z preferred, but parse robustly).",
+  // example: "2024-01-15T14:30:00.123Z", // Covered by format
+  parsing: "Parse to JavaScript Date object or milliseconds for chronological ordering.",
+  ordering_rule: "**All streamable event chunks (including `content`, `tool_start`, `tool_end`, all cognitive and reflection phase chunks) MUST carry a precise, backend-generated UTC ISO 8601 timestamp. The frontend will rely SOLELY on these timestamps for all chronological sequencing of displayable items within an assistant's turn. Frontend-derived timestamps for ordering major display blocks are deprecated.**"
 }
 ```
 
@@ -101,11 +106,19 @@ interface TimestampRequirements {
 ```typescript
 interface MessageCreationFlow {
   user_submit: {
-    step_1: "Create user message with content",
-    step_2: "Create assistant message placeholder", 
-    step_3: "Add both to messages array (user first, assistant second)",
-    step_4: "Set initial thinking indicator on assistant message",
-    step_5: "Initiate API call immediately (no debouncing)"
+    step_1: "Create user message with content.",
+    step_2: "Create assistant message placeholder (with unique ID, initial role 'assistant', empty 'displayableEvents' array, and basic timestamp).", 
+    step_3: "Add both to messages array (user first, assistant second).",
+    step_4: "Set initial thinking indicator on assistant message.",
+    step_5: "Initiate API call immediately (no debouncing)."
+  },
+  assistant_stream_processing: {
+    step_1: "Receive SSE chunks from the backend.",
+    step_2: "For each relevant chunk (content, tool_start/end, phase results), create/update a corresponding `DisplayableTimelineEvent` object.",
+    step_3: "Each `DisplayableTimelineEvent` MUST store the `timestamp` from its source backend chunk.",
+    step_4: "Add these `DisplayableTimelineEvent` objects to the `assistantMessage.displayableEvents` array.",
+    step_5: "If a `tool_start` chunk includes a `tool_request_batch_id`, store this with its tool data.",
+    step_6: "Upon `stream_end`, finalize any pending `DisplayableTimelineEvent`s (e.g., tool calls). The `assistantMessage.displayableEvents` array now contains all elements to be rendered for that turn. The `Message.content` field is also updated with the final accumulated text."
   }
 }
 ```
@@ -114,1032 +127,301 @@ interface MessageCreationFlow {
 ```typescript
 interface Message {
   id: string; // UUID v4 generated by frontend
-  role: 'user' | 'assistant';
-  content: string;
-  timestamp: string; // ISO 8601 UTC
+  role: 'user' | 'assistant' | 'system' | 'error';
+  content: string; // Final, fully accumulated (and potentially refined) textual response for the assistant's turn. Used for copy-paste, history, etc.
+  timestamp: number; // Milliseconds UTC, from Date.now() on creation for user, or from first stream_start for assistant.
+
+  // **NEW**: Primary source for rendering assistant message components chronologically.
+  displayableEvents: DisplayableTimelineEvent[]; 
+
+  // Legacy/internal tool tracking (might be refactored or used for specific backend interactions)
+  toolResponses?: DisplayToolResponse[]; // Raw list of all tool calls related to this message
+  tool_calls?: any[]; // For backend compatibility if needed for resubmission 
   
-  // Cognitive phase data (isolated from main content)
-  planDetails: PlanDetails[];
-  thinkingDetails: ThinkingDetails[];
-  reflectionDetails: ReflectionDetails[];
-  
-  // Tool execution data
-  toolResponses: ToolResponse[];
-  groupedToolResponses: GroupedToolResponse[];
-  
-  // Sub-agent execution data (nested structure)
-  subAgentTimelines: Map<string, SubAgentTimeline>;
+  // Persisted Sub-Agent Timelines for this specific message (if any sub-agents were called)
+  // Keyed by the sub-agent's invocation tool_call_id.
+  subAgentTimelines?: Record<string, {
+    events: Array<TimelineEvent>; // TimelineEvent is from useToolStateAndLogic.ts
+    status: 'in_progress' | 'completed' | 'error';
+  }>;
+
+  // Optional: Direct structured data for top-level cognitive phases of the Master Agent, if needed for quick access.
+  // However, the primary display should be driven by 'displayableEvents'.
+  // planDetails?: PlanDetails; 
+  // thinkingDetails?: ThinkingDetails;
+  // reflectionDetails?: ReflectionDetails; 
 }
 
-interface PlanDetails {
-  id: string; // Frontend-generated UUID, NOT same as call_id
-  call_id: string; // Corresponds to backend call_id for chunk routing
-  timestamp: string; // ISO 8601 UTC from planning_start chunk
-  accumulatedText: string; // Raw JSON tokens from planning_data chunks
-  finalPlan: PlanResult | null; // Parsed result from planning_result chunk
-  agent_name: AgentName; // Which agent did this planning
-  parent_call_id: string | null; // For nested planning contexts
+// **NEW**: Represents individual, timestamped blocks for display within an assistant message.
+interface DisplayableTimelineEvent {
+  id: string; // Frontend-generated UUID for UI key
+  type: 
+    | 'content_segment'         // A piece of textual content from the assistant
+    | 'tool_call_block'       // A single tool call or a batch of concurrent tool calls
+    | 'planning_summary'      // The result of a planning phase
+    | 'thinking_summary'      // The result of a thinking/reasoning phase
+    | 'reflection_summary';   // The result of a reflection phase
+  timestamp: number;          // Milliseconds UTC, parsed directly from the corresponding backend chunk's `timestamp`.
+  data: any;                  // Payload specific to the 'type'.
+                              // - 'content_segment': { text: string, originalChunkId?: string }
+                              // - 'tool_call_block': { groupedToolResponses: GroupedToolResponse[] }
+                              // - 'planning_summary': PlanResult (from useToolStateAndLogic.ts)
+                              // - 'thinking_summary': ThinkingResult (from useToolStateAndLogic.ts)
+                              // - 'reflection_summary': ReflectionResult (from useToolStateAndLogic.ts)
+  originalChunkIds?: string[]; // Optional: IDs of backend chunks that formed this event, for debugging.
 }
 
-interface PlanResult {
-  requires_plan: boolean;
-  thoughts: string;
-  plan_steps: PlanStep[];
-  estimated_duration: number; // seconds
-  complexity_level: 'simple' | 'moderate' | 'complex';
+// **NEW**: Data for a single tool call, to be used within DisplayableTimelineEvent of type 'tool_call_block'.
+interface DisplayableToolCallData {
+  tool_call_id: string;
+  name: string;
+  arguments: Record<string, any> | string; // Arguments might be stringified
+  status: 'processing' | 'completed' | 'error';
+  result?: any | null; // Parsed result if JSON, otherwise string
+  error?: ToolError | string | null;
+  timestamp_start: number; // From tool_start chunk
+  timestamp_end?: number | null; // From tool_end chunk
+  icon?: string | null;
+  execution_context: ExecutionContext; // Includes agent_name, execution_level
+  tool_request_batch_id?: string | null; // From tool_start chunk
+  // Any other relevant fields from DisplayToolResponse if needed directly for rendering this specific call
 }
 
-interface PlanStep {
-  step_number: number;
-  description: string;
-  status: 'pending' | 'in_progress' | 'completed' | 'failed';
-  estimated_time: number; // seconds
+// --- Definitions for PlanDetails, ThinkingDetails, ReflectionDetails (as results for summary events) ---
+// These are based on PlanResult, ThinkingResult, ReflectionResult from useToolStateAndLogic.ts
+// but are explicitly for the 'data' field of summary-type DisplayableTimelineEvents.
+
+interface PlanDetailsForDisplay extends PlanResult { // PlanResult is from useToolStateAndLogic.ts
+  // May add UI-specific state like isExpanded if not handled by generic expanders
 }
 
-interface ThinkingDetails {
-  id: string; // Frontend-generated UUID
-  call_id: string; // Backend call_id for routing
-  timestamp: string; // ISO 8601 UTC
-  accumulatedText: string; // Raw text from thinking_data chunks
-  finalThoughts: ThinkingResult | null; // Parsed result from thinking_result chunk
-  agent_name: AgentName;
-  parent_call_id: string | null;
+interface ThinkingDetailsForDisplay extends ThinkingResult { // ThinkingResult is from useToolStateAndLogic.ts
+  // May add UI-specific state
 }
 
-interface ThinkingResult {
-  summary: string;
-  key_insights: string[];
-  reasoning_steps: ReasoningStep[];
-  confidence_level: number; // 0-1
+interface ReflectionDetailsForDisplay extends ReflectionResult { // ReflectionResult is from useToolStateAndLogic.ts
+  // May add UI-specific state
 }
 
-interface ReasoningStep {
-  step: string;
-  rationale: string;
-  evidence: string[];
-}
-
-interface ReflectionDetails {
-  id: string; // Frontend-generated UUID
-  call_id: string; // Backend call_id for routing
-  timestamp: string; // ISO 8601 UTC
-  critiqueText: string; // From reflection_critique_data chunks
-  refinementText: string; // From reflection_refinement_data chunks
-  finalResult: ReflectionResult | null; // From reflection_result chunk
-  agent_name: AgentName;
-  parent_call_id: string | null;
-}
-
-interface ReflectionResult {
-  is_adequate: boolean;
-  refined_response?: string; // Only present if is_adequate = false
-  critique: string;
-  improvements: string[];
-  quality_score: number; // 0-1
-  refinement_reasoning: string;
-}
-
+// --- ToolResponse and GroupedToolResponse are more for internal state before forming DisplayableTimelineEvents ---
+// ToolResponse (from FRONTEND_SPECIFICATION.md, for `Message.toolResponses`) 
+// This represents the raw data structure received and processed for each tool call.
 interface ToolResponse {
-  id: string; // Frontend-generated UUID
-  tool_call_id: string; // Backend tool_call_id for routing
-  tool_name: StandardToolName;
-  status: 'pending' | 'running' | 'completed' | 'error';
-  arguments: Record<string, any>; // From tool_start chunk
-  result: any | null; // From tool_end chunk (success case)
-  error: ToolError | null; // From tool_end chunk (error case)
-  timestamp_start: string; // ISO 8601 UTC
-  timestamp_end: string | null; // ISO 8601 UTC
-  execution_time_ms: number | null;
+  // ... (as currently defined, ensuring it includes execution_context, tool_call_id, parent_tool_call_id) ...
+  // Ensure it can store tool_request_batch_id from the chunk.
+  tool_request_batch_id?: string | null;
 }
 
-interface ToolError {
-  code: string; // e.g., "SALESFORCE_AUTH_FAILED"
-  message: string; // Human-readable error description
-  details: Record<string, any>; // Additional error context
-  retryable: boolean; // Whether retry is possible
-  retry_after_seconds?: number; // Suggested retry delay
-}
-
+// GroupedToolResponse: This concept is now primarily for grouping *concurrent* tools within a 'tool_call_block' DisplayableTimelineEvent.
+// The Message.groupedToolResponses might be deprecated or used as an intermediate step before creating DisplayableTimelineEvents.
 interface GroupedToolResponse {
-  agent_name: AgentName;
-  tools: ToolResponse[];
-  timeline_status: 'active' | 'completed' | 'error';
+  // ... (primarily relevant if used as intermediate structure) ...
+  // The key grouping mechanism is now tool_request_batch_id.
 }
 
+// SubAgentTimeline: Structure for storing a sub-agent's full execution trace.
 interface SubAgentTimeline {
   call_id: string; // Backend call_id (same as tool_call_id that started this sub-agent)
-  agent_name: AgentName;
-  parent_call_id: string;
+  agent_name: string; // AgentName type
+  parent_call_id: string; // From the sub-agent's invocation context
   status: 'active' | 'completed' | 'error';
-  
-  // Sub-agents can have their own cognitive phases
-  planDetails: PlanDetails[];
-  thinkingDetails: ThinkingDetails[];
-  reflectionDetails: ReflectionDetails[];
-  
-  // Sub-agents can call tools and other sub-agents  
-  toolResponses: ToolResponse[];
-  nestedSubAgents: Map<string, SubAgentTimeline>; // Unlimited nesting depth
-  
-  // Final response from this sub-agent
-  response: string;
-  error: ToolError | null;
-  
-  // Timestamps
-  timestamp_start: string; // ISO 8601 UTC
-  timestamp_end: string | null; // ISO 8601 UTC
+  events: Array<TimelineEvent>; // The actual sequence of events from this sub-agent (TimelineEvent from useToolStateAndLogic.ts)
+  timestamp_start: number; // Milliseconds UTC, from the tool_start chunk that invoked this sub-agent
+  timestamp_end?: number | null; // Milliseconds UTC, from the tool_end chunk for this sub-agent's invocation
 }
 ```
 
-### 2.3 Chunk-to-Data Routing Algorithm
+### 2.3 Chunk-to-Data Routing Algorithm (Revised Emphasis)
+The core principle is to transform incoming backend chunks into `DisplayableTimelineEvent` objects, which are then added to the `currentAssistantMessage.displayableEvents` array. This array, when sorted by `timestamp`, forms the basis for rendering.
+
 ```typescript
 interface ChunkRoutingRules {
+  // General: Each rule creates or updates a DisplayableTimelineEvent or internal state leading to one.
+  // All timestamps are taken directly from backend chunks.
+
+  content_chunks_assistant: {
+    condition: "role='assistant'",
+    action: "Create a new `DisplayableTimelineEvent` of type `content_segment`. `data` is `{ text: chunk.content }`. `timestamp` from chunk. Add to `message.displayableEvents`. Update `message.content` with accumulated text."
+  },
+
   planning_chunks: {
-    planning_start: "Create new PlanDetails with id=UUID, call_id=chunk.call_id",
-    planning_data: "Find PlanDetails by call_id, append chunk.content to accumulatedText",
-    planning_result: "Find PlanDetails by call_id, set finalPlan=chunk.result",
-    planning_end: "Mark planning phase complete for call_id"
+    // planning_start: "Note start time for later use by planning_result.",
+    // planning_data: "Accumulate content for planning_result.",
+    planning_result: "Create `DisplayableTimelineEvent` of type `planning_summary`. `data` is `chunk.result` (parsed PlanResult). `timestamp` from the original `planning_start` chunk. Add to `message.displayableEvents`."
+    // planning_end: "Finalize."
   },
   
   thinking_chunks: {
-    thinking_start: "Create new ThinkingDetails with id=UUID, call_id=chunk.call_id",
-    thinking_data: "Find ThinkingDetails by call_id, append chunk.content to accumulatedText", 
-    thinking_result: "Find ThinkingDetails by call_id, set finalThoughts=chunk.result",
-    thinking_end: "Mark thinking phase complete for call_id"
+    // thinking_start: "Note start time.",
+    // thinking_data: "Accumulate content.",
+    thinking_result: "Create `DisplayableTimelineEvent` of type `thinking_summary`. `data` is `chunk.result` (parsed ThinkingResult). `timestamp` from the original `thinking_start` chunk. Add to `message.displayableEvents`."
+    // thinking_end: "Finalize."
   },
   
   reflection_chunks: {
-    reflection_start: "Create new ReflectionDetails with id=UUID, call_id=chunk.call_id",
-    reflection_critique_data: "Find ReflectionDetails by call_id, append to critiqueText",
-    reflection_refinement_data: "Find ReflectionDetails by call_id, append to refinementText",
-    reflection_result: "Find ReflectionDetails by call_id, set finalResult=chunk.result",
-    reflection_end: "Process content replacement if is_adequate=false"
+    // reflection_start: "Note start time. Initialize reflection display data if needed.",
+    // reflection_critique_data / reflection_refinement_data: "Accumulate text.",
+    reflection_result: "Create `DisplayableTimelineEvent` of type `reflection_summary`. `data` is `chunk.result` (parsed ReflectionResult). `timestamp` from `reflection_start` chunk. Add to `message.displayableEvents`. **If `is_adequate: false` and `refined_response` exists, find the most recent 'content_segment' DisplayableTimelineEvent preceding this reflection cycle and update its `data.text` with `refined_response`. The original timestamp of that content_segment is preserved.**"
+    // reflection_end: "Finalize."
   },
   
   tool_chunks: {
-    tool_start: "Create new ToolResponse with tool_call_id=chunk.tool_call_id",
-    content_tool: "Find ToolResponse by tool_call_id, accumulate result data",
-    tool_end: "Find ToolResponse by tool_call_id, set final result or error"
+    tool_start: "Internally store tool call details: `tool_call_id`, `name`, `arguments`, `timestamp` (from this chunk), `tool_request_batch_id`. Set status to 'processing'.",
+    // content_tool (role='tool'): This is raw output from a tool, to be associated with a specific tool_call_id.
+    // It's part of the 'result' that tool_end finalizes.
+    tool_end: "Update internal tool call details with `result` (parsed if string) and `error`. `timestamp_end` from this chunk. At stream_end or suitable consolidation point, create `DisplayableTimelineEvent` of type `tool_call_block` for each `tool_request_batch_id` (or for individual calls if no batch ID). `data` is `{ groupedToolResponses: GroupedToolResponse[] }`. The `GroupedToolResponse` array represents either a single regular tool call or an aggregated set of concurrent calls (same `tool_request_batch_id`). `timestamp` for the block is the earliest `timestamp_start` of calls included. Add to `message.displayableEvents`."
+  },
+
+  sub_agent_processing: { // For chunks routed to useToolStateAndLogic.updateSubAgentContent
+    rule: "These chunks populate `message.subAgentTimelines[sub_agent_tool_call_id].events`. The `AgentTimelineDisplay.vue` component will then render these events chronologically based on their embedded timestamps."
   }
-}
-
-// Helper functions referenced in routing
-function findSubAgentTimeline(parent_call_id: string): SubAgentTimeline | null {
-  // Recursively search through subAgentTimelines and nestedSubAgents
-  // Return timeline where call_id === parent_call_id
-  // Return null if not found
-}
-
-function createSubAgentTimeline(chunk: StreamChunk): SubAgentTimeline {
-  return {
-    call_id: chunk.call_id,
-    agent_name: chunk.agent_name as AgentName,
-    parent_call_id: chunk.parent_call_id!,
-    status: 'active',
-    planDetails: [],
-    thinkingDetails: [],
-    reflectionDetails: [],
-    toolResponses: [],
-    nestedSubAgents: new Map(),
-    response: '',
-    error: null,
-    timestamp_start: chunk.timestamp,
-    timestamp_end: null
-  };
-}
-
-function createNestedTimeline(chunk: StreamChunk): SubAgentTimeline {
-  // Same as createSubAgentTimeline but for nested sub-agents
-  // Ensures unlimited nesting depth support
 }
 ```
 
 ## 3. Visual Indicator System
+• Each assistant message header retains a status line that starts as "Thinking…" (animated shimmer).  
+• When `stream_end` is processed the component swaps the text with "Thought for a few seconds" **without any icon or shimmer animation** and leaves that plain text in place for history.
 
-### 3.1 Indicator Types and Behavior
-```typescript
-interface IndicatorSpecification {
-  "Thinking...": {
-    trigger: "User submit | thinking_start chunk",
-    minimum_display: 800, // milliseconds
-    animation: "shimmer_text_highlight",
-    priority: 1
-  },
-  "Planning...": {
-    trigger: "planning_start chunk",
-    minimum_display: 200,
-    animation: "shimmer_text_highlight", 
-    priority: 2,
-    aria_role: "status",
-    aria_live: "polite"
-  },
-  "Consulting [AgentName]...": {
-    trigger: "tool_start chunk with sub_agent execution_level",
-    minimum_display: 300,
-    animation: "shimmer_text_highlight",
-    icon: "agent_specific_icon",
-    priority: 3,
-    aria_role: "status", 
-    aria_live: "polite"
-  },
-  "Running [ToolName]...": {
-    trigger: "tool_start chunk with standard_tool execution_level",
-    minimum_display: 200,
-    animation: "shimmer_text_highlight",
-    icon: "tool_specific_icon", 
-    priority: 4,
-    aria_role: "status",
-    aria_live: "polite"
-  },
-  "Reflecting...": {
-    trigger: "reflection_start chunk",
-    minimum_display: 500,
-    animation: "shimmer_text_highlight",
-    priority: 5,
-    aria_role: "status",
-    aria_live: "polite"
-  }
-}
-```
-
-### 3.2 Indicator Display Rules and Queueing Logic
-```typescript
-interface IndicatorDisplayRules {
-  location: "Only on assistant messages that are last in conversation",
-  
-  priority_handling: {
-    rule: "Higher priority numbers (5) replace lower priority numbers (1)",
-    same_priority: "If same priority indicator arrives, extend existing timer",
-    example: "Two thinking_start chunks → keep showing 'Thinking...' for 800ms total"
-  },
-  
-  timing: {
-    minimum_duration: "Respect minimum_display even for fast responses",
-    transition_delay: 100, // milliseconds fade between indicators
-    global_timeout: 30000, // 30 seconds maximum for any indicator
-    clear_conditions: [
-      "content chunks arrive for master agent",
-      "stream_end received for current execution context",
-      "global_timeout reached"
-    ]
-  },
-  
-  edge_cases: {
-    simultaneous_chunks: "Compare priority first, then timestamp if equal",
-    missing_stream_end: "Auto-clear after global_timeout (30s)",
-    network_interruption: "Show 'Reconnecting...' after 5s of no chunks",
-    unknown_chunk_type: "Ignore unknown types, log error, continue processing"
-  },
-}
-```
-
-## 4. Content Routing and Isolation
+## 4. Content Routing and Isolation (Revised)
 
 ### 4.1 Chunk Validation and Error Handling
-```typescript
-interface ChunkValidationRules {
-  required_fields: ["type", "call_id", "agent_name", "timestamp"],
-  
-  validation_logic: {
-    unknown_type: "Log warning, skip chunk, continue processing",
-    missing_required_field: "Log error, skip chunk, continue processing", 
-    invalid_timestamp: "Use current timestamp as fallback",
-    missing_parent_call_id: {
-      condition: "execution_level !== 'master_agent'",
-      action: "Log error, treat as master_agent context"
-    }
-  },
-  
-  error_chunk_handling: {
-    tool_error: "Route to ToolResponse.error, render with retry button",
-    agent_error: "Show error state in appropriate timeline",
-    parsing_error: "Graceful degradation to raw text display"
-  }
-}
-```
+... (no change) ...
 
-### 4.2 Content Routing Rules
+### 4.2 Content Routing Rules (Heavily Revised)
+The concept of routing cognitive phase data to separate fields like `planDetails` for primary display is secondary. The primary display mechanism is the chronological rendering of `message.displayableEvents`.
+
 ```typescript
 interface ContentRoutingRules {
-  planning_data: {
-    destination: "planDetails[].accumulatedText for matching call_id",
-    display: "NEVER in main message content",
-    routing: "Match by call_id AND agent_name for nested contexts"
-  },
-  thinking_data: {
-    destination: "thinkingDetails[].accumulatedText for matching call_id",
-    display: "NEVER in main message content",
-    routing: "Match by call_id AND agent_name for nested contexts"
-  },
-  reflection_critique_data: {
-    destination: "reflectionDetails[].critiqueText for matching call_id",
-    display: "NEVER in main message content",
-    routing: "Match by call_id AND agent_name for nested contexts"
-  },
-  reflection_refinement_data: {
-    destination: "reflectionDetails[].refinementText for matching call_id", 
-    display: "NEVER in main message content",
-    routing: "Match by call_id AND agent_name for nested contexts"
-  },
+  // DEPRECATED: The old routing to PlanDetails, ThinkingDetails for direct display is replaced.
+  // These structures might still exist on the Message object for holding the *result* of a phase, 
+  // but the display flow is driven by `displayableEvents`.
+
   content: {
     master_agent_assistant: {
-      destination: "message.content (main display area)",
-      condition: "role='assistant' AND agent_name='MasterAgent' AND parent_call_id=null"
+      action: "Each `content` chunk (role='assistant', agent_name='MasterAgent', parent_call_id=null) creates a `DisplayableTimelineEvent` of type `content_segment`. Its `timestamp` is from the chunk. These are added to `message.displayableEvents`.",
+      display: "Rendered as part of the chronological sequence of `message.displayableEvents`."
     },
-    sub_agent_assistant: {
-      destination: "subAgentTimelines[call_id].response",
-      condition: "role='assistant' AND agent_name != 'MasterAgent'"
-    },
-    tool_results: {
-      destination: "toolResponses[].result",
-      condition: "role='tool'",
-      display: "In tool accordion sections"
+    sub_agent_assistant: { // Content chunks coming from a sub-agent's own stream
+      action: "These are processed by `updateSubAgentContent` and form `TimelineThoughtEvent`s (or similar) within the `message.subAgentTimelines[call_id].events` array for that sub-agent.",
+      display: "Rendered chronologically by `AgentTimelineDisplay.vue` when displaying that sub-agent's timeline."
     }
+    // tool_results (role='tool'): This is now part of the `result` field in a `DisplayableToolCallData` object, within a `tool_call_block` event.
   },
   
-  concurrent_sub_agent_ordering: {
-    rule: "Within same parent_call_id, order by agent_sequence ascending",
-    tie_breaker: "If same agent_sequence, order by timestamp ascending"
-  }
+  ordering_priority: "**The `timestamp` from the backend chunk is the SOLE determinant for the primary chronological order of `DisplayableTimelineEvent`s.**"
 }
 ```
 
 ### 4.3 Nested Sub-Agent Routing
-```typescript
-interface NestedRoutingLogic {
-  context_determination: (chunk: StreamChunk) => {
-    if (chunk.parent_call_id === null && chunk.agent_name === "MasterAgent") {
-      return "master_agent_context";
-    }
-    if (chunk.parent_call_id !== null) {
-      return "sub_agent_context";
-    }
-    return "unknown_context"; // Log error
-  },
-  
-  routing_algorithm: (chunk: StreamChunk) => {
-    const context = context_determination(chunk);
-    
-    if (context === "master_agent_context") {
-      // Route to main message cognitive phases or content
-      routeToMainMessage(chunk);
-    } else if (context === "sub_agent_context") {
-      // Find or create sub-agent timeline
-      const timeline = findSubAgentTimeline(chunk.parent_call_id) ||
-                       createSubAgentTimeline(chunk);
-      
-      // Route cognitive phases to timeline
-      if (isPlanningChunk(chunk)) {
-        routeToPlanDetails(timeline, chunk);
-      } else if (isThinkingChunk(chunk)) {
-        routeToThinkingDetails(timeline, chunk);
-      } else if (isReflectionChunk(chunk)) {
-        routeToReflectionDetails(timeline, chunk);
-      } else if (isToolChunk(chunk)) {
-        routeToToolResponse(timeline, chunk);
-      } else if (isContentChunk(chunk)) {
-        timeline.response += chunk.content;
-      }
-      
-      // Handle nested sub-agents (unlimited depth)
-      if (chunk.type === 'tool_start' && chunk.execution_level === 'sub_agent') {
-        const nestedTimeline = createNestedTimeline(chunk);
-        timeline.nestedSubAgents.set(chunk.tool_call_id, nestedTimeline);
-      }
-    }
-  }
-}
-```
+The existing logic for routing chunks to `subAgentTimelines` based on `parent_call_id` and `agent_name` (via `updateSubAgentContent`) is largely sound. The display part is handled by `AgentTimelineDisplay.vue` rendering `message.subAgentTimelines[nested_call_id].events` chronologically.
 
 ## 5. Component Architecture and Consistency
+... (Shared components like `PlanningDisplay`, `ThinkingDisplay`, `ReflectionDisplay` would now consume the `data` from `DisplayableTimelineEvent` of types `planning_summary`, `thinking_summary`, `reflection_summary` respectively, rather than `Message.planDetails` directly for display ordering.) ...
 
-### 5.1 Technology Stack Requirements
-```typescript
-interface TechnologyStack {
-  framework: "React 18+ with TypeScript",
-  styling: "Tailwind CSS with custom design tokens",
-  state_management: "Vue 3 Composition API with Pinia",
-  ui_library: "Custom components following design system",
-  animations: "CSS transitions and transforms (60fps requirement)"
-}
-
-// Design token examples
-interface DesignTokens {
-  colors: {
-    indicator_shimmer: "bg-gradient-to-r from-blue-200 via-blue-300 to-blue-200",
-    thinking_accent: "#3B82F6", // blue-500
-    planning_accent: "#8B5CF6", // violet-500  
-    reflection_accent: "#F59E0B", // amber-500
-    error_accent: "#EF4444", // red-500
-    success_accent: "#10B981" // emerald-500
-  },
-  spacing: {
-    section_margin: "mb-4", // 16px
-    nested_indent: "ml-6", // 24px per nesting level
-    accordion_padding: "p-4" // 16px
-  }
-}
-```
-
-### 5.2 Shared Component Specifications
-```typescript
-interface SharedComponentSpecs {
-  PlanningDisplay: {
-    component_type: "React.FC<PlanningDisplayProps>",
-    props: {
-      details: "PlanDetails",
-      onToggleExpand: "(id: string, expanded: boolean) => void",
-      defaultExpanded: "boolean = false",
-      showAgent: "boolean = true" // Show agent attribution
-    },
-    formatting: {
-      raw_json: "Parse accumulatedText as JSON, handle parse errors gracefully",
-      plan_steps: "Render as ordered list with status icons (✓ ⏳ ✗)",
-      thoughts: "Render as expandable prose with syntax highlighting",
-      requires_plan: "Show necessity badge if requires_plan=true"
-    },
-    styling: "Consistent across main message and sub-agent containers",
-    aria_attributes: {
-      role: "region",
-      aria_label: "Planning details for {agent_name}",
-      aria_expanded: "{expanded_state}"
-    }
-  },
-  
-  ThinkingDisplay: {
-    component_type: "React.FC<ThinkingDisplayProps>",
-    props: {
-      details: "ThinkingDetails",
-      onToggleExpand: "(id: string, expanded: boolean) => void",
-      defaultExpanded: "boolean = false",
-      showAgent: "boolean = true"
-    },
-    formatting: {
-      accumulated_text: "Render as flowing prose with paragraph breaks",
-      final_thoughts: "Highlight key insights with accent background",
-      reasoning_steps: "Show as numbered progression with connecting lines"
-    },
-    styling: "Consistent typography and spacing across contexts",
-    aria_attributes: {
-      role: "region",
-      aria_label: "Thinking process for {agent_name}",
-      aria_expanded: "{expanded_state}"
-    }
-  },
-  
-  ReflectionDisplay: {
-    component_type: "React.FC<ReflectionDisplayProps>",
-    props: {
-      details: "ReflectionDetails", 
-      onToggleExpand: "(id: string, expanded: boolean) => void",
-      defaultExpanded: "boolean = false",
-      showAgent: "boolean = true"
-    },
-    formatting: {
-      critique: "Render analysis with highlighted concerns",
-      refinements: "Show improvements as bulleted list",
-      is_adequate_result: "Show adequacy badge (✓ Adequate | ⚠ Refined)"
-    },
-    content_replacement_ui: {
-      if_adequate_false: "Show 'Response was refined' badge",
-      diff_view: "Optional collapsed section showing original vs refined",
-      replacement_indicator: "Visual indicator that content was replaced"
-    },
-    aria_attributes: {
-      role: "region",
-      aria_label: "Reflection analysis for {agent_name}",
-      aria_expanded: "{expanded_state}"
-    }
-  },
-  
-  ToolDisplay: {
-    component_type: "React.FC<ToolDisplayProps>",
-    props: {
-      toolResponse: "ToolResponse",
-      onRetry: "(tool_call_id: string) => void",
-      onToggleExpand: "(id: string, expanded: boolean) => void",
-      defaultExpanded: "boolean = true", // Expanded when active
-      nested_sub_agents: "SubAgentTimeline[]"
-    },
-    formatting: {
-      arguments: "JSON with syntax highlighting using Prism.js",
-      result: "Pretty-printed based on content type (JSON, text, etc.)",
-      error: "Error state with red accent and retry button",
-      execution_time: "Show duration badge (e.g., '2.3s')",
-      nested_sub_agents: "Sub-timeline display with proper nesting indicators"
-    },
-    error_state_ui: {
-      retry_button: "Button calls onRetry(tool_call_id)",
-      error_message: "Display error.message with error.details in collapse",
-      retry_conditions: "Show retry button only if error.retryable=true"
-    },
-    styling: "Accordion with expand/collapse animation",
-    default_states: {
-      active_tool: "expanded = true",
-      completed_tool: "expanded = false", 
-      error_tool: "expanded = true"
-    }
-  }
-}
-
-// Prop type definitions
-interface PlanningDisplayProps {
-  details: PlanDetails;
-  onToggleExpand?: (id: string, expanded: boolean) => void;
-  defaultExpanded?: boolean;
-  showAgent?: boolean;
-}
-
-interface ThinkingDisplayProps {
-  details: ThinkingDetails;
-  onToggleExpand?: (id: string, expanded: boolean) => void;
-  defaultExpanded?: boolean;
-  showAgent?: boolean;
-}
-
-interface ReflectionDisplayProps {
-  details: ReflectionDetails;
-  onToggleExpand?: (id: string, expanded: boolean) => void;
-  defaultExpanded?: boolean;
-  showAgent?: boolean;
-}
-
-interface ToolDisplayProps {
-  toolResponse: ToolResponse;
-  onRetry?: (tool_call_id: string) => void;
-  onToggleExpand?: (id: string, expanded: boolean) => void;
-  defaultExpanded?: boolean;
-  nested_sub_agents?: SubAgentTimeline[];
-}
-```
-
-### 5.3 Nested Display Requirements
-```typescript
-interface NestedDisplayRules {
-  sub_agent_containers: {
-    visual_hierarchy: "Clear indentation showing nesting depth",
-    max_depth: "Unlimited (handle 5+ levels gracefully)",
-    collapse_behavior: "Independent collapse state for each level",
-    navigation: "Breadcrumb showing current nesting path",
-    nesting_indicators: "Vertical lines connecting nested levels"
-  },
-  
-  content_isolation: {
-    planning: "Sub-agent planning visually distinct from master planning",
-    thinking: "Clear agent attribution for each thinking section",
-    reflection: "Separate reflection contexts don't interfere",
-    styling_consistency: "Same component formatting regardless of nesting level"
-  },
-  
-  timeline_display: {
-    chronological_order: "Within each agent context, display by timestamp",
-    parallel_execution: "Show concurrent sub-agent timelines side-by-side",
-    completion_status: "Visual indicators for completed/active/error states",
-    breadcrumb_navigation: "Show path like 'MasterAgent > SalesforceAgent > EmailAgent'"
-  }
-}
-```
+The `ToolDisplay.vue` component will be responsible for:
+1.  Receiving a `DisplayableTimelineEvent` of type `tool_call_block`.
+2.  If `event.data.groupedToolResponses.length > 1` (i.e., multiple concurrent calls in the same batch), it may render a common header or container for this batch.
+3.  Iterating through each `DisplayableToolResponse` (accessible via `groupedToolResponses[*].calls`) to show individual call details.
+4.  For each individual tool call, displaying its name, arguments, status, and result.
+5.  If a `DisplayableToolCallData` has an `execution_context.execution_level === 'sub_agent'`, it renders an expandable section for that sub-agent and uses `AgentTimelineDisplay.vue` to render its timeline (sourced from `message.subAgentTimelines` using the sub-agent's `tool_call_id`).
+6.  **Live update rule**: while the assistant message is still streaming, `ToolDisplay` MUST receive the *reactive* `subAgentTimelines` map maintained by `useToolStateAndLogic` (i.e., the in-memory live object).  When the stream ends a deep-cloned snapshot is persisted on the message; historical messages use that snapshot for rendering.  This guarantees that sub-agent tool_start / thinking_start / reflection_start phases appear immediately, matching the master-agent's behaviour.
 
 ## 6. Reflection and Ordering Logic
 
 ### 6.1 Reflection Special Handling
 ```typescript
 interface ReflectionOrderingRules {
-  content_visibility_during_reflection: {
-    reflection_start: "Continue showing existing content",
-    reflection_processing: "Keep existing content visible", 
-    reflection_result_received: {
-      is_adequate_true: "Keep original content, add reflection details",
-      is_adequate_false: "REPLACE content with refined_response"
-    },
-    reflection_end: "Finalize content display"
+  chronological_placement: "Reflection phases ... timestamp for the `reflection_summary` event is the backend timestamp on its `reflection_result` chunk. This guarantees the summary is chronologically placed after all answer content that the reflection evaluated.",
+  
+  behaviour_when_is_adequate_false: {
+    description: "`is_adequate === false` means the agent flagged its own answer as needing improvement. In this case the UI keeps the original content **unchanged**, then shows the `reflection_summary` immediately after. The agent will typically start another LLM turn (new thinking / tools / content) whose chunks will naturally appear later in the timeline (new timestamps). Any `refined_response` text supplied by the reflection phase is treated as a regular `content_segment` that arrives in that next turn. Therefore **no in-place replacement** of prior content occurs.",
   },
   
-  chronological_placement: {
-    if_adequate_true: "Reflection appears in chronological order with other phases",
-    if_adequate_false: "Reflection appears LAST, after final content replacement"
+  behaviour_when_is_adequate_true: {
+    description: "`is_adequate === true` signals the answer passed reflection. The `reflection_summary` is created and simply rendered **after the final content_segment(s)** of the message so it is the bottom-most element of that assistant message.",
   },
   
-  conversation_continuation: {
-    if_adequate_true: "Conversation continues with current content",
-    if_adequate_false: "Conversation continues with refined content"
-  },
-  
-  edge_cases: {
-    multiple_reflections: "Each reflection processes independently",
-    out_of_order_arrival: "Use timestamp for ordering, not arrival sequence",
-    reflection_without_content: "Log warning, display reflection details only",
-    concurrent_master_sub_reflections: "Sub-agent reflections nest, master reflections at top level"
-  },
-  
-  replacement_algorithm: {
-    content_backup: "Store original content in reflection.original_content for diff view",
-    replacement_timing: "Replace immediately on reflection_result with is_adequate=false",
-    visual_indication: "Show 'Response refined' badge when replacement occurs",
-    diff_availability: "Optional collapsed diff view showing original vs refined"
-  }
+  conversation_continuation: "Any subsequent agent activity (new thinking phases, tool calls, or new, distinct `content_segment` events) generated by the agent after the reflection cycle completes will naturally have later timestamps (from their respective backend chunks) and will be displayed chronologically after the reflection block.",
+
+  no_special_final_placement: "There is no artificial forcing of the reflection block to be 'last'. Its position is determined by its timestamp relative to other events, including any post-reflection agent activity."
 }
 ```
 
-### 6.2 Section Ordering Algorithm
+### 6.2 Section Ordering Algorithm (Fundamentally Changed)
 ```typescript
 interface SectionOrderingAlgorithm {
-  standard_chronological_order: [
-    "planning phases (by timestamp)",
-    "tool executions (by start timestamp)", 
-    "thinking phases (by timestamp)",
-    "final content",
-    "reflection (if is_adequate = true)"
-  ],
+  primary_mechanism: "The frontend MUST render all `DisplayableTimelineEvent`s within an assistant's `message.displayableEvents` array in strict ascending order based on their `timestamp` property. This `timestamp` is directly derived from the `timestamp` field of the corresponding primary backend chunk that generated or concluded the event (e.g., `content` chunk timestamp, `tool_start` timestamp for a tool call block, `planning_start` for a planning summary).",
   
-  reflection_refinement_override: {
-    condition: "reflection_result.is_adequate = false",
-    order: [
-      "all phases in chronological order",
-      "REPLACED final content (using refined_response)",
-      "reflection section (always last)"
-    ]
+  tie_breaking: "If multiple `DisplayableTimelineEvent`s have identical timestamps (which should be rare for distinct operational outputs from the backend), a secondary sort key such as `global_sequence` (if consistently available and reliable from backend chunks) or the `id` of the `DisplayableTimelineEvent` (for deterministic but arbitrary order) MAY be used.",
+  
+  no_frontend_derived_timestamps_for_ordering: "The frontend MUST NOT derive or estimate timestamps to determine the display order of different types of `DisplayableTimelineEvent`s (e.g., placing all tools before all thinking). The backend `timestamp` on each source chunk dictates the sequence.",
+  
+  tool_call_block_grouping: {
+    condition: "`tool_start` chunks that share the **same** non-null `tool_request_batch_id` belong to one concurrent batch and are grouped into **one** `tool_call_block` DisplayableTimelineEvent.  A **new** `tool_call_block` event MUST be created for each distinct batch ID.  Therefore a single assistant turn can have multiple tool blocks if the LLM issues tools in waves (batch-1, thinking, batch-2, etc.).",
+    timestamp_rule: "The `timestamp` for a `tool_call_block` is the **earliest** `timestamp_start` among the calls inside that batch.  This places the block before any cognitive phase that starts after the tools are launched.",
+    display: "Each block renders its own header and internal grouped calls.  Different blocks appear as separate rows in the timeline (e.g., fetch_user_data batch followed later by get_weather batch).",
+    independent_tools: "Tool calls without a `tool_request_batch_id`, or with different batch IDs, are rendered as separate `tool_call_block` events, ordered chronologically among other `DisplayableTimelineEvent`s."
   },
   
-  timestamp_handling: {
-    parsing: "Parse ISO 8601 to Date objects for comparison",
-    tie_breaking: "If timestamps equal, use global_sequence for ordering",
-    timezone_normalization: "All timestamps assumed UTC for consistent ordering",
-    invalid_timestamps: "Use current time as fallback, log warning"
-  }
+  content_interleaving: "`DisplayableTimelineEvent`s of type `content_segment` are ordered by their source `content` chunk's `timestamp`, allowing them to naturally interleave with tool call blocks, planning summaries, etc., reflecting the agent's actual output sequence.",
+  
+  sub_agent_timeline_ordering: "The events within a `SubAgentTimeline.events` array (for a nested sub-agent) are also rendered strictly chronologically based on their individual `timestamp` properties by the `AgentTimelineDisplay.vue` component."
 }
 ```
 
-## 7. Conversation History Persistence
+### 6.3 End-to-End Example – Salesforce Account Query
 
-### 7.1 Message Persistence Requirements
-```typescript
-interface ConversationPersistenceRules {
-  storage_format: {
-    format: "JSON serialization with versioning",
-    schema_version: "Include spec_version: '1.0' for future migrations",
-    compression: "Optional gzip compression for large tool responses (>10KB)",
-    indexing: "IndexedDB with message_id as primary key"
-  },
-  
-  message_storage: {
-    requirement: "Every assistant message retains complete execution history",
-    includes: [
-      "All planning phases with full detail",
-      "Complete sub-agent timelines with nested structure", 
-      "All tool executions with arguments and results",
-      "Full thinking processes",
-      "Reflection details and any refinements",
-      "User expand/collapse preferences"
-    ]
-  },
-  
-  ui_restoration: {
-    on_scroll_back: "Restore complete interactive state within 100ms",
-    expandable_sections: "Persist via Map<message_id, Set<section_ids>> in localStorage",
-    sub_agent_timelines: "Fully restore nested execution trees",
-    tool_accordions: "Restore all tool details and results",
-    scroll_position: "Maintain scroll position during restoration"
-  },
-  
-  memory_management: {
-    active_threshold: "Messages within 10 scroll positions kept in memory",
-    cleanup_threshold: "Messages >100 positions away detached from React state", 
-    rehydration: "Re-fetch from IndexedDB when scrolled back into view",
-    export_format: {
-      structure: "{ version: '1.0', conversation_id: string, messages: Message[], export_timestamp: string }",
-      file_format: "JSON file with .conversation extension"
-    }
-  }
-}
-```
+Assume the user asks: "Show me Account 001 details."  The agent performs one Salesforce tool call and reflects.
 
-### 7.2 State Management Requirements
-```typescript
-interface StateManagementRules {
-  reactive_updates: {
-    live_streaming: "Real-time updates to active message only",
-    historical_messages: "Immutable once stream_end received",
-    nested_updates: "Properly propagate updates through sub-agent timelines",
-    batching: "Batch UI updates every 16ms for 60fps performance"
-  },
-  
-  persistence_layer: {
-    local_storage: {
-      conversation_metadata: "Basic conversation info (ID, title, participant count)",
-      user_preferences: "Expand/collapse states, theme preferences",
-      size_limit: "Max 5MB per conversation in localStorage"
-    },
-    indexed_db: {
-      message_content: "Full message objects with nested data",
-      tool_results: "Large tool responses and file attachments",
-      search_index: "Text search index for conversation content"
-    },
-    session_storage: {
-      active_indicators: "Current indicator states and timers",
-      streaming_state: "Temporary state during active streaming"
-    }
-  },
-  
-  cleanup_heuristics: {
-    memory_pressure: "If heap usage >50MB, cleanup messages >50 positions away",
-    idle_cleanup: "After 5 minutes idle, cleanup all but last 20 messages",
-    storage_pressure: "If IndexedDB >100MB, prompt user to export/delete old conversations"
-  }
-}
-```
+Timeline of incoming chunks (UTC ms shown for clarity):
 
-## 8. Complete Implementation Example with Concrete JSON
+| t | chunk.type | important fields |
+|---|------------|------------------|
+|00 | stream_start |
+|05 | planning_start |
+|15 | planning_result (requires_plan=false) |
+|30 | tool_start (tool_call_id=A1, name=salesforce_account_query) |
+|35 | thinking_start |
+|60 | tool_end (A1, result={ totalSize:1, ... }) |
+|70 | thinking_result |
+|90 | content (role=assistant, "Here are the account details …") |
+|95 | reflection_start |
+|110| reflection_result — ❗ is_adequate=false, refined_response="Here is a cleaner table …" |
+|120| stream_end |
 
-### 8.1 User Input
-**User types:** "Can you query the first account in salesforce for me?"
+Displayable events built:
 
-### 8.2 Concrete SSE Chunk Sequence
-```typescript
-// Example chunk sequence with actual JSON structures
-const exampleChunkSequence = [
-  // Phase 1: Master Agent Planning
-  {
-    "type": "stream_start",
-    "conversation_id": "550e8400-e29b-41d4-a716-446655440000",
-    "message_id": "msg_001",
-    "agent_name": "MasterAgent",
-    "execution_level": "master_agent",
-    "call_id": "call_master_001",
-    "root_call_id": "call_master_001",
-    "parent_call_id": null,
-    "content": null,
-    "role": "system",
-    "timestamp": "2024-01-15T14:30:00.000Z",
-    "global_sequence": 1,
-    "agent_sequence": 1,
-    "chunk_id": "chunk_001",
-    "is_final_chunk": false
-  },
-  
-  {
-    "type": "planning_start",
-    "conversation_id": "550e8400-e29b-41d4-a716-446655440000",
-    "message_id": "msg_001",
-    "agent_name": "MasterAgent",
-    "execution_level": "master_agent",
-    "call_id": "call_master_001",
-    "root_call_id": "call_master_001",
-    "parent_call_id": null,
-    "content": null,
-    "role": "system",
-    "timestamp": "2024-01-15T14:30:00.100Z",
-    "global_sequence": 2,
-    "agent_sequence": 2,
-    "chunk_id": "chunk_002"
-  },
-  
-  {
-    "type": "planning_data",
-    "agent_name": "MasterAgent",
-    "call_id": "call_master_001",
-    "content": "{\n  \"requires_plan\": true,\n  \"thoughts\": \"User wants Salesforce data",
-    "timestamp": "2024-01-15T14:30:00.150Z",
-    "global_sequence": 3,
-    "agent_sequence": 3
-  },
-  
-  {
-    "type": "planning_result",
-    "agent_name": "MasterAgent", 
-    "call_id": "call_master_001",
-    "result": {
-      "requires_plan": true,
-      "thoughts": "User wants Salesforce data, need to consult SalesforceAgent",
-      "plan_steps": [
-        {"step_number": 1, "description": "Consult SalesforceAgent", "status": "pending", "estimated_time": 5},
-        {"step_number": 2, "description": "Format response for user", "status": "pending", "estimated_time": 2}
-      ],
-      "estimated_duration": 7,
-      "complexity_level": "simple"
-    },
-    "timestamp": "2024-01-15T14:30:00.200Z",
-    "global_sequence": 4,
-    "agent_sequence": 4
-  },
-  
-  // Phase 2: Sub-Agent Tool Call
-  {
-    "type": "tool_start",
-    "agent_name": "MasterAgent",
-    "execution_level": "sub_agent",
-    "call_id": "call_master_001",
-    "tool_call_id": "call_salesforce_001",
-    "tool_name": "SalesforceAgent",
-    "arguments": {
-      "message": "Fetch the first account from Salesforce",
-      "additional_context": null
-    },
-    "timestamp": "2024-01-15T14:30:01.000Z",
-    "global_sequence": 5,
-    "agent_sequence": 5
-  },
-  
-  {
-    "type": "stream_start",
-    "agent_name": "SalesforceAgent",
-    "execution_level": "sub_agent",
-    "call_id": "call_salesforce_001",
-    "root_call_id": "call_master_001",
-    "parent_call_id": "call_salesforce_001", // This sub-agent's parent tool call
-    "timestamp": "2024-01-15T14:30:01.100Z",
-    "global_sequence": 6,
-    "agent_sequence": 1 // Reset for sub-agent
-  },
-  
-  // Phase 3: Sub-Agent Standard Tool Call  
-  {
-    "type": "tool_start",
-    "agent_name": "SalesforceAgent",
-    "execution_level": "standard_tool",
-    "call_id": "call_salesforce_001",
-    "tool_call_id": "call_soql_001",
-    "tool_name": "run_soql_query",
-    "arguments": {
-      "query": "SELECT Id, Name FROM Account LIMIT 1"
-    },
-    "timestamp": "2024-01-15T14:30:02.000Z",
-    "global_sequence": 7,
-    "agent_sequence": 2
-  },
-  
-  {
-    "type": "content",
-    "agent_name": "SalesforceAgent",
-    "execution_level": "standard_tool",
-    "call_id": "call_salesforce_001",
-    "tool_call_id": "call_soql_001",
-    "role": "tool",
-    "content": "{\"records\": [{\"Id\": \"001XX000003DhPt\", \"Name\": \"Acme Corporation\"}], \"totalSize\": 1}",
-    "timestamp": "2024-01-15T14:30:03.000Z",
-    "global_sequence": 8,
-    "agent_sequence": 3
-  },
-  
-  {
-    "type": "tool_end",
-    "agent_name": "SalesforceAgent",
-    "execution_level": "standard_tool",
-    "call_id": "call_salesforce_001",
-    "tool_call_id": "call_soql_001",
-    "result": "{\"records\": [{\"Id\": \"001XX000003DhPt\", \"Name\": \"Acme Corporation\"}], \"totalSize\": 1}",
-    "is_final_chunk": true,
-    "timestamp": "2024-01-15T14:30:03.100Z",
-    "global_sequence": 9,
-    "agent_sequence": 4
-  }
-];
-```
+| ts | type | data.notes |
+|05 | planning_summary | requires_plan=false |
+|30 | tool_call_block | status=processing (created immediately) |
+|60 | tool_call_block | updated: status=completed + result |
+|70 | thinking_summary | thoughts summary |
+|90 | content_segment | original answer |
+|110| reflection_summary | is_adequate=false, critique text |
 
-### 8.3 Sequence Ordering Table
-```typescript
-// How to handle chunk ordering and routing
-interface ChunkSequenceTable {
-  global_seq: number;
-  agent_seq: number;
-  type: string;
-  agent_name: string;
-  call_id: string;
-  routing_destination: string;
-}
+After `stream_end`, the assistant starts a **second** turn (new message id) emitting new chunks that include another `content_segment` with the refined response and possibly more tool calls, etc.  That second turn is rendered as a brand-new assistant message below the first.
 
-const sequenceTable: ChunkSequenceTable[] = [
-  {global_seq: 1, agent_seq: 1, type: "stream_start", agent_name: "MasterAgent", call_id: "call_master_001", routing_destination: "message.stream_start"},
-  {global_seq: 2, agent_seq: 2, type: "planning_start", agent_name: "MasterAgent", call_id: "call_master_001", routing_destination: "message.planDetails[0]"},
-  {global_seq: 3, agent_seq: 3, type: "planning_data", agent_name: "MasterAgent", call_id: "call_master_001", routing_destination: "message.planDetails[0].accumulatedText"},
-  {global_seq: 4, agent_seq: 4, type: "planning_result", agent_name: "MasterAgent", call_id: "call_master_001", routing_destination: "message.planDetails[0].finalPlan"},
-  {global_seq: 5, agent_seq: 5, type: "tool_start", agent_name: "MasterAgent", call_id: "call_master_001", routing_destination: "message.toolResponses[0]"},
-  {global_seq: 6, agent_seq: 1, type: "stream_start", agent_name: "SalesforceAgent", call_id: "call_salesforce_001", routing_destination: "message.subAgentTimelines['call_salesforce_001']"},
-  {global_seq: 7, agent_seq: 2, type: "tool_start", agent_name: "SalesforceAgent", call_id: "call_salesforce_001", routing_destination: "subAgentTimelines['call_salesforce_001'].toolResponses[0]"},
-  {global_seq: 8, agent_seq: 3, type: "content", agent_name: "SalesforceAgent", call_id: "call_salesforce_001", routing_destination: "subAgentTimelines['call_salesforce_001'].toolResponses[0].result"},
-  {global_seq: 9, agent_seq: 4, type: "tool_end", agent_name: "SalesforceAgent", call_id: "call_salesforce_001", routing_destination: "subAgentTimelines['call_salesforce_001'].toolResponses[0].status='completed'"}
-];
-```
+If `is_adequate` had been **true** the timeline would be identical except `reflection_summary` would have `is_adequate=true` and appear after the content segment, ending the message.
 
-## 9. Technical Implementation Requirements
+## 7. Visual Indicator System
 
-### 9.1 Performance Requirements with Context
-```typescript
-interface PerformanceSpecs {
-  benchmark_environment: {
-    hardware: "Mid-range laptop (Intel i5, 8GB RAM, SSD)",
-    browser: "Chrome 120+ or Firefox 115+",
-    network: "Stable broadband connection (>10Mbps)",
-    note: "Mobile devices: budget 2-3x these timings"
-  },
-  
-  timing_requirements: {
-    indicator_display: "< 16ms from user submit to visual feedback",
-    chunk_processing: "< 5ms per chunk (desktop), < 15ms (mobile)",
-    nested_updates: "< 10ms for sub-agent timeline updates",
-    ui_responsiveness: "60fps animations during streaming (16.67ms frame budget)",
-    scroll_restoration: "< 100ms to restore historical message state",
-    memory_cleanup: "< 50ms to cleanup detached message components"
-  },
-  
-  memory_requirements: {
-    active_conversation: "< 10MB for 100 messages with tools",
-    historical_storage: "< 100MB total in IndexedDB",
-    cleanup_threshold: "Auto-cleanup when >150MB total storage"
-  }
-}
-```
+• Each assistant message header retains a status line that starts as "Thinking…" (animated shimmer).  
+• When `stream_end` is processed the component swaps the text with "Thought for a few seconds" **without any icon or shimmer animation** and leaves that plain text in place for history.
 
-### 9.2 Error Handling with Specific Codes
-```typescript
-interface ErrorHandlingSpecs {
-  network_errors: {
-    retry_strategy: {
-      http_5xx: "Retry after 500ms, 1s, 2s, 4s, 8s (max 5 attempts)",
-      connection_lost: "Retry after 1s, 2s, 4s, 8s, 16s (max 5 attempts)",
-      timeout: "30s request timeout, then retry sequence",
-      give_up_codes: [401, 403, 404], // Authentication/permission errors
-      user_feedback: "Show 'Disconnected—Retry' button after max attempts"
-    },
-    display_strategy: {
-      reconnecting: "Show 'Reconnecting...' indicator after 5s",
-      retry_countdown: "Show 'Retrying in 3s...' with countdown",
-      manual_retry: "Show retry button with exponential backoff reset"
-    }
-  },
-  
-  parsing_errors: {
-    chunk_parsing: "Log error with chunk_id, skip chunk, continue processing",
-    json_formatting: {
-      invalid_json: "Show raw text with 'Invalid JSON' warning", 
-      missing_fields: "Use defaults, log warning with chunk details",
-      type_coercion: "Attempt type conversion, fallback to string"
-    },
-    nested_routing: "Isolate errors to specific sub-agent, don't break main flow"
-  },
-  
-  timeout_handling: {
-    indicator_timeouts: {
-      thinking_timeout: "5s → 'Still thinking...'",
-      planning_timeout: "10s → 'Complex planning in progress...'",
-      tool_timeout: "30s → 'Tool execution taking longer than expected...'",
-      reflection_timeout: "5s → 'Reviewing response quality...'"
-    },
-    global_timeout: "2 minutes → force stream end, show partial results"
-  }
-}
-```
+## 8. Conversation History Persistence
+... (Ensure `Message.displayableEvents` and the populated `Message.subAgentTimelines` are persisted correctly for history restoration.) ...
 
-### 9.3 Accessibility Implementation Details
-```typescript
-interface AccessibilitySpecs {
-  screen_readers: {
-    indicator_announcements: {
-      aria_live: "polite", // Don't interrupt user
-      throttling: "Max 1 announcement per 2 seconds",
-      content: "Announce indicator changes: 'Agent is now thinking'",
-      role: "status" // For indicator containers
-    },
-    nested_structure: {
-      heading_hierarchy: "h3 for main sections, h4 for sub-agents, h5 for tools",
-      landmarks: "role='region' for major sections with aria-label",
-      list_semantics: "Use proper ul/ol for plan steps and tool results"
-    },
-    collapsible_sections: {
-      aria_expanded: "true/false based on collapse state",
-      aria_controls: "Point to collapsible content ID",
-      keyboard_shortcuts: "Space/Enter to toggle, Arrow keys to navigate"
-    }
-  },
-  
-  keyboard_navigation: {
-    tab_order: "Logical flow: indicators → main content → tools → sub-agents",
-    focus_management: {
-      streaming_updates: "Don't steal focus during content streaming",
-      new_sections: "Don't auto-focus new collapsible sections",
-      manual_focus: "Only move focus on explicit user interaction"
-    },
-    shortcuts: {
-      toggle_section: "Space or Enter on section headers",
-      navigate_timeline: "Arrow keys within sub-agent timelines",
-      retry_tools: "Enter on retry buttons"
-    }
-  },
-  
-  visual_indicators: {
-    high_contrast: {
-      compatibility: "Ensure indicators visible in high contrast mode",
-      color_independence: "Use icons + text, not just color for status",
-      border_emphasis: "2px borders on focus states"
-    },
-    motion_reduction: {
-      condition: "prefers-reduced-motion: reduce",
-      shimmer_alternative: "Replace with pulsing opacity (0.7 ↔ 1.0, 1.5s cycle)",
-      transitions: "Reduce transition durations to 0.1s or disable",
-      auto_scroll: "Disable automatic scrolling to new content"
-    }
-  }
-}
-```
+## 9. Complete Implementation Example with Concrete JSON
+... (This section would need significant updates to show an example sequence of chunks and how they map to `DisplayableTimelineEvent`s with their timestamps, and then the final sorted order.) ...
 
-This specification now provides a complete, unambiguous implementation guide that any developer can follow to build the streaming chat interface with full support for nested sub-agents, cognitive phases, conversation persistence, and accessibility. All edge cases, error conditions, and technical requirements are explicitly defined with concrete examples and measurable criteria. 
+## 10. Technical Implementation Requirements
+
+This revision places a strong emphasis on backend-provided timestamps as the single source of truth for ordering, promotes more granular display items, and defines a clear, limited condition for grouping tool calls. 
+
+// Spec 6.1 – Keep backend timestamp. Never mutate after insertion!
+
+### UI-ordering checklist
+☐ Tool block appears on first `tool_start`
+☐ planning/thinking summaries sorted by backend timestamp
+☐ reflection_summary is after content (adequate) or after content+continues (inadequate)
+☐ No frontend code mutates `DisplayableTimelineEvent.timestamp`

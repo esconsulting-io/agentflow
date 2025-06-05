@@ -25,7 +25,8 @@
 - **Sequencing Metadata**: Rich metadata in each chunk for frontend ordering and reconstruction
 
 ### Tool Execution
-- **Parallel Execution**: Multiple tools can execute concurrently
+- **Parallel Execution**: Multiple tools can execute concurrently  
+  • Concurrent `tool_start` chunks that belong to the same logical LLM request MUST share the same `tool_request_batch_id`. The frontend groups those calls into a single `tool_call_block` with an array of `groupedToolResponses` for display.
 - **Serial Execution**: Tools can execute in sequence when dependencies exist
 - **Mixed Execution**: Support both parallel and serial patterns within same conversation
 - **Tool Types**: Regular tools, sub-agents, and future tool types

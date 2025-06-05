@@ -57,6 +57,8 @@ class StreamChunk:
     tool_call_id: Optional[str] = None 
     parent_tool_call_id: Optional[str] = None
     tool_name: Optional[str] = None    
+    # Batching identifier for concurrent tool calls initiated together (optional)
+    tool_request_batch_id: Optional[str] = None
     
     # ERROR CONTEXT
     error: Optional[Dict[str, Any]] = None
@@ -68,6 +70,10 @@ class StreamChunk:
     
     # AGENT METADATA
     agent_metadata: Dict[str, Any] = field(default_factory=dict)
+
+    # Reflection / answer versioning
+    reflection_attempt: Optional[int] = None  # 0 for first candidate answer, increments on each refinement cycle
+    is_final_chunk: Optional[bool] = None     # True on the content chunk that ultimately passes reflection
 
     def __post_init__(self):
         """Set default role if not provided"""

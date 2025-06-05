@@ -87,6 +87,7 @@ export interface ToolStartChunk extends BaseStreamChunk {
   parent_tool_call_id?: string;
   arguments?: any;
   icon?: string | null;
+  tool_request_batch_id?: string | null; // NEW: For grouping concurrent tool calls
 }
 
 export interface ToolEndChunk extends BaseStreamChunk {

@@ -342,69 +342,9 @@ const getFilteredTimelineEventsForGroup = (groupId: string | undefined): Timelin
   if (!groupId || !props.subAgentTimelines || !props.subAgentTimelines[groupId]) {
     return [];
   }
-  
-  const allEvents = props.subAgentTimelines[groupId].events || [];
-  
-  // Group events by type and keep only the most meaningful ones
-  const eventGroups: { [key: string]: TimelineEvent[] } = {};
-  
-  allEvents.forEach(event => {
-    const groupKey = event.type.split('_')[0]; // planning, reasoning, reflection, etc.
-    if (!eventGroups[groupKey]) {
-      eventGroups[groupKey] = [];
-    }
-    eventGroups[groupKey].push(event);
-  });
-  
-  const filteredEvents: TimelineEvent[] = [];
-  
-  // For each group, pick the most representative event
-  Object.entries(eventGroups).forEach(([groupKey, events]) => {
-    if (groupKey === 'planning') {
-      // Use the content event if available, otherwise skip
-      const contentEvent = events.find(e => e.type === 'planning_content');
-      if (contentEvent) filteredEvents.push(contentEvent);
-    } else if (groupKey === 'reasoning') {
-      // Use the chunk event if available, otherwise skip
-      const chunkEvent = events.find(e => e.type === 'reasoning_chunk');
-      if (chunkEvent) filteredEvents.push(chunkEvent);
-    } else if (groupKey === 'reflection') {
-      // Use the content event if available, otherwise skip
-      const contentEvent = events.find(e => e.type === 'reflection_content');
-      if (contentEvent) filteredEvents.push(contentEvent);
-    } else if (groupKey === 'tool' || groupKey === 'thought') {
-      // Keep all tool and thought events
-      filteredEvents.push(...events);
-    }
-    // Explicitly add request if it's the first event and a 'thought'
-    // This is typically handled by AgentTimelineDisplay now, but check if any top-level request thought needs to be preserved here
-    // For sub-agents, the first event is often the MasterAgent's request added in useToolStateAndLogic.
-    // AgentTimelineDisplay should render its received `timelineEvents` as is.
-  });
-  
-  // Sort chronologically by timestamp if available, otherwise by original order
-  // The existing sort logic in ToolDisplay was basic (prioritizing completed thoughts at end)
-  // AgentTimelineDisplay receives events that are generally in order.
-  // If more complex sorting is needed per timeline, it can be added to AgentTimelineDisplay or here.
-  // For now, rely on the order from useToolStateAndLogic and the filtering above.
-  const sortedEvents = filteredEvents.sort((a, b) => {
-    const getTimestamp = (event: TimelineEvent): number => {
-        if ('timestamp_start' in event && typeof (event as any).timestamp_start === 'number') return (event as any).timestamp_start;
-        if ('timestamp' in event && typeof (event as any).timestamp === 'string') return new Date((event as any).timestamp).getTime();
-        if ('data' in event && (event as any).data && typeof (event as any).data.timestamp_start === 'number') return (event as any).data.timestamp_start;
-        return 0; // Fallback for events without a clear timestamp for sorting
-    };
-    return getTimestamp(a) - getTimestamp(b);
-  });
-
-  // Ensure the initial request (if it's a 'thought' type from the subAgentTimelines setup) is first.
-  const firstEvent = allEvents[0];
-  if (firstEvent && firstEvent.type === 'thought' && (firstEvent as TimelineThoughtEvent).content?.startsWith('**Request:**')) {
-    if (!sortedEvents.find(e => e.id === firstEvent.id)) {
-      return [firstEvent, ...sortedEvents];
-    }
-  }
-  return sortedEvents;
+  // Return the events exactly as recorded – they are already being pushed in arrival (timestamp) order
+  // Any necessary chronological sorting should be handled at the point of insertion (updateSubAgentContent)
+  return props.subAgentTimelines[groupId].events;
 };
 
 </script>

@@ -23,6 +23,7 @@ export interface DisplayToolResponse extends ApiToolResponse {
   timestamp_start?: number;
   timestamp_end?: number;
   error_type?: string;
+  tool_request_batch_id?: string | null;
 }
 
 // Define the structure for reflection details that will be added to a message
@@ -41,12 +42,45 @@ export interface ReflectionDetails {
   finalStatus?: 'approved' | 'max_attempts_reached' | 'error_assessment' | 'error_processing' | 'skipped_no_assessment' | 'skipped_no_critique'; // from ReflectionEndChunk
 }
 
+// **NEW**: Data for a single tool call, to be used within DisplayableTimelineEvent of type 'tool_call_block'.
+export interface DisplayableToolCallData {
+  tool_call_id: string;
+  name: string;
+  arguments: Record<string, any> | string; 
+  status: 'processing' | 'completed' | 'error';
+  result?: any | null; 
+  error?: /*ToolError*/ any | string | null; // TODO: Define ToolError if a specific structure is needed
+  timestamp_start: number; 
+  timestamp_end?: number | null; 
+  icon?: string | null;
+  execution_context: ExecutionContext; 
+  tool_request_batch_id?: string | null; 
+}
+
+// **NEW**: Represents individual, timestamped blocks for display within an assistant message.
+export interface DisplayableTimelineEvent {
+  id: string; // Frontend-generated UUID for UI key
+  type: 
+    | 'content_segment'
+    | 'tool_call_block'
+    | 'planning_summary'
+    | 'thinking_summary'
+    | 'reflection_summary';
+  timestamp: number; // Milliseconds UTC, parsed directly from the corresponding backend chunk's `timestamp`.
+  data: 
+    | { text: string, originalChunkId?: string } // For content_segment
+    | { groupedToolResponses: GroupedToolResponse[] } // For tool_call_block
+    | PlanResult // For planning_summary (type from useToolStateandLogic)
+    | ThinkingResult // For thinking_summary (type from useToolStateandLogic)
+    | ReflectionResult; // For reflection_summary (type from useToolStateandLogic)
+  originalChunkIds?: string[];
+}
+
 export interface Message {
   role: 'user' | 'assistant' | 'system' | 'error';
   content: string;
   toolResponses?: DisplayToolResponse[];
   isRetryMessage?: boolean;
-  groupedToolResponses?: GroupedToolResponse[];
   id: string;
   timestamp: number;
   planDetails?: {
@@ -104,6 +138,8 @@ export interface Message {
     events: Array<TimelineEvent>;
     status: 'in_progress' | 'completed' | 'error';
   }>;
+  // **NEW**: Primary source for rendering assistant message components chronologically.
+  displayableEvents?: DisplayableTimelineEvent[]; // Optional because it's built up during streaming
 }
 
 export interface GroupedToolResponse {

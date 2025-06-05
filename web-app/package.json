@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "vue-tsc --noEmit && vite build",
     "preview": "vite preview",
-    "lint": "eslint . --ext .vue,.js,.jsx,.cjs,.mjs,.ts,.tsx,.cts,.mts --fix --ignore-path .gitignore"
+    "lint": "eslint . --ext .vue,.js,.jsx,.cjs,.mjs,.ts,.tsx,.cts,.mts --fix --ignore-path .gitignore",
+    "test": "vitest"
   },
   "dependencies": {
     "@headlessui/vue": "^1.7.0",
@@ -38,6 +39,8 @@
     "eslint-plugin-vue": "^9.0.0",
     "postcss": "^8.4.0",
     "typescript": "^5.0.0",
-    "vite": "^6.3.4"
+    "vite": "^6.3.4",
+    "vitest": "^1.4.0",
+    "jsdom": "^23.0.0"
   }
 }

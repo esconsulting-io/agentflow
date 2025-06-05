@@ -39,7 +39,8 @@ class ReflectionMixin:
             yield StreamChunk(type=ChunkType.ERROR, error={"message": "Reflection not enabled or not configured properly.", "type": "ConfigurationError"}, role=MessageRole.SYSTEM, **execution_context)
             return
 
-        yield StreamChunk(type=ChunkType.REFLECTION_START, role=MessageRole.SYSTEM, **execution_context)
+        ctx = {**execution_context}
+        yield StreamChunk(type=ChunkType.REFLECTION_START, role=MessageRole.SYSTEM, **ctx)
 
         is_adequate = False
         critique_text: Optional[str] = None
@@ -48,7 +49,7 @@ class ReflectionMixin:
         agent_system_prompt = self.system_prompt # Get agent's main system prompt
         
         # --- Initial Critique Phase ---
-        yield StreamChunk(type=ChunkType.SYSTEM, content="Critique phase started.", role=MessageRole.SYSTEM, **execution_context)
+        yield StreamChunk(type=ChunkType.SYSTEM, content="Critique phase started.", role=MessageRole.SYSTEM, **ctx)
         accumulated_critique_json = ""
         critique_llm_call_id = None
         try:
@@ -67,10 +68,10 @@ class ReflectionMixin:
             ]
             params_critique = LLMCallParams.create(
                 messages=critique_messages, call_type=LLMCallType.REFLECTION_PHASE, 
-                llm_config=self.reflection_llm_config, parent_call_id=execution_context.get('call_id'), 
+                llm_config=self.reflection_llm_config, parent_call_id=ctx.get('call_id'), 
                 response_format={"type": "json_object"}, stream=True, agent_name=self.name,
-                conversation_id=execution_context.get('conversation_id'),
-                message_id=execution_context.get('message_id')
+                conversation_id=ctx.get('conversation_id'),
+                message_id=ctx.get('message_id')
             )
             
             # Add timeout specifically for reflection LLM calls
@@ -87,7 +88,7 @@ class ReflectionMixin:
                     if llm_chunk.choices and llm_chunk.choices[0].delta and llm_chunk.choices[0].delta.content:
                         content_part = llm_chunk.choices[0].delta.content
                         accumulated_critique_json += content_part
-                        yield StreamChunk(type=ChunkType.REFLECTION_CRITIQUE_DATA, content=content_part, role=MessageRole.ASSISTANT, **execution_context)
+                        yield StreamChunk(type=ChunkType.REFLECTION_CRITIQUE_DATA, content=content_part, role=MessageRole.ASSISTANT, **ctx)
                         
             except asyncio.TimeoutError:
                 error_msg = f"Reflection critique phase timed out after {timeout_seconds} seconds"
@@ -97,7 +98,7 @@ class ReflectionMixin:
                     self.call_tracker.end_call(call_id=critique_llm_call_id, error=error_msg)
                 # Set to adequate to avoid infinite loops on timeout
                 is_adequate = True
-                yield StreamChunk(type=ChunkType.SYSTEM, content=f"Critique phase timed out. Marking as adequate to proceed.", role=MessageRole.SYSTEM, **execution_context)
+                yield StreamChunk(type=ChunkType.SYSTEM, content=f"Critique phase timed out. Marking as adequate to proceed.", role=MessageRole.SYSTEM, **ctx)
             
             if not final_error_message:
                 if not accumulated_critique_json: raise ValueError("Critique LLM stream returned no content.")
@@ -106,7 +107,7 @@ class ReflectionMixin:
                 is_adequate = critique_data.get("adequate", False)
                 critique_text = critique_data.get("critique")
                 if critique_llm_call_id: self.call_tracker.end_call(call_id=critique_llm_call_id, result=CallResult.success("Critique LLM stream processed"))
-                yield StreamChunk(type=ChunkType.SYSTEM, content=f"Critique phase ended. Adequate: {is_adequate}. Critique: {critique_text}", role=MessageRole.SYSTEM, **execution_context)
+                yield StreamChunk(type=ChunkType.SYSTEM, content=f"Critique phase ended. Adequate: {is_adequate}. Critique: {critique_text}", role=MessageRole.SYSTEM, **ctx)
         except Exception as e_crit:
             final_error_message = f"Error in critique phase: {str(e_crit)}"
             if critique_llm_call_id: self.call_tracker.end_call(call_id=critique_llm_call_id, error=str(e_crit))
@@ -115,7 +116,7 @@ class ReflectionMixin:
         if not final_error_message and not is_adequate:
             max_attempts = self.get_max_reflection_attempts()
             for attempt in range(max_attempts):
-                yield StreamChunk(type=ChunkType.SYSTEM, content=f"Refinement attempt {attempt + 1}/{max_attempts} started.", role=MessageRole.SYSTEM, **execution_context)
+                yield StreamChunk(type=ChunkType.SYSTEM, content=f"Refinement attempt {attempt + 1}/{max_attempts} started.", role=MessageRole.SYSTEM, **ctx)
                 if not critique_text: final_error_message = "Refinement cannot proceed without critique."; break 
 
                 accumulated_refinement_text = ""
@@ -135,9 +136,9 @@ class ReflectionMixin:
                         {"role": "user", "content": full_refinement_user_message}
                     ]
                     llm_config_for_refinement = self.reflection_llm_config 
-                    params_refine = LLMCallParams.create(messages=refinement_messages, call_type=LLMCallType.REFINEMENT_PHASE, llm_config=llm_config_for_refinement, parent_call_id=execution_context.get('call_id'), stream=True, agent_name=self.name,
-                    conversation_id=execution_context.get('conversation_id'),
-                    message_id=execution_context.get('message_id'))
+                    params_refine = LLMCallParams.create(messages=refinement_messages, call_type=LLMCallType.REFINEMENT_PHASE, llm_config=llm_config_for_refinement, parent_call_id=ctx.get('call_id'), stream=True, agent_name=self.name,
+                    conversation_id=ctx.get('conversation_id'),
+                    message_id=ctx.get('message_id'))
                     
                     # Add timeout for refinement LLM calls
                     refinement_timeout = 120.0  # 2 minutes timeout for refinement
@@ -153,7 +154,7 @@ class ReflectionMixin:
                             if llm_chunk.choices and llm_chunk.choices[0].delta and llm_chunk.choices[0].delta.content:
                                 content_part = llm_chunk.choices[0].delta.content
                                 accumulated_refinement_text += content_part
-                                yield StreamChunk(type=ChunkType.REFLECTION_REFINEMENT_DATA, content=content_part, role=MessageRole.ASSISTANT, **execution_context)
+                                yield StreamChunk(type=ChunkType.REFLECTION_REFINEMENT_DATA, content=content_part, role=MessageRole.ASSISTANT, **ctx)
                                 
                     except asyncio.TimeoutError:
                         error_msg = f"Refinement attempt {attempt+1} timed out after {refinement_timeout} seconds"
@@ -168,7 +169,7 @@ class ReflectionMixin:
                     refined_response_text = accumulated_refinement_text.strip()
                     
                     # Re-critique the refined answer
-                    yield StreamChunk(type=ChunkType.SYSTEM, content="Re-critiquing refined answer...", role=MessageRole.SYSTEM, **execution_context)
+                    yield StreamChunk(type=ChunkType.SYSTEM, content="Re-critiquing refined answer...", role=MessageRole.SYSTEM, **ctx)
                     accumulated_recritique_json = ""
                     recritique_llm_call_id = None
                     try:
@@ -180,9 +181,9 @@ class ReflectionMixin:
                             {"role": "system", "content": agent_system_prompt}, # Use main system prompt
                             {"role": "user", "content": formatted_recritique_user_message}
                         ]
-                        params_recrit = LLMCallParams.create(messages=recritique_messages, call_type=LLMCallType.REFLECTION_PHASE, llm_config=self.reflection_llm_config, parent_call_id=execution_context.get('call_id'), response_format={"type": "json_object"}, stream=True, agent_name=self.name,
-                        conversation_id=execution_context.get('conversation_id'),
-                        message_id=execution_context.get('message_id'))
+                        params_recrit = LLMCallParams.create(messages=recritique_messages, call_type=LLMCallType.REFLECTION_PHASE, llm_config=self.reflection_llm_config, parent_call_id=ctx.get('call_id'), response_format={"type": "json_object"}, stream=True, agent_name=self.name,
+                        conversation_id=ctx.get('conversation_id'),
+                        message_id=ctx.get('message_id'))
                         
                         # Add timeout for re-critique LLM calls  
                         recritique_timeout = 120.0  # 2 minutes timeout for re-critique
@@ -206,7 +207,7 @@ class ReflectionMixin:
                                 self.call_tracker.end_call(call_id=recritique_llm_call_id, error=error_msg)
                             # Mark as adequate to avoid infinite loops on timeout
                             is_adequate = True
-                            yield StreamChunk(type=ChunkType.SYSTEM, content="Re-critique timed out. Marking refined answer as adequate.", role=MessageRole.SYSTEM, **execution_context)
+                            yield StreamChunk(type=ChunkType.SYSTEM, content="Re-critique timed out. Marking refined answer as adequate.", role=MessageRole.SYSTEM, **ctx)
                             continue  # Skip to next iteration or end
                             
                         if not accumulated_recritique_json: raise ValueError("Re-critique LLM stream returned no content.")
@@ -215,7 +216,7 @@ class ReflectionMixin:
                         is_adequate = recritique_data.get("adequate", False)
                         critique_text = recritique_data.get("critique", critique_text)
                         if recritique_llm_call_id: self.call_tracker.end_call(call_id=recritique_llm_call_id, result=CallResult.success("Re-critique LLM stream processed"))
-                        yield StreamChunk(type=ChunkType.SYSTEM, content=f"Re-critique complete. Adequate: {is_adequate}. Critique: {critique_text}", role=MessageRole.SYSTEM, **execution_context)
+                        yield StreamChunk(type=ChunkType.SYSTEM, content=f"Re-critique complete. Adequate: {is_adequate}. Critique: {critique_text}", role=MessageRole.SYSTEM, **ctx)
                     except Exception as e_recrit:
                         logger.error(f"Error during re-critique (attempt {attempt+1}): {e_recrit}", exc_info=True)
                         if recritique_llm_call_id: self.call_tracker.end_call(call_id=recritique_llm_call_id, error=str(e_recrit))
@@ -229,12 +230,12 @@ class ReflectionMixin:
                     if refinement_llm_call_id: self.call_tracker.end_call(call_id=refinement_llm_call_id, error=str(e_refine))
                     if attempt == max_attempts - 1: final_error_message = f"Error in final refinement attempt: {str(e_refine)}"
                     continue # Try next attempt
-                yield StreamChunk(type=ChunkType.SYSTEM, content=f"Refinement attempt {attempt + 1} ended.", role=MessageRole.SYSTEM, **execution_context)
+                yield StreamChunk(type=ChunkType.SYSTEM, content=f"Refinement attempt {attempt + 1} ended.", role=MessageRole.SYSTEM, **ctx)
                 if is_adequate: break 
         
         reflection_outcome = ReflectionOutcome(is_adequate=is_adequate, critique=critique_text, refined_response=refined_response_text if refined_response_text != agent_answer_to_reflect_on else None, error=final_error_message)
-        yield StreamChunk(type=ChunkType.REFLECTION_RESULT, result=reflection_outcome.model_dump(), role=MessageRole.SYSTEM, **execution_context)
-        yield StreamChunk(type=ChunkType.REFLECTION_END, role=MessageRole.SYSTEM, **execution_context)
+        yield StreamChunk(type=ChunkType.REFLECTION_RESULT, result=reflection_outcome.model_dump(), role=MessageRole.SYSTEM, **ctx)
+        yield StreamChunk(type=ChunkType.REFLECTION_END, role=MessageRole.SYSTEM, **ctx)
 
     async def _process_reflection(
         self,

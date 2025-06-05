@@ -235,7 +235,8 @@ class ToolExecutor:
         agent_call_id: str,
         agent_parent_call_id: str | None,
         agent_root_call_id: str,
-        invoking_agent_name: str
+        invoking_agent_name: str,
+        tool_request_batch_id: str | None = None
     ) -> ToolResponse:
         self.logger.debug(f"Executing tool: {tool_name} (LLM ID: {llm_tool_call_id}) for agent_call_id: {agent_call_id} by agent: {invoking_agent_name}")
         
@@ -261,7 +262,8 @@ class ToolExecutor:
                     parent_call_id=agent_parent_call_id, root_call_id=agent_root_call_id,
                     agent_name=invoking_agent_name,
                     execution_level=current_execution_level, 
-                    tool_name=tool_name, tool_call_id=llm_tool_call_id
+                    tool_name=tool_name, tool_call_id=llm_tool_call_id,
+                    tool_request_batch_id=tool_request_batch_id
                 )
                 try:
                     await self.stream_handler(error_chunk)
@@ -282,7 +284,8 @@ class ToolExecutor:
                     conversation_id=conversation_id, message_id=message_id, call_id=agent_call_id,
                     parent_call_id=agent_parent_call_id, root_call_id=agent_root_call_id,
                     agent_name=invoking_agent_name,
-                    execution_level=current_execution_level, tool_name=tool_name, tool_call_id=llm_tool_call_id
+                    execution_level=current_execution_level, tool_name=tool_name, tool_call_id=llm_tool_call_id,
+                    tool_request_batch_id=tool_request_batch_id
                 )
                 try:
                     await self.stream_handler(error_chunk)
@@ -303,7 +306,8 @@ class ToolExecutor:
                     conversation_id=conversation_id, message_id=message_id, call_id=agent_call_id,
                     parent_call_id=agent_parent_call_id, root_call_id=agent_root_call_id,
                     agent_name=invoking_agent_name,
-                    execution_level=current_execution_level, tool_name=tool_name, tool_call_id=current_tool_execution_id
+                    execution_level=current_execution_level, tool_name=tool_name, tool_call_id=current_tool_execution_id,
+                    tool_request_batch_id=tool_request_batch_id
                 )
                 self.logger.info(f"🚀 EMITTING TOOL_START CHUNK: {tool_name} (ID: {current_tool_execution_id}) to stream_handler: {self.stream_handler is not None}")
                 await self.stream_handler(start_chunk)
@@ -426,7 +430,8 @@ class ToolExecutor:
                                 conversation_id=conversation_id, message_id=message_id, call_id=agent_call_id,
                                 parent_call_id=agent_parent_call_id, root_call_id=agent_root_call_id,
                                 agent_name=invoking_agent_name,
-                                execution_level=current_execution_level, tool_name=tool_name, tool_call_id=current_tool_execution_id
+                                execution_level=current_execution_level, tool_name=tool_name, tool_call_id=current_tool_execution_id,
+                                tool_request_batch_id=tool_request_batch_id
                             )
                             await self.stream_handler(chunk)
                         final_result_for_agent_history = content_str
@@ -438,7 +443,8 @@ class ToolExecutor:
                                 conversation_id=conversation_id, message_id=message_id, call_id=agent_call_id,
                                 parent_call_id=agent_parent_call_id, root_call_id=agent_root_call_id,
                                 agent_name=invoking_agent_name,
-                                execution_level=current_execution_level, tool_name=tool_name, tool_call_id=current_tool_execution_id
+                                execution_level=current_execution_level, tool_name=tool_name, tool_call_id=current_tool_execution_id,
+                                tool_request_batch_id=tool_request_batch_id
                             )
                             await self.stream_handler(chunk)
                         final_result_for_agent_history = yielded_item
@@ -456,7 +462,8 @@ class ToolExecutor:
                     parent_call_id=agent_parent_call_id, root_call_id=agent_root_call_id,
                     agent_name=invoking_agent_name,
                     execution_level=current_execution_level, tool_name=tool_name, tool_call_id=current_tool_execution_id,
-                    is_final_chunk=True 
+                    is_final_chunk=True,
+                    tool_request_batch_id=tool_request_batch_id
                 )
                 self.logger.info(f"🏁 EMITTING TOOL_END CHUNK: {tool_name} (ID: {current_tool_execution_id}) result: {tool_end_result_display[:100]}")
                 await self.stream_handler(end_chunk)
@@ -471,7 +478,8 @@ class ToolExecutor:
                     conversation_id=conversation_id, message_id=message_id, call_id=agent_call_id,
                     parent_call_id=agent_parent_call_id, root_call_id=agent_root_call_id,
                     agent_name=invoking_agent_name,
-                    execution_level=current_execution_level, tool_name=tool_name, tool_call_id=current_tool_execution_id
+                    execution_level=current_execution_level, tool_name=tool_name, tool_call_id=current_tool_execution_id,
+                    tool_request_batch_id=tool_request_batch_id
                 )
                 try: await self.stream_handler(error_chunk)
                 except Exception as e_stream: self.logger.error(f"Error streaming retry-failed error chunk for {tool_name}: {e_stream}")
@@ -487,7 +495,8 @@ class ToolExecutor:
                     conversation_id=conversation_id, message_id=message_id, call_id=agent_call_id,
                     parent_call_id=agent_parent_call_id, root_call_id=agent_root_call_id,
                     agent_name=invoking_agent_name,
-                    execution_level=current_execution_level, tool_name=tool_name, tool_call_id=current_tool_execution_id
+                    execution_level=current_execution_level, tool_name=tool_name, tool_call_id=current_tool_execution_id,
+                    tool_request_batch_id=tool_request_batch_id
                 )
                 try: await self.stream_handler(error_chunk)
                 except Exception as e_stream: self.logger.error(f"Error streaming timeout error chunk for {tool_name}: {e_stream}")
@@ -505,7 +514,8 @@ class ToolExecutor:
                     conversation_id=conversation_id, message_id=message_id, call_id=agent_call_id,
                     parent_call_id=agent_parent_call_id, root_call_id=agent_root_call_id,
                     agent_name=invoking_agent_name,
-                    execution_level=current_execution_level, tool_name=tool_name, tool_call_id=current_tool_execution_id
+                    execution_level=current_execution_level, tool_name=tool_name, tool_call_id=current_tool_execution_id,
+                    tool_request_batch_id=tool_request_batch_id
                 )
                 try: await self.stream_handler(error_chunk)
                 except Exception as e_stream: self.logger.error(f"Error streaming cancellation error chunk for {tool_name}: {e_stream}")
@@ -521,7 +531,8 @@ class ToolExecutor:
                     conversation_id=conversation_id, message_id=message_id, call_id=agent_call_id,
                     parent_call_id=agent_parent_call_id, root_call_id=agent_root_call_id,
                     agent_name=invoking_agent_name,
-                    execution_level=current_execution_level, tool_name=tool_name, tool_call_id=current_tool_execution_id
+                    execution_level=current_execution_level, tool_name=tool_name, tool_call_id=current_tool_execution_id,
+                    tool_request_batch_id=tool_request_batch_id
                 )
                 try:
                     await self.stream_handler(error_chunk)
@@ -555,6 +566,9 @@ class ToolExecutor:
         """Executes multiple tools concurrently and returns their collated results."""
         self.logger.debug(f"Executing {len(tool_calls)} tools concurrently for agent_call_id: {agent_call_id}")
         tasks = []
+        # Generate a shared batch ID if multiple tools are invoked concurrently
+        import uuid
+        batch_id: str | None = f"batch_{uuid.uuid4().hex[:8]}" if len(tool_calls) > 1 else None
         for llm_tc_id, tool_info in tool_calls.items():
             task = self.execute_tool(
                 tool_name=tool_info["name"],
@@ -565,7 +579,8 @@ class ToolExecutor:
                 agent_call_id=agent_call_id,
                 agent_parent_call_id=agent_parent_call_id,
                 agent_root_call_id=agent_root_call_id,
-                invoking_agent_name=invoking_agent_name
+                invoking_agent_name=invoking_agent_name,
+                tool_request_batch_id=batch_id
             )
             tasks.append(task)
         
