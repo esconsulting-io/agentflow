@@ -187,10 +187,10 @@ const liveSubAgentTimelines = computed(() => props.subAgentTimelines);
                       aria-hidden="true" 
                     />
                     <div 
-                      :class="{ 'status-text-animated': ['thinking','planning','tool','reflection'].includes(lastMessageStatusContext.type) }"
+                      :class="{ 'status-text-animated': ['thinking','planning','tool','reflection','default'].includes(lastMessageStatusContext.type) }"
                       :data-text="lastMessageStatusContext.text"
                     >
-                      {{ lastMessageStatusContext.text }}
+                      {{ lastMessageStatusContext.text.endsWith('...') ? lastMessageStatusContext.text.slice(0, -3) : lastMessageStatusContext.text }}
                     </div>
                   </div>
                 </div>
@@ -260,7 +260,7 @@ const liveSubAgentTimelines = computed(() => props.subAgentTimelines);
                         <div class="mb-2 flex items-center text-xs font-medium">
                           <CheckCircleIcon v-if="asReflect(eventItem).is_adequate" class="h-4 w-4 mr-1.5 text-green-500 flex-shrink-0" />
                           <XCircleIcon v-else class="h-4 w-4 mr-1.5 text-red-500 flex-shrink-0" />
-                          <span :class="asReflect(eventItem).is_adequate ? 'text-green-700' : 'text-red-700'">
+                          <span class="text-gray-700">
                             {{ asReflect(eventItem).is_adequate ? 'Response deemed adequate' : 'Response deemed inadequate' }}
                           </span>
                         </div>
@@ -308,8 +308,8 @@ const liveSubAgentTimelines = computed(() => props.subAgentTimelines);
         </div>
         <div class="flex-1">
           <div class="flex items-center space-x-3">
-            <div class="status-text-animated">
-              {{ lastMessageStatusContext.text || "Processing..." }}
+            <div class="status-text-animated" :data-text="lastMessageStatusContext.text || 'Processing...'">
+              {{ (lastMessageStatusContext.text || "Processing...").endsWith('...') ? (lastMessageStatusContext.text || "Processing...").slice(0, -3) : (lastMessageStatusContext.text || "Processing...") }}
             </div>
           </div>
         </div>
@@ -588,6 +588,26 @@ button:focus-visible {
   100% {
     background-position: calc(200px + 100%) 0;
   }
+}
+
+/* Animated ellipsis for status text */
+.status-text-animated {
+  position: relative;
+}
+
+.status-text-animated[data-text$="..."]::after {
+  content: "";
+  position: absolute;
+  left: calc(100% - 3ch);
+  animation: ellipsis 1.5s infinite;
+}
+
+@keyframes ellipsis {
+  0% { content: ""; }
+  25% { content: "."; }
+  50% { content: ".."; }
+  75% { content: "..."; }
+  100% { content: ""; }
 }
 
 .shimmer {

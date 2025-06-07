@@ -308,7 +308,7 @@ const filteredEvents = computed(() => {
                  <div class="mb-2 flex items-center text-xs font-medium">
                   <CheckCircleIcon v-if="getParsedReflectionForEvent((event as TimelineReflectionContentEvent).parsedResult)?.is_adequate" class="h-4 w-4 mr-1.5 text-green-500 flex-shrink-0" />
                   <XCircleIcon v-else class="h-4 w-4 mr-1.5 text-red-500 flex-shrink-0" />
-                  <span :class="getParsedReflectionForEvent((event as TimelineReflectionContentEvent).parsedResult)?.is_adequate ? 'text-green-700' : 'text-red-700'">
+                  <span class="text-gray-700">
                       {{ getParsedReflectionForEvent((event as TimelineReflectionContentEvent).parsedResult)?.is_adequate ? 'Response deemed adequate' : 'Response deemed inadequate' }}
                   </span>
                  </div>
@@ -365,7 +365,8 @@ const filteredEvents = computed(() => {
                     'bg-red-100 text-red-700': subAgentTimelines[(event as TimelineToolEvent).data.tool_call_id!]?.status === 'error',
                     'bg-yellow-100 text-yellow-700': subAgentTimelines[(event as TimelineToolEvent).data.tool_call_id!]?.status === 'in_progress',
                   }">
-              {{ subAgentTimelines[(event as TimelineToolEvent).data.tool_call_id!]?.status || 'loading...' }}
+              <span v-if="subAgentTimelines[(event as TimelineToolEvent).data.tool_call_id!]?.status === 'in_progress'">processing<span class="animated-ellipsis"></span></span>
+              <span v-else>{{ subAgentTimelines[(event as TimelineToolEvent).data.tool_call_id!]?.status || 'loading' }}<span v-if="!subAgentTimelines[(event as TimelineToolEvent).data.tool_call_id!]?.status" class="animated-ellipsis"></span></span>
             </span>
           </div>
           <AgentTimelineDisplay
@@ -390,8 +391,9 @@ const filteredEvents = computed(() => {
             </div>
             <div v-if="(event as TimelineToolEvent).data.result !== undefined && (event as TimelineToolEvent).data.result !== null">
               <strong class="text-xs">Result:</strong>
-              <div class="bg-white p-2 rounded text-xs font-mono text-gray-700 border border-gray-200 break-words overflow-x-auto">
-                {{ formatResult((event as TimelineToolEvent).data.result) }}
+              <div class="bg-white p-2 rounded text-xs border border-gray-200 break-words overflow-x-auto">
+                <span v-if="(event as TimelineToolEvent).data.result === 'Processing...'" class="text-gray-700">Processing<span class="animated-ellipsis"></span></span>
+                <span v-else class="font-mono text-gray-700">{{ formatResult((event as TimelineToolEvent).data.result) }}</span>
               </div>
             </div>
              <div v-if="(event as TimelineToolEvent).data.status" class="mt-1">
@@ -401,7 +403,8 @@ const filteredEvents = computed(() => {
                       'bg-red-100 text-red-700': (event as TimelineToolEvent).data.status === 'error',
                       'bg-yellow-100 text-yellow-700': (event as TimelineToolEvent).data.status === 'processing'
                     }">
-                {{ (event as TimelineToolEvent).data.status }}
+                <span v-if="(event as TimelineToolEvent).data.status === 'processing'">processing<span class="animated-ellipsis"></span></span>
+                <span v-else>{{ (event as TimelineToolEvent).data.status }}</span>
               </span>
             </div>
           </div>
@@ -427,7 +430,7 @@ const filteredEvents = computed(() => {
            class="bg-blue-50 rounded-lg p-3 border border-blue-200 text-blue-700">
         <div class="flex items-center gap-2 mb-2">
           <LightBulbIcon class="h-4 w-4 text-blue-500 animate-pulse" />
-          <div class="text-xs font-medium">Thinking...</div>
+          <div class="text-xs font-medium">Thinking<span class="animated-ellipsis"></span></div>
         </div>
         <div class="text-sm prose prose-sm break-words" v-html="getMarkedContent((event as TimelineThoughtEvent).content || '')"></div>
       </div>
@@ -459,6 +462,24 @@ const filteredEvents = computed(() => {
 .overflow-x-auto {
   overflow-x: auto;
   max-width: 100%;
+}
+
+/* Animated ellipsis for processing states */
+.animated-ellipsis {
+  display: inline-block;
+}
+
+.animated-ellipsis::after {
+  content: "";
+  animation: ellipsis 1.5s infinite;
+}
+
+@keyframes ellipsis {
+  0% { content: ""; }
+  25% { content: "."; }
+  50% { content: ".."; }
+  75% { content: "..."; }
+  100% { content: ""; }
 }
 
 .prose pre {

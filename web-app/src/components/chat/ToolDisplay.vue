@@ -177,6 +177,8 @@ const getStatusText = (status: string | undefined) => {
   return 'Tool';
 };
 
+const isProcessing = (status: string | undefined) => status === 'processing';
+
 // --- Computed property to get combined timeline events for a sub-agent group ---
 const getTimelineEventsForGroup = (groupId: string | undefined): TimelineEvent[] => {
   if (!groupId || !props.subAgentTimelines || !props.subAgentTimelines[groupId]) {
@@ -378,7 +380,7 @@ const getFilteredTimelineEventsForGroup = (groupId: string | undefined): Timelin
                 {{ group.calls.length }} calls
               </span>
               <span class="text-xs text-gray-500">
-                {{ getStatusText(group.status) }}
+                {{ getStatusText(group.status) }}<span v-if="isProcessing(group.status)" class="animated-ellipsis"></span>
               </span>
             </div>
           </div>
@@ -444,11 +446,12 @@ const getFilteredTimelineEventsForGroup = (groupId: string | undefined): Timelin
                 <!-- Result -->
                 <div v-if="tool.result !== undefined && tool.result !== null" class="mb-3">
                   <div class="text-xs font-medium text-gray-600 mb-2">Result</div>
-                  <div class="bg-white rounded-lg p-3 text-sm font-mono text-gray-700 border border-gray-200">
+                  <div class="bg-white rounded-lg p-3 text-sm border border-gray-200">
                     <div v-if="typeof tool.result === 'string'">
-                      {{ tool.result }}
+                      <span v-if="tool.result === 'Processing...'" class="text-gray-700">Processing<span class="animated-ellipsis"></span></span>
+                      <span v-else class="font-mono text-gray-700">{{ tool.result }}</span>
                     </div>
-                    <pre v-else class="overflow-x-auto">{{ formatResult(tool.result) }}</pre>
+                    <pre v-else class="overflow-x-auto font-mono text-gray-700">{{ formatResult(tool.result) }}</pre>
                   </div>
                 </div>
 
@@ -486,7 +489,7 @@ const getFilteredTimelineEventsForGroup = (groupId: string | undefined): Timelin
                         />
                       </div>
                       <span class="text-xs text-gray-500">
-                        {{ getStatusText(tool.status) }}
+                        {{ getStatusText(tool.status) }}<span v-if="isProcessing(tool.status)" class="animated-ellipsis"></span>
                       </span>
                     </div>
                   </div>
@@ -505,11 +508,12 @@ const getFilteredTimelineEventsForGroup = (groupId: string | undefined): Timelin
                     <!-- Result -->
                     <div v-if="tool.result !== undefined && tool.result !== null">
                       <div class="text-xs font-medium text-gray-600 mb-2">Result</div>
-                      <div class="bg-gray-50 rounded p-2 text-sm font-mono text-gray-700 border border-gray-100">
+                      <div class="bg-gray-50 rounded p-2 text-sm border border-gray-100">
                         <div v-if="typeof tool.result === 'string'">
-                          {{ tool.result }}
+                          <span v-if="tool.result === 'Processing...'" class="text-gray-700">Processing<span class="animated-ellipsis"></span></span>
+                          <span v-else class="font-mono text-gray-700">{{ tool.result }}</span>
                         </div>
-                        <pre v-else class="overflow-x-auto">{{ formatResult(tool.result) }}</pre>
+                        <pre v-else class="overflow-x-auto font-mono text-gray-700">{{ formatResult(tool.result) }}</pre>
                       </div>
                     </div>
                     <!-- Error -->
@@ -560,5 +564,23 @@ const getFilteredTimelineEventsForGroup = (groupId: string | undefined): Timelin
   white-space: pre-wrap;
   word-wrap: break-word;
   overflow-x: auto;
+}
+
+/* Animated ellipsis for processing states */
+.animated-ellipsis {
+  display: inline-block;
+}
+
+.animated-ellipsis::after {
+  content: "";
+  animation: ellipsis 1.5s infinite;
+}
+
+@keyframes ellipsis {
+  0% { content: ""; }
+  25% { content: "."; }
+  50% { content: ".."; }
+  75% { content: "..."; }
+  100% { content: ""; }
 }
 </style>
