@@ -56,6 +56,7 @@ interface UseChatApiAndStreamOptions {
   addToolCallPlaceholder: (message: Message, chunk: StreamChunk) => void;
   updateToolResponse: (message: Message, chunk: StreamChunk) => void;
   updateSubAgentContent: (message: Message, chunk: StreamChunk) => void;
+  updateToolProgress: (message: Message, chunk: StreamChunk) => void;
   clearToolState: () => void;
   thinkingState: UnwrapNestedRefs<any>;
   plannerState: UnwrapNestedRefs<any>;
@@ -224,6 +225,7 @@ export function useChatApiAndStream({
   addToolCallPlaceholder,
   updateToolResponse,
   updateSubAgentContent,
+  updateToolProgress,
   clearToolState,
   thinkingState,
   plannerState,
@@ -423,13 +425,21 @@ export function useChatApiAndStream({
 
       const routeToUpdateSubAgentContent = 
         agentName !== PRIMARY_AGENT_NAME && agentName !== 'Unknown' ||
-        (data.type === 'tool_start' || data.type === 'tool_end') && parentCallId;
+        (data.type === 'tool_start' || data.type === 'tool_end') && parentCallId ||
+        (data.type === 'tool_progress' && data.tool_call_id); // Route tool progress to tool containers
 
       DEBUG && console.log(`[API Stream] Chunk type: ${data.type}, ExecutionLevel: ${executionLevel}, Agent: ${agentName}, ParentCallId: ${parentCallId}, routeToUpdateSubAgentContent: ${routeToUpdateSubAgentContent}`);
 
       if (routeToUpdateSubAgentContent) {
           console.log(`[DEBUG ROUTING] Routing ${data.type} chunk from ${agentName} to updateSubAgentContent`);
           updateSubAgentContent(targetMessage, data);
+          
+          // Handle tool progress specifically
+          if (data.type === 'tool_progress') {
+              console.log(`[DEBUG ROUTING] Also routing tool_progress chunk to updateToolProgress`);
+              updateToolProgress(targetMessage, data);
+          }
+          
           // Indicator logic for sub-agent's internal phases
           if (data.agent_name && data.agent_name !== PRIMARY_AGENT_NAME) {
               const subAgentDisplayName = getAgentDisplayName(data);
@@ -470,7 +480,12 @@ export function useChatApiAndStream({
 
               case 'content':
                   const contentChunk = data as ContentChunk;
-                  if (contentChunk.role === 'assistant' && agentName === PRIMARY_AGENT_NAME) {
+                  
+                  // Check if this content chunk belongs to a tool (has tool_call_id)
+                  if (contentChunk.tool_call_id) {
+                      DEBUG && console.log(`[DEBUG ROUTING] Content chunk with tool_call_id ${contentChunk.tool_call_id} - routing to updateSubAgentContent`);
+                      updateSubAgentContent(targetMessage, data);
+                  } else if (contentChunk.role === 'assistant' && agentName === PRIMARY_AGENT_NAME) {
                       if (contentChunk.content) { // Ensure content is not empty or null
                           targetMessage.displayableEvents!.push({
                               id: `cs-${contentChunk.chunk_id || Date.now()}`,
@@ -528,6 +543,12 @@ export function useChatApiAndStream({
                   if (teChunk.execution_level !== 'sub_agent' && activePrimaryToolCalls.size === 0) {
                       clearIndicatorWithTiming();
                   }
+                  break;
+
+              case 'tool_progress':
+                  // Tool progress chunks are handled by the routing logic above
+                  // They get routed to updateSubAgentContent since they have tool_call_id
+                  DEBUG && console.log(`[API Stream] Tool progress chunk processed for tool_call_id: ${(data as any).tool_call_id}`);
                   break;
             
               case 'planning_result':
@@ -770,11 +791,15 @@ export function useChatApiAndStream({
               };
               console.log('[DEBUG] Payload being sent to backend:', JSON.stringify(payloadForBackend, null, 2));
 
+              // Use extended timeout for all requests since agents can call any tool including deep_research
+              const requestTimeout = 1800000; // 30 minutes timeout for all requests
+              console.log(`[DEBUG] Using extended ${requestTimeout/1000}s timeout for all requests`);
+
               const response = await fetch('/api/agent', {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify(payloadForBackend),
-                  signal: AbortSignal.timeout(120000)
+                  signal: AbortSignal.timeout(requestTimeout)
               });
 
               console.log('[DEBUG] Response received:', {
@@ -950,6 +975,10 @@ export function useChatApiAndStream({
       toolResponse.retryCount = (toolResponse.retryCount || 0) + 1;
 
       try {
+          // Use extended timeout for all tool retries since any tool can be long-running
+          const retryTimeout = 1800000; // 30 minutes timeout for all retries
+          console.log(`[DEBUG] Retrying ${toolResponse.name} - using ${retryTimeout/1000}s timeout`);
+
           const response = await fetch('/api/retry-tool', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
@@ -958,7 +987,8 @@ export function useChatApiAndStream({
                   execution_id: toolResponse.execution_id,
                   name: toolResponse.name,
                   arguments: toolResponse.arguments
-              })
+              }),
+              signal: AbortSignal.timeout(retryTimeout)
           });
           if (!response.ok) {
               let detail = 'Retry request failed'; try { const d = await response.json(); detail = d.detail || `Status: ${response.status}`; } catch { detail = `Status: ${response.status}`; } throw new Error(detail);

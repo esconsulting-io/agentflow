@@ -73,7 +73,6 @@ class StreamChunk:
 
     # Reflection / answer versioning
     reflection_attempt: Optional[int] = None  # 0 for first candidate answer, increments on each refinement cycle
-    is_final_chunk: Optional[bool] = None     # True on the content chunk that ultimately passes reflection
 
     def __post_init__(self):
         """Set default role if not provided"""
@@ -290,6 +289,7 @@ class ChunkType(str, Enum):
     # Tool lifecycle
     TOOL_START = "tool_start"
     TOOL_END = "tool_end"
+    TOOL_PROGRESS = "tool_progress"  # Tool progress updates for streaming tools
     
     # Agent response lifecycle
     AGENT_RESPONSE_START = "agent_response_start"
@@ -354,6 +354,68 @@ class ChunkType(str, Enum):
     
     # Turn boundaries (for conversation flow)
     TURN_BOUNDARY = "turn_boundary"
+    
+    # Research tool lifecycle
+    RESEARCH_START = "research_start"
+    RESEARCH_ITERATION_START = "research_iteration_start"
+    RESEARCH_ITERATION_END = "research_iteration_end"
+    RESEARCH_QUERY_GENERATION = "research_query_generation"
+    RESEARCH_SEARCH_EXECUTION = "research_search_execution"
+    RESEARCH_ANALYSIS = "research_analysis"
+    RESEARCH_COMPLETION_CHECK = "research_completion_check"
+    RESEARCH_SYNTHESIS = "research_synthesis"
+    RESEARCH_END = "research_end"
+    
+    # Research phases (optional)
+    RESEARCH_PLANNING_START = "research_planning_start"
+    RESEARCH_PLANNING_DATA = "research_planning_data"
+    RESEARCH_PLANNING_END = "research_planning_end"
+    RESEARCH_THINKING_START = "research_thinking_start"
+    RESEARCH_THINKING_DATA = "research_thinking_data"
+    RESEARCH_THINKING_END = "research_thinking_end"
+    RESEARCH_REFLECTION_START = "research_reflection_start"
+    RESEARCH_REFLECTION_DATA = "research_reflection_data"
+    RESEARCH_REFLECTION_END = "research_reflection_end"
+
+
+class PhaseStatus(str, Enum):
+    """Universal status states for tool progress phases."""
+    PENDING = "pending"      # Phase defined but not started
+    RUNNING = "running"      # Phase currently executing
+    COMPLETED = "completed"  # Phase finished successfully  
+    FAILED = "failed"        # Phase encountered error
+    CANCELLED = "cancelled"  # Phase cancelled before completion
+    SKIPPED = "skipped"      # Phase conditionally skipped
+
+
+class VisualTreatment(str, Enum):
+    """Visual treatment for tool progress phases - separates logic from presentation."""
+    NEUTRAL = "neutral"      # Gray icon, neutral background
+    SUCCESS = "success"      # Green icon, neutral background  
+    ERROR = "error"          # Red icon, neutral background
+    ACTIVE = "active"        # Blue icon + animation, neutral background
+    WARNING = "warning"      # Yellow/orange icon, neutral background
+    INFO = "info"            # Blue icon (no animation), neutral background
+
+
+@dataclass 
+class ToolProgressChunk:
+    """
+    Chunk for streaming tool progress updates.
+    Allows tools to provide real-time execution phase updates.
+    """
+    # Required fields (no defaults first)
+    tool_call_id: str                           # Associates with specific tool execution
+    phase: str                                  # Unique phase identifier ("planning", "search_1", "analysis")
+    phase_name: str                             # Human-readable phase name ("Planning", "Web Search", "Gap Analysis")
+    status: PhaseStatus                         # Universal status using enum
+    visual: VisualTreatment                     # Visual treatment for frontend
+    message: str                                # Detailed status message
+    
+    # Fields with defaults
+    type: ChunkType = ChunkType.TOOL_PROGRESS
+    metadata: Dict[str, Any] = field(default_factory=dict)
+    timestamp: datetime = field(default_factory=datetime.utcnow)
 
 
 class ErrorOrigin(str, Enum):
@@ -570,6 +632,19 @@ class ReflectionOutcome(BaseModel):
     error: Optional[str] = Field(default=None, description="Error message if reflection failed")
 
 
+class ResearchOutcome(BaseModel):
+    """Final outcome from deep research tool."""
+    summary: str = Field(description="Comprehensive research summary")
+    detailed_findings: List[str] = Field(default_factory=list, description="Detailed findings from research")
+    sources: List[Dict[str, Any]] = Field(default_factory=list, description="Source information and citations")
+    citations: List[str] = Field(default_factory=list, description="Formatted citations")
+    confidence_score: float = Field(description="Overall confidence in research quality (0.0-1.0)")
+    iterations_used: int = Field(description="Number of research iterations performed")
+    search_queries_tried: List[str] = Field(default_factory=list, description="All search queries attempted")
+    knowledge_gaps_identified: List[str] = Field(default_factory=list, description="Remaining knowledge gaps")
+    research_metadata: Dict[str, Any] = Field(default_factory=dict, description="Additional research metadata")
+
+
 # --- Refinement Models ---
 # NOTE: Refinement models removed - refinement is now handled by continuing 
 # the conversation with critique instead of separate LLM calls
@@ -668,6 +743,8 @@ class LLMCallType(str, Enum):
     THINKING_PHASE = "thinking_phase"
     AGENT_RUN = "agent_run"
     LLM_CONTENT = "llm_content"
+    REFINEMENT = "refinement"
+    FINAL_RESPONSE = "final_response"  # Final response phase (was COMPLETION)
 
 
 class ReasoningPhase(str, Enum):

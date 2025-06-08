@@ -141,7 +141,7 @@ class ReflectionMixin:
                     message_id=ctx.get('message_id'))
                     
                     # Add timeout for refinement LLM calls
-                    refinement_timeout = 120.0  # 2 minutes timeout for refinement
+                    refinement_timeout = 600.0  # 10 minutes timeout for refinement (extended for deep research)
                     logger.debug(f"Starting refinement LLM call with {refinement_timeout}s timeout")
                     
                     try:
@@ -186,7 +186,7 @@ class ReflectionMixin:
                         message_id=ctx.get('message_id'))
                         
                         # Add timeout for re-critique LLM calls  
-                        recritique_timeout = 120.0  # 2 minutes timeout for re-critique
+                        recritique_timeout = 600.0  # 10 minutes timeout for re-critique (extended for deep research)
                         logger.debug(f"Starting re-critique LLM call with {recritique_timeout}s timeout")
                         
                         try:

@@ -610,7 +610,8 @@ def tool(
         retry_config = RetryConfig()
 
     def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
-        if not asyncio.iscoroutinefunction(func):
+        # Check for both coroutine functions AND async generator functions
+        if not (asyncio.iscoroutinefunction(func) or inspect.isasyncgenfunction(func)):
             logger.warning(
                 f"Tool function '{func.__name__}' is not async. "
                 f"Consider making it async for better performance."
@@ -638,69 +639,142 @@ def tool(
             registry_manager.add_registration(registration)
             
             @wraps(func)
-            async def wrapper(*args, **kwargs):
+            def wrapper(*args, **kwargs):
                 try:
                     # logger.debug(f"Executing tool '{registration['name']}' via wrapper") # Redundant if BaseTool logs
-                    if asyncio.iscoroutinefunction(func):
-                        return await func(*args, **kwargs)
+                    # Handle different function types properly
+                    if inspect.isasyncgenfunction(func):
+                        # For async generator functions, call directly and return the generator
+                        # DO NOT await - we want to return the async generator object
+                        return func(*args, **kwargs)
+                    elif asyncio.iscoroutinefunction(func):
+                        # For regular async functions, we need to return a coroutine
+                        async def async_wrapper():
+                            return await func(*args, **kwargs)
+                        return async_wrapper()
                     else:
-                        loop = asyncio.get_running_loop()
-                        return await loop.run_in_executor(None, func, *args, **kwargs) # Pass args correctly
+                        # For sync functions, we need to return a coroutine that runs in executor
+                        async def sync_wrapper():
+                            loop = asyncio.get_running_loop()
+                            return await loop.run_in_executor(None, lambda: func(*args, **kwargs))
+                        return sync_wrapper()
                 except Exception as e:
-                    # Check if we should inject documentation content into the error
-                    logger.debug(f"Tool '{registration['name']}' raised exception: {type(e).__name__}: {e}")
-                    logger.debug(f"inject_context_on_error = {inject_context_on_error}")
-                    
-                    if inject_context_on_error:
-                        # Extract documentation link from the original function's docstring
-                        if func.__doc__:
-                            doc_link = None
-                            doc_content = None
-                            try:
-                                logger.debug(f"Extracting documentation link from docstring for tool '{registration['name']}'")
-                                doc_link = extract_documentation_link(func.__doc__)
-                                logger.debug(f"Found documentation link: {doc_link}")
-                                if doc_link:
-                                    doc_content = await get_documentation_content(doc_link)
-                                    logger.debug(f"Retrieved documentation content: {doc_content[:100] if doc_content else None}...")
-                            except Exception as doc_error:
-                                # Don't let documentation extraction errors break the original error
-                                logger.warning(f"Failed to inject documentation for tool '{registration['name']}': {doc_error}")
-                                
-                            # Now handle the error wrapping outside the documentation extraction try-catch
-                            if doc_content:
-                                # If it's already a ToolError, enhance it with documentation
-                                if isinstance(e, ToolError) and not hasattr(e, 'documentation_content'):
-                                    logger.debug("Enhancing existing ToolError with documentation")
-                                    # Create a new ToolError with documentation content
-                                    new_error = type(e)(
-                                        message=e.message,
-                                        tool_name=e.tool_name,
-                                        details=e.details,
-                                        is_retryable=e.is_retryable,
-                                        error_type=e.error_type,
-                                        inputs=getattr(e, 'inputs', None),
-                                        documentation_content=doc_content
-                                    )
-                                    # Copy any additional attributes
-                                    for attr in dir(e):
-                                        if not attr.startswith('_') and attr not in ['message', 'tool_name', 'details', 'is_retryable', 'error_type', 'inputs', 'documentation_content']:
-                                            if hasattr(e, attr) and not hasattr(new_error, attr):
-                                                setattr(new_error, attr, getattr(e, attr))
-                                    raise new_error from e
-                                # If it's not a ToolError, wrap it in one with documentation
-                                elif not isinstance(e, ToolError):
-                                    logger.debug("Wrapping exception in ToolError with documentation")
-                                    
-                                    # Create ToolError with documentation
-                                    tool_error = ToolError(
-                                        message=str(e),
-                                        tool_name=registration['name'],
-                                        error_type=type(e).__name__,
-                                        documentation_content=doc_content
-                                    )
-                                    raise tool_error from e
-                    raise
+                    # For async generator functions, we need to return an async generator that yields the error
+                    if inspect.isasyncgenfunction(func):
+                        async def error_generator():
+                            # Check if we should inject documentation content into the error
+                            logger.debug(f"Tool '{registration['name']}' raised exception: {type(e).__name__}: {e}")
+                            logger.debug(f"inject_context_on_error = {inject_context_on_error}")
+                            
+                            if inject_context_on_error:
+                                # Extract documentation link from the original function's docstring
+                                if func.__doc__:
+                                    doc_link = None
+                                    doc_content = None
+                                    try:
+                                        logger.debug(f"Extracting documentation link from docstring for tool '{registration['name']}'")
+                                        doc_link = extract_documentation_link(func.__doc__)
+                                        logger.debug(f"Found documentation link: {doc_link}")
+                                        if doc_link:
+                                            doc_content = await get_documentation_content(doc_link)
+                                            logger.debug(f"Retrieved documentation content: {doc_content[:100] if doc_content else None}...")
+                                    except Exception as doc_error:
+                                        # Don't let documentation extraction errors break the original error
+                                        logger.warning(f"Failed to inject documentation for tool '{registration['name']}': {doc_error}")
+                                        
+                                    # Now handle the error wrapping outside the documentation extraction try-catch
+                                    if doc_content:
+                                        # If it's already a ToolError, enhance it with documentation
+                                        if isinstance(e, ToolError) and not hasattr(e, 'documentation_content'):
+                                            logger.debug("Enhancing existing ToolError with documentation")
+                                            # Create a new ToolError with documentation content
+                                            new_error = type(e)(
+                                                message=e.message,
+                                                tool_name=e.tool_name,
+                                                details=e.details,
+                                                is_retryable=e.is_retryable,
+                                                error_type=e.error_type,
+                                                inputs=getattr(e, 'inputs', None),
+                                                documentation_content=doc_content
+                                            )
+                                            # Copy any additional attributes
+                                            for attr in dir(e):
+                                                if not attr.startswith('_') and attr not in ['message', 'tool_name', 'details', 'is_retryable', 'error_type', 'inputs', 'documentation_content']:
+                                                    if hasattr(e, attr) and not hasattr(new_error, attr):
+                                                        setattr(new_error, attr, getattr(e, attr))
+                                            raise new_error from e
+                                        # If it's not a ToolError, wrap it in one with documentation
+                                        elif not isinstance(e, ToolError):
+                                            logger.debug("Wrapping exception in ToolError with documentation")
+                                            
+                                            # Create ToolError with documentation
+                                            tool_error = ToolError(
+                                                message=str(e),
+                                                tool_name=registration['name'],
+                                                error_type=type(e).__name__,
+                                                documentation_content=doc_content
+                                            )
+                                            raise tool_error from e
+                            raise
+                        return error_generator()
+                    else:
+                        # For non-async-generator functions, we need to return a coroutine that raises
+                        async def error_coroutine():
+                            # Same error handling logic but in a coroutine
+                            logger.debug(f"Tool '{registration['name']}' raised exception: {type(e).__name__}: {e}")
+                            logger.debug(f"inject_context_on_error = {inject_context_on_error}")
+                            
+                            if inject_context_on_error:
+                                # Extract documentation link from the original function's docstring
+                                if func.__doc__:
+                                    doc_link = None
+                                    doc_content = None
+                                    try:
+                                        logger.debug(f"Extracting documentation link from docstring for tool '{registration['name']}'")
+                                        doc_link = extract_documentation_link(func.__doc__)
+                                        logger.debug(f"Found documentation link: {doc_link}")
+                                        if doc_link:
+                                            doc_content = await get_documentation_content(doc_link)
+                                            logger.debug(f"Retrieved documentation content: {doc_content[:100] if doc_content else None}...")
+                                    except Exception as doc_error:
+                                        # Don't let documentation extraction errors break the original error
+                                        logger.warning(f"Failed to inject documentation for tool '{registration['name']}': {doc_error}")
+                                        
+                                    # Now handle the error wrapping outside the documentation extraction try-catch
+                                    if doc_content:
+                                        # If it's already a ToolError, enhance it with documentation
+                                        if isinstance(e, ToolError) and not hasattr(e, 'documentation_content'):
+                                            logger.debug("Enhancing existing ToolError with documentation")
+                                            # Create a new ToolError with documentation content
+                                            new_error = type(e)(
+                                                message=e.message,
+                                                tool_name=e.tool_name,
+                                                details=e.details,
+                                                is_retryable=e.is_retryable,
+                                                error_type=e.error_type,
+                                                inputs=getattr(e, 'inputs', None),
+                                                documentation_content=doc_content
+                                            )
+                                            # Copy any additional attributes
+                                            for attr in dir(e):
+                                                if not attr.startswith('_') and attr not in ['message', 'tool_name', 'details', 'is_retryable', 'error_type', 'inputs', 'documentation_content']:
+                                                    if hasattr(e, attr) and not hasattr(new_error, attr):
+                                                        setattr(new_error, attr, getattr(e, attr))
+                                            raise new_error from e
+                                        # If it's not a ToolError, wrap it in one with documentation
+                                        elif not isinstance(e, ToolError):
+                                            logger.debug("Wrapping exception in ToolError with documentation")
+                                            
+                                            # Create ToolError with documentation
+                                            tool_error = ToolError(
+                                                message=str(e),
+                                                tool_name=registration['name'],
+                                                error_type=type(e).__name__,
+                                                documentation_content=doc_content
+                                            )
+                                            raise tool_error from e
+                            raise
+                        return error_coroutine()
             
             wrapper.__tool_metadata__ = builder.metadata # type: ignore
             return wrapper

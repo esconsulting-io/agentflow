@@ -26,6 +26,7 @@ const {
   subAgentTimelines,
   updateSubAgentContent,
   updateToolResponse,
+  updateToolProgress,
   addToolCallPlaceholder,
   toggleToolResult,
   clearToolState
@@ -46,6 +47,7 @@ const {
   addToolCallPlaceholder,
   updateToolResponse,
   updateSubAgentContent,
+  updateToolProgress,
   clearToolState,
   thinkingState,
   plannerState,

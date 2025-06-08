@@ -117,20 +117,21 @@ class Conversation:
             )
             # Attempt to send a final error chunk to the client if possible
             try:
+                call_id = f"err_conv_crit_{uuid.uuid4().hex[:8]}"
                 error_chunk = StreamChunk(
                     type=ChunkType.ERROR,
-                    role=MessageRole.SYSTEM,
-                    error={"message": f"A critical error occurred: {str(e)}", "type": type(e).__name__},
                     conversation_id=conversation_id,
                     message_id=message_id,
                     agent_name=agent_name if 'agent' in locals() and agent else "unknown_agent",
-                    execution_level=ExecutionLevel.MASTER_AGENT, # Or specific error level
-                    is_final_chunk=True
+                    execution_level=ExecutionLevel.MASTER_AGENT,
+                    call_id=call_id,
+                    root_call_id=call_id,
+                    role=MessageRole.SYSTEM,
+                    error={"message": f"A critical error occurred: {str(e)}", "type": type(e).__name__},
+                    is_final_chunk=True,
+                    timestamp=datetime.utcnow(),
+                    chunk_id=f"chk_crit_{uuid.uuid4().hex[:8]}"
                 )
-                error_chunk.call_id = f"err_conv_crit_{uuid.uuid4().hex[:8]}"
-                error_chunk.root_call_id = error_chunk.call_id
-                error_chunk.timestamp = datetime.utcnow()
-                error_chunk.chunk_id = f"chk_crit_{uuid.uuid4().hex[:8]}"
                 await stream_handler(error_chunk)
             except Exception as e_stream_final:
                 self.logger.error(

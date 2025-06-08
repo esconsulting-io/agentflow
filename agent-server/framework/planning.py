@@ -85,7 +85,7 @@ class PlanningMixin:
             )
             
             # Add timeout specifically for planning LLM calls
-            timeout_seconds = 120.0  # 2.5 minutes timeout for planning
+            timeout_seconds = 600.0  # 10 minutes timeout for planning (extended for deep research)
             logger.debug(f"Starting planning LLM call with {timeout_seconds}s timeout")
             
             try:

@@ -62,6 +62,8 @@ export interface BaseStreamChunk {
   call_id: string;
   root_call_id?: string;
   parent_call_id?: string;
+  tool_call_id?: string; // Added: backend sets this on chunks from tools
+  tool_name?: string; // Added: backend may set this on chunks from tools
   role?: 'user' | 'assistant' | 'tool' | 'system';
   timestamp?: string;
   global_sequence?: number;
@@ -97,6 +99,26 @@ export interface ToolEndChunk extends BaseStreamChunk {
   parent_tool_call_id?: string;
   has_error?: boolean;
   icon?: string | null;
+}
+
+export interface ToolProgressChunk extends BaseStreamChunk {
+  type: 'tool_progress';
+  tool_call_id: string;
+  content: string; // The progress message  
+  agent_metadata: {
+    phase: string;                     // Unique phase identifier ("planning", "search_1", "analysis")
+    phase_name: string;                // Human-readable phase name ("Planning", "Web Search", "Gap Analysis")
+    status: PhaseStatus;               // Universal status using enum
+    visual: VisualTreatment;           // Visual treatment for frontend
+    progress_metadata: {               // Optional metadata from the tool
+      iteration?: number;              // For iterative phases (1, 2, 3...)
+      total_iterations?: number;       // Total expected iterations
+      duration_ms?: number;            // Phase duration (set on completion)
+      progress_percent?: number;       // Optional progress indicator
+      error?: string;                  // Error details if status is 'failed'
+      [key: string]: any;             // Allow additional metadata
+    };
+  };
 }
 
 export interface ErrorChunk extends BaseStreamChunk {
@@ -228,6 +250,70 @@ export interface SystemChunk extends BaseStreamChunk {
   content?: string;
 }
 
+// Research chunk interfaces
+export interface ResearchStartChunk extends BaseStreamChunk {
+  type: 'research_start';
+  research_query: string;
+  max_iterations: number;
+  enabled_phases: {
+    planning: boolean;
+    thinking: boolean;
+    reflection: boolean;
+  };
+}
+
+export interface ResearchIterationChunk extends BaseStreamChunk {
+  type: 'research_iteration_start' | 'research_iteration_end';
+  iteration_number: number;
+  max_iterations: number;
+  iteration_status?: 'starting' | 'completed' | 'continuing';
+}
+
+export interface ResearchProgressChunk extends BaseStreamChunk {
+  type: 'research_query_generation' | 'research_search_execution' | 'research_analysis' | 'research_synthesis';
+  content: string;
+  iteration_number?: number;
+  phase?: 'planning' | 'thinking' | 'reflection' | 'search' | 'synthesis';
+}
+
+export interface ResearchPhaseChunk extends BaseStreamChunk {
+  type: 'research_planning_start' | 'research_planning_end' | 
+        'research_thinking_start' | 'research_thinking_end' |
+        'research_reflection_start' | 'research_reflection_end';
+  phase: 'planning' | 'thinking' | 'reflection';
+  iteration_number?: number;
+}
+
+export interface ResearchPhaseDataChunk extends BaseStreamChunk {
+  type: 'research_planning_data' | 'research_thinking_data' | 'research_reflection_data';
+  content: string;
+  phase: 'planning' | 'thinking' | 'reflection';
+  iteration_number?: number;
+}
+
+export interface ResearchCompletionCheckChunk extends BaseStreamChunk {
+  type: 'research_completion_check';
+  content: string;
+  quality_score?: number;
+  is_complete?: boolean;
+  iteration_number?: number;
+}
+
+export interface ResearchEndChunk extends BaseStreamChunk {
+  type: 'research_end';
+  research_outcome: {
+    summary: string;
+    detailed_findings: string[];
+    sources: any[];
+    citations: string[];
+    confidence_score: number;
+    iterations_used: number;
+    search_queries_tried: string[];
+    knowledge_gaps_identified: string[];
+    research_metadata: Record<string, any>;
+  };
+}
+
 // REMOVED: Legacy chunk interfaces that don't match new backend structure
 // (These will be gradually replaced)
 
@@ -236,6 +322,7 @@ export type StreamChunk =
   | ContentChunk
   | ToolStartChunk
   | ToolEndChunk
+  | ToolProgressChunk
   | ErrorChunk
   | StreamStartChunk
   | StreamEndChunk
@@ -257,7 +344,14 @@ export type StreamChunk =
   | SubAgentEndChunk
   | SubAgentFinalResponseChunk
   | StatusChunk
-  | SystemChunk;
+  | SystemChunk
+  | ResearchStartChunk
+  | ResearchIterationChunk
+  | ResearchProgressChunk
+  | ResearchPhaseChunk
+  | ResearchPhaseDataChunk
+  | ResearchCompletionCheckChunk
+  | ResearchEndChunk;
 
 // Utility functions to extract data from execution_context
 export function getAgentName(chunk: BaseStreamChunk): string {
@@ -314,4 +408,40 @@ export interface CallTrackingData {
   // Tool specific
   tool_name?: string;
   llm_tool_call_id?: string;
+}
+
+// Universal Tool Progress Enums
+export type PhaseStatus = 'pending' | 'running' | 'completed' | 'failed' | 'cancelled' | 'skipped';
+export type VisualTreatment = 'neutral' | 'success' | 'error' | 'active' | 'warning' | 'info';
+
+// Tool Progress Display Types
+export interface ToolPhase {
+  phase: string;                           // Unique phase identifier
+  phase_name: string;                      // Human-readable phase name
+  status: PhaseStatus;                     // Universal status using enum
+  visual: VisualTreatment;                 // Visual treatment for frontend
+  message: string;                         // Current status message
+  duration_ms?: number;                    // Phase duration (when completed)
+  timestamp: number;                       // When this phase was last updated
+  metadata: {
+    iteration?: number;
+    total_iterations?: number;
+    progress_percent?: number;
+    error?: string;
+    [key: string]: any;
+  };
+}
+
+export interface ToolProgressState {
+  tool_call_id: string;
+  tool_name: string;
+  phases: ToolPhase[];
+  is_expanded: boolean;
+  current_phase?: string;                  // Currently active phase
+  last_updated: number;                    // Timestamp of last progress update
+}
+
+// Enhanced ToolResponse with progress tracking
+export interface EnhancedToolResponse extends ToolResponse {
+  progress?: ToolProgressState;
 } 

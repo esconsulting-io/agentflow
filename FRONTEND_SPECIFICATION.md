@@ -63,7 +63,7 @@ The backend streams Server-Sent Events (SSE) with JSON chunks following this str
 
 ```json
 {
-  "type": "stream_start|planning_start|planning_data|planning_result|planning_end|thinking_start|thinking_data|thinking_result|thinking_end|reflection_start|reflection_critique_data|reflection_refinement_data|reflection_result|reflection_end|tool_start|content|tool_end|stream_end|error",
+  "type": "stream_start|planning_start|planning_data|planning_result|planning_end|thinking_start|thinking_data|thinking_result|thinking_end|reflection_start|reflection_critique_data|reflection_refinement_data|reflection_result|reflection_end|tool_start|tool_progress|content|tool_end|stream_end|error",
   "conversation_id": "string", 
   "message_id": "string|null",
   "agent_name": "MasterAgent|SalesforceAgent|etc",
@@ -267,6 +267,7 @@ interface ChunkRoutingRules {
   
   tool_chunks: {
     tool_start: "Internally store tool call details: `tool_call_id`, `name`, `arguments`, `timestamp` (from this chunk), `tool_request_batch_id`. Set status to 'processing'.",
+    tool_progress: "Update tool progress state: Extract progress data from `agent_metadata` field. Update or create progress phases in the tool's `progress` state object. Auto-expand progress display on first update. Route to `updateToolProgress()` in `useToolStateandLogic.ts`.",
     // content_tool (role='tool'): This is raw output from a tool, to be associated with a specific tool_call_id.
     // It's part of the 'result' that tool_end finalizes.
     tool_end: "Update internal tool call details with `result` (parsed if string) and `error`. `timestamp_end` from this chunk. At stream_end or suitable consolidation point, create `DisplayableTimelineEvent` of type `tool_call_block` for each `tool_request_batch_id` (or for individual calls if no batch ID). `data` is `{ groupedToolResponses: GroupedToolResponse[] }`. The `GroupedToolResponse` array represents either a single regular tool call or an aggregated set of concurrent calls (same `tool_request_batch_id`). `timestamp` for the block is the earliest `timestamp_start` of calls included. Add to `message.displayableEvents`."
@@ -315,7 +316,106 @@ interface ContentRoutingRules {
 ### 4.3 Nested Sub-Agent Routing
 The existing logic for routing chunks to `subAgentTimelines` based on `parent_call_id` and `agent_name` (via `updateSubAgentContent`) is largely sound. The display part is handled by `AgentTimelineDisplay.vue` rendering `message.subAgentTimelines[nested_call_id].events` chronologically.
 
-## 5. Component Architecture and Consistency
+## 5. Tool Progress Streaming System
+
+### 5.1 Tool Progress Chunk Structure
+Tool progress chunks provide real-time execution phase updates for long-running tools:
+
+```typescript
+interface ToolProgressChunk {
+  type: "tool_progress";
+  conversation_id: string;
+  message_id: string;
+  agent_name: string;
+  execution_level: "master_agent|sub_agent|standard_tool";
+  call_id: string;
+  root_call_id: string;
+  parent_call_id?: string;
+  content: string; // Human-readable progress message
+  role: "system";
+  timestamp: string; // UTC ISO 8601
+  tool_call_id: string; // Associates with specific tool execution
+  agent_metadata: {
+    tool_call_id: string;
+    phase: string; // Unique phase identifier ("planning", "search_1", "analysis")
+    phase_name: string; // Human-readable name ("Planning", "Web Search", "Gap Analysis")
+    status: "started" | "active" | "completed" | "failed";
+    progress_metadata: {
+      duration_ms?: number; // Phase duration for completed phases
+      iteration_count?: number; // For iterative phases
+      results_count?: number; // Number of results found
+      quality_score?: number; // Quality assessment (0.0-1.0)
+      error_details?: string; // Error information
+      [key: string]: any; // Tool-specific metadata
+    };
+    timestamp: number; // Milliseconds UTC
+  };
+}
+```
+
+### 5.2 Progress State Management
+Tools with progress streaming maintain a `ToolProgressState` object:
+
+```typescript
+interface ToolProgressState {
+  tool_call_id: string;
+  tool_name: string;
+  phases: ToolPhase[];
+  current_phase?: string; // Currently active phase
+  is_expanded: boolean; // UI expansion state
+  last_updated: number; // Timestamp of last update
+}
+
+interface ToolPhase {
+  phase: string; // Phase identifier
+  phase_name: string; // Human-readable name
+  status: "started" | "active" | "completed" | "failed";
+  message: string; // Current status message
+  timestamp: number; // Phase start timestamp
+  duration_ms?: number; // Duration for completed phases
+  metadata: Record<string, any>; // Phase-specific metadata
+}
+```
+
+### 5.3 Progress UI Components
+
+#### ToolProgressDisplay.vue
+Primary component for rendering tool progress:
+- **Expandable timeline**: Click to show/hide detailed progress
+- **Progress summary**: Shows phase completion (e.g., "3/5 phases")
+- **Current phase highlight**: Active phase with animation
+- **Phase metadata**: Duration, iteration counts, quality scores
+- **Error handling**: Clear display of failed phases
+
+#### Integration with ToolDisplay.vue
+- Progress display appears within tool containers
+- Auto-expands on first progress update
+- Maintains expansion state per tool
+- Shows alongside traditional tool arguments/results
+
+### 5.4 Progress Routing and Updates
+```typescript
+// In useChatApiAndStream.ts
+if (chunk.type === 'tool_progress') {
+  updateToolProgress(currentMessage, chunk);
+}
+
+// In useToolStateandLogic.ts
+const updateToolProgress = (message: Message, chunk: StreamChunk) => {
+  const progressChunk = chunk as ToolProgressChunk;
+  const toolResponse = message.toolResponses?.find(tr => 
+    tr.tool_call_id === progressChunk.tool_call_id
+  );
+  
+  if (toolResponse) {
+    // Update or create progress state
+    // Auto-expand on first update
+    // Merge metadata
+  }
+};
+```
+
+## 6. Component Architecture and Consistency
 ... (Shared components like `PlanningDisplay`, `ThinkingDisplay`, `ReflectionDisplay` would now consume the `data` from `DisplayableTimelineEvent` of types `planning_summary`, `thinking_summary`, `reflection_summary` respectively, rather than `Message.planDetails` directly for display ordering.) ...
 
 The `ToolDisplay.vue` component will be responsible for:
@@ -326,9 +426,9 @@ The `ToolDisplay.vue` component will be responsible for:
 5.  If a `DisplayableToolCallData` has an `execution_context.execution_level === 'sub_agent'`, it renders an expandable section for that sub-agent and uses `AgentTimelineDisplay.vue` to render its timeline (sourced from `message.subAgentTimelines` using the sub-agent's `tool_call_id`).
 6.  **Live update rule**: while the assistant message is still streaming, `ToolDisplay` MUST receive the *reactive* `subAgentTimelines` map maintained by `useToolStateAndLogic` (i.e., the in-memory live object).  When the stream ends a deep-cloned snapshot is persisted on the message; historical messages use that snapshot for rendering.  This guarantees that sub-agent tool_start / thinking_start / reflection_start phases appear immediately, matching the master-agent's behaviour.
 
-## 6. Reflection and Ordering Logic
+## 7. Reflection and Ordering Logic
 
-### 6.1 Reflection Special Handling
+### 7.1 Reflection Special Handling
 ```typescript
 interface ReflectionOrderingRules {
   chronological_placement: "Reflection phases ... timestamp for the `reflection_summary` event is the backend timestamp on its `reflection_result` chunk. This guarantees the summary is chronologically placed after all answer content that the reflection evaluated.",
@@ -347,7 +447,7 @@ interface ReflectionOrderingRules {
 }
 ```
 
-### 6.2 Section Ordering Algorithm (Fundamentally Changed)
+### 7.2 Section Ordering Algorithm (Fundamentally Changed)
 ```typescript
 interface SectionOrderingAlgorithm {
   primary_mechanism: "The frontend MUST render all `DisplayableTimelineEvent`s within an assistant's `message.displayableEvents` array in strict ascending order based on their `timestamp` property. This `timestamp` is directly derived from the `timestamp` field of the corresponding primary backend chunk that generated or concluded the event (e.g., `content` chunk timestamp, `tool_start` timestamp for a tool call block, `planning_start` for a planning summary).",
@@ -369,7 +469,7 @@ interface SectionOrderingAlgorithm {
 }
 ```
 
-### 6.3 End-to-End Example – Salesforce Account Query
+### 7.3 End-to-End Example – Salesforce Account Query
 
 Assume the user asks: "Show me Account 001 details."  The agent performs one Salesforce tool call and reflects.
 
@@ -403,18 +503,104 @@ After `stream_end`, the assistant starts a **second** turn (new message id) emit
 
 If `is_adequate` had been **true** the timeline would be identical except `reflection_summary` would have `is_adequate=true` and appear after the content segment, ending the message.
 
-## 7. Visual Indicator System
+## 8. Visual Indicator System
 
 • Each assistant message header retains a status line that starts as "Thinking…" (animated shimmer).  
 • When `stream_end` is processed the component swaps the text with "Thought for a few seconds" **without any icon or shimmer animation** and leaves that plain text in place for history.
 
-## 8. Conversation History Persistence
+## 9. Tool Progress Implementation Example
+
+### 9.1 Deep Research Tool Progress Stream
+Example of tool progress chunks for a research tool execution:
+
+```javascript
+// Tool starts
+{ type: "tool_start", tool_call_id: "research_123", tool_name: "deep_research", ... }
+
+// Progress updates stream in real-time
+{ type: "tool_progress", tool_call_id: "research_123", 
+  content: "Analyzing research question...",
+  agent_metadata: {
+    phase: "planning", phase_name: "Planning", status: "started",
+    progress_metadata: {}, timestamp: 1634567890123
+  }
+}
+
+{ type: "tool_progress", tool_call_id: "research_123",
+  content: "Research strategy developed",
+  agent_metadata: {
+    phase: "planning", phase_name: "Planning", status: "completed",
+    progress_metadata: { duration_ms: 2150 }, timestamp: 1634567892273
+  }
+}
+
+{ type: "tool_progress", tool_call_id: "research_123",
+  content: "Searching: artificial intelligence trends",
+  agent_metadata: {
+    phase: "search_1", phase_name: "Search 1", status: "started",
+    progress_metadata: { iteration: 1 }, timestamp: 1634567892300
+  }
+}
+
+{ type: "tool_progress", tool_call_id: "research_123",
+  content: "Found 8 relevant sources",
+  agent_metadata: {
+    phase: "search_1", phase_name: "Search 1", status: "completed",
+    progress_metadata: { results_count: 8, duration_ms: 4200 }, timestamp: 1634567896500
+  }
+}
+
+// Tool completes
+{ type: "tool_end", tool_call_id: "research_123", result: {...}, ... }
+```
+
+### 9.2 Frontend Progress State Evolution
+```typescript
+// Initial state when tool starts
+toolResponse.progress = {
+  tool_call_id: "research_123",
+  tool_name: "deep_research", 
+  phases: [],
+  is_expanded: false,
+  last_updated: Date.now()
+}
+
+// After first progress update
+toolResponse.progress = {
+  tool_call_id: "research_123",
+  tool_name: "deep_research",
+  phases: [{
+    phase: "planning",
+    phase_name: "Planning", 
+    status: "started",
+    message: "Analyzing research question...",
+    timestamp: 1634567890123,
+    metadata: {}
+  }],
+  current_phase: "planning",
+  is_expanded: true, // Auto-expanded on first update
+  last_updated: 1634567890123
+}
+
+// After planning completes
+toolResponse.progress.phases[0] = {
+  phase: "planning",
+  phase_name: "Planning",
+  status: "completed", 
+  message: "Research strategy developed",
+  timestamp: 1634567890123,
+  duration_ms: 2150,
+  metadata: { duration_ms: 2150 }
+}
+```
+
+## 10. Conversation History Persistence
 ... (Ensure `Message.displayableEvents` and the populated `Message.subAgentTimelines` are persisted correctly for history restoration.) ...
 
-## 9. Complete Implementation Example with Concrete JSON
+## 11. Complete Implementation Example with Concrete JSON
 ... (This section would need significant updates to show an example sequence of chunks and how they map to `DisplayableTimelineEvent`s with their timestamps, and then the final sorted order.) ...
 
-## 10. Technical Implementation Requirements
+## 12. Technical Implementation Requirements
 
 This revision places a strong emphasis on backend-provided timestamps as the single source of truth for ordering, promotes more granular display items, and defines a clear, limited condition for grouping tool calls. 
 

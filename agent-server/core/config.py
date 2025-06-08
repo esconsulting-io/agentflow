@@ -53,6 +53,32 @@ DEFAULT_THINKING_LLM_CONFIG: Dict[str, Any] = {
     "temperature": DEFAULT_THINKING_LLM_TEMPERATURE,
 }
 
+# Research Tool Configuration
+DEFAULT_RESEARCH_MAX_ITERATIONS = 2
+DEFAULT_RESEARCH_QUALITY_THRESHOLD = 0.8
+DEFAULT_RESEARCH_SOURCES_PER_ITERATION = 3
+
+# Research Phase LLM Configurations
+DEFAULT_RESEARCH_PLANNING_LLM_CONFIG: Dict[str, Any] = {
+    "model": "gpt-4",
+    "temperature": 0.5,  # Creative for diverse search strategies
+}
+
+DEFAULT_RESEARCH_THINKING_LLM_CONFIG: Dict[str, Any] = {
+    "model": "gpt-4",
+    "temperature": 0.3,  # Focused for analysis
+}
+
+DEFAULT_RESEARCH_REFLECTION_LLM_CONFIG: Dict[str, Any] = {
+    "model": "gpt-4", 
+    "temperature": 0.1,  # Conservative for evaluation
+}
+
+DEFAULT_RESEARCH_SYNTHESIS_LLM_CONFIG: Dict[str, Any] = {
+    "model": "gpt-4",
+    "temperature": 0.2,  # Balanced for synthesis
+}
+
 # ERROR RECOVERY CONFIGURATION (TODO: Implement in BaseAgent)
 # When enabled, agents will use planning to recover from tool/sub-agent errors
 # DEFAULT_ERROR_RECOVERY_LLM_CONFIG = {
@@ -130,6 +156,15 @@ __all__ = [
     "DEFAULT_ENABLE_THINKING",
     "DEFAULT_MAX_REFLECTION_ATTEMPTS",
     "MASTER_AGENT_NAME",
+    
+    # Research Tool Configuration
+    "DEFAULT_RESEARCH_MAX_ITERATIONS",
+    "DEFAULT_RESEARCH_QUALITY_THRESHOLD",
+    "DEFAULT_RESEARCH_SOURCES_PER_ITERATION",
+    "DEFAULT_RESEARCH_PLANNING_LLM_CONFIG",
+    "DEFAULT_RESEARCH_THINKING_LLM_CONFIG",
+    "DEFAULT_RESEARCH_REFLECTION_LLM_CONFIG",
+    "DEFAULT_RESEARCH_SYNTHESIS_LLM_CONFIG",
     
     # Settings instance
     "settings",

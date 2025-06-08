@@ -26,11 +26,14 @@ import {
   AcademicCapIcon,
   WrenchScrewdriverIcon,
   ExclamationTriangleIcon,
-  MagnifyingGlassIcon
+  MagnifyingGlassIcon,
+  ClockIcon
 } from '@heroicons/vue/24/outline';
 import { SparklesIcon as SparklesIconSolid, LightBulbIcon as LightBulbIconSolid } from '@heroicons/vue/24/solid';
 // Import the new AgentTimelineDisplay component
 import AgentTimelineDisplay from './AgentTimelineDisplay.vue';
+// Import the new ToolProgressDisplay component
+import ToolProgressDisplay from './ToolProgressDisplay.vue';
 // Note: Using AcademicCapIcon as brain icon substitute
 import { marked } from 'marked';
 import hljs from 'highlight.js';
@@ -80,6 +83,13 @@ const emit = defineEmits<{
 // const expandedReflectionBlocks = ref<{ [key: string]: boolean }>({});
 // const expandedSubAgentSections = ref<{ [key: string]: boolean }>({});
 
+// --- Local Functions ---
+const toggleProgressExpansion = (tool: any) => {
+  if (tool.progress) {
+    tool.progress.is_expanded = !tool.progress.is_expanded;
+  }
+};
+
 // --- Configure marked ---
 marked.use({
   gfm: true,
@@ -105,7 +115,7 @@ const getMarkedContent = (content: string): string => {
     return marked(content) as string;
   } catch (e) {
     console.error('[ToolDisplay] Error rendering markdown:', e);
-    return `<p class="text-red-500">Error rendering content.</p>`;
+    return `<p class="text-gray-800">Error rendering content.</p>`;
   }
 };
 // *** End reinstate ***
@@ -160,14 +170,14 @@ const getToolDataFromTimelineEvent = (timelineEventData: any): DisplayToolRespon
     return null;
 }
 
-// Helper for status color and text (copied from your provided file but ensure they exist)
+// Enhanced helper for status color and text with modern design
 const getStatusColor = (status: string | undefined, isNested: boolean = false) => {
-  const baseClasses = 'border';
-  if (status === 'error') return `${baseClasses} ${isNested ? 'bg-red-500 text-white border-red-600' : 'bg-red-50 text-red-700 border-red-200'}`;
-  if (status === 'processing') return `${baseClasses} ${isNested ? 'bg-amber-500 text-white border-amber-600' : 'bg-amber-50 text-amber-700 border-amber-200'}`;
-  if (status === 'completed') return `${baseClasses} ${isNested ? 'bg-emerald-500 text-white border-emerald-600' : 'bg-emerald-50 text-emerald-700 border-emerald-200'}`;
-  if (status === 'mixed') return `${baseClasses} bg-orange-50 text-orange-700 border-orange-200`;
-  return `${baseClasses} ${isNested ? 'bg-gray-400 text-white border-gray-500' : 'bg-gray-50 text-gray-700 border-gray-200'}`;
+  const baseClasses = 'border transition-all duration-200';
+  if (status === 'error') return `${baseClasses} ${isNested ? 'bg-red-500 text-gray-50 border-red-600 shadow-lg' : 'bg-red-50 text-gray-900 border-red-200 hover:border-red-300'}`;
+  if (status === 'processing') return `${baseClasses} ${isNested ? 'bg-blue-500 text-gray-50 border-blue-600 shadow-lg' : 'bg-blue-50 text-blue-700 border-blue-200 hover:border-blue-300'}`;
+  if (status === 'completed') return `${baseClasses} ${isNested ? 'bg-emerald-500 text-gray-50 border-emerald-600 shadow-lg' : 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:border-emerald-300'}`;
+  if (status === 'mixed') return `${baseClasses} bg-orange-50 text-orange-700 border-orange-200 hover:border-orange-300`;
+  return `${baseClasses} ${isNested ? 'bg-gray-400 text-gray-50 border-gray-500 shadow-lg' : 'bg-gray-50 text-gray-700 border-gray-200 hover:border-gray-300'}`;
 };
 
 const getStatusText = (status: string | undefined) => {
@@ -175,6 +185,11 @@ const getStatusText = (status: string | undefined) => {
   if (status === 'error') return 'Error';
   if (status === 'processing') return 'Running';
   return 'Tool';
+};
+
+const getToolEmoji = (toolName: string) => {
+  // No emojis - clean professional display
+  return '';
 };
 
 const isProcessing = (status: string | undefined) => status === 'processing';
@@ -186,51 +201,6 @@ const getTimelineEventsForGroup = (groupId: string | undefined): TimelineEvent[]
   }
   return props.subAgentTimelines[groupId].events || []; // Directly return the events array
 };
-
-// Process reasoning chunks into a plan object
-// This helper is likely NOT needed here anymore if AgentTimelineDisplay handles its own content parsing.
-// However, if ToolDisplay itself renders any reasoning from Master Agent directly, it might be.
-// For now, assuming it's for sub-agent display, so removing.
-/*
-const getReasoningPlan = (events: TimelineEvent[]) => {
-  const reasoningStart = events.find(e => e.type === 'reasoning_start') as TimelineReasoningStartEvent | undefined;
-  const reasoningChunks = events.filter(e => e.type === 'reasoning_chunk') as TimelineReasoningContentEvent[];
-  const reasoningEnd = events.find(e => e.type === 'reasoning_end') as TimelineReasoningEndEvent | undefined;
-  
-  if (!reasoningStart && reasoningChunks.length === 0 && !reasoningEnd) return null;
-
-  const fullContent = reasoningChunks.map(chunk => chunk.content).join('');
-  try {
-    const planData = JSON.parse(fullContent);
-    if (planData && (typeof planData.thoughts === 'string' || Array.isArray(planData.plan))) {
-        return { ...planData, id: reasoningStart?.id || `reasoning_${Date.now()}` };
-    }
-    return { raw: fullContent || "Processing reasoning...", id: reasoningStart?.id || `reasoning_${Date.now()}` };
-  } catch {
-    return { raw: fullContent || "Processing reasoning...", id: reasoningStart?.id || `reasoning_${Date.now()}` };
-  }
-};
-*/
-
-// Process reflection events
-// Also likely not needed here if AgentTimelineDisplay handles it.
-/*
-const getReflectionInfo = (events: TimelineEvent[]) => {
-  const reflectionEvents = events.filter(e => 
-    ['reflection_start', 'reflection_step', 'reflection_content', 'refinement_start', 'refinement_content', 'refinement_end', 'reflection_end'].includes(e.type)
-  );
-  
-  if (reflectionEvents.length === 0) return null;
-  
-  const reflectionStart = reflectionEvents.find(e => e.type === 'reflection_start') as TimelineReflectionStartEvent | undefined;
-  
-  return {
-    hasReflection: true,
-    events: reflectionEvents,
-    id: reflectionStart?.id || `reflection_${Date.now()}`
-  };
-};
-*/
 
 // Format task delegation
 const formatTaskDelegation = (args: any): string => {
@@ -245,98 +215,40 @@ const formatTaskDelegation = (args: any): string => {
   return prettyPrint(args);
 };
 
-// Parse reasoning content from a single event
-// Not needed here, moved to AgentTimelineDisplay
-/*
-const parseReasoningContent = (event: TimelineEvent) => {
-  if (event.type !== 'reasoning_chunk') return null;
-  
-  const content = (event as TimelineReasoningContentEvent).content;
-  if (!content) return null;
-  
-  try {
-    const parsed = JSON.parse(content);
-    if (parsed && (typeof parsed.thoughts === 'string' || Array.isArray(parsed.plan))) {
-      return parsed;
-    }
-    return null;
-  } catch {
-    return null;
-  }
-};
-*/
-
-// Format plan display
-// Not needed here, AgentTimelineDisplay handles plan formatting
-/*
-const formatPlanDisplay = (plan: { thoughts?: string; plan?: string[]; raw?: string } | null) => {
-  if (!plan) return "";
-  if (plan.raw) return getMarkedContent(plan.raw); // Render raw content as markdown
-
-  const parts = [];
-  if (plan.thoughts) {
-    parts.push(`**Reasoning:**\n${plan.thoughts}`);
-  }
-  if (plan.plan && Array.isArray(plan.plan)) {
-    parts.push(`**Plan:**\n${plan.plan.map((step, i) => `${i + 1}. ${step}`).join('\n')}`);
-  }
-  return getMarkedContent(parts.join('\n\n'));
-};
-*/
-
-// Helper to check if reasoning content should be shown
-// Not needed here, internal to AgentTimelineDisplay's logic for its own sections
-/*
-const shouldShowReasoningContent = (event: TimelineEvent, events: TimelineEvent[]): boolean => {
-  if (event.type !== 'reasoning_chunk') return false;
-  
-  // Find the most recent reasoning_start event before this chunk
-  const eventIndex = events.findIndex(e => e.id === event.id);
-  for (let i = eventIndex - 1; i >= 0; i--) {
-    if (events[i].type === 'reasoning_start') {
-      return expandedReasoningBlocks.value[events[i].id] ?? false;
-    }
-  }
-  return false;
-};
-*/
-
-// Helper to check if reasoning is expanded
-// Not needed here
-/*
-const isReasoningExpanded = (event: TimelineEvent, events: TimelineEvent[]): boolean => {
-  return shouldShowReasoningContent(event, events);
-};
-*/
-
 // PARSING HELPERS (getParsedPlanForEvent, getParsedReasoningForEvent, getParsedReflectionForEvent)
 // ARE NOW IN AgentTimelineDisplay.vue AND SHOULD BE REMOVED FROM HERE.
 
-// Simple status indicators
+// Enhanced status indicators with modern design
 const getStatusIcon = (status: string | undefined) => {
   if (status === 'completed') return CheckCircleIcon;
   if (status === 'error') return XCircleIcon;
   return WrenchScrewdriverIcon;
 };
 
-// Format result for display (This one IS used for top-level tool calls by MasterAgent)
+// Clean JSON formatter without special styling
 const formatResult = (result: any): string => {
   if (!result) return 'No result';
-  if (typeof result === 'string') return result;
-  if (typeof result === 'object') {
+  
+  if (typeof result === 'string') {
+    // Try to parse as JSON first for formatting
+    try {
+      const parsed = JSON.parse(result);
+      return JSON.stringify(parsed, null, 2);
+    } catch {
+      // If not JSON, return as-is
+      return result;
+    }
+  } else if (typeof result === 'object') {
+    // For objects, stringify with proper formatting
     try {
       return JSON.stringify(result, null, 2);
     } catch {
       return String(result);
     }
+  } else {
+    return String(result);
   }
-  return String(result);
 };
-
-// --- Sub-agent section toggle ---
-// The toggleSubAgentSection that managed specific internal sections (planning, thinking, reflection)
-// for a sub-agent's timeline has been effectively moved into AgentTimelineDisplay.vue.
-// This ToolDisplay component uses `emit('toggleToolExpansion', group.id)` for the main tool/sub-agent blocks.
 
 // --- Filtered timeline events (remove unnecessary start/end blocks) ---
 // This is used to feed events to AgentTimelineDisplay.vue
@@ -352,68 +264,84 @@ const getFilteredTimelineEventsForGroup = (groupId: string | undefined): Timelin
 </script>
 
 <template>
-  <!-- ChatGPT-inspired simple tool display -->
-  <div class="space-y-2">
+  <!-- Enhanced ChatGPT-inspired tool display -->
+  <div class="space-y-3 font-sans">
     <template v-for="group in groupedToolResponses" :key="group.id">
-      <div class="border border-gray-200 rounded-lg overflow-hidden">
+      <div class="bg-white rounded-xl border border-gray-200 shadow-sm hover:shadow-md transition-all duration-150 overflow-hidden group/tool">
         
-        <!-- Tool header - ChatGPT style -->
+        <!-- Enhanced Tool header -->
         <button
           @click="emit('toggleToolExpansion', group.id)"
-          class="w-full flex items-center justify-between p-3 text-left hover:bg-gray-50 transition-colors"
+          class="w-full flex items-center justify-between p-4 text-left hover:bg-gradient-to-r hover:from-gray-50 hover:to-gray-100 transition-all duration-150 group/header"
         >
-          <div class="flex items-center space-x-3">
-            <!-- Simple icon -->
-            <component 
-              :is="getStatusIcon(group.status)" 
-              class="h-4 w-4 text-gray-600" 
-            />
+          <div class="flex items-center space-x-3 flex-1">
+            <!-- Tool Icon -->
+            <div class="flex-shrink-0">
+              <component 
+                :is="getStatusIcon(group.status)" 
+                class="h-5 w-5 text-gray-500 transition-all duration-150 group-hover/header:scale-110" 
+              />
+            </div>
             
-            <!-- Tool name, call count, and status -->
-            <div class="flex items-center space-x-2">
-              <span class="text-sm font-medium text-gray-900">
+            <!-- Tool Information -->
+            <div class="flex-1 min-w-0 flex items-center space-x-3">
+              <span class="text-sm font-semibold text-gray-900 group-hover/header:text-gray-700 transition-colors truncate">
                 {{ group.name || 'Tool' }}
               </span>
-              <!-- Show call count for multiple calls -->
+              
+              <!-- Call count badge for multiple calls -->
               <span v-if="group.type === 'tool' && group.calls.length > 1" 
-                    class="text-xs bg-gray-100 text-gray-600 px-2 py-0.5 rounded-full font-medium">
+                    class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-blue-100 text-gray-800 border border-blue-200">
                 {{ group.calls.length }} calls
               </span>
-              <span class="text-xs text-gray-500">
+              
+              <!-- Status Badge -->
+              <span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium transition-all duration-200 flex-shrink-0"
+                    :class="{
+                      'bg-emerald-100 text-gray-800 border border-emerald-200': group.status === 'completed',
+                      'bg-red-100 text-gray-800 border border-red-200': group.status === 'error',
+                      'bg-blue-100 text-gray-800 border border-blue-200': group.status === 'processing',
+                      'bg-gray-100 text-gray-800 border border-gray-200': !group.status
+                    }">
                 {{ getStatusText(group.status) }}<span v-if="isProcessing(group.status)" class="animated-ellipsis"></span>
               </span>
             </div>
           </div>
           
-          <!-- Expand/collapse arrow -->
+          <!-- Enhanced expand/collapse arrow -->
           <component 
             :is="expandedTools[group.id] ? ChevronDownIcon : ChevronRightIcon" 
-            class="h-4 w-4 text-gray-400" 
+            class="h-5 w-5 text-gray-400 transition-all duration-150 group-hover/header:text-gray-600 group-hover/header:scale-110" 
           />
         </button>
 
-        <!-- Tool details - collapsible -->
-        <div v-if="expandedTools[group.id]" class="border-t border-gray-200 bg-gray-50 p-3">
+        <!-- Enhanced Tool details - collapsible -->
+        <div v-if="expandedTools[group.id]" class="border-t border-gray-100 bg-gradient-to-br from-gray-50 to-white">
+          
           <!-- Sub-agent timeline content -->
-          <div v-if="group.type === 'sub_agent' && group.subAgentCall?.tool_call_id">
-            <!-- Master agent's request to the sub-agent -->
-             <div v-if="group.subAgentCall?.arguments" class="bg-gray-50 rounded-lg p-3 border border-gray-200 mb-3">
-                <div class="flex items-center gap-2 mb-2">
-                  <svg class="h-4 w-4 text-gray-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" 
-                          d="M17 8l4 4m0 0l-4 4m4-4H3" />
-                  </svg>
-                  <div class="text-xs font-medium text-gray-700">Request to {{ group.name }}</div>
-                </div>
-                <div class="text-sm text-gray-800 break-words">
-                  <div class="mb-2">{{ group.subAgentCall.arguments.message || 'Request content' }}</div>
-                  <div v-if="group.subAgentCall.arguments.additional_context" class="text-xs text-gray-600 pt-2 border-t border-gray-200">
-                    <span class="font-medium">Additional Context:</span> {{ group.subAgentCall.arguments.additional_context }}
+          <div v-if="group.type === 'sub_agent' && group.subAgentCall?.tool_call_id" class="p-4">
+            <!-- Enhanced Master agent's request to the sub-agent -->
+             <div v-if="group.subAgentCall?.arguments" class="bg-gradient-to-r from-blue-50 to-indigo-50 rounded-xl p-4 border border-blue-200 mb-4 group/request">
+                <div class="flex items-center gap-3 mb-3">
+                  <div class="p-2 bg-blue-100 rounded-lg">
+                    <svg class="h-4 w-4 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" 
+                            d="M17 8l4 4m0 0l-4 4m4-4H3" />
+                    </svg>
                   </div>
+                                     <div class="flex items-center space-x-2">
+                     <span class="text-sm font-semibold text-blue-700">Request to {{ group.name }}</span>
+                   </div>
+                </div>
+                <div class="text-sm text-blue-900 bg-white/70 rounded-lg p-3 break-words">
+                  <div class="mb-2 leading-relaxed">{{ group.subAgentCall.arguments.message || 'Request content' }}</div>
+                                     <div v-if="group.subAgentCall.arguments.additional_context" class="text-xs text-blue-700 pt-3 border-t border-blue-200/50">
+                     <span class="font-medium">Additional Context:</span> {{ group.subAgentCall.arguments.additional_context }}
+                   </div>
                 </div>
               </div>
             
-            <!-- Sub-agent timeline events - NOW DELEGATED TO AgentTimelineDisplay -->
+            <!-- Sub-agent timeline events -->
             <AgentTimelineDisplay 
               v-if="group.subAgentCall?.tool_call_id && props.subAgentTimelines && props.subAgentTimelines[group.subAgentCall.tool_call_id]"
               :timelineEvents="getFilteredTimelineEventsForGroup(group.subAgentCall.tool_call_id)"
@@ -421,112 +349,177 @@ const getFilteredTimelineEventsForGroup = (groupId: string | undefined): Timelin
               :parentGroupId="group.subAgentCall.tool_call_id"
               :nestingLevel="0"
             />
-             <div v-else-if="group.subAgentCall?.tool_call_id && props.subAgentTimelines && !props.subAgentTimelines[group.subAgentCall.tool_call_id]" class="text-center py-4 text-gray-500 text-sm italic">
-                Loading execution details for {{ group.name }}...
+             <div v-else-if="group.subAgentCall?.tool_call_id && props.subAgentTimelines && !props.subAgentTimelines[group.subAgentCall.tool_call_id]" 
+                  class="text-center py-8 text-gray-500 text-sm">
+                  <div class="animate-pulse">
+                    <ClockIcon class="h-8 w-8 mx-auto mb-2 text-gray-300" />
+                    <div class="italic">Loading execution details for {{ group.name }}...</div>
+                  </div>
             </div>
-            <div v-else class="text-center py-4 text-gray-500 text-sm italic">
-                No execution details available for {{ group.name }}.
+            <div v-else class="text-center py-8 text-gray-500 text-sm">
+                <ExclamationTriangleIcon class="h-8 w-8 mx-auto mb-2 text-gray-300" />
+                <div class="italic">No execution details available for {{ group.name }}.</div>
             </div>
           </div>
           
-          <!-- Regular tool execution details - Enhanced for multiple calls -->
-          <div v-if="group.type === 'tool'" class="space-y-3">
-            <!-- Single call - simple display -->
+          <!-- Enhanced Regular tool execution details -->
+          <div v-if="group.type === 'tool'" class="p-4">
+            <!-- Single call - enhanced display -->
             <template v-if="group.calls.length === 1">
               <template v-for="tool in group.calls" :key="tool.execution_id">
-                
-                <!-- Arguments -->
-                <div v-if="tool.arguments && Object.keys(tool.arguments).length > 0" class="mb-3">
-                  <div class="text-xs font-medium text-gray-600 mb-2">Arguments</div>
-                  <div class="bg-white rounded-lg p-3 text-sm font-mono text-gray-700 border border-gray-200">
-                    {{ JSON.stringify(tool.arguments, null, 2) }}
-                  </div>
-                </div>
-
-                <!-- Result -->
-                <div v-if="tool.result !== undefined && tool.result !== null" class="mb-3">
-                  <div class="text-xs font-medium text-gray-600 mb-2">Result</div>
-                  <div class="bg-white rounded-lg p-3 text-sm border border-gray-200">
-                    <div v-if="typeof tool.result === 'string'">
-                      <span v-if="tool.result === 'Processing...'" class="text-gray-700">Processing<span class="animated-ellipsis"></span></span>
-                      <span v-else class="font-mono text-gray-700">{{ tool.result }}</span>
+                <div class="space-y-4">
+                  
+                  <!-- Enhanced Arguments -->
+                  <div v-if="tool.arguments && Object.keys(tool.arguments).length > 0" 
+                       class="bg-white rounded-xl border border-gray-200 overflow-hidden">
+                    <div class="bg-gradient-to-r from-gray-50 to-gray-100 px-4 py-2 border-b border-gray-200">
+                      <div class="flex items-center space-x-2">
+                        <span class="text-xs font-semibold text-gray-700 uppercase tracking-wide">Arguments</span>
+                      </div>
                     </div>
-                    <pre v-else class="overflow-x-auto font-mono text-gray-700">{{ formatResult(tool.result) }}</pre>
+                    <div class="p-4">
+                      <pre class="text-sm font-mono text-gray-700 whitespace-pre-wrap break-words bg-gray-50 rounded-lg p-3 border border-gray-200">{{ JSON.stringify(tool.arguments, null, 2) }}</pre>
+                    </div>
                   </div>
-                </div>
+                  
+                  <!-- Tool Progress Display (chronologically positioned) -->
+                  <ToolProgressDisplay 
+                    v-if="tool.progress && tool.progress.phases.length > 0"
+                    :progress="tool.progress"
+                    :tool-name="tool.name"
+                    @toggle-expansion="toggleProgressExpansion(tool)"
+                  />
 
-                <!-- Error -->
-                <div v-if="tool.error" class="mb-3">
-                  <div class="text-xs font-medium text-red-600 mb-2">Error</div>
-                  <div class="bg-red-50 border border-red-200 rounded-lg p-3 text-sm text-red-700">
-                    {{ typeof tool.error === 'string' ? tool.error : JSON.stringify(tool.error) }}
+                  <!-- Enhanced Result with JSON formatting and scroll -->
+                  <div v-if="tool.result !== undefined && tool.result !== null" 
+                       class="bg-white rounded-xl border border-gray-200 overflow-hidden">
+                    <div class="bg-gradient-to-r from-emerald-50 to-green-50 px-4 py-2 border-b border-emerald-200">
+                      <div class="flex items-center space-x-2">
+                        <span class="text-xs font-semibold text-emerald-700 uppercase tracking-wide">Result</span>
+                      </div>
+                    </div>
+                    <div class="p-4">
+                      <div v-if="typeof tool.result === 'string'" class="text-sm text-gray-800 p-3 rounded-lg border bg-gray-50 border-gray-200">
+                        <span v-if="tool.result === 'Processing...'" class="text-gray-700">
+                          Processing<span class="animated-ellipsis"></span>
+                        </span>
+                        <div v-else class="whitespace-pre-wrap break-words">
+                          {{ tool.result }}
+                        </div>
+                      </div>
+                      <div v-else class="p-3 rounded-lg border bg-gray-50 border-gray-200 max-h-96 overflow-y-auto">
+                        <pre class="text-sm text-gray-700 whitespace-pre-wrap break-words font-mono">{{ formatResult(tool.result) }}</pre>
+                      </div>
+                    </div>
                   </div>
-                </div>
 
+                  <!-- Enhanced Error -->
+                  <div v-if="tool.error" 
+                       class="bg-white rounded-xl border border-red-200 overflow-hidden">
+                    <div class="bg-gradient-to-r from-red-50 to-pink-50 px-4 py-2 border-b border-red-200">
+                      <div class="flex items-center space-x-2">
+                        <span class="text-xs font-semibold text-gray-900 uppercase tracking-wide">Error</span>
+                      </div>
+                    </div>
+                    <div class="p-4">
+                      <div class="bg-red-50 rounded-lg p-3 border border-red-200 text-sm text-gray-900">
+                        {{ typeof tool.error === 'string' ? tool.error : JSON.stringify(tool.error) }}
+                      </div>
+                    </div>
+                  </div>
+                  
+                </div>
               </template>
             </template>
             
             <!-- Multiple calls - enhanced card display -->
             <template v-else>
-              <template v-for="(tool, index) in group.calls" :key="tool.execution_id">
-                
-                <!-- Individual call card -->
-                <div class="bg-white rounded-lg border border-gray-200 overflow-hidden">
-                  <!-- Call header -->
-                  <div class="bg-gray-50 px-3 py-2 border-b border-gray-200">
-                    <div class="flex items-center justify-between">
-                      <div class="flex items-center space-x-2">
-                        <span class="text-xs font-medium text-gray-700">Call {{ index + 1 }}</span>
-                        <component 
-                          :is="getStatusIcon(tool.status)" 
-                          class="h-3 w-3"
-                          :class="{
-                            'text-green-600': tool.status === 'completed',
-                            'text-red-600': tool.status === 'error',
-                            'text-amber-600': tool.status === 'processing',
-                            'text-gray-400': !tool.status
-                          }"
-                        />
-                      </div>
-                      <span class="text-xs text-gray-500">
-                        {{ getStatusText(tool.status) }}<span v-if="isProcessing(tool.status)" class="animated-ellipsis"></span>
-                      </span>
-                    </div>
-                  </div>
+              <div class="space-y-4">
+                <template v-for="(tool, index) in group.calls" :key="tool.execution_id">
                   
-                  <!-- Call content -->
-                  <div class="p-3 space-y-3">
-                    
-                    <!-- Arguments -->
-                    <div v-if="tool.arguments && Object.keys(tool.arguments).length > 0">
-                      <div class="text-xs font-medium text-gray-600 mb-2">Arguments</div>
-                      <div class="bg-gray-50 rounded p-2 text-sm font-mono text-gray-700 border border-gray-100">
-                        {{ JSON.stringify(tool.arguments, null, 2) }}
+                  <!-- Enhanced Individual call card -->
+                  <div class="bg-white rounded-xl border border-gray-200 overflow-hidden transition-all duration-150 group/call">
+                    <!-- Enhanced Call header -->
+                    <div class="bg-gradient-to-r from-gray-50 to-gray-100 px-4 py-3 border-b border-gray-200">
+                      <div class="flex items-center justify-between">
+                                                 <div class="flex items-center space-x-3">
+                           <span class="text-sm font-semibold text-gray-700">Call {{ index + 1 }}</span>
+                           <component 
+                             :is="getStatusIcon(tool.status)" 
+                             class="h-4 w-4 transition-all duration-200"
+                             :class="{
+                               'text-emerald-600': tool.status === 'completed',
+                               'text-gray-800': tool.status === 'error',
+                               'text-blue-600': tool.status === 'processing',
+                               'text-gray-400': !tool.status
+                             }"
+                           />
+                         </div>
+                        <span class="text-xs font-medium px-2 py-0.5 rounded-full transition-all duration-200"
+                              :class="{
+                                'bg-emerald-100 text-gray-800': tool.status === 'completed',
+                                'bg-red-100 text-gray-800': tool.status === 'error',
+                                'bg-blue-100 text-gray-800': tool.status === 'processing',
+                                'bg-gray-100 text-gray-800': !tool.status
+                              }">
+                          {{ getStatusText(tool.status) }}<span v-if="isProcessing(tool.status)" class="animated-ellipsis"></span>
+                        </span>
                       </div>
                     </div>
+                    
+                                         <!-- Enhanced Call content -->
+                     <div class="p-4 space-y-4">
+                       
+                       <!-- Arguments -->
+                       <div v-if="tool.arguments && Object.keys(tool.arguments).length > 0">
+                         <div class="text-xs font-semibold text-gray-600 mb-2">
+                           Arguments
+                         </div>
+                         <div class="bg-gray-50 rounded-lg p-3 border border-gray-200">
+                           <pre class="text-sm font-mono text-gray-700 whitespace-pre-wrap break-words">{{ JSON.stringify(tool.arguments, null, 2) }}</pre>
+                         </div>
+                       </div>
+                       
+                       <!-- Tool Progress Display (chronologically positioned) -->
+                       <ToolProgressDisplay 
+                         v-if="tool.progress && tool.progress.phases.length > 0"
+                         :progress="tool.progress"
+                         :tool-name="tool.name"
+                         @toggle-expansion="toggleProgressExpansion(tool)"
+                       />
 
-                    <!-- Result -->
-                    <div v-if="tool.result !== undefined && tool.result !== null">
-                      <div class="text-xs font-medium text-gray-600 mb-2">Result</div>
-                      <div class="bg-gray-50 rounded p-2 text-sm border border-gray-100">
-                        <div v-if="typeof tool.result === 'string'">
-                          <span v-if="tool.result === 'Processing...'" class="text-gray-700">Processing<span class="animated-ellipsis"></span></span>
-                          <span v-else class="font-mono text-gray-700">{{ tool.result }}</span>
+                       <!-- Result with JSON formatting and scroll -->
+                      <div v-if="tool.result !== undefined && tool.result !== null">
+                        <div class="text-xs font-semibold text-gray-600 mb-2">
+                           Result
+                         </div>
+                        <div v-if="typeof tool.result === 'string'" class="text-sm text-gray-800 p-3 rounded-lg border bg-gray-50 border-gray-200">
+                           <span v-if="tool.result === 'Processing...'" class="text-gray-700">
+                             Processing<span class="animated-ellipsis"></span>
+                           </span>
+                           <div v-else class="whitespace-pre-wrap break-words">
+                             {{ tool.result }}
+                           </div>
                         </div>
-                        <pre v-else class="overflow-x-auto font-mono text-gray-700">{{ formatResult(tool.result) }}</pre>
+                        <div v-else class="p-3 rounded-lg border bg-gray-50 border-gray-200 max-h-96 overflow-y-auto">
+                          <pre class="text-sm text-gray-700 whitespace-pre-wrap break-words font-mono">{{ formatResult(tool.result) }}</pre>
+                        </div>
                       </div>
-                    </div>
-                    <!-- Error -->
-                    <div v-if="tool.error">
-                      <div class="text-xs font-medium text-red-600 mb-2">Error</div>
-                      <div class="bg-red-50 border border-red-200 rounded p-2 text-sm text-red-700">
-                        {{ typeof tool.error === 'string' ? tool.error : JSON.stringify(tool.error) }}
+                      
+                      <!-- Error -->
+                      <div v-if="tool.error">
+                                                 <div class="text-xs font-semibold text-gray-900 mb-2">
+                           Error
+                         </div>
+                        <div class="bg-red-50 border border-red-200 rounded-lg p-3 text-sm text-gray-900">
+                          {{ typeof tool.error === 'string' ? tool.error : JSON.stringify(tool.error) }}
+                        </div>
                       </div>
+                      
                     </div>
-                    
                   </div>
-                </div>
-              </template>
+                </template>
+              </div>
             </template>
           </div>
           
@@ -537,16 +530,22 @@ const getFilteredTimelineEventsForGroup = (groupId: string | undefined): Timelin
 </template>
 
 <style>
-/* Simple prose styling for tool output */
+/* Enhanced prose styling for tool output */
 .prose {
   color: #374151;
+  line-height: 1.6;
 }
 
 .prose p {
-  margin: 0.5em 0;
+  margin: 0.75em 0;
 }
 
-/* Text wrapping and overflow handling */
+.prose h1, .prose h2, .prose h3 {
+  margin: 1.5em 0 0.5em 0;
+  font-weight: 600;
+}
+
+/* Enhanced text wrapping and overflow handling */
 .break-words {
   word-wrap: break-word;
   word-break: break-word;
@@ -557,23 +556,49 @@ const getFilteredTimelineEventsForGroup = (groupId: string | undefined): Timelin
 .overflow-x-auto {
   overflow-x: auto;
   max-width: 100%;
+  scrollbar-width: thin;
+  scrollbar-color: #e5e7eb #f3f4f6;
 }
 
-/* Ensure code blocks don't overflow */
+.overflow-x-auto::-webkit-scrollbar {
+  height: 6px;
+}
+
+.overflow-x-auto::-webkit-scrollbar-track {
+  background: #f3f4f6;
+  border-radius: 3px;
+}
+
+.overflow-x-auto::-webkit-scrollbar-thumb {
+  background: #e5e7eb;
+  border-radius: 3px;
+}
+
+.overflow-x-auto::-webkit-scrollbar-thumb:hover {
+  background: #d1d5db;
+}
+
+/* Enhanced code blocks */
 .prose pre {
   white-space: pre-wrap;
   word-wrap: break-word;
   overflow-x: auto;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 0.5rem;
+  padding: 1rem;
+  font-size: 0.875rem;
+  line-height: 1.5;
 }
 
-/* Animated ellipsis for processing states */
+/* Enhanced animated ellipsis for processing states */
 .animated-ellipsis {
   display: inline-block;
 }
 
 .animated-ellipsis::after {
   content: "";
-  animation: ellipsis 1.5s infinite;
+  animation: ellipsis 1.5s ease-in-out infinite;
 }
 
 @keyframes ellipsis {
@@ -582,5 +607,194 @@ const getFilteredTimelineEventsForGroup = (groupId: string | undefined): Timelin
   50% { content: ".."; }
   75% { content: "..."; }
   100% { content: ""; }
+}
+
+/* Very subtle hover effects */
+.group\/tool:hover {
+  transform: none;
+}
+
+.group\/header:hover .group-hover\/header\:scale-110 {
+  transform: scale(1.01);
+}
+
+.group\/header:hover .group-hover\/header\:text-gray-600 {
+  color: rgb(75 85 99);
+}
+
+.group\/call:hover {
+  transform: none;
+}
+
+/* Minimal transitions for all interactive elements */
+* {
+  transition-property: box-shadow, background-color, border-color, opacity, color;
+  transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+  transition-duration: 150ms;
+}
+
+/* Progress bar animations */
+@keyframes progressPulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.7;
+  }
+}
+
+.animate-pulse {
+  animation: progressPulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+/* Sophisticated loading animations */
+@keyframes fadeInUp {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.group\/args, .group\/result, .group\/error {
+  animation: fadeInUp 0.3s ease-out;
+}
+
+/* Enhanced badge and chip styling */
+.rounded-full {
+  box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
+}
+
+/* Hover effects for interactive elements */
+.group\/request:hover {
+  transform: none;
+}
+
+/* Remove focus outline */
+button:focus {
+  outline: none;
+}
+
+/* Tool result styling - matches ToolProgressDisplay exactly */
+.json-result-container {
+  /* No custom container - using standard app styling */
+}
+
+.json-formatted {
+  /* No custom formatting - using standard app styling */
+}
+
+/* Enhanced gradient backgrounds */
+.bg-gradient-to-r {
+  background-size: 200% 100%;
+  transition: background-position 0.3s ease;
+}
+
+.bg-gradient-to-r:hover {
+  background-position: right center;
+}
+
+/* Status indicator animations */
+@keyframes statusPulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.8;
+    transform: scale(1.05);
+  }
+}
+
+.text-blue-600.animate-pulse {
+  animation: statusPulse 1.5s ease-in-out infinite;
+}
+
+/* Enhanced card shadows and depth */
+.shadow-sm {
+  box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
+}
+
+.shadow-lg {
+  box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05);
+}
+
+.hover\:shadow-lg:hover {
+  box-shadow: 0 1px 3px -1px rgba(0, 0, 0, 0.05), 0 1px 2px -1px rgba(0, 0, 0, 0.03);
+}
+
+.hover\:shadow-md:hover {
+  box-shadow: 0 1px 2px -1px rgba(0, 0, 0, 0.04), 0 0px 1px -1px rgba(0, 0, 0, 0.02);
+}
+
+/* Loading state improvements */
+.animate-pulse {
+  animation: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+@keyframes pulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: .5;
+  }
+}
+
+/* Better text rendering */
+.text-sm, .text-xs {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Enhanced emoji rendering */
+.text-xs {
+  font-variant-emoji: emoji;
+}
+
+/* Dark mode support (if implemented) */
+@media (prefers-color-scheme: dark) {
+  .prose {
+    color: #e5e7eb;
+  }
+  
+  .bg-white {
+    background-color: #1f2937;
+  }
+  
+  .border-gray-200 {
+    border-color: #374151;
+  }
+  
+  .text-gray-900 {
+    color: #f9fafb;
+  }
+  
+  .text-gray-700 {
+    color: #d1d5db;
+  }
+  
+  .text-gray-500 {
+    color: #9ca3af;
+  }
+}
+
+/* Responsive improvements */
+@media (max-width: 640px) {
+  .group\/tool {
+    margin: 0 -0.5rem;
+    border-radius: 0.75rem;
+  }
+  
+  .space-y-3 > * + * {
+    margin-top: 0.75rem;
+  }
+  
+  .p-4 {
+    padding: 1rem;
+  }
 }
 </style>

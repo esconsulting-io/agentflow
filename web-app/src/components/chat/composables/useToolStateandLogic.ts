@@ -25,7 +25,10 @@ import type {
   SubAgentStartChunk,
   SubAgentStepChunk,
   SubAgentEndChunk,
-  SubAgentFinalResponseChunk
+  SubAgentFinalResponseChunk,
+  ToolProgressChunk,
+  ToolPhase,
+  ToolProgressState
 } from '@/types/api';
 import { v4 as uuidv4 } from 'uuid'; // Import a UUID generator
 
@@ -915,6 +918,102 @@ export function useToolStateAndLogic() {
     expandedTools.value[callId] = !expandedTools.value[callId];
   };
 
+  const updateToolProgress = (message: Message, chunk: StreamChunk) => {
+    if (chunk.type !== 'tool_progress') {
+      return;
+    }
+
+    const progressChunk = chunk as ToolProgressChunk;
+    const toolCallId = progressChunk.tool_call_id;
+
+    if (!toolCallId || !message.toolResponses) {
+      DEBUG_TOOL_STATE && console.warn('[ToolState] updateToolProgress: Missing tool_call_id or toolResponses');
+      return;
+    }
+
+    // Find the tool response to update
+    const toolResponse = message.toolResponses.find((tr: any) => tr.tool_call_id === toolCallId);
+    if (!toolResponse) {
+      DEBUG_TOOL_STATE && console.warn(`[ToolState] updateToolProgress: Tool response not found for tool_call_id: ${toolCallId}`);
+      return;
+    }
+
+    // Extract progress data from agent_metadata
+    const progressData = progressChunk.agent_metadata;
+    const phase = progressData.phase;
+    const phaseName = progressData.phase_name;
+    const status = progressData.status;
+    const message_text = progressChunk.content;
+    const metadata = progressData.progress_metadata;
+
+    // Initialize progress state if it doesn't exist
+    if (!(toolResponse as any).progress) {
+      (toolResponse as any).progress = reactive({
+        tool_call_id: toolCallId,
+        tool_name: toolResponse.name,
+        phases: [],
+        is_expanded: false,
+        last_updated: Date.now()
+      }) as ToolProgressState;
+    }
+
+    const progressState = (toolResponse as any).progress as ToolProgressState;
+    
+    // Find existing phase or create new one
+    let existingPhase = progressState.phases.find((p: ToolPhase) => p.phase === phase);
+    
+    if (existingPhase) {
+      // Update existing phase
+      existingPhase.status = status;
+      existingPhase.message = message_text;
+      existingPhase.timestamp = Date.now();
+      
+      // Merge metadata
+      Object.assign(existingPhase.metadata, metadata);
+      
+      // Add duration if completed
+      if (status === 'completed' && metadata.duration_ms) {
+        existingPhase.duration_ms = metadata.duration_ms;
+      }
+      
+      DEBUG_TOOL_STATE && console.log(`[ToolState] Updated progress phase: ${phase} (${status}) for tool: ${toolResponse.name}`);
+    } else {
+      // Create new phase
+      const newPhase: ToolPhase = {
+        phase: phase,
+        phase_name: phaseName,
+        status: status,
+        message: message_text,
+        timestamp: Date.now(),
+        metadata: { ...metadata }
+      };
+      
+      if (status === 'completed' && metadata.duration_ms) {
+        newPhase.duration_ms = metadata.duration_ms;
+      }
+      
+      progressState.phases.push(newPhase);
+      DEBUG_TOOL_STATE && console.log(`[ToolState] Added new progress phase: ${phase} (${status}) for tool: ${toolResponse.name}`);
+    }
+
+    // Update current phase and last updated timestamp
+    if (status === 'started' || status === 'active') {
+      progressState.current_phase = phase;
+    } else if (status === 'completed' || status === 'failed') {
+      // Clear current phase if this was the active one
+      if (progressState.current_phase === phase) {
+        progressState.current_phase = undefined;
+      }
+    }
+    
+    progressState.last_updated = Date.now();
+
+    // Auto-expand progress on first phase start
+    if (progressState.phases.length === 1 && status === 'started') {
+      progressState.is_expanded = false;
+    }
+  };
+
   const clearToolState = () => {
       const clearReactiveObjectLocal = (obj: Record<string, any>) => {
           for (const key in obj) {
@@ -941,6 +1040,7 @@ export function useToolStateAndLogic() {
     subAgentTimelines,
     updateSubAgentContent,
     updateToolResponse,
+    updateToolProgress,
     addToolCallPlaceholder,
     toggleToolResult,
     clearToolState,

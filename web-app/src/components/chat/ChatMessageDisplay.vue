@@ -552,9 +552,9 @@ button:active {
   @apply scale-[0.98];
 }
 
-/* Focus states */
+/* Remove focus states */
 button:focus-visible {
-  @apply outline-none ring-2 ring-offset-2;
+  @apply outline-none;
 }
 
 /* Card hover effects */

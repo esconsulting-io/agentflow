@@ -1,7 +1,8 @@
 import json
 import logging
 import os
-from typing import Any
+import re
+from typing import Any, Optional
 
 import httpx
 
@@ -18,36 +19,35 @@ class SearchWebInput(BaseModel):
 
 
 @tool(
-    agent="MasterAgent",  # Use string instead of direct object reference
-    name="search_web",
-    description="Search the web using DuckDuckGo or Brave Search and optionally scrape content from a result URL.",
-    tags=["web", "search", "internet", "duckduckgo", "brave", "scrape"],
+    agent="MasterAgent",
+    tags=["web", "search", "internet", "perplexity", "ai-enhanced"],
     group="Web & Search",
 )
 async def search_web(
     query: str,
-    engine: str = "duckduckgo",
     num_results: int = 3,
-    scrape_url: str | None = None,
+    include_metadata: bool = False,
 ) -> dict[str, Any]:
     """
-    Performs a web search using DuckDuckGo or Brave Search API and optionally scrapes content.
+    Search the web using Perplexity AI for intelligent, research-focused results.
+    
+    Perplexity uses LLMs to understand queries, rank results by relevance, filter quality sources,
+    and synthesize factual responses - no additional processing needed.
 
     Args:
-        query: The search query to find information about
-        engine: The search engine to use (default: "duckduckgo")
+        query: The search query
         num_results: Maximum number of results to return (default: 3)
-        scrape_url: Optional URL to scrape content from
+        include_metadata: Include basic source metadata (URLs, word count, etc.)
 
     Returns:
-        dict: Search results
+        dict: Search results with AI-enhanced relevance and quality
     """
     api_key = os.getenv("PERPLEXITY_API_KEY")
     if not api_key:
         raise ValueError("PERPLEXITY_API_KEY not found in environment variables")
 
     logger.info(f"Making request to Perplexity API with query: {query}")
-    async with httpx.AsyncClient(timeout=30.0) as client:
+    async with httpx.AsyncClient(timeout=180.0) as client:
         try:
             headers = {
                 "Authorization": f"Bearer {api_key}",
@@ -65,41 +65,25 @@ async def search_web(
                 ],
             }
 
-            logger.debug(f"Request headers: {headers}")
-            logger.debug(f"Request payload: {payload}")
-
             response = await client.post(
                 "https://api.perplexity.ai/chat/completions",
                 headers=headers,
                 json=payload,
             )
 
-            logger.debug(f"Response status: {response.status_code}")
-            logger.debug(f"Response headers: {dict(response.headers)}")
-
-            try:
-                response_json = response.json()
-                logger.debug(f"Response JSON: {json.dumps(response_json, indent=2)}")
-            except json.JSONDecodeError:
-                logger.error(f"Failed to parse response as JSON: {response.text}")
-                raise Exception(
-                    f"Invalid JSON response from Perplexity API: {response.text}"
-                )
-
             if response.status_code != 200:
-                error_detail = (
-                    json.dumps(response_json, indent=2)
-                    if response_json
-                    else response.text
-                )
-                raise Exception(
-                    f"Perplexity API error (status {response.status_code}): {error_detail}"
-                )
+                try:
+                    error_detail = response.json()
+                except:
+                    error_detail = response.text
+                raise Exception(f"Perplexity API error (status {response.status_code}): {error_detail}")
 
+            response_json = response.json()
+            
             if not response_json.get("choices"):
                 return {"results": ["No results found for the given query."]}
 
-            # Extract the content and citations
+            # Extract content from Perplexity response
             results = []
             for choice in response_json["choices"]:
                 content = choice.get("message", {}).get("content", "")
@@ -109,8 +93,38 @@ async def search_web(
             if not results:
                 return {"results": ["No content found in the response."]}
 
-            logger.info(f"Successfully retrieved {len(results)} results")
-            return {"results": results[:num_results]}
+            # Limit to requested number of results
+            results = results[:num_results]
+            
+            # Optionally add basic metadata
+            if include_metadata:
+                enhanced_results = []
+                for i, content in enumerate(results):
+                    # Extract URLs from content
+                    url_pattern = r'https?://[^\s<>"{}|\\^`\[\]]+'
+                    urls = re.findall(url_pattern, content)
+                    
+                    result_with_metadata = {
+                        "content": content,
+                        "metadata": {
+                            "source_urls": urls,
+                            "word_count": len(content.split()),
+                            "result_rank": i + 1
+                        }
+                    }
+                    enhanced_results.append(result_with_metadata)
+                
+                return {
+                    "results": enhanced_results,
+                    "search_metadata": {
+                        "query": query,
+                        "engine": "perplexity", 
+                        "num_results": len(enhanced_results)
+                    }
+                }
+            else:
+                # Simple format - just return the AI-enhanced results
+                return {"results": results}
 
         except httpx.HTTPError as e:
             logger.error(f"HTTP error occurred: {str(e)}")
@@ -118,7 +132,6 @@ async def search_web(
         except Exception as e:
             logger.error(f"Error searching web: {str(e)}")
             raise Exception(f"Error searching web: {str(e)}")
-
 
 def create_tool_error(
     error_type: str, message: str, inputs: dict[str, Any], is_retryable: bool

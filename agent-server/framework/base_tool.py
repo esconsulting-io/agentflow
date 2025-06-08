@@ -55,11 +55,12 @@ from typing import (
     Union,
 )
 from enum import Enum
+import json
 
 from pydantic import BaseModel, create_model, ValidationError, Field
 
 # Import ToolExample and RetryStrategy directly from models where they are now defined
-from .models import ToolExample, RetryStrategy, StreamChunk, ChunkType, CallableType
+from .models import ToolExample, RetryStrategy, StreamChunk, ChunkType, CallableType, ExecutionLevel, MessageRole
 
 logger = logging.getLogger(__name__)
 
@@ -212,7 +213,10 @@ class BaseTool:
         message_id: str,
         invoking_agent_call_id: str,
         llm_tool_call_id: str,
-        stream: bool
+        stream: bool,
+        invoking_agent_name: str,
+        root_call_id: str,
+        execution_level: ExecutionLevel
     ) -> Union[Any, AsyncGenerator[Union[Dict, StreamChunk], None]]:
         """
         Executes the underlying tool function, managing context injection and adapting output for streaming.
@@ -224,21 +228,37 @@ class BaseTool:
             invoking_agent_call_id: Call ID of the agent invoking this tool.
             llm_tool_call_id: LLM's identifier for this tool call.
             stream: Boolean indicating if a streaming response is preferred
+            invoking_agent_name: Name of the invoking agent.
+            root_call_id: The root call ID of the entire execution trace.
+            execution_level: The execution level of the tool.
 
         Returns:
             The direct result of the tool if stream=False and the tool returns a single item,
             or an AsyncGenerator yielding dictionaries or StreamChunk objects if stream=True.
         """
+        print(f"🚨 ABSOLUTE FIRST LINE: BaseTool.execute() for '{self.name}'")
+        print(f"🚨 LINE 2: About to call logger.info")
+        logger.info(f"🔧 BaseTool.execute() STARTED for tool '{self.name}'")
+        print(f"🚨 LINE 3: logger.info completed successfully")
+        print(f"🚨 LINE 4: About to call logger.debug")
         logger.debug(
             f"Executing tool '{self.name}' ({self.callable_type.value if isinstance(self.callable_type, Enum) else self.callable_type}) with args: {args}. Context: conv={conversation_id}, msg={message_id}, agent_call={invoking_agent_call_id}, llm_tool_call={llm_tool_call_id}, stream_hint={stream}"
         )
+        print(f"🚨 LINE 5: logger.debug completed, about to copy args")
 
         tool_kwargs = args.copy()
+        print(f"🚨 LINE 6: args.copy() completed")
+        logger.info(f"🔧 Setting up tool_kwargs for '{self.name}'")
+        print(f"🚨 LINE 7: About to try block")
         try:
+            print(f"🚨 LINE 8: INSIDE TRY BLOCK!")
+            logger.info(f"🔧 Getting function signature for '{self.name}'")
             func_signature = inspect.signature(self.func)
             tool_params = func_signature.parameters
+            logger.info(f"🔧 Function signature obtained for '{self.name}': {list(tool_params.keys())}")
 
             # Inject contextual parameters if the tool function expects them
+            logger.info(f"🔧 Starting context injection for '{self.name}'")
             if "conversation_id" in tool_params:
                 tool_kwargs["conversation_id"] = conversation_id
             if "message_id" in tool_params:
@@ -249,36 +269,84 @@ class BaseTool:
                 tool_kwargs["llm_tool_call_id"] = llm_tool_call_id
             if "stream" in tool_params:
                 tool_kwargs["stream"] = stream
+            if "invoking_agent_name" in tool_params:
+                tool_kwargs["invoking_agent_name"] = invoking_agent_name
+            
+            logger.info(f"🔧 Context injection complete for '{self.name}'. Final kwargs keys: {list(tool_kwargs.keys())}")
             
             # Execute the actual tool function (sync or async)
-            if asyncio.iscoroutinefunction(self.func):
+            logger.info(f"🔧 About to call tool function '{self.name}'. Function type check...")
+            logger.info(f"🔧 inspect.isasyncgenfunction(self.func): {inspect.isasyncgenfunction(self.func)}")
+            logger.info(f"🔧 asyncio.iscoroutinefunction(self.func): {asyncio.iscoroutinefunction(self.func)}")
+            if inspect.isasyncgenfunction(self.func):
+                # For async generator functions, we return the generator object itself.
+                # The ToolExecutor is responsible for iterating over it.
+                logger.info(f"🔧 Returning async generator from function '{self.name}'...")
+                return self.func(**tool_kwargs)
+
+            elif asyncio.iscoroutinefunction(self.func):
+                # For regular async functions, await the call
+                logger.info(f"🔧 AWAITING regular async function '{self.name}'...")
                 tool_output = await self.func(**tool_kwargs)
+                logger.info(f"🔧 ✅ Regular async function '{self.name}' completed successfully")
             else:
+                # For sync functions, run in executor
+                logger.info(f"🔧 RUNNING sync function '{self.name}' in executor...")
                 loop = asyncio.get_running_loop()
                 tool_output = await loop.run_in_executor(
                     None, lambda kw=tool_kwargs: self.func(**kw)
                 )
+                logger.info(f"🔧 ✅ Sync function '{self.name}' completed successfully")
             logger.debug(f"Tool '{self.name}' raw execution finished. Output type: {type(tool_output)}")
+            logger.info(f"🔧 ✅ Tool function execution completed for '{self.name}'. Processing output...")
 
             if stream:
+                logger.info(f"🔧 Stream=True requested for '{self.name}'. Checking output type...")
                 if inspect.isasyncgen(tool_output):
-                    logger.debug(f"Tool '{self.name}' returned an async generator as expected for streaming.")
+                    logger.debug(f"Tool '{self.name}' returned an async generator. Returning it directly.")
+                    # This path should now be less common due to the explicit handling above,
+                    # but we keep it for safety. The 'yield from' is preferred.
                     return tool_output
                 else:
                     logger.debug(f"Tool '{self.name}' returned a single item but streaming was requested. Wrapping it.")
                     async def _single_item_stream_wrapper():
-                        # Ensure the single item is wrapped as a content chunk
+                        # This local function wraps a single, non-generator result into an
+                        # async generator that yields a single StreamChunk. This ensures
+                        # that both streaming and non-streaming tools can be consumed
+                        # with a consistent `async for` loop by the ToolExecutor.
+                        
+                        # The full execution context is passed to the StreamChunk constructor
+                        # to ensure that all chunks, whether from native streaming tools or
+                        # simple tools, have the necessary metadata for the frontend.
+                        
+                        chunk_kwargs = {
+                            "conversation_id": conversation_id,
+                            "message_id": message_id,
+                            "agent_name": invoking_agent_name,
+                            "execution_level": execution_level,
+                            "call_id": invoking_agent_call_id,
+                            "root_call_id": root_call_id,
+                            "tool_call_id": llm_tool_call_id,
+                            "tool_name": self.name,
+                            "role": MessageRole.TOOL,
+                            "is_final_chunk": True
+                        }
+
                         if isinstance(tool_output, StreamChunk):
-                            # If it's already a StreamChunk, ensure it's a content type or adapt
-                            if tool_output.type == ChunkType.CONTENT:
-                                yield tool_output
-                            else: # If other type, wrap its content or a representation
-                                yield StreamChunk(type=ChunkType.CONTENT, content=str(tool_output.content or tool_output.result or tool_output.error), role=tool_output.role, is_final_chunk=True)
+                            # If the tool weirdly returns a single StreamChunk, we ensure it has the right context
+                            # and yield it. We will update its context with the definitive one from execute().
+                            for key, value in chunk_kwargs.items():
+                                if getattr(tool_output, key) is None:
+                                    setattr(tool_output, key, value)
+                            yield tool_output
                         elif isinstance(tool_output, dict):
-                            yield tool_output # Yield dicts as is, ToolExecutor will wrap them
+                            yield StreamChunk(type=ChunkType.CONTENT, content=json.dumps(tool_output), **chunk_kwargs)
                         else:
-                            yield StreamChunk(type=ChunkType.CONTENT, content=str(tool_output), is_final_chunk=True)
+                            yield StreamChunk(type=ChunkType.CONTENT, content=str(tool_output), **chunk_kwargs)
+                    
+                    # Return the created generator object
                     return _single_item_stream_wrapper()
+
             else: # stream == False
                 if inspect.isasyncgen(tool_output):
                     logger.debug(f"Tool '{self.name}' returned an async generator, but non-streaming was requested. Consuming and aggregating content.")
@@ -295,11 +363,14 @@ class BaseTool:
                     return tool_output
 
         except Exception as e:
+            print(f"🚨 EXCEPTION CAUGHT in execute() for '{self.name}': {e}")
             logger.error(
                 f"Exception during execution of tool '{self.name}': {e}",
                 exc_info=True,
             )
             raise
+        
+        print(f"🚨 END OF EXECUTE METHOD for '{self.name}' - this should not be reached normally")
 
     async def __call__(self, **kwargs: Any) -> Any:
         """
@@ -312,9 +383,15 @@ class BaseTool:
         logger.warning(f"Tool '{self.name}' was called via __call__ (deprecated). Use execute() instead.")
         args_for_func = {k: v for k, v in kwargs.items() if k not in ['conversation_id', 'message_id', 'invoking_agent_call_id', 'llm_tool_call_id', 'stream']}
         
-        if asyncio.iscoroutinefunction(self.func):
+        # Handle different function types properly
+        if inspect.isasyncgenfunction(self.func):
+            # For async generator functions, call but don't await
+            return self.func(**kwargs)
+        elif asyncio.iscoroutinefunction(self.func):
+            # For regular async functions, await the call
             return await self.func(**kwargs)
         else:
+            # For sync functions, run in executor
             loop = asyncio.get_running_loop()
             return await loop.run_in_executor(None, lambda kw=kwargs: self.func(**kw))
 

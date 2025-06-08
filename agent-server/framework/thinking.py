@@ -80,7 +80,7 @@ class ThinkingMixin:
             )
             
             # Add timeout specifically for thinking LLM calls
-            timeout_seconds = 120.0  # 3 minutes timeout for thinking
+            timeout_seconds = 600.0  # 10 minutes timeout for thinking (extended for deep research)
             logger.debug(f"Starting thinking LLM call with {timeout_seconds}s timeout")
             
             try:

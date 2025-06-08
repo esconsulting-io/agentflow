@@ -1,5 +1,5 @@
 import { ref, reactive } from 'vue';
-import type { StreamChunk, ToolResponse as ApiToolResponse, AgentResponse, ExecutionContext } from '@/types/api'; // Keep type imports needed for Message/DisplayToolResponse
+import type { StreamChunk, ToolResponse as ApiToolResponse, AgentResponse, ExecutionContext, ToolProgressState } from '@/types/api'; // Keep type imports needed for Message/DisplayToolResponse
 import type { PlanResult, ThinkingResult, ReflectionResult, CognitivePhaseError, TimelineEvent } from './useToolStateandLogic';
 
 // --- Type Definitions (Moved from ChatInterface.vue) ---
@@ -24,6 +24,7 @@ export interface DisplayToolResponse extends ApiToolResponse {
   timestamp_end?: number;
   error_type?: string;
   tool_request_batch_id?: string | null;
+  progress?: ToolProgressState;
 }
 
 // Define the structure for reflection details that will be added to a message

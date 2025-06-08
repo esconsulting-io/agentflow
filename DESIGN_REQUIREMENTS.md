@@ -20,6 +20,7 @@
 ### Streaming Event Types
 - **Master Agent Events**: Content, thinking, planning, reflection, refinement → Client
 - **Tool Execution Events**: Tool start/end, progress, errors → Client  
+- **Tool Progress Events**: Real-time execution phase updates from tools → Client
 - **Sub-Agent Events**: All sub-agent outputs (planning, content, tools, thinking, reflection) → Client
 - **Final Results**: Master Agent final response → Client
 - **Sequencing Metadata**: Rich metadata in each chunk for frontend ordering and reconstruction
@@ -34,6 +35,18 @@
 - **Retry Feedback**: Failed tool calls should trigger visual indicators and expose retry options to the user
 - **Tool Cancellation**: Allow agents or users to cancel long-running or stalled tools mid-execution, with proper cleanup and event notification
 - **Direct Results**: Tools return results directly without middleware processing
+
+### Tool Progress Streaming
+- **Real-Time Progress**: Tools provide live execution phase updates to prevent "hanging" appearance
+- **Phase Tracking**: Tools report distinct execution phases (planning, search, analysis, synthesis, etc.)
+- **Progress Metadata**: Rich metadata including duration, iteration counts, quality scores, error details
+- **Visual Transparency**: Users see exactly what tools are doing during execution
+- **Extensible Framework**: Simple API for tool authors to add progress streaming
+- **Error Reporting**: Clear progress updates for failed phases with detailed error context
+- **Auto-Expansion**: Progress displays auto-expand on first update for immediate visibility
+- **Timeline Display**: Chronological phase progression with status indicators and durations
+- **Tool-Specific Phases**: Custom progress phases per tool type (research, analysis, data processing)
+- **Non-Intrusive**: Progress streaming is optional and doesn't affect tool functionality
 
 ### Agent Capabilities
 - **Planning**: Pre-execution planning phase with structured output
@@ -95,6 +108,11 @@
 - **Documentation**: Inline documentation support with examples
 - **Retry Logic**: Built-in retry configuration per tool
 - **Direct Results**: Tools return results directly without wrapper objects
+- **JSON Serializable**: All tool return values MUST be JSON serializable for conversation history storage. Pydantic models should use `.model_dump(mode='json', exclude_none=True)` before yielding
+- **Progress Streaming**: Simple `ToolProgress` helpers for real-time updates
+- **Phase Management**: Easy-to-use API for reporting execution phases
+- **Metadata Support**: Rich progress metadata without complex setup
+- **Error Integration**: Seamless error reporting within progress phases
 
 ### Agent Development  
 - **Class-Based**: Agents defined as classes inheriting from BaseAgent and Mixins
@@ -183,6 +201,7 @@ To achieve a sleek, modern, ChatGPT-style user experience, we follow these princ
 - **Tailwind or Tokens-Driven CSS**: Centralize spacing, colors, typography, and transitions using design tokens.
 - **Unified Timing Curves**: Use consistent animation duration and easing (e.g., `ease-in-out 200ms`).
 - **Dark Mode**: Fully support dark/light modes using Tailwind `dark:` class or prefers-color-scheme media queries.
+- **Neutral Text Colors ONLY**: Never use colored text for content, syntax highlighting, or decorative purposes. All text must use neutral grays (#374151, #6b7280, #9ca3af, etc.). Color should only appear in backgrounds, borders, and status indicators - never in text content.
 
 ### 📦 State & Event Handling
 - **Local State Isolation**: Components should avoid unnecessary re-renders by managing their own local state.
@@ -195,7 +214,16 @@ To achieve a sleek, modern, ChatGPT-style user experience, we follow these princ
 - Collapsible tool/agent sections with nested visual hierarchy.
 - Automatic scrolling that pauses on user interaction.
 - Distinct indicators for active agents, tools, and reflections.
-- Emoji/icon hints to clarify agent roles or execution steps.
+- **Strategic emoji usage**: Use emojis judiciously to enhance clarity and visual appeal, following ChatGPT patterns:
+  - Tool type indicators (🔍 for search, ☁️ for cloud services, 🌤️ for weather, etc.)
+  - Status indicators (✅ completed, ❌ error, ⏳ processing)
+  - Progress phase indicators (🎯 planning, 🧠 analysis, 📝 synthesis)
+  - Interaction types (🤖 sub-agent requests)
+  - Quality metrics (🎯 high confidence, ✅ good quality, 📈 improving)
+  - Avoid excessive emoji usage - prioritize clarity and professional appearance
+- **Tool Progress Displays**: Expandable timeline showing real-time execution phases
+- **Progress Indicators**: Visual status for started/active/completed/failed phases
+- **Phase Metadata**: Duration, iteration counts, and contextual information display
 
 
 ### Code Philosophy
@@ -221,3 +249,49 @@ To achieve a sleek, modern, ChatGPT-style user experience, we follow these princ
 - **Real-Time Sync**: Live database updates during conversations
 - **Query Optimization**: Efficient data retrieval patterns
 - **Chunk Storage**: Store all chunk metadata for complete reconstruction
+
+## Implementation Status (Current)
+
+### ✅ **Tool Progress Streaming Framework - COMPLETE**
+**Status**: Fully operational across backend, frontend, and end-to-end integration
+
+**Backend Implementation**:
+- ✅ `ToolProgressChunk` model with complete metadata support
+- ✅ `ToolProgress` static helper class with phase management  
+- ✅ General `ToolProgress` helpers for all tool types (simple and generalizable)
+- ✅ Automatic routing through `tool_executor` infrastructure
+- ✅ Full error handling and failure reporting
+
+**Frontend Implementation**:
+- ✅ `ToolProgressDisplay.vue` component with expandable timeline
+- ✅ Progress state management in `useToolStateandLogic.ts`
+- ✅ Chunk routing in `useChatApiAndStream.ts`
+- ✅ TypeScript integration with proper type definitions
+- ✅ Auto-expansion and visual indicators
+
+**Tool Integration**:
+- ✅ Complete `deep_research` tool refactoring with 5 distinct phases
+- ✅ Replaced cognitive phase conflicts with tool-specific progress
+- ✅ Rich metadata including duration, quality scores, iteration counts
+- ✅ Comprehensive error handling for all execution scenarios
+
+**Testing & Validation**:
+- ✅ Comprehensive integration test suite (5 test categories)
+- ✅ End-to-end verification of complete data flow
+- ✅ Error handling and edge case testing
+- ✅ Frontend compatibility validation
+
+**User Experience**:
+- ✅ Real-time progress visibility during tool execution
+- ✅ Eliminates "hanging" appearance with "Processing..." status
+- ✅ Beautiful, responsive UI with progress timelines
+- ✅ Phase-specific metadata display (durations, counts, scores)
+- ✅ Transparent error reporting with detailed context
+
+**Developer Experience**:
+- ✅ Simple API for tool authors (`ToolProgress.start()`, `complete()`, etc.)
+- ✅ Extensible framework for any tool type
+- ✅ Comprehensive documentation and best practices
+- ✅ Non-intrusive integration (optional for tools)
+
+**Ready For**: Production deployment, additional tool integrations, real-world usage testing
