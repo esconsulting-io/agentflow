@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import type { 
   TimelineEvent, 
   TimelineReasoningContentEvent, 
@@ -10,10 +10,14 @@ import type {
   PlanResult,
   ThinkingResult,
   ReflectionResult,
-  CognitivePhaseError
+  CognitivePhaseError,
 } from './composables/useToolStateandLogic';
+import type { GroupedToolResponse } from './composables/useChatState'; // Import the type
 
-// Import Icons (subset of what ToolDisplay has, or pass them as props if preferred)
+// Import the component we will delegate to
+import ToolDisplay from './ToolDisplay.vue'; 
+
+// Import Icons
 import {
   ChevronDownIcon,
   ChevronRightIcon,
@@ -22,8 +26,7 @@ import {
   MagnifyingGlassIcon,
   ExclamationTriangleIcon,
   CheckCircleIcon,
-  XCircleIcon
-  // Add other icons if directly used for specific event types not covered by helpers
+  XCircleIcon,
 } from '@heroicons/vue/24/outline';
 import { marked } from 'marked';
 import hljs from 'highlight.js';
@@ -31,21 +34,23 @@ import hljs from 'highlight.js';
 // --- Props ---
 const props = defineProps<{
   timelineEvents: TimelineEvent[];
-  // Full subAgentTimelines needed for recursive calls if a tool is another sub-agent
   subAgentTimelines: Record<string, {
     events: Array<TimelineEvent>;
     status: 'in_progress' | 'completed' | 'error';
   }>;
-  // Pass parent sub-agent's call_id for unique keys in expand/collapse toggles
   parentGroupId: string; 
-  // Indicate nesting level for styling or logging if needed
   nestingLevel?: number; 
 }>();
 
-// --- Local State for expand/collapse within this timeline instance ---
+// --- Local State ---
 const expandedSubAgentSections = ref<{ [key: string]: boolean }>({});
+const expandedNestedTools = ref<{ [key: string]: boolean }>({}); // State for the nested ToolDisplay
 
-// --- Configure marked (copied from ToolDisplay) ---
+const toggleNestedToolExpansion = (groupId: string) => {
+  expandedNestedTools.value[groupId] = !expandedNestedTools.value[groupId];
+};
+
+// --- Configure marked ---
 marked.use({
   gfm: true,
   breaks: true,
@@ -60,7 +65,7 @@ marked.use({
   }
 });
 
-// --- Local Helpers (copied or adapted from ToolDisplay.vue) ---
+// --- Local Helpers ---
 const getMarkedContent = (content: string): string => {
   if (!content || typeof content !== 'string') return '';
   try {
@@ -71,26 +76,23 @@ const getMarkedContent = (content: string): string => {
   }
 };
 
-const formatResult = (result: any): string => {
-  if (!result) return 'No result';
-  if (typeof result === 'string') return result;
-  if (typeof result === 'object') {
-    try {
-      return JSON.stringify(result, null, 2);
-    } catch {
-      return String(result);
+const prettyPrintForToolDisplay = (data: any): string => {
+  if (typeof data === 'string') {
+     try {
+      return JSON.stringify(JSON.parse(data), null, 2);
+    } catch (e) {
+      return data;
     }
   }
-  return String(result);
+  return JSON.stringify(data, null, 2);
 };
 
 const toggleSubAgentSection = (sectionType: string, groupId: string) => {
-  // Ensure key is unique for this instance using parentGroupId
   const key = `${sectionType}_${groupId}`;
   expandedSubAgentSections.value[key] = !expandedSubAgentSections.value[key];
 };
 
-// --- Parsers for cognitive phase data (copied from ToolDisplay.vue) ---
+// --- Parsers for cognitive phases ---
 const getParsedPlanForEvent = (parsedResult: PlanResult | CognitivePhaseError | undefined): { 
   thoughts?: string; 
   plan_steps?: Array<{ description: string; [key: string]: any }>;
@@ -165,20 +167,94 @@ const getParsedReflectionForEvent = (parsedResult: ReflectionResult | CognitiveP
   return { rawContent: JSON.stringify(parsedResult) };
 };
 
-// Computed property for filtered events (simplified for this component, or pass from parent if complex)
-const filteredEvents = computed(() => {
-  // Basic filtering: remove adjacent start/end if no content event in between, or just show content events.
-  // For now, let's assume parent ToolDisplay still provides pre-filtered events.
-  // Or, implement the filtering logic from ToolDisplay if this component takes raw events.
-  // For this example, we'll assume `props.timelineEvents` are already filtered.
-  return props.timelineEvents; 
+// --- Grouping Logic ---
+// This new event type will hold the data needed by ToolDisplay
+type TimelineToolGroupEvent = {
+  id: string;
+  type: 'timeline_tool_group';
+  group: GroupedToolResponse;
+};
+
+const processedEvents = computed((): Array<TimelineEvent | TimelineToolGroupEvent> => {
+  const events = props.timelineEvents;
+  if (!events) return [];
+  const result: Array<TimelineEvent | TimelineToolGroupEvent> = [];
+  let i = 0;
+  while (i < events.length) {
+    const event = events[i];
+
+    if (event.type === 'tool') {
+      const toolEvent = event as TimelineToolEvent;
+
+      // If it's a sub-agent call, let it pass through to be handled by the recursive logic
+      if (toolEvent.data.execution_context?.execution_level === 'sub_agent') {
+        result.push(event);
+        i++;
+        continue;
+      }
+      
+      const batch: TimelineToolEvent[] = [toolEvent];
+      let j = i + 1;
+      const batchId = toolEvent.data.tool_request_batch_id;
+
+      if (batchId) {
+        // Find all subsequent tools in the same batch
+        while (j < events.length && events[j].type === 'tool') {
+          const lookaheadEvent = events[j] as TimelineToolEvent;
+          if (lookaheadEvent.data.tool_request_batch_id === batchId && lookaheadEvent.data.execution_context?.execution_level !== 'sub_agent') {
+            batch.push(lookaheadEvent);
+            j++;
+          } else {
+            break;
+          }
+        }
+      }
+
+      const calls = batch.map(e => e.data);
+      const status = calls.some(c => c.status === 'error') ? 'error' :
+                     calls.some(c => c.status === 'processing') ? 'processing' :
+                     calls.every(c => c.status === 'completed') ? 'completed' : 'mixed';
+
+      // Create a single group that matches the `GroupedToolResponse` structure.
+      const toolGroup: GroupedToolResponse = {
+        id: `sub-tool-group-${toolEvent.id}`,
+        type: 'tool',
+        name: calls.length > 1 ? `${calls.length} Tool Calls` : calls[0].name,
+        icon: null, // No specific icon for a group
+        count: calls.length,
+        status: status,
+        calls: calls,
+        subAgentCall: undefined, // Not a sub-agent invocation itself
+      };
+      
+      result.push({
+        id: toolGroup.id,
+        type: 'timeline_tool_group',
+        group: toolGroup,
+      });
+
+      // Set the first tool group to be expanded by default
+      if (Object.keys(expandedNestedTools.value).length === 0) {
+        expandedNestedTools.value[toolGroup.id] = true;
+      }
+
+      i = j; // Move index past the processed batch
+      continue;
+    }
+
+    result.push(event);
+    i++;
+  }
+  return result;
 });
 
+const filteredEvents = computed(() => {
+  return processedEvents.value; 
+});
 </script>
 
 <template>
   <div class="space-y-3" :class="{ 'ml-4': (nestingLevel || 0) > 0 }">
-    <!-- Optional: Indent nested timelines -->
     <div v-if="(nestingLevel || 0) > 0" class="border-l-2 border-gray-200 pl-3">
       <span class="text-xs text-gray-500">Nested Execution (Level {{ nestingLevel }})</span>
     </div>
@@ -352,63 +428,41 @@ const filteredEvents = computed(() => {
           </div>
         </div>
       </div>
-
-      <!-- Tool calls by sub-agent -->
-      <div v-if="event.type === 'tool'" class="bg-gray-100 rounded-lg p-3 border border-gray-200 shadow-sm">
-        <template v-if="(event as TimelineToolEvent).data.execution_context?.execution_level === 'sub_agent' && (event as TimelineToolEvent).data.tool_call_id">
-          <!-- This tool IS another sub-agent. Render its timeline recursively. -->
-          <div class="text-sm font-medium text-gray-700 mb-2">
-            Consulting Sub-Agent: {{ (event as TimelineToolEvent).data.name || 'Unknown Agent' }} 
-            <span class="text-xs px-2 py-0.5 rounded-full ml-2" 
-                  :class="{
-                    'bg-green-100 text-green-700': subAgentTimelines[(event as TimelineToolEvent).data.tool_call_id!]?.status === 'completed',
-                    'bg-red-100 text-red-700': subAgentTimelines[(event as TimelineToolEvent).data.tool_call_id!]?.status === 'error',
-                    'bg-yellow-100 text-yellow-700': subAgentTimelines[(event as TimelineToolEvent).data.tool_call_id!]?.status === 'in_progress',
-                  }">
-              <span v-if="subAgentTimelines[(event as TimelineToolEvent).data.tool_call_id!]?.status === 'in_progress'">processing<span class="animated-ellipsis"></span></span>
-              <span v-else>{{ subAgentTimelines[(event as TimelineToolEvent).data.tool_call_id!]?.status || 'loading' }}<span v-if="!subAgentTimelines[(event as TimelineToolEvent).data.tool_call_id!]?.status" class="animated-ellipsis"></span></span>
-            </span>
-          </div>
-          <AgentTimelineDisplay
-            v-if="subAgentTimelines[(event as TimelineToolEvent).data.tool_call_id!]"
-            :timelineEvents="subAgentTimelines[(event as TimelineToolEvent).data.tool_call_id!].events"
-            :subAgentTimelines="props.subAgentTimelines" 
-            :parentGroupId="(event as TimelineToolEvent).data.tool_call_id!"
-            :nestingLevel="(props.nestingLevel || 0) + 1" />
-          <div v-else class="text-xs text-gray-500 italic">Loading sub-agent details...</div>
-        </template>
-        <template v-else-if="(event as TimelineToolEvent).data.tool_call_id">
-          <!-- This is a standard tool called by the sub-agent -->
-          <div class="text-xs text-gray-600 mb-1 font-semibold">
-            Tool Call: {{ (event as TimelineToolEvent).data.name || 'Unknown Tool' }}
-          </div>
-          <div class="text-sm space-y-1">
-            <div v-if="(event as TimelineToolEvent).data.arguments && Object.keys((event as TimelineToolEvent).data.arguments).length > 0">
-              <strong class="text-xs">Arguments:</strong>
-              <div class="bg-white p-2 rounded text-xs font-mono text-gray-700 border border-gray-200 break-words overflow-x-auto">
-                {{ JSON.stringify((event as TimelineToolEvent).data.arguments, null, 2) }}
-              </div>
-            </div>
-            <div v-if="(event as TimelineToolEvent).data.result !== undefined && (event as TimelineToolEvent).data.result !== null">
-              <strong class="text-xs">Result:</strong>
-              <div class="bg-white p-2 rounded text-xs border border-gray-200 break-words overflow-x-auto">
-                <span v-if="(event as TimelineToolEvent).data.result === 'Processing...'" class="text-gray-700">Processing<span class="animated-ellipsis"></span></span>
-                <span v-else class="font-mono text-gray-700">{{ formatResult((event as TimelineToolEvent).data.result) }}</span>
-              </div>
-            </div>
-             <div v-if="(event as TimelineToolEvent).data.status" class="mt-1">
-              <span class="text-xs px-2 py-0.5 rounded-full"
+      
+      <!-- DELEGATE Tool Group rendering to ToolDisplay -->
+      <div v-if="event.type === 'timeline_tool_group'">
+        <ToolDisplay
+          :groupedToolResponses="[(event as TimelineToolGroupEvent).group]"
+          :expandedTools="expandedNestedTools"
+          :subAgentTimelines="props.subAgentTimelines"
+          :prettyPrintFn="prettyPrintForToolDisplay"
+          @toggleToolExpansion="toggleNestedToolExpansion"
+        />
+      </div>
+      
+      <!-- Recursive Sub-Agent Call -->
+      <div v-else-if="event.type === 'tool'">
+        <div class="bg-white rounded-xl border border-gray-200 overflow-hidden p-4">
+            <div class="text-sm font-medium text-gray-700 mb-2">
+              Consulting Sub-Agent: {{ (event as TimelineToolEvent).data.name || 'Unknown Agent' }} 
+              <span class="text-xs px-2 py-0.5 rounded-full ml-2" 
                     :class="{
-                      'bg-green-100 text-green-700': (event as TimelineToolEvent).data.status === 'completed',
-                      'bg-red-100 text-red-700': (event as TimelineToolEvent).data.status === 'error',
-                      'bg-yellow-100 text-yellow-700': (event as TimelineToolEvent).data.status === 'processing'
+                      'bg-emerald-100 text-gray-800 border border-emerald-200': subAgentTimelines[(event as TimelineToolEvent).data.tool_call_id!]?.status === 'completed',
+                      'bg-red-100 text-gray-800 border border-red-200': subAgentTimelines[(event as TimelineToolEvent).data.tool_call_id!]?.status === 'error',
+                      'bg-blue-100 text-gray-800 border border-blue-200': subAgentTimelines[(event as TimelineToolEvent).data.tool_call_id!]?.status === 'in_progress',
                     }">
-                <span v-if="(event as TimelineToolEvent).data.status === 'processing'">processing<span class="animated-ellipsis"></span></span>
-                <span v-else>{{ (event as TimelineToolEvent).data.status }}</span>
+                <span v-if="subAgentTimelines[(event as TimelineToolEvent).data.tool_call_id!]?.status === 'in_progress'">processing<span class="animated-ellipsis"></span></span>
+                <span v-else>{{ subAgentTimelines[(event as TimelineToolEvent).data.tool_call_id!]?.status || 'loading' }}</span>
               </span>
             </div>
-          </div>
-        </template>
+            <AgentTimelineDisplay
+              v-if="subAgentTimelines[(event as TimelineToolEvent).data.tool_call_id!]"
+              :timelineEvents="subAgentTimelines[(event as TimelineToolEvent).data.tool_call_id!].events"
+              :subAgentTimelines="props.subAgentTimelines" 
+              :parentGroupId="(event as TimelineToolEvent).data.tool_call_id!"
+              :nestingLevel="(props.nestingLevel || 0) + 1" />
+            <div v-else class="text-xs text-gray-500 italic">Loading sub-agent details...</div>
+        </div>
       </div>
       
       <!-- Final sub-agent response / Thought -->

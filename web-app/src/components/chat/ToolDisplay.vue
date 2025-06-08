@@ -187,6 +187,11 @@ const getStatusText = (status: string | undefined) => {
   return 'Tool';
 };
 
+const getFormattedResult = (result: any): string => {
+  if (result === 'Processing...') return result;
+  return formatResult(result);
+};
+
 const getToolEmoji = (toolName: string) => {
   // No emojis - clean professional display
   return '';
@@ -320,24 +325,15 @@ const getFilteredTimelineEventsForGroup = (groupId: string | undefined): Timelin
           
           <!-- Sub-agent timeline content -->
           <div v-if="group.type === 'sub_agent' && group.subAgentCall?.tool_call_id" class="p-4">
-            <!-- Enhanced Master agent's request to the sub-agent -->
-             <div v-if="group.subAgentCall?.arguments" class="bg-gradient-to-r from-blue-50 to-indigo-50 rounded-xl p-4 border border-blue-200 mb-4 group/request">
-                <div class="flex items-center gap-3 mb-3">
-                  <div class="p-2 bg-blue-100 rounded-lg">
-                    <svg class="h-4 w-4 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" 
-                            d="M17 8l4 4m0 0l-4 4m4-4H3" />
-                    </svg>
+            <!-- Request to Sub-Agent, styled exactly like tool arguments -->
+             <div v-if="group.subAgentCall?.arguments" class="bg-white rounded-xl border border-gray-200 overflow-hidden mb-4">
+                <div class="bg-gradient-to-r from-gray-50 to-gray-100 px-4 py-2 border-b border-gray-200">
+                  <div class="flex items-center space-x-2">
+                    <span class="text-xs font-semibold text-gray-700 uppercase tracking-wide">Arguments</span>
                   </div>
-                                     <div class="flex items-center space-x-2">
-                     <span class="text-sm font-semibold text-blue-700">Request to {{ group.name }}</span>
-                   </div>
                 </div>
-                <div class="text-sm text-blue-900 bg-white/70 rounded-lg p-3 break-words">
-                  <div class="mb-2 leading-relaxed">{{ group.subAgentCall.arguments.message || 'Request content' }}</div>
-                                     <div v-if="group.subAgentCall.arguments.additional_context" class="text-xs text-blue-700 pt-3 border-t border-blue-200/50">
-                     <span class="font-medium">Additional Context:</span> {{ group.subAgentCall.arguments.additional_context }}
-                   </div>
+                <div class="p-4">
+                   <pre class="text-sm font-mono text-gray-700 whitespace-pre-wrap break-words bg-gray-50 rounded-lg p-3 border border-gray-200">{{ JSON.stringify(group.subAgentCall.arguments, null, 2) }}</pre>
                 </div>
               </div>
             
@@ -399,16 +395,8 @@ const getFilteredTimelineEventsForGroup = (groupId: string | undefined): Timelin
                       </div>
                     </div>
                     <div class="p-4">
-                      <div v-if="typeof tool.result === 'string'" class="text-sm text-gray-800 p-3 rounded-lg border bg-gray-50 border-gray-200">
-                        <span v-if="tool.result === 'Processing...'" class="text-gray-700">
-                          Processing<span class="animated-ellipsis"></span>
-                        </span>
-                        <div v-else class="whitespace-pre-wrap break-words">
-                          {{ tool.result }}
-                        </div>
-                      </div>
-                      <div v-else class="p-3 rounded-lg border bg-gray-50 border-gray-200 max-h-96 overflow-y-auto">
-                        <pre class="text-sm text-gray-700 whitespace-pre-wrap break-words font-mono">{{ formatResult(tool.result) }}</pre>
+                      <div class="p-3 rounded-lg border bg-gray-50 border-gray-200 max-h-96 overflow-y-auto">
+                        <pre class="text-sm text-gray-700 whitespace-pre-wrap break-words font-mono">{{ getFormattedResult(tool.result) }}</pre>
                       </div>
                     </div>
                   </div>
@@ -493,17 +481,9 @@ const getFilteredTimelineEventsForGroup = (groupId: string | undefined): Timelin
                         <div class="text-xs font-semibold text-gray-600 mb-2">
                            Result
                          </div>
-                        <div v-if="typeof tool.result === 'string'" class="text-sm text-gray-800 p-3 rounded-lg border bg-gray-50 border-gray-200">
-                           <span v-if="tool.result === 'Processing...'" class="text-gray-700">
-                             Processing<span class="animated-ellipsis"></span>
-                           </span>
-                           <div v-else class="whitespace-pre-wrap break-words">
-                             {{ tool.result }}
-                           </div>
-                        </div>
-                        <div v-else class="p-3 rounded-lg border bg-gray-50 border-gray-200 max-h-96 overflow-y-auto">
-                          <pre class="text-sm text-gray-700 whitespace-pre-wrap break-words font-mono">{{ formatResult(tool.result) }}</pre>
-                        </div>
+                         <div class="p-3 rounded-lg border bg-gray-50 border-gray-200 max-h-96 overflow-y-auto">
+                           <pre class="text-sm text-gray-700 whitespace-pre-wrap break-words font-mono">{{ getFormattedResult(tool.result) }}</pre>
+                         </div>
                       </div>
                       
                       <!-- Error -->
