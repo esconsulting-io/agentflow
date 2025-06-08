@@ -28,7 +28,8 @@ class ThinkingMixin:
         self,
         original_user_query: str,
         conversation_history: List[Dict[str, Any]],
-        execution_context: Dict[str, Any]
+        execution_context: Dict[str, Any],
+        llm_config_override: Optional[Dict] = None
     ) -> AsyncGenerator[StreamChunk, None]:
         """
         Internal method for streaming thinking process, yielding StreamChunk objects.
@@ -68,10 +69,15 @@ class ThinkingMixin:
                 {"role": "user", "content": thinking_task_description + "\n\nTASK INSTRUCTIONS (respond in scratchpad style):\n" + prompt_template_to_use}
             ]
 
+            # Apply overrides to LLM config
+            final_llm_config = self.thinking_llm_config.copy()
+            if llm_config_override:
+                final_llm_config.update(llm_config_override)
+
             params = LLMCallParams.create(
                 messages=thinking_messages,
                 call_type=LLMCallType.THINKING_PHASE,
-                llm_config=self.thinking_llm_config,
+                llm_config=final_llm_config,
                 parent_call_id=execution_context.get('call_id'),
                 stream=True,
                 agent_name=self.name,
@@ -137,13 +143,14 @@ class ThinkingMixin:
         self,
         original_user_query: str,
         conversation_history: List[Dict[str, Any]],
-        execution_context: Dict[str, Any]
+        execution_context: Dict[str, Any],
+        llm_config_override: Optional[Dict] = None
     ) -> ThinkingOutcome:
         """
         Processes thinking in a non-streaming way by aggregating from _stream_thinking.
         """
         final_outcome: Optional[ThinkingOutcome] = None
-        async for chunk in self._stream_thinking(original_user_query, conversation_history, execution_context):
+        async for chunk in self._stream_thinking(original_user_query, conversation_history, execution_context, llm_config_override=llm_config_override):
             if chunk.type == ChunkType.THINKING_RESULT and chunk.result:
                 if isinstance(chunk.result, dict):
                     final_outcome = ThinkingOutcome(**chunk.result)
@@ -179,7 +186,8 @@ class ThinkingMixin:
         original_user_query: str,
         conversation_history: List[Dict[str, Any]],
         execution_context: Dict[str, Any],
-        stream: bool = True 
+        stream: bool = True,
+        llm_config_override: Optional[Dict] = None
     ) -> Union[AsyncGenerator[StreamChunk, None], Coroutine[Any, Any, ThinkingOutcome]]:
         """
         Public API method for thinking.
@@ -200,10 +208,10 @@ class ThinkingMixin:
 
         if stream:
             # Return the async generator directly
-            return self._stream_thinking(original_user_query, conversation_history, execution_context)
+            return self._stream_thinking(original_user_query, conversation_history, execution_context, llm_config_override=llm_config_override)
         else:
             # Return a coroutine for the non-streaming result
-            return self._process_thinking(original_user_query, conversation_history, execution_context)
+            return self._process_thinking(original_user_query, conversation_history, execution_context, llm_config_override=llm_config_override)
 
     async def _create_skip_thinking_stream(self, outcome: ThinkingOutcome, execution_context: Dict[str, Any]) -> AsyncGenerator[StreamChunk, None]:
         """Create a simple async generator for when thinking is skipped."""

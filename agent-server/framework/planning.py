@@ -28,7 +28,8 @@ class PlanningMixin:
         self,
         user_query: str,
         history: List[Dict[str, Any]],
-        execution_context: Dict[str, Any]
+        execution_context: Dict[str, Any],
+        llm_config_override: Optional[Dict] = None
     ) -> AsyncGenerator[StreamChunk, None]:
         """
         Internal method to handle the streaming logic for planning, yielding StreamChunk objects.
@@ -72,10 +73,15 @@ class PlanningMixin:
                 {"role": "user", "content": planning_task_description + "\\n\\n" + self.get_planning_prompt_template()}
             ]
 
+            # Apply overrides to LLM config for this specific call
+            final_llm_config = self.planning_llm_config.copy()
+            if llm_config_override:
+                final_llm_config.update(llm_config_override)
+
             params = LLMCallParams.create(
                 messages=planning_messages,
                 call_type=LLMCallType.PLANNING_PHASE,
-                llm_config=self.planning_llm_config,
+                llm_config=final_llm_config,
                 parent_call_id=execution_context.get('call_id'),
                 response_format={"type": "json_object"},
                 stream=True,
@@ -163,14 +169,15 @@ class PlanningMixin:
         self,
         user_query: str,
         history: List[Dict[str, Any]],
-        execution_context: Dict[str, Any]
+        execution_context: Dict[str, Any],
+        llm_config_override: Optional[Dict] = None
     ) -> PlanningOutcome:
         """
         Processes planning in a non-streaming way by aggregating results from _stream_planning.
         Returns a single PlanningOutcome.
         """
         final_outcome: Optional[PlanningOutcome] = None
-        async for chunk in self._stream_planning(user_query, history, execution_context):
+        async for chunk in self._stream_planning(user_query, history, execution_context, llm_config_override=llm_config_override):
             if chunk.type == ChunkType.PLANNING_RESULT and chunk.result:
                 final_outcome = PlanningOutcome(**chunk.result) 
                 break
@@ -196,7 +203,8 @@ class PlanningMixin:
         user_query: str,
         history: List[Dict[str, Any]],
         execution_context: Dict[str, Any],
-        stream: bool = True
+        stream: bool = True,
+        llm_config_override: Optional[Dict] = None
     ) -> Union[AsyncGenerator[StreamChunk, None], Coroutine[Any, Any, PlanningOutcome]]:
         """
         Public API method for planning.
@@ -217,10 +225,10 @@ class PlanningMixin:
 
         if stream:
             # Return the async generator directly
-            return self._stream_planning(user_query, history, execution_context)
+            return self._stream_planning(user_query, history, execution_context, llm_config_override=llm_config_override)
         else:
             # Return a coroutine for the non-streaming result
-            return self._process_planning(user_query, history, execution_context)
+            return self._process_planning(user_query, history, execution_context, llm_config_override=llm_config_override)
 
     async def _create_skip_planning_stream(self, outcome: PlanningOutcome, execution_context: Dict[str, Any]) -> AsyncGenerator[StreamChunk, None]:
         """Create a simple async generator for when planning is skipped."""

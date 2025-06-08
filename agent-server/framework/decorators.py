@@ -889,13 +889,16 @@ def _create_sub_agent_schema(
         "Optional. Relevant background or situational awareness from the broader "
         "user conversation that could help this specialized agent perform its task "
         "more effectively. This agent has no memory of prior turns beyond what's "
-        "provided here and in the message. Use this field for supplementary "
+        "provided here and in the message. Use this for supplementary "
         "information only."
     )
     final_context_description = custom_context_desc or default_context_desc
         
     schema_model_name = f"{sub_agent_name.replace(' ', '_')}ToolInputModel" # Ensure valid name
     
+    # Define a Literal type for valid models to enforce constraints in the schema
+    VALID_MODELS = Literal['gpt-4o', 'gpt-4o-mini', 'o3', 'o4-mini', 'gpt-4.1', 'gpt-4.1-mini', 'gpt-4.1-nano', 'gpt-4.5-preview']
+
     try:
         # Define fields for the sub-agent tool input model
         # The 'stream' parameter for the wrapper should not be part of the LLM-facing schema.
@@ -919,6 +922,44 @@ def _create_sub_agent_schema(
             "conversation_id": ( # Allow MasterAgent to pass conversation_id explicitly
                 Optional[str],
                 Field(default=None, description="The ID of the current conversation, if available.")
+            ),
+            # === Overrides for Sub-Agent Execution ===
+            "model": (
+                Optional[VALID_MODELS],
+                Field(
+                    default=None,
+                    description="ADVANCED: Override the default LLM model for this sub-agent call. Must be one of the allowed values."
+                )
+            ),
+            "temperature": (
+                Optional[float],
+                Field(
+                    default=None,
+                    ge=0.0,
+                    le=2.0,
+                    description="ADVANCED: Override the default temperature for this sub-agent call (value between 0.0 and 2.0)."
+                )
+            ),
+            "enable_planning": (
+                Optional[bool],
+                Field(
+                    default=None,
+                    description="ADVANCED: Enable a pre-execution planning phase for complex tasks. The agent will formulate a step-by-step plan before acting. Set to True to enable, False to disable."
+                )
+            ),
+            "enable_thinking": (
+                Optional[bool],
+                Field(
+                    default=None,
+                    description="ADVANCED: Enable a post-tool execution thinking phase. The agent will analyze tool results and reflect on its progress before deciding on the next action. Set to True to enable, False to disable."
+                )
+            ),
+            "enable_reflection": (
+                Optional[bool],
+                Field(
+                    default=None,
+                    description="ADVANCED: Enable a post-response self-critique phase. The agent will evaluate its own answer for quality and accuracy, and attempt to refine it if necessary. Set to True to enable, False to disable."
+                )
             )
         }
         schema_model = create_model(schema_model_name, **fields_for_model) # type: ignore
@@ -941,6 +982,11 @@ def _create_sub_agent_wrapper_factory() -> Callable:
             message: str,
             additional_context: Optional[str] = None,
             conversation_id: Optional[str] = None,
+            model: Optional[str] = None,
+            temperature: Optional[float] = None,
+            enable_planning: Optional[bool] = None,
+            enable_thinking: Optional[bool] = None,
+            enable_reflection: Optional[bool] = None,
             invoking_agent_call_id: Optional[str] = None,  # Now explicitly accept this parameter
             stream: bool = True,  # Explicitly accept stream parameter
             **kwargs 
@@ -987,7 +1033,13 @@ def _create_sub_agent_wrapper_factory() -> Callable:
                 message_id=original_message_id,  # Use the original message_id, not a generated one
                 history=[], 
                 stream=should_stream_sub_agent, 
-                parent_call_id=parent_call_id
+                parent_call_id=parent_call_id,
+                # === Pass Overrides to Sub-Agent Run ===
+                model_override=model,
+                temperature_override=temperature,
+                enable_planning_override=enable_planning,
+                enable_thinking_override=enable_thinking,
+                enable_reflection_override=enable_reflection
             )
 
             if should_stream_sub_agent:

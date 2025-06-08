@@ -313,6 +313,12 @@ class BaseAgent(PlanningMixin, ThinkingMixin, ReflectionMixin):
         history: Optional[List[Dict]] = None,
         stream: bool = True,
         parent_call_id: Optional[str] = None,  # Only for sub-agents
+        # === Execution Overrides from Calling Agent ===
+        model_override: Optional[str] = None,
+        temperature_override: Optional[float] = None,
+        enable_planning_override: Optional[bool] = None,
+        enable_thinking_override: Optional[bool] = None,
+        enable_reflection_override: Optional[bool] = None
     ) -> AsyncGenerator[StreamChunk, None]:
         """Main run method - simple parameter passing, no context object"""
         
@@ -369,7 +375,13 @@ class BaseAgent(PlanningMixin, ThinkingMixin, ReflectionMixin):
             call_id=self.current_call_id,    # This agent's current run ID
             parent_call_id=self.current_parent_call_id, # The ID of the entity that invoked this agent
             root_call_id=self.current_root_call_id, # The ultimate root call_id for this interaction tree
-            execution_level=self.current_execution_level
+            execution_level=self.current_execution_level,
+            # === Pass Overrides to Conversation Logic ===
+            model_override=model_override,
+            temperature_override=temperature_override,
+            enable_planning_override=enable_planning_override,
+            enable_thinking_override=enable_thinking_override,
+            enable_reflection_override=enable_reflection_override
         ):
             # _emit_chunk will use self.current_... if chunk fields are not set
             # and will enrich with sequence numbers, timestamp, etc.
@@ -395,7 +407,13 @@ class BaseAgent(PlanningMixin, ThinkingMixin, ReflectionMixin):
         call_id: str,                 # This agent's current call_id (from self.current_call_id)
         parent_call_id: Optional[str],# This agent's parent_call_id (from self.current_parent_call_id)
         root_call_id: str,            # The root call_id (from self.current_root_call_id)
-        execution_level: ExecutionLevel # This agent's execution_level (from self.current_execution_level)
+        execution_level: ExecutionLevel, # This agent's execution_level (from self.current_execution_level)
+        # === Execution Overrides ===
+        model_override: Optional[str] = None,
+        temperature_override: Optional[float] = None,
+        enable_planning_override: Optional[bool] = None,
+        enable_thinking_override: Optional[bool] = None,
+        enable_reflection_override: Optional[bool] = None
     ) -> AsyncGenerator[StreamChunk, None]:
         """Run conversation with explicit parameter passing. IDs are for THIS agent's context."""
         
@@ -417,6 +435,13 @@ class BaseAgent(PlanningMixin, ThinkingMixin, ReflectionMixin):
             # agent_name will also be reinforced by _emit_chunk for chunks it processes
         }
 
+        # Create a turn-specific LLM config based on overrides
+        turn_llm_config_override = {}
+        if model_override:
+            turn_llm_config_override['model'] = model_override
+        if temperature_override is not None:
+            turn_llm_config_override['temperature'] = temperature_override
+
         # Emit stream start - uses current agent's context set in `run`
         yield StreamChunk(
             type=ChunkType.STREAM_START,
@@ -425,8 +450,9 @@ class BaseAgent(PlanningMixin, ThinkingMixin, ReflectionMixin):
         )
 
         # 1. PLANNING PHASE
-        logger.debug(f"Agent '{self.name}': Checking planning. enable_planning={self.config.enable_planning}, planning_config exists={self.config.planning_config is not None}, has_planning={self.has_planning}")
-        if self.has_planning:
+        use_planning = enable_planning_override if enable_planning_override is not None else self.has_planning
+        logger.debug(f"Agent '{self.name}': Checking planning. effective_setting={use_planning} (override={enable_planning_override}, default={self.has_planning})")
+        if use_planning:
             logger.info(f"Agent '{self.name}': Starting planning phase for query: '{message[:100]}{'...' if len(message) > 100 else ''}'")
             accumulated_planning_json_str = "" # To reconstruct full JSON if needed, though PLANNING_RESULT gives the object
             planning_outcome_from_stream: Optional[PlanningOutcome] = None
@@ -437,7 +463,8 @@ class BaseAgent(PlanningMixin, ThinkingMixin, ReflectionMixin):
                     user_query=message, 
                     history=normalized_history,   
                     execution_context=agent_chunk_context,
-                    stream=True 
+                    stream=True,
+                    llm_config_override=turn_llm_config_override
                 ):
                     # Enrich and emit planning chunks through _emit_chunk instead of yielding
                     await self._emit_chunk(chunk)
@@ -501,11 +528,13 @@ class BaseAgent(PlanningMixin, ThinkingMixin, ReflectionMixin):
             logger.debug(f"LLM TURN {llm_turn}: Starting turn (max: {self.MAX_TURNS})")
             # Process LLM turn
             llm_result = await self._process_llm_turn(
-                current_messages_for_turn,
+                messages=current_messages_for_turn,
                 conversation_id=conversation_id, 
                 message_id=message_id, 
                 call_id=call_id, 
-                llm_turn=llm_turn
+                llm_turn=llm_turn,
+                model_override=model_override,
+                temperature_override=temperature_override
             )
             
             if not llm_result: 
@@ -560,8 +589,9 @@ class BaseAgent(PlanningMixin, ThinkingMixin, ReflectionMixin):
                     current_messages_for_turn.append({"role": MessageRole.TOOL.value, "tool_call_id": llm_tc_id, "content": content_for_history})
                 
                 # --- POST-TOOL THINKING ---
-                if self.has_thinking:
-                    logger.info(f"✅ THINKING ENABLED: Starting thinking phase for agent '{self.name}'")
+                use_thinking = enable_thinking_override if enable_thinking_override is not None else self.has_thinking
+                if use_thinking:
+                    logger.info(f"✅ THINKING ENABLED: Starting thinking phase for agent '{self.name}' (effective_setting={use_thinking}, override={enable_thinking_override})")
                     thinking_outcome_from_stream: Optional[ThinkingOutcome] = None
                     thinking_error_from_stream: Optional[str] = None
                     try:
@@ -570,7 +600,8 @@ class BaseAgent(PlanningMixin, ThinkingMixin, ReflectionMixin):
                             original_user_query=message, 
                             conversation_history=current_messages_for_turn,
                             execution_context=agent_chunk_context,
-                            stream=True 
+                            stream=True,
+                            llm_config_override=turn_llm_config_override
                         ):
                             # Enrich and emit thinking chunks through _emit_chunk instead of yielding
                             await self._emit_chunk(chunk)
@@ -613,7 +644,7 @@ class BaseAgent(PlanningMixin, ThinkingMixin, ReflectionMixin):
                         )
                         yield base_agent_error_chunk
                 else:
-                    logger.info(f"Thinking not enabled for agent '{self.name}' (has_thinking={self.has_thinking})")
+                    logger.info(f"Thinking not enabled for agent '{self.name}' (has_thinking={self.has_thinking}, override={enable_thinking_override})")
                 
                 # Continue to next LLM turn after thinking (or if thinking disabled)
                 # This allows the LLM to process the thinking results and decide next actions
@@ -640,11 +671,12 @@ class BaseAgent(PlanningMixin, ThinkingMixin, ReflectionMixin):
                 )
                 current_messages_for_turn.append({"role": MessageRole.ASSISTANT.value, "content": current_candidate_content})
 
-            if self.has_reflection and current_candidate_content: 
+            use_reflection = enable_reflection_override if enable_reflection_override is not None else self.has_reflection
+            if use_reflection and current_candidate_content: 
                 # START/END chunks are now handled by self.reflect(stream=True)
                 history_for_reflection = current_messages_for_turn[:] 
                 
-                logger.info(f"Starting reflection phase for agent '{self.name}' on response: '{current_candidate_content[:100]}{'...' if len(current_candidate_content) > 100 else ''}'")
+                logger.info(f"Starting reflection phase for agent '{self.name}' on response: '{current_candidate_content[:100]}{'...' if len(current_candidate_content) > 100 else ''}' (effective_setting={use_reflection}, override={enable_reflection_override})")
                 
                 try:
                     async for chunk in self.reflect(
@@ -652,7 +684,8 @@ class BaseAgent(PlanningMixin, ThinkingMixin, ReflectionMixin):
                         conversation_history=history_for_reflection,
                         agent_answer=current_candidate_content, 
                         execution_context={**agent_chunk_context, "reflection_attempt": reflection_attempt},
-                        stream=True # Ensure we call the streaming version
+                        stream=True, # Ensure we call the streaming version
+                        llm_config_override=turn_llm_config_override
                     ):
                         # Enrich and emit reflection chunks through _emit_chunk instead of yielding
                         await self._emit_chunk(chunk)
@@ -741,7 +774,9 @@ class BaseAgent(PlanningMixin, ThinkingMixin, ReflectionMixin):
         conversation_id: str,
         message_id: str,
         call_id: str,
-        llm_turn: int
+        llm_turn: int,
+        model_override: Optional[str] = None,
+        temperature_override: Optional[float] = None
     ) -> Optional[Dict[str, Any]]:
         """
         Process a single LLM turn.
@@ -753,12 +788,19 @@ class BaseAgent(PlanningMixin, ThinkingMixin, ReflectionMixin):
         logger.debug(f"Processing LLM turn {llm_turn} for call {call_id}")
         
         try:
+            # Create a turn-specific LLM config by applying overrides
+            turn_llm_config = self.llm_config.copy()
+            if model_override:
+                turn_llm_config['model'] = model_override
+            if temperature_override is not None:
+                turn_llm_config['temperature'] = temperature_override
+
             # Create LLM call parameters for main conversation turn
             # _execute_llm_call will handle tool selection based on call_type
             llm_params = LLMCallParams.create(
                 messages=messages,
                 call_type=LLMCallType.LLM_CONTENT,
-                llm_config=self.llm_config,
+                llm_config=turn_llm_config,
                 parent_call_id=call_id,
                 stream=False, 
                 agent_name=self.name,

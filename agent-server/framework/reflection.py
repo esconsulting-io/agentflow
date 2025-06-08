@@ -29,7 +29,8 @@ class ReflectionMixin:
         original_user_query: str,
         conversation_history: List[Dict[str, Any]],
         agent_answer_to_reflect_on: str,
-        execution_context: Dict[str, Any]
+        execution_context: Dict[str, Any],
+        llm_config_override: Optional[Dict] = None
     ) -> AsyncGenerator[StreamChunk, None]:
         """
         Internal method for streaming reflection process, yielding StreamChunk objects.
@@ -66,9 +67,15 @@ class ReflectionMixin:
                 {"role": "system", "content": agent_system_prompt},
                 {"role": "user", "content": formatted_critique_user_message}
             ]
+
+            # Apply LLM config overrides for this specific call
+            final_critique_llm_config = self.reflection_llm_config.copy()
+            if llm_config_override:
+                final_critique_llm_config.update(llm_config_override)
+
             params_critique = LLMCallParams.create(
                 messages=critique_messages, call_type=LLMCallType.REFLECTION_PHASE, 
-                llm_config=self.reflection_llm_config, parent_call_id=ctx.get('call_id'), 
+                llm_config=final_critique_llm_config, parent_call_id=ctx.get('call_id'), 
                 response_format={"type": "json_object"}, stream=True, agent_name=self.name,
                 conversation_id=ctx.get('conversation_id'),
                 message_id=ctx.get('message_id')
@@ -135,10 +142,22 @@ class ReflectionMixin:
                         {"role": "system", "content": agent_system_prompt}, # Use main system prompt
                         {"role": "user", "content": full_refinement_user_message}
                     ]
-                    llm_config_for_refinement = self.reflection_llm_config 
-                    params_refine = LLMCallParams.create(messages=refinement_messages, call_type=LLMCallType.REFINEMENT_PHASE, llm_config=llm_config_for_refinement, parent_call_id=ctx.get('call_id'), stream=True, agent_name=self.name,
-                    conversation_id=ctx.get('conversation_id'),
-                    message_id=ctx.get('message_id'))
+                    
+                    # Apply overrides for refinement LLM call
+                    final_refinement_llm_config = self.reflection_llm_config.copy()
+                    if llm_config_override:
+                        final_refinement_llm_config.update(llm_config_override)
+
+                    params_refine = LLMCallParams.create(
+                        messages=refinement_messages, 
+                        call_type=LLMCallType.REFINEMENT_PHASE, 
+                        llm_config=final_refinement_llm_config, 
+                        parent_call_id=ctx.get('call_id'), 
+                        stream=True, 
+                        agent_name=self.name,
+                        conversation_id=ctx.get('conversation_id'),
+                        message_id=ctx.get('message_id')
+                    )
                     
                     # Add timeout for refinement LLM calls
                     refinement_timeout = 600.0  # 10 minutes timeout for refinement (extended for deep research)
@@ -181,9 +200,23 @@ class ReflectionMixin:
                             {"role": "system", "content": agent_system_prompt}, # Use main system prompt
                             {"role": "user", "content": formatted_recritique_user_message}
                         ]
-                        params_recrit = LLMCallParams.create(messages=recritique_messages, call_type=LLMCallType.REFLECTION_PHASE, llm_config=self.reflection_llm_config, parent_call_id=ctx.get('call_id'), response_format={"type": "json_object"}, stream=True, agent_name=self.name,
-                        conversation_id=ctx.get('conversation_id'),
-                        message_id=ctx.get('message_id'))
+                        
+                        # Apply overrides for re-critique LLM call
+                        final_recritique_llm_config = self.reflection_llm_config.copy()
+                        if llm_config_override:
+                            final_recritique_llm_config.update(llm_config_override)
+
+                        params_recrit = LLMCallParams.create(
+                            messages=recritique_messages, 
+                            call_type=LLMCallType.REFLECTION_PHASE, 
+                            llm_config=final_recritique_llm_config, 
+                            parent_call_id=ctx.get('call_id'), 
+                            response_format={"type": "json_object"}, 
+                            stream=True, 
+                            agent_name=self.name,
+                            conversation_id=ctx.get('conversation_id'),
+                            message_id=ctx.get('message_id')
+                        )
                         
                         # Add timeout for re-critique LLM calls  
                         recritique_timeout = 600.0  # 10 minutes timeout for re-critique (extended for deep research)
@@ -242,13 +275,20 @@ class ReflectionMixin:
         original_user_query: str,
         conversation_history: List[Dict[str, Any]],
         agent_answer: str,
-        execution_context: Dict[str, Any]
+        execution_context: Dict[str, Any],
+        llm_config_override: Optional[Dict] = None
     ) -> ReflectionOutcome:
         """
         Processes reflection in a non-streaming way by aggregating from _stream_reflection.
         """
         final_outcome: Optional[ReflectionOutcome] = None
-        async for chunk in self._stream_reflection(original_user_query, conversation_history, agent_answer, execution_context):
+        async for chunk in self._stream_reflection(
+            original_user_query, 
+            conversation_history, 
+            agent_answer, 
+            execution_context, 
+            llm_config_override=llm_config_override
+        ):
             if chunk.type == ChunkType.REFLECTION_RESULT and chunk.result:
                 if isinstance(chunk.result, dict):
                     final_outcome = ReflectionOutcome(**chunk.result)
@@ -280,7 +320,8 @@ class ReflectionMixin:
         conversation_history: List[Dict[str, Any]],
         agent_answer: str,
         execution_context: Dict[str, Any],
-        stream: bool = True 
+        stream: bool = True,
+        llm_config_override: Optional[Dict] = None
     ) -> Union[AsyncGenerator[StreamChunk, None], Coroutine[Any, Any, ReflectionOutcome]]:
         """
         Public API method for reflection.
@@ -301,10 +342,22 @@ class ReflectionMixin:
 
         if stream:
             # Return the async generator directly
-            return self._stream_reflection(original_user_query, conversation_history, agent_answer, execution_context)
+            return self._stream_reflection(
+                original_user_query, 
+                conversation_history, 
+                agent_answer, 
+                execution_context,
+                llm_config_override=llm_config_override
+            )
         else:
             # Return a coroutine for the non-streaming result
-            return self._process_reflection(original_user_query, conversation_history, agent_answer, execution_context)
+            return self._process_reflection(
+                original_user_query, 
+                conversation_history, 
+                agent_answer, 
+                execution_context,
+                llm_config_override=llm_config_override
+            )
 
     async def _create_skip_reflection_stream(self, outcome: ReflectionOutcome, execution_context: Dict[str, Any]) -> AsyncGenerator[StreamChunk, None]:
         """Create a simple async generator for when reflection is skipped."""
