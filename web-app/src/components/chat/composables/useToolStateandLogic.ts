@@ -74,32 +74,32 @@ export interface CognitivePhaseError {
 }
 
 // --- Timeline Event Type Definitions ---
-export type TimelineThoughtEvent = { type: 'thought'; id: string; content: string; status?: 'streaming' | 'completed' };
-export type TimelineToolEvent = { type: 'tool'; id: string; data: DisplayToolResponse };
+export type TimelineThoughtEvent = { type: 'thought'; id: string; content: string; status?: 'streaming' | 'completed'; timestamp?: number; };
+export type TimelineToolEvent = { type: 'tool'; id: string; data: DisplayToolResponse; timestamp?: number; };
 
 // Reasoning Event Types for Timeline (using actual backend types)
-export type TimelineReasoningStartEvent = { type: 'reasoning_start'; id: string; call_id?: string; };
-export type TimelineReasoningContentEvent = { type: 'reasoning_chunk'; id: string; content: string; status?: 'streaming' | 'completed'; parsedResult?: ThinkingResult | CognitivePhaseError; };
-export type TimelineReasoningEndEvent = { type: 'reasoning_end'; id: string; call_id?: string; summary?: string; };
+export type TimelineReasoningStartEvent = { type: 'reasoning_start'; id: string; call_id?: string; timestamp?: number; };
+export type TimelineReasoningContentEvent = { type: 'reasoning_chunk'; id: string; content: string; status?: 'streaming' | 'completed'; parsedResult?: ThinkingResult | CognitivePhaseError; timestamp?: number; };
+export type TimelineReasoningEndEvent = { type: 'reasoning_end'; id: string; call_id?: string; summary?: string; timestamp?: number; };
 
 // Define TimelineReasoningEvent as a union of the specific reasoning events
 export type TimelineReasoningEvent = TimelineReasoningStartEvent | TimelineReasoningEndEvent;
 
 // Planning Event Types for Timeline (NEW - more logical!)
-export type TimelinePlanningStartEvent = { type: 'planning_start'; id: string; call_id?: string; };
-export type TimelinePlanningContentEvent = { type: 'planning_content'; id: string; content: string; status?: 'streaming' | 'completed'; parsedResult?: PlanResult | CognitivePhaseError; };
-export type TimelinePlanningEndEvent = { type: 'planning_end'; id: string; call_id?: string; summary?: string; };
+export type TimelinePlanningStartEvent = { type: 'planning_start'; id: string; call_id?: string; timestamp?: number; };
+export type TimelinePlanningContentEvent = { type: 'planning_content'; id: string; content: string; status?: 'streaming' | 'completed'; parsedResult?: PlanResult | CognitivePhaseError; timestamp?: number; };
+export type TimelinePlanningEndEvent = { type: 'planning_end'; id: string; call_id?: string; summary?: string; timestamp?: number; };
 
 // Define TimelinePlanningEvent as a union of the specific planning events
 export type TimelinePlanningEvent = TimelinePlanningStartEvent | TimelinePlanningEndEvent;
 
 // Reflection and Refinement Event Types for Timeline
-export type TimelineReflectionStartEvent = { type: 'reflection_start'; id: string; attempt?: number; max_attempts?: number; };
-export type TimelineReflectionStepEvent = { type: 'reflection_step'; id: string; summary?: string; is_adequate?: boolean; }; // For assessment
-export type TimelineRefinementStartEvent = { type: 'refinement_start'; id: string; };
-export type TimelineRefinementContentEvent = { type: 'refinement_content'; id: string; content: string; is_refinement: boolean; status?: 'streaming_refinement' | 'completed_refinement'; };
-export type TimelineRefinementEndEvent = { type: 'refinement_end'; id: string; };
-export type TimelineReflectionEndEvent = { type: 'reflection_end'; id: string; status?: string; };
+export type TimelineReflectionStartEvent = { type: 'reflection_start'; id: string; attempt?: number; max_attempts?: number; timestamp?: number; };
+export type TimelineReflectionStepEvent = { type: 'reflection_step'; id: string; summary?: string; is_adequate?: boolean; timestamp?: number; }; // For assessment
+export type TimelineRefinementStartEvent = { type: 'refinement_start'; id: string; timestamp?: number; };
+export type TimelineRefinementContentEvent = { type: 'refinement_content'; id: string; content: string; is_refinement: boolean; status?: 'streaming_refinement' | 'completed_refinement'; timestamp?: number; };
+export type TimelineRefinementEndEvent = { type: 'refinement_end'; id: string; timestamp?: number; };
+export type TimelineReflectionEndEvent = { type: 'reflection_end'; id: string; status?: string; timestamp?: number; };
 
 // Define TimelineReflectionEvent as a union of specific reflection and refinement lifecycle events
 export type TimelineReflectionEvent = 
@@ -118,6 +118,7 @@ export type TimelineReflectionContentEvent = {
   is_refinement: boolean;
   status?: 'streaming_refinement' | 'completed_refinement';
   parsedResult?: ReflectionResult | CognitivePhaseError;
+  timestamp?: number;
 };
 
 export type TimelineEvent = 
@@ -236,11 +237,53 @@ export function useToolStateAndLogic() {
     // Similar for reflection content if you make it a distinct event type
 
     switch (chunkType) {
+      case 'planning_start':
+        timeline.events.push({
+          type: 'planning_start',
+          id: generateTimelineItemId(),
+          call_id: (chunk as PlanningStartChunk).call_id,
+          timestamp: chunk.timestamp ? new Date(chunk.timestamp).getTime() : Date.now(),
+        } as TimelinePlanningEvent);
+
+        // Create an empty streaming planning_content placeholder so the UI shows the block immediately
+        const lastPlanEvt = timeline.events[timeline.events.length - 1];
+        if (!lastPlanEvt || lastPlanEvt.type !== 'planning_content') {
+          timeline.events.push({
+            type: 'planning_content',
+            id: generateTimelineItemId(),
+            content: '',
+            status: 'streaming',
+            timestamp: chunk.timestamp ? new Date(chunk.timestamp).getTime() : Date.now(),
+          } as TimelinePlanningContentEvent);
+        }
+        DEBUG_TOOL_STATE && console.log(`[Timeline: ${parentToolCallId}] Added planning_start`);
+        break;
+
+      case 'planning_data':
+        const pChunk = chunk as PlanningDataChunk;
+        const lastPlanningEvent = timeline.events[timeline.events.length - 1];
+        if (lastPlanningEvent && lastPlanningEvent.type === 'planning_content' && (lastPlanningEvent as any).status === 'streaming') {
+            // Append to existing streaming planning chunk
+            (lastPlanningEvent as TimelinePlanningContentEvent).content += pChunk.content;
+        } else {
+            // Create new planning chunk
+            timeline.events.push({
+                type: 'planning_content',
+                id: generateTimelineItemId(),
+                content: pChunk.content,
+                status: 'streaming', // Mark as streaming
+                timestamp: chunk.timestamp ? new Date(chunk.timestamp).getTime() : Date.now(),
+            } as TimelinePlanningContentEvent);
+        }
+        DEBUG_TOOL_STATE && console.log(`[Timeline: ${parentToolCallId}] Added/Appended planning_data`);
+        break;
+
       case 'thinking_start':
         timeline.events.push({
           type: 'reasoning_start',
           id: generateTimelineItemId(),
           call_id: (chunk as ThinkingStartChunk).call_id,
+          timestamp: chunk.timestamp ? new Date(chunk.timestamp).getTime() : Date.now(),
         } as TimelineReasoningEvent);
 
         // Create an empty streaming reasoning_chunk placeholder so the UI shows the block immediately
@@ -250,7 +293,8 @@ export function useToolStateAndLogic() {
             type: 'reasoning_chunk',
             id: generateTimelineItemId(),
             content: '',
-            status: 'streaming'
+            status: 'streaming',
+            timestamp: chunk.timestamp ? new Date(chunk.timestamp).getTime() : Date.now(),
           } as TimelineReasoningContentEvent);
         }
         DEBUG_TOOL_STATE && console.log(`[Timeline: ${parentToolCallId}] Added thinking_start`);
@@ -268,7 +312,8 @@ export function useToolStateAndLogic() {
                 type: 'reasoning_chunk',
                 id: generateTimelineItemId(),
                 content: tChunk.content,
-                status: 'streaming' // Mark as streaming
+                status: 'streaming', // Mark as streaming
+                timestamp: chunk.timestamp ? new Date(chunk.timestamp).getTime() : Date.now(),
             } as TimelineReasoningContentEvent);
         }
         DEBUG_TOOL_STATE && console.log(`[Timeline: ${parentToolCallId}] Added/Appended thinking_data`);
@@ -403,6 +448,7 @@ export function useToolStateAndLogic() {
                     type: 'thought',
                     content: contentChunk.content,
                     status: 'streaming',
+                    timestamp: chunk.timestamp ? new Date(chunk.timestamp).getTime() : Date.now(),
                 } as TimelineThoughtEvent);
                 DEBUG_TOOL_STATE && console.log(`[Timeline: ${parentToolCallId}] Added new content as thought`);
             }
@@ -585,6 +631,7 @@ export function useToolStateAndLogic() {
               timeline.events.push({
                 type: 'tool',
                 id: toolStartChunk.tool_call_id,
+                timestamp: toolStartChunk.timestamp ? new Date(toolStartChunk.timestamp).getTime() : Date.now(),
                 data: {
                   tool_call_id: toolStartChunk.tool_call_id,
                   name: toolStartChunk.tool_name,

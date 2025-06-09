@@ -4,7 +4,7 @@ It's designed to be used by agents that need to gather context from web pages.
 """
 
 import asyncio
-from typing import List, Dict, Coroutine
+from typing import List, Dict, Coroutine, Any
 import httpx
 from bs4 import BeautifulSoup
 

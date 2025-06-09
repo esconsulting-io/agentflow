@@ -406,10 +406,23 @@ const getFilteredTimelineEventsForGroup = (groupId: string | undefined): Timelin
                   <div class="text-xs font-medium text-gray-700">Request to {{ group.name }}</div>
                 </div>
                 <div class="text-sm text-gray-800 break-words">
-                  <div class="mb-2">{{ group.subAgentCall.arguments.message || 'Request content' }}</div>
-                  <div v-if="group.subAgentCall.arguments.additional_context" class="text-xs text-gray-600 pt-2 border-t border-gray-200">
+                  <!-- Show main message if it exists -->
+                  <div v-if="group.subAgentCall.arguments.message" class="mb-2">
+                    <span class="font-medium">Message:</span> {{ group.subAgentCall.arguments.message }}
+                  </div>
+                  
+                  <!-- Show additional context if it exists -->
+                  <div v-if="group.subAgentCall.arguments.additional_context" class="mb-2">
                     <span class="font-medium">Additional Context:</span> {{ group.subAgentCall.arguments.additional_context }}
                   </div>
+                  
+                  <!-- Show full arguments as JSON for transparency -->
+                  <details class="mt-2">
+                    <summary class="text-xs text-gray-500 cursor-pointer hover:text-gray-700">Show all arguments</summary>
+                    <div class="bg-white rounded p-2 mt-1 text-xs font-mono border border-gray-200">
+                      {{ JSON.stringify(group.subAgentCall.arguments, null, 2) }}
+                    </div>
+                  </details>
                 </div>
               </div>
             

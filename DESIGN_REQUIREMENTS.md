@@ -153,6 +153,14 @@
 - **Progressive Disclosure**: Show information as needed
 - **Real-Time Feedback**: Immediate visual feedback for all agent, sub agent, and tool activities
 
+### Comprehensive Status Indicator System
+- **Universal Status Display**: Show real-time status for all activities including master agent processes (planning, thinking, reflection, knowledge search), sub-agent processes, tool execution, and tool progress updates
+- **ChatGPT-Style Animation**: Status indicators use subtle shimmer animation that matches ChatGPT's visual style with continuous sweep effect during active states
+- **Proper Typography**: All status messages use proper ellipsis character (…) instead of triple dots (...)
+- **Activity Hierarchy**: Clear visual distinction between different types of activities (cognitive phases, tool execution, sub-agent work) using appropriate icons and styling
+- **Progress Granularity**: Support for detailed tool progress updates including percentage completion and custom status messages
+- **Frozen History**: Completed messages show static "Thought for a few seconds" without animation or icon for clean historical view
+
 ## UI/UX & Component Design Principles (Inspired by ChatGPT)
 
 To achieve a sleek, modern, ChatGPT-style user experience, we follow these principles:

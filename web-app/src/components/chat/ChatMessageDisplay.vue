@@ -959,13 +959,13 @@ button:focus-visible {
   }
 }
 
-/* NEW Keyframes for the shimmer overlay sweep */
-@keyframes shimmer-overlay-sweep {
+/* ChatGPT-style shimmer keyframes - faster and more subtle */
+@keyframes chatgpt-shimmer {
   0% {
-    background-position: -150% 0; /* Start highlight off-screen left */
+    background-position: -200% 0; /* Start well off-screen left */
   }
   100% {
-    background-position: 150% 0; /* Move highlight off-screen right */
+    background-position: 200% 0; /* Move well off-screen right */
   }
 }
 
@@ -989,21 +989,23 @@ button:focus-visible {
   bottom: 0; /* Ensure it covers the full height */
   pointer-events: none; /* So it doesn't interfere with text selection/events */
 
-  /* Shimmer properties applied to this pseudo-element's text content */
+  /* ChatGPT-style shimmer properties - more subtle and faster */
   background: linear-gradient(
     90deg,
-    transparent 30%,        /* Fully transparent before highlight */
-    rgba(200, 200, 220, 0.8) 45%, /* Lighter, less saturated shimmer (adjust as needed) */
-    rgba(230, 230, 255, 0.9) 50%, /* Peak highlight (e.g., very light lavender/white) */
-    rgba(200, 200, 220, 0.8) 55%,
-    transparent 70%         /* Fully transparent after highlight */
+    transparent 0%,
+    transparent 35%,
+    rgba(59, 130, 246, 0.12) 45%, /* Very subtle blue highlight */
+    rgba(99, 102, 241, 0.18) 50%, /* Peak highlight - slightly more indigo */
+    rgba(59, 130, 246, 0.12) 55%,
+    transparent 65%,
+    transparent 100%
   );
-  background-size: 300% 100%; /* Gradient is wider than the element for sweep */
+  background-size: 400% 100%; /* Much wider gradient for smoother sweep */
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent; /* Makes this pseudo-element's text transparent, showing its gradient */
   
-  animation: shimmer-overlay-sweep 4s linear infinite;
+  animation: chatgpt-shimmer 2s ease-in-out infinite; /* Faster, smoother animation */
 }
 
 /* ChatGPT-style typography improvements */

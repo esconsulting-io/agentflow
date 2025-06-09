@@ -254,6 +254,29 @@ export interface KnowledgeEndChunk extends BaseStreamChunk {
   content?: string;
 }
 
+// Tool progress and status chunk interfaces
+export interface ToolProgressChunk extends BaseStreamChunk {
+  type: 'tool_progress';
+  tool_name: string;
+  tool_call_id: string;
+  progress_message?: string;
+  progress_percentage?: number;
+}
+
+export interface ToolStatusChunk extends BaseStreamChunk {
+  type: 'tool_status';
+  tool_name: string;
+  tool_call_id: string;
+  status_message?: string;
+}
+
+// Sub-agent status chunk interfaces
+export interface SubAgentStatusChunk extends BaseStreamChunk {
+  type: 'sub_agent_status';
+  agent_name: string;
+  status_message?: string;
+}
+
 // REMOVED: Legacy chunk interfaces that don't match new backend structure
 // (These will be gradually replaced)
 
@@ -288,7 +311,10 @@ export type StreamChunk =
   | KnowledgeSearchChunk
   | KnowledgeRerankChunk
   | KnowledgeResultChunk
-  | KnowledgeEndChunk;
+  | KnowledgeEndChunk
+  | ToolProgressChunk
+  | ToolStatusChunk
+  | SubAgentStatusChunk;
 
 // Utility functions to extract data from execution_context
 export function getAgentName(chunk: BaseStreamChunk): string {

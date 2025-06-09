@@ -443,14 +443,14 @@ export function useChatApiAndStream({
                   setIndicator(`Executing ${subAgentDisplayName}…`, 'sub_agent_icon');
               }
               if (isThinkingChunk(data)) {
-                  if (data.type === 'thinking_start') setIndicator(`Thinking (${subAgentDisplayName})...`, 'thinking_start');
-                  else if (data.type === 'thinking_end') setIndicator(`Executing ${subAgentDisplayName}...`, 'sub_agent_icon'); 
+                  if (data.type === 'thinking_start') setIndicator(`Thinking (${subAgentDisplayName})…`, 'thinking_start');
+                  else if (data.type === 'thinking_end') setIndicator(`Executing ${subAgentDisplayName}…`, 'sub_agent_icon'); 
               } else if (isReflectionChunk(data)) {
-                  if (data.type === 'reflection_start') setIndicator(`Reflecting (${subAgentDisplayName})...`, 'thinking_start');
-                  else if (data.type === 'reflection_end') setIndicator(`Executing ${subAgentDisplayName}...`, 'sub_agent_icon');
+                  if (data.type === 'reflection_start') setIndicator(`Reflecting (${subAgentDisplayName})…`, 'thinking_start');
+                  else if (data.type === 'reflection_end') setIndicator(`Executing ${subAgentDisplayName}…`, 'sub_agent_icon');
               } else if (isPlanningChunk(data)) {
-                  if (data.type === 'planning_start') setIndicator(`Planning (${subAgentDisplayName})...`, 'thinking_start');
-                  else if (data.type === 'planning_end') setIndicator(`Executing ${subAgentDisplayName}...`, 'sub_agent_icon');
+                  if (data.type === 'planning_start') setIndicator(`Planning (${subAgentDisplayName})…`, 'thinking_start');
+                  else if (data.type === 'planning_end') setIndicator(`Executing ${subAgentDisplayName}…`, 'sub_agent_icon');
               }
           }
       } else { 
@@ -574,7 +574,7 @@ export function useChatApiAndStream({
                   }
                   // Store start timestamp for later use in reflection_result
                   (reflectionState as any).startTimestamp = reflectionStartTs;
-                  setIndicator('Reflecting...', data.type);
+                  setIndicator('Reflecting…', data.type);
                   reflectionState.isReflecting = true;
                   reflectionState.accumulatedCritiqueText = "";
                   reflectionState.accumulatedRefinementText = "";
@@ -621,7 +621,7 @@ export function useChatApiAndStream({
                   DEBUG && console.log("[API Stream] Primary agent planning_start");
                   if (!targetMessage.planDetails) { targetMessage.planDetails = { text: '', isExpanded: false, status: 'pending', timestamp: Date.now() }; }
                   else { targetMessage.planDetails.status = 'pending'; targetMessage.planDetails.text = ''; targetMessage.planDetails.error = null; targetMessage.planDetails.timestamp = Date.now();}
-                  setIndicator('Planning...', data.type);
+                  setIndicator('Planning…', data.type);
                   plannerState.isPlanning = true; plannerState.accumulatedPlanText = ""; plannerState.error = null;
                   break;
               case 'planning_data':
@@ -635,7 +635,7 @@ export function useChatApiAndStream({
               case 'thinking_start':
                   if (!targetMessage.thinkingDetails) { targetMessage.thinkingDetails = { text: '', isExpanded: false, status: 'pending', timestamp: Date.now() }; }
                   else { targetMessage.thinkingDetails.status = 'pending'; targetMessage.thinkingDetails.text = ''; targetMessage.thinkingDetails.error = null; targetMessage.thinkingDetails.timestamp = Date.now(); }
-                  setIndicator('Thinking...', data.type); 
+                  setIndicator('Thinking…', data.type); 
                   thinkingState.isActive = true; thinkingState.accumulatedText = ""; thinkingState.error = null;
                   break;
               case 'thinking_data':
@@ -649,15 +649,15 @@ export function useChatApiAndStream({
 
               // Knowledge base search handling
               case 'knowledge_start':
-                  setIndicator('Searching knowledge base for relevant context...', 'knowledge');
+                  setIndicator('Searching knowledge base for relevant context…', 'knowledge');
                   break;
               
               case 'knowledge_search':
-                  setIndicator('Searching for relevant documents...', 'knowledge');
+                  setIndicator('Searching for relevant documents…', 'knowledge');
                   break;
               
               case 'knowledge_rerank':
-                  setIndicator('Ranking documents by relevance...', 'knowledge');
+                  setIndicator('Ranking documents by relevance…', 'knowledge');
                   break;
               
               case 'knowledge_result':
@@ -678,6 +678,37 @@ export function useChatApiAndStream({
               case 'knowledge_end':
                   // Knowledge search is complete, clear the indicator
                   clearIndicatorWithTiming();
+                  break;
+
+              // Tool progress and status handling
+              case 'tool_progress':
+                  const progressChunk = data as any; // ToolProgressChunk
+                  if (progressChunk.progress_message) {
+                      setIndicator(`${progressChunk.progress_message}…`, 'tool');
+                  } else if (progressChunk.progress_percentage !== undefined) {
+                      setIndicator(`Running ${progressChunk.tool_name}… (${progressChunk.progress_percentage}%)`, 'tool');
+                  } else {
+                      setIndicator(`Processing ${progressChunk.tool_name}…`, 'tool');
+                  }
+                  break;
+
+              case 'tool_status':
+                  const toolStatusChunk = data as any; // ToolStatusChunk  
+                  if (toolStatusChunk.status_message) {
+                      setIndicator(`${toolStatusChunk.status_message}…`, 'tool');
+                  } else {
+                      setIndicator(`Processing ${toolStatusChunk.tool_name}…`, 'tool');
+                  }
+                  break;
+
+              // Sub-agent status handling
+              case 'sub_agent_status':
+                  const subAgentStatusChunk = data as any; // SubAgentStatusChunk
+                  if (subAgentStatusChunk.status_message) {
+                      setIndicator(`${subAgentStatusChunk.status_message}…`, 'default');
+                  } else {
+                      setIndicator(`${subAgentStatusChunk.agent_name} is working…`, 'default');
+                  }
                   break;
               case 'error':
                   const errorInfo = getErrorInfo(data);

@@ -63,7 +63,7 @@ The backend streams Server-Sent Events (SSE) with JSON chunks following this str
 
 ```json
 {
-  "type": "stream_start|planning_start|planning_data|planning_result|planning_end|thinking_start|thinking_data|thinking_result|thinking_end|reflection_start|reflection_critique_data|reflection_refinement_data|reflection_result|reflection_end|tool_start|content|tool_end|stream_end|error",
+  "type": "stream_start|planning_start|planning_data|planning_result|planning_end|thinking_start|thinking_data|thinking_result|thinking_end|reflection_start|reflection_critique_data|reflection_refinement_data|reflection_result|reflection_end|knowledge_start|knowledge_search|knowledge_rerank|knowledge_result|knowledge_end|tool_start|tool_progress|tool_status|content|tool_end|sub_agent_status|stream_end|error",
   "conversation_id": "string", 
   "message_id": "string|null",
   "agent_name": "MasterAgent|SalesforceAgent|etc",
@@ -86,7 +86,10 @@ The backend streams Server-Sent Events (SSE) with JSON chunks following this str
   "result": "any|null", // For 'tool_end', also for 'planning_result', 'thinking_result', 'reflection_result'
   "error": "any|null", // For 'error' chunks or error indication in 'tool_end'
   "icon": "string|null", // Suggested icon for tools or agents
-  "agent_metadata": "object" // Other agent-specific metadata
+  "agent_metadata": "object", // Other agent-specific metadata
+  "progress_message": "string|null", // For 'tool_progress' - custom progress description  
+  "progress_percentage": "number|null", // For 'tool_progress' - completion percentage (0-100)
+  "status_message": "string|null" // For 'tool_status' and 'sub_agent_status' - custom status description
 }
 ```
 
@@ -281,6 +284,71 @@ interface ChunkRoutingRules {
 ## 3. Visual Indicator System
 • Each assistant message header retains a status line that starts as "Thinking…" (animated shimmer).  
 • When `stream_end` is processed the component swaps the text with "Thought for a few seconds" **without any icon or shimmer animation** and leaves that plain text in place for history.
+
+### 3.1 Comprehensive Status Indicators
+```typescript
+interface StatusIndicatorRequirements {
+  universal_coverage: {
+    master_agent_phases: ["Planning…", "Thinking…", "Reflecting…", "Searching knowledge base for relevant context…"],
+    sub_agent_activities: ["Thinking (AgentName)…", "Planning (AgentName)…", "Reflecting (AgentName)…", "Executing AgentName…"],
+    tool_execution: ["Running tool_name…", "Processing tool_name…", "Running tool_name… (45%)"],
+    tool_progress: "Dynamic progress messages from tool_progress and tool_status chunks",
+    knowledge_search: ["Searching for relevant documents…", "Ranking documents by relevance…"]
+  },
+  
+  animation_style: {
+    active_states: "ChatGPT-style subtle shimmer sweep animation (2s duration, ease-in-out)",
+    gradient: "Subtle blue highlight (rgba(59, 130, 246, 0.12) to rgba(99, 102, 241, 0.18))",
+    background_size: "400% width for smooth sweep effect",
+    completed_states: "Static text 'Thought for a few seconds' with no animation or icon"
+  },
+  
+  typography: {
+    ellipsis_character: "All status messages MUST use proper ellipsis (…) not triple dots (...)",
+    font_family: "-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', sans-serif",
+    font_size: "0.875rem (14px)",
+    font_weight: "400 (normal)"
+  },
+  
+  icon_mapping: {
+    thinking: "SparklesIcon",
+    planning: "SparklesIcon", 
+    reflection: "SparklesIcon",
+    knowledge: "MagnifyingGlassIcon",
+    tool: "BeakerIcon",
+    sub_agent: "CpuChipIcon"
+  }
+}
+```
+
+### 3.2 Status Update Sources
+```typescript
+interface StatusUpdateSources {
+  cognitive_phases: {
+    planning_start: "Planning…",
+    thinking_start: "Thinking…", 
+    reflection_start: "Reflecting…",
+    knowledge_start: "Searching knowledge base for relevant context…"
+  },
+  
+  tool_execution: {
+    tool_start: "Running ${tool_name}…",
+    tool_progress: "${progress_message}…" || "Running ${tool_name}… (${progress_percentage}%)",
+    tool_status: "${status_message}…" || "Processing ${tool_name}…"
+  },
+  
+  sub_agent_activities: {
+    sub_agent_phases: "Thinking/Planning/Reflecting (${agent_name})…",
+    sub_agent_execution: "Executing ${agent_name}…",
+    sub_agent_status: "${status_message}…" || "${agent_name} is working…"
+  },
+  
+  knowledge_phases: {
+    knowledge_search: "Searching for relevant documents…",
+    knowledge_rerank: "Ranking documents by relevance…"
+  }
+}
+```
 
 ## 4. Content Routing and Isolation (Revised)
 

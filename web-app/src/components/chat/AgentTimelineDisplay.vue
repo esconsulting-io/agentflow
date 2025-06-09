@@ -165,13 +165,46 @@ const getParsedReflectionForEvent = (parsedResult: ReflectionResult | CognitiveP
   return { rawContent: JSON.stringify(parsedResult) };
 };
 
-// Computed property for filtered events (simplified for this component, or pass from parent if complex)
+// Computed property for filtered events with chronological sorting
 const filteredEvents = computed(() => {
-  // Basic filtering: remove adjacent start/end if no content event in between, or just show content events.
-  // For now, let's assume parent ToolDisplay still provides pre-filtered events.
-  // Or, implement the filtering logic from ToolDisplay if this component takes raw events.
-  // For this example, we'll assume `props.timelineEvents` are already filtered.
-  return props.timelineEvents; 
+  // Sort events chronologically based on timestamp if available, otherwise preserve order
+  const sortedEvents = [...props.timelineEvents].sort((a, b) => {
+    // Extract timestamps from different event types
+    const getEventTimestamp = (event: any) => {
+      // First, try to use the direct timestamp property
+      if (event.timestamp) {
+        return event.timestamp;
+      }
+      
+      // For tool events, use the timestamp from the data
+      if (event.type === 'tool' && event.data?.execution_context?.timestamp_start) {
+        return event.data.execution_context.timestamp_start;
+      }
+      
+      // If no timestamp available, use type-based ordering to maintain logical flow
+      const typePriority: Record<string, number> = {
+        'planning_start': 100,
+        'planning_content': 110, 
+        'planning_end': 120,
+        'reasoning_start': 200,
+        'reasoning_chunk': 210,
+        'reasoning_end': 220,
+        'tool': 300, // Tools should come after reasoning usually
+        'thought': 400, // Final thoughts/responses
+        'reflection_start': 500,
+        'reflection_content': 510,
+        'reflection_end': 520,
+      };
+      return typePriority[event.type] || 999;
+    };
+    
+    const timestampA = getEventTimestamp(a);
+    const timestampB = getEventTimestamp(b);
+    
+    return timestampA - timestampB;
+  });
+  
+  return sortedEvents;
 });
 
 </script>
