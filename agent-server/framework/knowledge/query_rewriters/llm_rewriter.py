@@ -1,0 +1,48 @@
+from typing import Optional, List, Dict, Any
+from framework.knowledge.base import BaseQueryRewriter
+from framework.llm_service import LLMService
+from prompts import DEFAULT_QUERY_REWRITE_PROMPT
+
+class LLMQueryRewriter(BaseQueryRewriter):
+    """
+    Uses an LLM to rewrite queries for better retrieval performance.
+    """
+    def __init__(self, llm_service: LLMService):
+        self.llm_service = llm_service
+
+    def _format_history(self, history: List[Dict[str, Any]]) -> str:
+        if not history:
+            return "No history."
+        
+        formatted = []
+        for msg in history:
+            role = msg.get("role", "unknown").capitalize()
+            content = msg.get("content", "")
+            formatted.append(f"{role}: {content}")
+        return "\n".join(formatted)
+
+    async def rewrite(self, query: str, history: Optional[List[Dict[str, Any]]] = None) -> str:
+        """
+        Rewrites the query using the conversation history.
+        """
+        formatted_history = self._format_history(history or [])
+        
+        prompt = DEFAULT_QUERY_REWRITE_PROMPT.format(
+            history=formatted_history,
+            query=query
+        )
+
+        try:
+            # Use a simple, fast model for this task
+            completion = await self.llm_service.create_completion(
+                messages=[{"role": "user", "content": prompt}],
+                model="gpt-4o-mini", 
+                temperature=0.0,
+                max_tokens=100,
+            )
+            rewritten_query = completion.choices[0].message.content.strip()
+            return rewritten_query if rewritten_query else query
+        except Exception as e:
+            print(f"Error during query rewrite: {e}")
+            # Fallback to the original query on error
+            return query 

@@ -56,6 +56,13 @@ from .planning import PlanningMixin
 from .thinking import ThinkingMixin
 from .reflection import ReflectionMixin
 
+# --- Knowledge Base Imports ---
+from .knowledge.base import Document
+from .knowledge.manager import KnowledgeManager
+from .knowledge.sources.file import FileKnowledgeSource
+from .knowledge.embedders.sentence_transformer import SentenceTransformerEmbedder
+from .knowledge.vectordb.faiss_db import FaissVectorDB
+
 # Get the enhanced logger
 logger = get_logger()
 
@@ -94,10 +101,14 @@ class BaseAgent(PlanningMixin, ThinkingMixin, ReflectionMixin):
         self.name = name or self._get_agent_name()
         self._config_overrides = config_overrides
         self._initialized = False
+        self._knowledge_initialized = False
         
         # Initialize callback attributes
         self.on_tool_start: Optional[Callable] = None
         self.on_tool_end: Optional[Callable] = None
+        
+        # Knowledge base managers
+        self.knowledge_managers: Dict[str, KnowledgeManager] = {}
         
         # === ZERO MIDDLEWARE STREAMING SUPPORT ===
         self._stream_handler: Optional[Callable[[StreamChunk], Awaitable[None]]] = None
@@ -172,7 +183,7 @@ class BaseAgent(PlanningMixin, ThinkingMixin, ReflectionMixin):
             'enable_planning', 'planning_config', 'planning_llm_config',
             'enable_self_reflection', 'reflection_config', 'reflection_llm_config',
             'enable_thinking', 'thinking_config', 'thinking_llm_config',
-            'max_reflection_attempts'
+            'max_reflection_attempts', 'knowledge_bases'
         }
         config_overrides = {
             k: v for k, v in self._config_overrides.items() 
@@ -225,6 +236,13 @@ class BaseAgent(PlanningMixin, ThinkingMixin, ReflectionMixin):
                     # Create default planning config
                     config_data['planning_config'] = PlanningConfig()
         
+        # Handle knowledge bases config
+        if config_data.get('knowledge_bases'):
+            from .models import KnowledgeConfig  # Local import
+            config_data['knowledge_bases'] = [
+                KnowledgeConfig(**kb) for kb in config_data['knowledge_bases']
+            ]
+        
         return AgentConfig(**config_data)
     
     @cached_property
@@ -270,6 +288,32 @@ class BaseAgent(PlanningMixin, ThinkingMixin, ReflectionMixin):
             self._log_initialization()
             self._initialized = True
     
+    async def _ensure_knowledge_initialized(self) -> None:
+        """Asynchronously initializes knowledge bases if not already done."""
+        if self._knowledge_initialized:
+            return
+        
+        logger.info("--- Starting Knowledge Base Initialization ---")
+        if self.config.knowledge_bases:
+            logger.info(f"Found {len(self.config.knowledge_bases)} knowledge base(s) to configure.")
+            for kb_config in self.config.knowledge_bases:
+                logger.info(f"Setting up knowledge base: '{kb_config.name}'")
+                manager = KnowledgeManager(config=kb_config)
+                
+                logger.info(f"Building/loading index for '{kb_config.name}'...")
+                await manager.build_or_load()
+                logger.info(f"Index for '{kb_config.name}' ready.")
+
+                self.knowledge_managers[kb_config.name] = manager
+            
+            if self.knowledge_managers:
+                logger.info("Registering dynamic knowledge tools...")
+                self._register_knowledge_search_tool()
+                logger.info("Dynamic knowledge tools registered.")
+        
+        self._knowledge_initialized = True
+        logger.info("--- Knowledge Base Initialization Complete ---")
+    
     def _log_initialization(self) -> None:
         """Log agent initialization with essential details only."""
         logger.info(
@@ -279,6 +323,7 @@ class BaseAgent(PlanningMixin, ThinkingMixin, ReflectionMixin):
             extra={
                 "llm_model": self.llm_config.get("model"),
                 "tools_count": len(self.tool_manager.list_tools()),
+                "knowledge_bases": list(self.knowledge_managers.keys()),
                 "capabilities": {
                     "planning": self.config.enable_planning,
                     "reflection": self.config.enable_self_reflection,
@@ -304,6 +349,74 @@ class BaseAgent(PlanningMixin, ThinkingMixin, ReflectionMixin):
         """List available tools in the specified format."""
         return self.tool_manager.list_tools(format=format)
     
+    def _register_knowledge_search_tool(self):
+        """Register the dynamic knowledge_search tool for this agent."""
+        from pydantic import Field
+        
+        async def knowledge_search(query: str, knowledge_base_name: Optional[str] = None) -> str:
+            """Search configured knowledge bases for relevant information."""
+            all_docs = []
+            managers_to_search = []
+            
+            if knowledge_base_name:
+                manager = self.knowledge_managers.get(knowledge_base_name)
+                if manager:
+                    managers_to_search.append(manager)
+                else:
+                    return f"Error: Knowledge base '{knowledge_base_name}' not found."
+            else:
+                managers_to_search = list(self.knowledge_managers.values())
+            
+            # Create a dummy context for the tool call
+            tool_context = {
+                "conversation_id": self.current_call_id,  # Use agent call ID as a stand-in
+                "message_id": str(uuid.uuid4()),
+                "agent_name": self.name,
+                "execution_level": ExecutionLevel.STANDARD_TOOL,
+                "call_id": str(uuid.uuid4()),
+                "root_call_id": self.current_root_call_id
+            }
+
+            for manager in managers_to_search:
+                docs = await self._consume_search_generator(
+                    manager.search(query, agent_chunk_context=tool_context)
+                )
+                if docs:
+                    all_docs.extend(docs)
+            
+            if not all_docs:
+                return "No relevant information found in the knowledge base."
+            
+            return "\n\n".join([
+                f"Source: {doc.metadata.get('source_file', 'N/A')}\nContent: {doc.content}" 
+                for doc in all_docs
+            ])
+
+        from .decorators import ToolRegistrationBuilder
+        builder = ToolRegistrationBuilder(knowledge_search)
+        builder.with_name("knowledge_search").with_description(
+            "Searches configured knowledge bases for relevant information."
+        )
+        registration = builder.build()
+        tool_instance = BaseTool(
+            name=registration['name'], 
+            description=registration['description'], 
+            func=registration['func'], 
+            args_schema=registration['args_schema']
+        )
+        self.register_tool(tool_instance)
+        logger.info(f"Dynamically registered 'knowledge_search' tool for agent '{self.name}'.")
+
+    async def _consume_search_generator(self, generator: AsyncGenerator) -> List[Document]:
+        """Consume search generator and collect documents while emitting chunks."""
+        final_result = []
+        async for item in generator:
+            if isinstance(item, StreamChunk):
+                await self._emit_chunk(item)
+            elif isinstance(item, list):
+                final_result = item
+        return final_result
+    
     # --- Core Agent Logic ---
     async def run(
         self,
@@ -318,6 +431,7 @@ class BaseAgent(PlanningMixin, ThinkingMixin, ReflectionMixin):
         
         # Ensure fully initialized before running
         self._ensure_initialized()
+        await self._ensure_knowledge_initialized()
         
         # Generate fresh call_id for this agent run
         run_call_id = str(uuid.uuid4())
@@ -424,7 +538,34 @@ class BaseAgent(PlanningMixin, ThinkingMixin, ReflectionMixin):
             **agent_chunk_context
         )
 
-        # 1. PLANNING PHASE
+        # 1. KNOWLEDGE SEARCH PHASE (moved before planning so agent can plan with context)
+        retrieved_knowledge_str = None
+        auto_search_managers = [mgr for mgr in self.knowledge_managers.values() if mgr.config.auto_search]
+        if auto_search_managers:
+            all_docs = []
+            for manager in auto_search_managers:
+                docs = await self._consume_search_generator(
+                    manager.search(
+                        message,
+                        history=current_messages_for_turn,
+                        agent_chunk_context=agent_chunk_context
+                    )
+                )
+                if docs:
+                    all_docs.extend(docs)
+            
+            if all_docs:
+                retrieved_knowledge_str = "\n\n".join([
+                    f"Source: {doc.metadata.get('source_file', 'N/A')}\nContent: {doc.content}" 
+                    for doc in all_docs
+                ])
+                
+                # Add retrieved knowledge to the conversation context
+                knowledge_message = f"[Retrieved Knowledge]: {retrieved_knowledge_str}"
+                current_messages_for_turn.append({"role": MessageRole.SYSTEM.value, "content": knowledge_message})
+                logger.info(f"Auto-search completed: Added {len(all_docs)} knowledge chunks to conversation")
+
+        # 2. PLANNING PHASE (now happens after knowledge search so agent can plan with context)
         logger.debug(f"Agent '{self.name}': Checking planning. enable_planning={self.config.enable_planning}, planning_config exists={self.config.planning_config is not None}, has_planning={self.has_planning}")
         if self.has_planning:
             logger.info(f"Agent '{self.name}': Starting planning phase for query: '{message[:100]}{'...' if len(message) > 100 else ''}'")

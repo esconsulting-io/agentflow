@@ -119,6 +119,7 @@ const getStatusIcon = (iconType: string) => {
     case 'tool': return WrenchScrewdriverIcon;
     case 'planning': return LightBulbIcon;
     case 'reflection': return MagnifyingGlassIcon;
+    case 'knowledge': return MagnifyingGlassIcon;
     case 'default': return null;
     case 'empty': return null;
     default: return SparklesIcon;
@@ -132,6 +133,7 @@ const asPlan    = (e: DisplayableTimelineEvent) => e.data as PlanResult;
 const asThink   = (e: DisplayableTimelineEvent) => e.data as ThinkingResult;
 const asReflect = (e: DisplayableTimelineEvent) => e.data as ReflectionResult;
 const asTool    = (e: DisplayableTimelineEvent) => e.data as ToolBlockData;
+const asKnowledge = (e: DisplayableTimelineEvent) => e.data as { text: string };
 
 // Use the timelines passed down from ChatInterface (single source of truth)
 const liveSubAgentTimelines = computed(() => props.subAgentTimelines);
@@ -187,7 +189,7 @@ const liveSubAgentTimelines = computed(() => props.subAgentTimelines);
                       aria-hidden="true" 
                     />
                     <div 
-                      :class="{ 'status-text-animated': ['thinking','planning','tool','reflection','default'].includes(lastMessageStatusContext.type) }"
+                      :class="{ 'status-text-animated': ['thinking','planning','tool','reflection','knowledge','default'].includes(lastMessageStatusContext.type) }"
                       :data-text="lastMessageStatusContext.text"
                     >
                       {{ lastMessageStatusContext.text.endsWith('...') ? lastMessageStatusContext.text.slice(0, -3) : lastMessageStatusContext.text }}
@@ -269,6 +271,22 @@ const liveSubAgentTimelines = computed(() => props.subAgentTimelines);
                           <div class="text-gray-700" v-html="getMarkedContent(asReflect(eventItem).critique!)"></div>
                         </div>
                         <div v-if="asReflect(eventItem).error" class="text-red-500 text-xs">Error: {{ asReflect(eventItem).error }}</div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div v-else-if="eventItem.type === 'knowledge_summary' && eventItem.data" class="mb-4">
+                    <button @click="toggleExpansionForKey(eventItem.id)" class="flex items-center text-sm text-gray-500 hover:text-gray-700 mb-2 w-full text-left">
+                      <component :is="expandedItems[eventItem.id] ? ChevronDownIcon : ChevronRightIcon" class="h-3 w-3 mr-1" />
+                      <span>Retrieved relevant context</span>
+                    </button>
+                    <div v-if="expandedItems[eventItem.id]" class="bg-gray-50/70 rounded-lg p-3 border border-gray-100/50">
+                      <div class="flex items-center space-x-2 mb-2 pb-2 border-b border-gray-200/50">
+                        <MagnifyingGlassIcon class="h-3 w-3 text-gray-400" />
+                        <span class="text-xs font-medium text-gray-500 uppercase tracking-wide">Knowledge Base Search</span>
+                      </div>
+                      <div class="knowledge-content prose prose-sm text-gray-700">
+                        <div v-html="getMarkedContent(asKnowledge(eventItem).text)"></div>
                       </div>
                     </div>
                   </div>

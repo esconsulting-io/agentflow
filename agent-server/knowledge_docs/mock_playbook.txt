@@ -1,0 +1,18 @@
+# Customer Success Playbook: Key Account Management
+
+## Onboarding
+- **Goal:** Achieve first value within 30 days.
+- **Kick-off Call:** Must be scheduled within 48 hours of contract signing. The agenda includes introductions, goal alignment, and setting a 90-day plan.
+- **Technical Setup:** The Customer Success Manager (CSM) is responsible for guiding the customer through technical setup and ensuring all integrations are active within the first week.
+
+## Business Reviews
+- **Quarterly Business Reviews (QBRs):** Conducted for all Enterprise Tier customers. The CSM prepares a deck showing usage trends, value realized, and strategic recommendations.
+- **Annual Business Reviews (ABRs):** For strategic accounts, this is a more in-depth review including an updated account plan and roadmap alignment.
+
+## Risk Management
+- **Health Scoring:** Account health is tracked via a RAG (Red-Amber-Green) status, updated weekly. Key inputs include product usage, support tickets, and sentiment analysis.
+- **Red Accounts:** If an account turns Red, a formal get-well plan must be initiated by the CSM within 24 hours. This involves a cross-functional team including Sales and Product.
+
+## Renewals and Expansion
+- **Renewal Process:** The renewal process begins 120 days prior to the contract end date. The CSM and Account Executive (AE) work together on the strategy.
+- **Expansion Identification:** CSMs are responsible for identifying expansion opportunities (upsell/cross-sell) based on customer needs and relaying them to the AE. Compensation for CSMs includes a bonus for identified opportunities that close. 

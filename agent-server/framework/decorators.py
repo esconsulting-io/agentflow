@@ -735,7 +735,8 @@ def agent(
     enable_thinking: bool = False,
     thinking_llm_config: Optional[Dict[str, Any]] = None,
     thinking_prompt_template: Optional[str] = None,
-    sub_agent_tool_context_description: Optional[str] = None
+    sub_agent_tool_context_description: Optional[str] = None,
+    knowledge_bases: Optional[List[Dict[str, Any]]] = None
 ) -> Callable:
     """Decorator to configure an agent class.
     
@@ -794,6 +795,7 @@ def agent(
             "thinking_llm_config": thinking_llm_config,
             "thinking_prompt_template": thinking_prompt_template,
             "sub_agent_tool_context_description": sub_agent_tool_context_description,
+            "knowledge_bases": knowledge_bases,
         }
         
         # Only include llm_config if it's not None, so Pydantic default factory can work

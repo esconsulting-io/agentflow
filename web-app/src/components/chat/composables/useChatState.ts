@@ -65,14 +65,16 @@ export interface DisplayableTimelineEvent {
     | 'tool_call_block'
     | 'planning_summary'
     | 'thinking_summary'
-    | 'reflection_summary';
+    | 'reflection_summary'
+    | 'knowledge_summary';
   timestamp: number; // Milliseconds UTC, parsed directly from the corresponding backend chunk's `timestamp`.
   data: 
     | { text: string, originalChunkId?: string } // For content_segment
     | { groupedToolResponses: GroupedToolResponse[] } // For tool_call_block
     | PlanResult // For planning_summary (type from useToolStateandLogic)
     | ThinkingResult // For thinking_summary (type from useToolStateandLogic)
-    | ReflectionResult; // For reflection_summary (type from useToolStateandLogic)
+    | ReflectionResult // For reflection_summary (type from useToolStateandLogic)
+    | { text: string }; // For knowledge_summary
   originalChunkIds?: string[];
 }
 

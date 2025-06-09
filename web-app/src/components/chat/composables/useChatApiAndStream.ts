@@ -37,8 +37,8 @@ import { useChunkUtils } from '@/composables/useChunkUtils';
 import { useToolStore } from '@/stores/tools';
 // *** Import SparklesIcon ***
 import { SparklesIcon } from '@heroicons/vue/24/outline'; // Or solid
-// *** Import CalculatorIcon, CloudIcon, RectangleGroupIcon, BeakerIcon, CpuChipIcon ***
-import { CalculatorIcon, CloudIcon, RectangleGroupIcon, BeakerIcon, CpuChipIcon } from '@heroicons/vue/24/solid'; // Keep relevant icons
+// *** Import CalculatorIcon, CloudIcon, RectangleGroupIcon, BeakerIcon, CpuChipIcon, MagnifyingGlassIcon ***
+import { CalculatorIcon, CloudIcon, RectangleGroupIcon, BeakerIcon, CpuChipIcon, MagnifyingGlassIcon } from '@heroicons/vue/24/solid'; // Keep relevant icons
 // *** Import CommandLineIcon ***
 import { CommandLineIcon } from '@heroicons/vue/24/outline'; // Keep relevant icons
 // Import cognitive phase result types that are used as data for DisplayableTimelineEvent
@@ -357,6 +357,8 @@ export function useChatApiAndStream({
         iconComponent = SparklesIcon;
       } else if (activityName.toLowerCase().includes('agent')) {
         iconComponent = CpuChipIcon;
+      } else if (activityName.toLowerCase().includes('knowledge') || activityName.toLowerCase().includes('search')) {
+        iconComponent = MagnifyingGlassIcon;
       } else {
         iconComponent = BeakerIcon;
       }
@@ -644,6 +646,39 @@ export function useChatApiAndStream({
               case 'thinking_end':
                   if (targetMessage.thinkingDetails) { targetMessage.thinkingDetails.status = thinkingState.error ? 'error' : 'completed'; if(thinkingState.error) targetMessage.thinkingDetails.error = { message: thinkingState.error }; }
                   thinkingState.isActive = false; /* ... existing indicator logic ... */ break;
+
+              // Knowledge base search handling
+              case 'knowledge_start':
+                  setIndicator('Searching knowledge base for relevant context...', 'knowledge');
+                  break;
+              
+              case 'knowledge_search':
+                  setIndicator('Searching for relevant documents...', 'knowledge');
+                  break;
+              
+              case 'knowledge_rerank':
+                  setIndicator('Ranking documents by relevance...', 'knowledge');
+                  break;
+              
+              case 'knowledge_result':
+                  // Create knowledge summary event for display
+                  const knowledgeChunk = data as any;
+                  const ts = knowledgeChunk.timestamp ? new Date(knowledgeChunk.timestamp).getTime() : Date.now();
+                  
+                  targetMessage.displayableEvents!.push({
+                      id: `knowledge-${knowledgeChunk.chunk_id || ts}`,
+                      type: 'knowledge_summary',
+                      timestamp: ts,
+                      data: {
+                          text: knowledgeChunk.content || 'Knowledge search completed',
+                      },
+                  });
+                  break;
+              
+              case 'knowledge_end':
+                  // Knowledge search is complete, clear the indicator
+                  clearIndicatorWithTiming();
+                  break;
               case 'error':
                   const errorInfo = getErrorInfo(data);
                   if (errorInfo) {

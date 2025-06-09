@@ -325,6 +325,14 @@ class ChunkType(str, Enum):
     THINKING_RESULT = "thinking_result"             # Carries final ThinkingOutcome
     THINKING_END = "thinking_end"
     
+    # Knowledge base lifecycle
+    KNOWLEDGE_START = "knowledge_start"
+    KNOWLEDGE_SEARCH = "knowledge_search" 
+    KNOWLEDGE_REWRITE_QUERY = "knowledge_rewrite_query"
+    KNOWLEDGE_RERANK = "knowledge_rerank"
+    KNOWLEDGE_RESULT = "knowledge_result"
+    KNOWLEDGE_END = "knowledge_end"
+    
     # Refinement lifecycle (These might be too granular if reflection handles internal refinement attempts)
     REFINEMENT_START = "refinement_start"
     REFINEMENT_STEP = "refinement_step"             # Refinement content chunks
@@ -775,6 +783,40 @@ class ThinkingConfig(BaseModel):
     prompt_template: Optional[str] = None
 
 
+class RerankerConfig(BaseModel):
+    """Configuration for reranking documents."""
+    model_name: str = "ms-marco-MiniLM-L-12-v2"
+    top_n: int = 5
+
+
+class QueryRewriterConfig(BaseModel):
+    """Configuration for query rewriting."""
+    enabled: bool = False
+    model_name: str = "gpt-4o-mini"
+
+
+class KnowledgeConfig(BaseModel):
+    """Configuration for knowledge base integration."""
+    name: str
+    source_type: str = "file"  # file, url, pdf, docx
+    source_paths: List[str] = Field(default_factory=list)
+    vector_db_type: str = "faiss"  # faiss, chroma
+    collection_name: Optional[str] = None
+    search_type: str = "hybrid"  # semantic, bm25, hybrid
+    similarity_threshold: float = 0.4  # Lower threshold for better recall in development
+    context_window: int = 2  # Number of surrounding chunks to include
+    auto_search: bool = True  # Whether to automatically search on user queries
+    
+    # Document processing parameters
+    chunk_size: int = 500  # Size of text chunks for processing
+    chunk_overlap: int = 50  # Overlap between chunks
+    top_k: int = 10  # Number of top documents to retrieve
+    
+    # Optional advanced configs
+    reranker_config: Optional[RerankerConfig] = None
+    query_rewriter_config: Optional[QueryRewriterConfig] = None
+
+
 class AgentConfig(BaseModel):
     """Unified configuration for agents."""
     name: str
@@ -795,6 +837,9 @@ class AgentConfig(BaseModel):
     enable_planning: bool = False
     enable_self_reflection: bool = False
     enable_thinking: bool = False
+    
+    # Knowledge Base Configuration
+    knowledge_bases: Optional[List[KnowledgeConfig]] = None
     
     # These will be populated by BaseAgent if enabled
     planning_config: Optional[PlanningConfig] = None 

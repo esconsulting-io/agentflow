@@ -228,6 +228,32 @@ export interface SystemChunk extends BaseStreamChunk {
   content?: string;
 }
 
+// Knowledge base chunk interfaces
+export interface KnowledgeStartChunk extends BaseStreamChunk {
+  type: 'knowledge_start';
+  content?: string;
+}
+
+export interface KnowledgeSearchChunk extends BaseStreamChunk {
+  type: 'knowledge_search';
+  content?: string;
+}
+
+export interface KnowledgeRerankChunk extends BaseStreamChunk {
+  type: 'knowledge_rerank';
+  content?: string;
+}
+
+export interface KnowledgeResultChunk extends BaseStreamChunk {
+  type: 'knowledge_result';
+  content?: string;
+}
+
+export interface KnowledgeEndChunk extends BaseStreamChunk {
+  type: 'knowledge_end';
+  content?: string;
+}
+
 // REMOVED: Legacy chunk interfaces that don't match new backend structure
 // (These will be gradually replaced)
 
@@ -257,7 +283,12 @@ export type StreamChunk =
   | SubAgentEndChunk
   | SubAgentFinalResponseChunk
   | StatusChunk
-  | SystemChunk;
+  | SystemChunk
+  | KnowledgeStartChunk
+  | KnowledgeSearchChunk
+  | KnowledgeRerankChunk
+  | KnowledgeResultChunk
+  | KnowledgeEndChunk;
 
 // Utility functions to extract data from execution_context
 export function getAgentName(chunk: BaseStreamChunk): string {
