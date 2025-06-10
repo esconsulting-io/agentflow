@@ -173,6 +173,7 @@ type TimelineToolGroupEvent = {
   id: string;
   type: 'timeline_tool_group';
   group: GroupedToolResponse;
+  timestamp?: number; // Add timestamp for chronological ordering
 };
 
 const processedEvents = computed((): Array<TimelineEvent | TimelineToolGroupEvent> => {
@@ -227,10 +228,14 @@ const processedEvents = computed((): Array<TimelineEvent | TimelineToolGroupEven
         subAgentCall: undefined, // Not a sub-agent invocation itself
       };
       
+      // Get the earliest timestamp from the tool events in this batch
+      const earliestTimestamp = Math.min(...batch.map(e => e.timestamp || Date.now()));
+      
       result.push({
         id: toolGroup.id,
         type: 'timeline_tool_group',
         group: toolGroup,
+        timestamp: earliestTimestamp,
       });
 
       // Set the first tool group to be expanded by default
@@ -249,7 +254,20 @@ const processedEvents = computed((): Array<TimelineEvent | TimelineToolGroupEven
 });
 
 const filteredEvents = computed(() => {
-  return processedEvents.value; 
+  // Sort events chronologically by timestamp for proper ordering
+  return processedEvents.value.sort((a, b) => {
+    // Get timestamps, defaulting to 0 if not available
+    const timestampA = ('timestamp' in a) ? (a.timestamp || 0) : 0;
+    const timestampB = ('timestamp' in b) ? (b.timestamp || 0) : 0;
+    
+    // Sort by timestamp ascending (earliest first)
+    if (timestampA !== timestampB) {
+      return timestampA - timestampB;
+    }
+    
+    // If timestamps are equal, maintain original order by comparing IDs
+    return a.id.localeCompare(b.id);
+  });
 });
 </script>
 
