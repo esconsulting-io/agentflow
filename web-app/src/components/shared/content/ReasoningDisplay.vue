@@ -1,47 +1,60 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import { marked } from 'marked';
-
-// --- Type Definitions ---
-interface ReasoningData {
-  thoughts?: string;
-  summary?: string;
-  key_insights?: string[];
-  reasoning_steps?: Array<{ step: string; rationale?: string; evidence?: string[] }>;
-  rawContent?: string;
-  isError?: boolean;
-  errorMessage?: string;
-}
+import type { StreamingStageData } from '@/components/chat/composables/useChatState';
+import type { ThinkingResult } from '@/components/chat/composables/useToolStateandLogic';
 
 // --- Props ---
 const props = defineProps<{
-  reasoningData: ReasoningData | null;
+  reasoningData: StreamingStageData | null;
 }>();
 
-// --- EXACT getMarkedContent function from AgentTimelineDisplay.vue ---
-const getMarkedContent = (content: string): string => {
-  if (!content || typeof content !== 'string') return '';
-  try {
-    return marked(content) as string;
-  } catch (e) {
-    console.error('[ReasoningDisplay] Error rendering markdown:', e);
-    return `<p class="text-red-500">Error rendering content.</p>`;
-  }
-};
+import { getMarkedContent } from '@/utils/markdown';
 
 // --- Computed Properties ---
+const isStreaming = computed(() => props.reasoningData?.isStreaming || false);
+const streamingContent = computed(() => props.reasoningData?.streamingContent || '');
+const finalResult = computed(() => props.reasoningData?.finalResult as ThinkingResult | null);
+const hasError = computed(() => props.reasoningData?.isError || false);
+
 const hasValidReasoningData = computed(() => {
-  return props.reasoningData && !props.reasoningData.rawContent && !props.reasoningData.isError;
+  // Valid if we have streaming content or a final result
+  return (isStreaming.value && streamingContent.value) || finalResult.value;
 });
 
-const hasError = computed(() => {
-  return props.reasoningData?.isError;
+const displayContent = computed(() => {
+  // Show streaming content while streaming
+  if (isStreaming.value && streamingContent.value) {
+    return {
+      thoughts: streamingContent.value,
+      summary: '',
+      key_insights: [],
+      reasoning_steps: []
+    };
+  }
+  
+  // Show final result when completed
+  if (finalResult.value) {
+    return {
+      thoughts: finalResult.value.thoughts || '',
+      summary: finalResult.value.summary || '',
+      key_insights: finalResult.value.key_insights || [],
+      reasoning_steps: finalResult.value.reasoning_steps || []
+    };
+  }
+  
+  return {
+    thoughts: '',
+    summary: '',
+    key_insights: [],
+    reasoning_steps: []
+  };
 });
 
 const fallbackContent = computed(() => {
-  const rawContent = props.reasoningData?.rawContent;
-  const defaultContent = 'No reasoning content.';
-  return `Raw content: ${rawContent || defaultContent}`;
+  if (hasError.value) {
+    return props.reasoningData?.error || 'Error in reasoning stage';
+  }
+  return 'No reasoning content available.';
 });
 </script>
 
@@ -52,36 +65,36 @@ const fallbackContent = computed(() => {
     <template v-if="hasValidReasoningData">
       <!-- EXACT thoughts display -->
       <div 
-        v-if="reasoningData?.thoughts" 
-        v-html="getMarkedContent(reasoningData.thoughts)" 
+        v-if="displayContent.thoughts" 
+        v-html="getMarkedContent(displayContent.thoughts)" 
         class="mb-2">
       </div>
       
       <!-- EXACT summary display -->
       <div 
-        v-if="reasoningData?.summary" 
-        v-html="getMarkedContent('**Summary:** ' + reasoningData.summary)" 
+        v-if="displayContent.summary" 
+        v-html="getMarkedContent('**Summary:** ' + displayContent.summary)" 
         class="mb-2">
       </div>
       
       <!-- EXACT key insights display -->
       <ul 
-        v-if="reasoningData?.key_insights && reasoningData.key_insights.length > 0"
+        v-if="displayContent.key_insights && displayContent.key_insights.length > 0"
         class="list-disc pl-5 space-y-1 mb-2">
         <div class="font-semibold text-xs text-gray-600">Key Insights:</div>
         <li 
-          v-for="(insight, index) in reasoningData.key_insights" 
+          v-for="(insight, index) in displayContent.key_insights" 
           :key="index"
           v-html="getMarkedContent(insight)">
         </li>
       </ul>
       
       <!-- EXACT reasoning steps display -->
-      <div v-if="reasoningData?.reasoning_steps && reasoningData.reasoning_steps.length > 0">
+      <div v-if="displayContent.reasoning_steps && displayContent.reasoning_steps.length > 0">
         <div class="font-semibold text-xs text-gray-600 mb-1">Reasoning Steps:</div>
         <ul class="list-none pl-0 space-y-2">
           <li 
-            v-for="(step, index) in reasoningData.reasoning_steps" 
+            v-for="(step, index) in displayContent.reasoning_steps" 
             :key="index" 
             class="relative pl-5 before:absolute before:left-0 before:top-2 before:h-1.5 before:w-1.5 before:rounded-full before:bg-gray-300">
             <div v-html="getMarkedContent(step.step)"></div>
@@ -99,11 +112,7 @@ const fallbackContent = computed(() => {
     <div 
       v-else-if="hasError"
       class="text-red-500 text-xs p-2 bg-red-50 border border-red-200 rounded">
-      Error: {{ reasoningData?.errorMessage }}
-      <details v-if="reasoningData?.rawContent" class="mt-1">
-        <summary class="cursor-pointer">Show raw error content</summary>
-        <pre class="text-xs whitespace-pre-wrap">{{ reasoningData.rawContent }}</pre>
-      </details>
+      {{ fallbackContent }}
     </div>
     
     <!-- EXACT fallback content -->
@@ -113,10 +122,6 @@ const fallbackContent = computed(() => {
 </template>
 
 <style scoped>
-/* Ensure markdown content styling matches AgentTimelineDisplay.vue */
-.reasoning-content {
-  /* Content inherits prose styling from parent StageBlock */
-}
 
 pre {
   white-space: pre-wrap;

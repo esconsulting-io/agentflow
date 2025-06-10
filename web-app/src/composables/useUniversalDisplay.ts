@@ -1,4 +1,3 @@
-import { computed } from 'vue';
 import { useIconSystem } from './useIconSystem';
 import { getStatusDisplay, type StatusContext } from '@/types/status';
 import type { BackendIconSpec } from '@/types/icons';

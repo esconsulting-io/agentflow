@@ -1,6 +1,6 @@
 import { ref, reactive } from 'vue';
-import type { StreamChunk, ToolResponse as ApiToolResponse, AgentResponse, ExecutionContext, ToolProgressState } from '@/types/api'; // Keep type imports needed for Message/DisplayToolResponse
-import type { PlanResult, ThinkingResult, ReflectionResult, CognitivePhaseError, TimelineEvent } from './useToolStateandLogic';
+import type { StreamChunk, ToolResponse as ApiToolResponse, ExecutionContext, ToolProgressState } from '@/types/api'; // Keep type imports needed for Message/DisplayToolResponse
+import type { PlanResult, ThinkingResult, ReflectionResult, TimelineEvent } from './useToolStateandLogic';
 
 // --- Type Definitions (Moved from ChatInterface.vue) ---
 // It's often good practice to move shared interfaces to a dedicated types file (e.g., src/types/chat.ts or augment api.ts)

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, computed, nextTick } from 'vue'
 import { debounce, DebouncedFunc } from 'lodash-es'
-import { useChatState, type IndicatorState, type Message } from './composables/useChatState'
+import { useChatState, type Message } from './composables/useChatState'
 import { useToolStateAndLogic } from './composables/useToolStateandLogic'
 import { useChatApiAndStream } from './composables/useChatApiAndStream'
 import ChatInput from './ChatInput.vue'
@@ -18,12 +18,9 @@ const {
   indicatorState
 } = useChatState()
 
-const suggestions = [
-  "What tools are available?",
-  "Add two numbers using calculator", 
-  "Help me understand your capabilities",
-  "Show me some examples"
-]
+import { DEFAULT_SUGGESTIONS, APP_CONFIG } from '@/config/app';
+
+const suggestions = DEFAULT_SUGGESTIONS;
 
 // Helper to generate unique IDs (if not available from useChatState)
 const generateMsgId = () => `msg_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
@@ -119,10 +116,9 @@ const handleActualSubmit = async () => {
 };
 
 let debouncedSubmit: DebouncedFunc<() => Promise<void>> | null = null
-const DEBOUNCE_MS = 0
 
 onMounted(() => {
-  debouncedSubmit = debounce(handleActualSubmit, DEBOUNCE_MS, { leading: true, trailing: false })
+  debouncedSubmit = debounce(handleActualSubmit, APP_CONFIG.debounceMs, { leading: true, trailing: false })
 })
 
 onUnmounted(() => {

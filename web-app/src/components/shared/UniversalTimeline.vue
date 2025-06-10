@@ -1,7 +1,5 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import { marked } from 'marked';
-import hljs from 'highlight.js';
 
 // Import unified systems
 import { useUniversalDisplay } from '@/composables/useUniversalDisplay';
@@ -9,7 +7,6 @@ import { isSupportedStage } from '@/utils/stageRegistry';
 
 // Import components
 import EnhancedStageBlock from './EnhancedStageBlock.vue';
-import ToolDisplay from '@/components/chat/ToolDisplay.vue';
 
 // Import icons  
 import { LightBulbIcon } from '@heroicons/vue/24/outline';
@@ -30,34 +27,8 @@ const emit = defineEmits<{
   (e: 'toggleTool', toolId: string): void;
 }>();
 
-// --- Unified Systems ---
-const { getLegacyStatusConfig } = useUniversalDisplay();
-
-// --- Configure Marked ---
-marked.use({
-  gfm: true,
-  breaks: true,
-  renderer: {
-    code(code, language) {
-      const validLanguage = language && hljs.getLanguage(language);
-      const highlightedCode = validLanguage
-        ? hljs.highlight(code, { language, ignoreIllegals: true }).value
-        : hljs.highlightAuto(code).value;
-      return `<pre class="bg-gray-100 p-3 rounded text-sm"><code>${highlightedCode}</code></pre>`;
-    }
-  }
-});
-
 // --- Utility Functions ---
-const getMarkedContent = (content: string): string => {
-  if (!content || typeof content !== 'string') return '';
-  try {
-    return marked(content) as string;
-  } catch (e) {
-    console.error('[UniversalTimeline] Error rendering markdown:', e);
-    return `<p class="text-red-500">Error rendering content.</p>`;
-  }
-};
+import { getMarkedContent } from '@/utils/markdown';
 
 // --- Parser Functions ---
 const getParsedPlanForEvent = (parsedResult: any) => {
@@ -104,15 +75,6 @@ const chronologicalEvents = computed(() => {
 const handleStageToggle = (stageType: string, eventId: string) => {
   const sectionKey = `${stageType}_${props.parentGroupId || 'main'}_${eventId}`;
   emit('toggleSection', sectionKey);
-};
-
-const handleToolToggle = (toolId: string) => {
-  emit('toggleTool', toolId);
-};
-
-// --- Sub-Agent Status Display ---
-const getSubAgentStatusDisplay = (status: string | undefined) => {
-  return getLegacyStatusConfig(status || 'pending');
 };
 
 // --- Expansion State Helpers ---

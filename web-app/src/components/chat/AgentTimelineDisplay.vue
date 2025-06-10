@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, ref } from 'vue';
 import type { 
   TimelineEvent, 
   TimelineReasoningContentEvent, 
@@ -10,9 +10,8 @@ import type {
   PlanResult,
   ThinkingResult,
   ReflectionResult,
-  CognitivePhaseError,
 } from './composables/useToolStateandLogic';
-import type { GroupedToolResponse } from './composables/useChatState'; // Import the type
+import type { GroupedToolResponse, StreamingStageData } from './composables/useChatState';
 
 // Import the component we will delegate to
 import ToolDisplay from './ToolDisplay.vue';
@@ -20,18 +19,10 @@ import EnhancedStageBlock from '@/components/shared/EnhancedStageBlock.vue';
 
 // Import Icons
 import {
-  ChevronDownIcon,
-  ChevronRightIcon,
-  DocumentTextIcon,
   LightBulbIcon,
-  MagnifyingGlassIcon,
-  ExclamationTriangleIcon,
-  CheckCircleIcon,
-  XCircleIcon,
 } from '@heroicons/vue/24/outline';
 import { useUniversalDisplay } from '@/composables/useUniversalDisplay';
-import { marked } from 'marked';
-import hljs from 'highlight.js';
+import { getMarkedContent } from '@/utils/markdown';
 
 // --- Props ---
 const props = defineProps<{
@@ -53,43 +44,13 @@ const toggleNestedToolExpansion = (groupId: string) => {
 };
 
 // --- Unified Status System ---
-const { getLegacyStatusConfig, getStageDisplayConfig } = useUniversalDisplay();
+const { getLegacyStatusConfig } = useUniversalDisplay();
 
 const getSubAgentStatusDisplay = (status: string | undefined) => {
   return getLegacyStatusConfig(status || 'pending');
 };
 
-// --- Dynamic Stage Icons ---
-const getStageIcon = (stageType: string) => {
-  const config = getStageDisplayConfig({ stageType });
-  return config.iconComponent;
-};
-
-// --- Configure marked ---
-marked.use({
-  gfm: true,
-  breaks: true,
-  renderer: {
-    code(code, language) {
-      const validLanguage = language && hljs.getLanguage(language);
-      const highlightedCode = validLanguage
-        ? hljs.highlight(code, { language, ignoreIllegals: true }).value
-        : hljs.highlightAuto(code).value;
-      return `<pre class="bg-gray-100 p-3 rounded text-sm"><code>${highlightedCode}</code></pre>`;
-    }
-  }
-});
-
 // --- Local Helpers ---
-const getMarkedContent = (content: string): string => {
-  if (!content || typeof content !== 'string') return '';
-  try {
-    return marked(content) as string;
-  } catch (e) {
-    console.error('[AgentTimelineDisplay] Error rendering markdown:', e);
-    return `<p class="text-red-500">Error rendering content.</p>`;
-  }
-};
 
 const prettyPrintForToolDisplay = (data: any): string => {
   if (typeof data === 'string') {
@@ -107,79 +68,83 @@ const toggleSubAgentSection = (sectionType: string, groupId: string) => {
   expandedSubAgentSections.value[key] = !expandedSubAgentSections.value[key];
 };
 
-// --- Parsers for cognitive phases ---
-const getParsedPlanForEvent = (parsedResult: PlanResult | CognitivePhaseError | undefined): { 
-  thoughts?: string; 
-  plan_steps?: Array<{ description: string; [key: string]: any }>;
-  rawContent?: string;
-  isError?: boolean;
-  errorMessage?: string;
-} | null => {
-  if (!parsedResult) return null;
-  if ('isError' in parsedResult && parsedResult.isError) {
-    return { rawContent: parsedResult.originalContent ?? undefined, isError: true, errorMessage: parsedResult.message };
-  }
-  const result = parsedResult as PlanResult;
-  const thoughts = result.thoughts;
-  let processed_plan_steps: Array<{ description: string; [key: string]: any }> | undefined = undefined;
-  let source_plan_data: any = result.plan_steps;
-  if (!source_plan_data && (result as any).plan && Array.isArray((result as any).plan)) {
-    source_plan_data = (result as any).plan;
-  }
-  if (source_plan_data && Array.isArray(source_plan_data)) {
-    processed_plan_steps = source_plan_data.map((step: any) => {
-      if (typeof step === 'string') return { description: step };
-      if (step && typeof step.description === 'string') return step;
-      return { description: String(step) };
-    }).filter(step => step.description);
-  }
-  if (thoughts || (processed_plan_steps && processed_plan_steps.length > 0)) {
-    return { thoughts, plan_steps: processed_plan_steps };
-  }
-  return { rawContent: JSON.stringify(parsedResult) }; 
-};
-
-const getParsedReasoningForEvent = (parsedResult: ThinkingResult | CognitivePhaseError | undefined): {
-  thoughts?: string; summary?: string; key_insights?: string[];
-  reasoning_steps?: Array<{ step: string; rationale?: string; evidence?: string[] }>;
-  rawContent?: string; isError?: boolean; errorMessage?: string;
-} | null => {
-  if (!parsedResult) return null;
-  if ('isError' in parsedResult && parsedResult.isError) {
-    return { rawContent: parsedResult.originalContent ?? undefined, isError: true, errorMessage: parsedResult.message };
-  }
-  const result = parsedResult as ThinkingResult;
-  if (result && (result.thoughts || result.summary || result.key_insights || result.reasoning_steps)) {
-    return { thoughts: result.thoughts, summary: result.summary, key_insights: result.key_insights, reasoning_steps: result.reasoning_steps };
-  }
-  return { rawContent: JSON.stringify(parsedResult) }; 
-};
-
-const getParsedReflectionForEvent = (parsedResult: ReflectionResult | CognitivePhaseError | undefined): {
-  is_adequate?: boolean; refined_response?: string; critique?: string; improvements?: string[];
-  quality_score?: number; refinement_reasoning?: string; raw_critique_text?: string; 
-  raw_refinement_text?: string; rawContent?: string; isError?: boolean; errorMessage?: string;
-} | null => {
-  if (!parsedResult) return null;
-  if ('isError' in parsedResult && parsedResult.isError) {
-    return { rawContent: parsedResult.originalContent ?? undefined, isError: true, errorMessage: parsedResult.message };
-  }
-  const result = parsedResult as ReflectionResult;
-  if (result && typeof result.is_adequate === 'boolean') {
+// --- Sub-Agent Event to StreamingStageData Converters ---
+const convertPlanningEventToStageData = (event: TimelinePlanningContentEvent): StreamingStageData => {
+  const isStreaming = event.status === 'streaming';
+  const content = event.content || '';
+  
+  if (isStreaming) {
+    // While streaming, show content directly
     return {
-      is_adequate: result.is_adequate, refined_response: result.refined_response ?? undefined,
-      critique: result.critique ?? undefined, improvements: result.improvements,
-      quality_score: result.quality_score, refinement_reasoning: result.refinement_reasoning,
+      streamingContent: content,
+      isStreaming: true,
+      finalResult: undefined,
+      error: undefined,
+      isError: false
     };
-  } else if (result && ((result as any).critique || (result as any).refinementText)) {
-    const critiqueVal = (result as any).critique || (result as any).critiqueText;
-    const refinementVal = (result as any).refinementText;
+  } else {
+    // When completed, try to parse content or use parsedResult if available
+    const finalResult = event.parsedResult as PlanResult | undefined;
     return {
-      raw_critique_text: typeof critiqueVal === 'string' ? critiqueVal : undefined,
-      raw_refinement_text: typeof refinementVal === 'string' ? refinementVal : undefined,
+      streamingContent: '',
+      isStreaming: false,
+      finalResult: finalResult || { thoughts: content, plan_steps: [], requires_plan: true } as PlanResult,
+      error: undefined,
+      isError: false
     };
   }
-  return { rawContent: JSON.stringify(parsedResult) };
+};
+
+const convertReasoningEventToStageData = (event: TimelineReasoningContentEvent): StreamingStageData => {
+  const isStreaming = event.status === 'streaming';
+  const content = event.content || '';
+  
+  if (isStreaming) {
+    // While streaming, show content directly
+    return {
+      streamingContent: content,
+      isStreaming: true,
+      finalResult: undefined,
+      error: undefined,
+      isError: false
+    };
+  } else {
+    // When completed, try to parse content or use parsedResult if available
+    const finalResult = event.parsedResult as ThinkingResult | undefined;
+    return {
+      streamingContent: '',
+      isStreaming: false,
+      finalResult: finalResult || { thoughts: content } as ThinkingResult,
+      error: undefined,
+      isError: false
+    };
+  }
+};
+
+const convertReflectionEventToStageData = (event: TimelineReflectionContentEvent): StreamingStageData => {
+  const isStreaming = event.status?.includes('streaming') || false;
+  const content = event.content || '';
+  
+  if (isStreaming) {
+    // While streaming, show content directly
+    return {
+      streamingContent: content,
+      isStreaming: true,
+      finalResult: undefined,
+      error: undefined,
+      isError: false
+    };
+  } else {
+    // When completed, try to parse content or use parsedResult if available
+    const finalResult = event.parsedResult as ReflectionResult | undefined;
+    return {
+      streamingContent: '',
+      isStreaming: false,
+      finalResult: finalResult || { critique: content, is_adequate: false } as ReflectionResult,
+      error: undefined,
+      isError: false
+    };
+  }
 };
 
 // --- Grouping Logic ---
@@ -297,7 +262,7 @@ const filteredEvents = computed(() => {
       <EnhancedStageBlock
         v-if="event.type === 'planning_content'"
         stage-type="planning_content"
-        :stage-data="getParsedPlanForEvent((event as TimelinePlanningContentEvent).parsedResult)"
+        :stage-data="convertPlanningEventToStageData(event as TimelinePlanningContentEvent)"
         :status="(event as TimelinePlanningContentEvent).status"
         :is-expanded="expandedSubAgentSections[`planning_${parentGroupId}_${event.id}`] || false"
         @toggle="toggleSubAgentSection('planning', parentGroupId + '_' + event.id)"
@@ -307,7 +272,7 @@ const filteredEvents = computed(() => {
       <EnhancedStageBlock
         v-if="event.type === 'reasoning_chunk'"
         stage-type="reasoning_chunk"
-        :stage-data="getParsedReasoningForEvent((event as TimelineReasoningContentEvent).parsedResult)"
+        :stage-data="convertReasoningEventToStageData(event as TimelineReasoningContentEvent)"
         :status="(event as TimelineReasoningContentEvent).status"
         :is-expanded="expandedSubAgentSections[`thinking_${parentGroupId}_${event.id}`] || false"
         @toggle="toggleSubAgentSection('thinking', parentGroupId + '_' + event.id)"
@@ -317,7 +282,7 @@ const filteredEvents = computed(() => {
       <EnhancedStageBlock
         v-if="event.type === 'reflection_content'"
         stage-type="reflection_content"
-        :stage-data="getParsedReflectionForEvent((event as TimelineReflectionContentEvent).parsedResult)"
+        :stage-data="convertReflectionEventToStageData(event as TimelineReflectionContentEvent)"
         :status="(event as TimelineReflectionContentEvent).status"
         :is-expanded="expandedSubAgentSections[`reflection_${parentGroupId}_${event.id}`] || false"
         @toggle="toggleSubAgentSection('reflection', parentGroupId + '_' + event.id)"

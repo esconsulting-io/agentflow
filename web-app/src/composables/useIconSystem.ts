@@ -87,15 +87,10 @@ export const useIconSystem = () => {
             'tool': IconName.BEAKER,
             'calculator': IconName.CALCULATOR,
             'cloud': IconName.CLOUD,
-            'weather': IconName.CLOUD,           // Legacy mapping
-            'salesforceagent': IconName.CLOUD,   // Legacy mapping
             'cpu_chip': IconName.CPU_CHIP,
             'agent': IconName.CPU_CHIP,
-            'sub_agent_icon': IconName.CPU_CHIP, // Legacy mapping
-            'masteragent': IconName.CPU_CHIP,    // Legacy mapping
             'command_line': IconName.COMMAND_LINE,
             'terminal': IconName.COMMAND_LINE,
-            'run_soql_query': IconName.COMMAND_LINE, // Legacy mapping
             'wrench_screwdriver': IconName.WRENCH_SCREWDRIVER,
             'wrench': IconName.WRENCH_SCREWDRIVER,
             'rectangle_group': IconName.RECTANGLE_GROUP,
@@ -181,39 +176,12 @@ export const useIconSystem = () => {
         };
     };
     
-    /**
-     * Legacy mapping function for backward compatibility
-     * Replaces ALL existing hardcoded icon switch statements
-     */
-    const getLegacyIcon = (iconName: string | null | undefined, itemType?: string): ResolvedIcon => {
-        // Handle special item types first (from ToolDisplay.vue)
-        if (itemType === 'reasoning') {
-            return resolveIcon('light_bulb', 'stage');
-        }
-        if (itemType === 'reflection') {
-            return resolveIcon('magnifying_glass', 'stage');
-        }
-        if (itemType === 'sub_agent_log') {
-            return resolveIcon('cpu_chip', 'agent');
-        }
-        if (itemType === 'task') {
-            return resolveIcon('document_text', 'tool');
-        }
-        
-        // Handle tool and agent names (consolidated from all existing mappings)
-        if (iconName) {
-            return resolveIcon(iconName, 'tool');
-        }
-        
-        // Fallback to default
-        return resolveIcon(undefined, 'tool');
-    };
+
     
     return {
         resolveIcon,
         getIconComponent,
         getStatusIcon,
-        getLegacyIcon,
         normalizeIconName
     };
 }; 

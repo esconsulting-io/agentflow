@@ -1,65 +1,19 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
 // Import necessary types (ensure these are exported from useChatState.ts or a dedicated types file)
 import type { GroupedToolResponse, DisplayToolResponse } from './composables/useChatState';
 // Import Icons needed for display
 import {
   ChevronDownIcon,
   ChevronRightIcon,
-  ArrowPathIcon,
-  XCircleIcon,
-  CheckCircleIcon,
-  ClipboardDocumentIcon,
-  CalculatorIcon,
-  CloudIcon,
-  RectangleGroupIcon,
-  BeakerIcon,
-  ChatBubbleLeftEllipsisIcon, // For thoughts/content from sub-agent
-  LightBulbIcon,
-  SparklesIcon,
-  DocumentTextIcon,
-  AdjustmentsHorizontalIcon,
-  CommandLineIcon,
-  QuestionMarkCircleIcon,
-  CpuChipIcon,
-  ClipboardDocumentListIcon,
-  AcademicCapIcon,
-  WrenchScrewdriverIcon,
-  ExclamationTriangleIcon,
-  MagnifyingGlassIcon,
   ClockIcon
 } from '@heroicons/vue/24/outline';
-import { SparklesIcon as SparklesIconSolid, LightBulbIcon as LightBulbIconSolid } from '@heroicons/vue/24/solid';
 // Import the new AgentTimelineDisplay component
 import AgentTimelineDisplay from './AgentTimelineDisplay.vue';
 // Import the new ToolProgressDisplay component
 import ToolProgressDisplay from './ToolProgressDisplay.vue';
 // Import the unified display system
 import { useUniversalDisplay } from '@/composables/useUniversalDisplay';
-// Note: Using AcademicCapIcon as brain icon substitute
-import { marked } from 'marked';
-import hljs from 'highlight.js';
-// Only import TimelineEvent if specific subtypes are not needed for casting in script logic
-import type { 
-  TimelineEvent, 
-  TimelineReasoningContentEvent, 
-  TimelineThoughtEvent, 
-  TimelineReflectionContentEvent, 
-  TimelineReflectionStepEvent, 
-  TimelineReflectionEndEvent, 
-  TimelineReflectionStartEvent,
-  TimelineRefinementStartEvent, // Make sure these are exported from useToolStateandLogic if used here
-  TimelineRefinementContentEvent,
-  TimelineRefinementEndEvent,
-  TimelineReasoningStartEvent,
-  TimelineReasoningEndEvent,
-  TimelineToolEvent,
-  TimelinePlanningStartEvent,
-  TimelinePlanningContentEvent,
-  TimelinePlanningEndEvent
-  // We no longer need PlanResult, ThinkingResult, ReflectionResult, CognitivePhaseError here
-  // as they are handled by AgentTimelineDisplay
-} from './composables/useToolStateandLogic'; 
+import type { TimelineEvent } from './composables/useToolStateandLogic'; 
 
 // --- Props ---
 const props = defineProps<{
@@ -79,48 +33,12 @@ const emit = defineEmits<{
   (e: 'retryToolCall', toolCall: DisplayToolResponse): void; // Define if retry happens here
 }>();
 
-// --- Local State ---
-// These are no longer needed here as AgentTimelineDisplay handles its internal expansion states
-// const expandedReasoningBlocks = ref<{ [key: string]: boolean }>({});
-// const expandedReflectionBlocks = ref<{ [key: string]: boolean }>({});
-// const expandedSubAgentSections = ref<{ [key: string]: boolean }>({});
-
 // --- Local Functions ---
 const toggleProgressExpansion = (tool: any) => {
   if (tool.progress) {
     tool.progress.is_expanded = !tool.progress.is_expanded;
   }
 };
-
-// --- Configure marked ---
-marked.use({
-  gfm: true,
-  breaks: true,
-  renderer: {
-    code(code, language) {
-      const validLanguage = language && hljs.getLanguage(language);
-      const highlightedCode = validLanguage
-        ? hljs.highlight(code, { language, ignoreIllegals: true }).value
-        : hljs.highlightAuto(code).value;
-      return `<pre class="bg-gray-100 p-3 rounded text-sm"><code>${highlightedCode}</code></pre>`;
-    }
-  }
-});
-
-// --- Local Helpers ---
-const prettyPrint = props.prettyPrintFn;
-
-// *** Reinstate getMarkedContent function ***
-const getMarkedContent = (content: string): string => {
-  if (!content || typeof content !== 'string') return '';
-  try {
-    return marked(content) as string;
-  } catch (e) {
-    console.error('[ToolDisplay] Error rendering markdown:', e);
-    return `<p class="text-gray-800">Error rendering content.</p>`;
-  }
-};
-// *** End reinstate ***
 
 // UNIFIED ICON SYSTEM - Replaces all hardcoded mappings
 const { getToolDisplayConfig, getLegacyStatusConfig } = useUniversalDisplay();
@@ -134,49 +52,6 @@ const getToolIcon = (iconName: string | null | undefined, itemType?: string) => 
     return config.iconComponent;
 };
 
-const getStatusOrThoughtIcon = (itemType?: 'thought' | 'tool_status' | 'reasoning' | 'reflection' | 'assessment' | 'refinement_start' | 'refinement_end' | 'reflection_end_status', status?: string) => {
-    // Use unified system for reasoning and reflection
-    if (itemType === 'reasoning') {
-        const config = getToolDisplayConfig({ itemType: 'reasoning' });
-        return config.iconComponent;
-    }
-    if (itemType === 'reflection') {
-        const config = getToolDisplayConfig({ itemType: 'reflection' });
-        return config.iconComponent;
-    }
-    
-    // Keep specific hardcoded mappings for non-standard cases
-    if (itemType === 'thought') return ChatBubbleLeftEllipsisIcon;
-    if (itemType === 'assessment') return AdjustmentsHorizontalIcon;
-    if (itemType === 'refinement_start') return DocumentTextIcon;
-    if (itemType === 'refinement_end' || itemType === 'reflection_end_status') return CheckCircleIcon;
-    if (itemType === 'tool_status') {
-        if (status === 'processing') return ArrowPathIcon;
-        if (status === 'error') return XCircleIcon;
-        if (status === 'completed') return CheckCircleIcon;
-    }
-    return BeakerIcon; // Fallback
-};
-
-// Helper to safely get tool_activity data
-const getToolDataFromTimelineEvent = (timelineEventData: any): DisplayToolResponse | null => {
-    // Check for essential properties of a DisplayToolResponse-like object
-    if (timelineEventData && typeof timelineEventData === 'object' && 'name' in timelineEventData && 'status' in timelineEventData) {
-        return timelineEventData as DisplayToolResponse;
-    }
-    // console.warn("[ToolDisplay] Timeline event data does not conform to DisplayToolResponse structure", timelineEventData);
-    return null;
-}
-
-// Enhanced helper for status color and text with modern design
-const getStatusColor = (status: string | undefined, isNested: boolean = false) => {
-  const baseClasses = 'border transition-all duration-200';
-  if (status === 'error') return `${baseClasses} ${isNested ? 'bg-red-500 text-gray-50 border-red-600 shadow-lg' : 'bg-red-50 text-gray-900 border-red-200 hover:border-red-300'}`;
-  if (status === 'processing') return `${baseClasses} ${isNested ? 'bg-blue-500 text-gray-50 border-blue-600 shadow-lg' : 'bg-blue-50 text-blue-700 border-blue-200 hover:border-blue-300'}`;
-  if (status === 'completed') return `${baseClasses} ${isNested ? 'bg-emerald-500 text-gray-50 border-emerald-600 shadow-lg' : 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:border-emerald-300'}`;
-  if (status === 'mixed') return `${baseClasses} bg-orange-50 text-orange-700 border-orange-200 hover:border-orange-300`;
-  return `${baseClasses} ${isNested ? 'bg-gray-400 text-gray-50 border-gray-500 shadow-lg' : 'bg-gray-50 text-gray-700 border-gray-200 hover:border-gray-300'}`;
-};
 
 // UNIFIED STATUS SYSTEM - Replaces hardcoded status logic
 const getUnifiedStatusBadge = (status: string | undefined) => {
@@ -188,52 +63,9 @@ const getUnifiedStatusBadge = (status: string | undefined) => {
   };
 };
 
-// Legacy compatibility function
-const getStatusText = (status: string | undefined) => {
-  return getUnifiedStatusBadge(status).text;
-};
-
 const getFormattedResult = (result: any): string => {
   if (result === 'Processing...') return result;
   return formatResult(result);
-};
-
-const getToolEmoji = (toolName: string) => {
-  // No emojis - clean professional display
-  return '';
-};
-
-const isProcessing = (status: string | undefined) => status === 'processing';
-
-// --- Computed property to get combined timeline events for a sub-agent group ---
-const getTimelineEventsForGroup = (groupId: string | undefined): TimelineEvent[] => {
-  if (!groupId || !props.subAgentTimelines || !props.subAgentTimelines[groupId]) {
-    return [];
-  }
-  return props.subAgentTimelines[groupId].events || []; // Directly return the events array
-};
-
-// Format task delegation
-const formatTaskDelegation = (args: any): string => {
-  if (!args) return '';
-  
-  // Extract task_description specifically
-  if (args.task_description) {
-    return args.task_description;
-  }
-  
-  // Fallback to showing all args if no task_description
-  return prettyPrint(args);
-};
-
-// PARSING HELPERS (getParsedPlanForEvent, getParsedReasoningForEvent, getParsedReflectionForEvent)
-// ARE NOW IN AgentTimelineDisplay.vue AND SHOULD BE REMOVED FROM HERE.
-
-// Enhanced status indicators with modern design
-const getStatusIcon = (status: string | undefined) => {
-  if (status === 'completed') return CheckCircleIcon;
-  if (status === 'error') return XCircleIcon;
-  return WrenchScrewdriverIcon;
 };
 
 // Clean JSON formatter without special styling
@@ -647,15 +479,6 @@ const getFilteredTimelineEventsForGroup = (groupId: string | undefined): Timelin
 /* Remove focus outline */
 button:focus {
   outline: none;
-}
-
-/* Tool result styling - matches ToolProgressDisplay exactly */
-.json-result-container {
-  /* No custom container - using standard app styling */
-}
-
-.json-formatted {
-  /* No custom formatting - using standard app styling */
 }
 
 /* Enhanced gradient backgrounds */

@@ -1,4 +1,4 @@
-import { ref, computed, reactive, nextTick, onMounted, onUnmounted } from 'vue'
+import { ref, computed, reactive, onMounted, onUnmounted } from 'vue'
 
 interface VirtualScrollConfig {
   itemHeight: number
@@ -24,7 +24,6 @@ export function useVirtualScrolling<T>(
   // Configuration with defaults
   const itemHeight = config.itemHeight
   const overscan = config.overscan || 5
-  const threshold = config.threshold || 50
 
   // Reactive state
   const state = reactive({

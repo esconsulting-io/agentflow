@@ -7,27 +7,16 @@ import type {
   ContentChunk,
   ToolStartChunk,
   ToolEndChunk,
-  ErrorChunk,
-  StreamStartChunk,
-  StreamEndChunk,
-  // Updated chunk interfaces that match new backend structure
   PlanningStartChunk, 
   PlanningDataChunk,
   PlanningResultChunk,
-  PlanningEndChunk,
   ThinkingStartChunk,
   ThinkingDataChunk,
   ThinkingResultChunk,
-  ThinkingEndChunk,
   ReflectionStartChunk,
   ReflectionCritiqueDataChunk,
   ReflectionRefinementDataChunk,
   ReflectionResultChunk,
-  ReflectionEndChunk,
-  SubAgentStartChunk,
-  SubAgentStepChunk,
-  SubAgentEndChunk,
-  SubAgentFinalResponseChunk,
   StatusChunk
 } from '@/types/api';
 import type { TimelineEvent } from './useToolStateandLogic';
@@ -40,11 +29,7 @@ import { useUniversalDisplay } from '@/composables/useUniversalDisplay';
 // *** Import SparklesIcon ***
 import { SparklesIcon } from '@heroicons/vue/24/outline'; // Or solid
 // *** Import CalculatorIcon, CloudIcon, RectangleGroupIcon, BeakerIcon, CpuChipIcon ***
-import { CalculatorIcon, CloudIcon, RectangleGroupIcon, BeakerIcon, CpuChipIcon } from '@heroicons/vue/24/solid'; // Keep relevant icons
-// *** Import CommandLineIcon ***
-import { CommandLineIcon } from '@heroicons/vue/24/outline'; // Keep relevant icons
-// Import cognitive phase result types that are used as data for DisplayableTimelineEvent
-import type { PlanResult, ThinkingResult, ReflectionResult } from './useToolStateandLogic';
+import { BeakerIcon, CpuChipIcon } from '@heroicons/vue/24/solid'; // Keep relevant icons
 
 // Define required arguments for the composable function
 interface UseChatApiAndStreamOptions {
@@ -222,18 +207,9 @@ export function useChatApiAndStream({
   
   // Initialize the chunk utilities
   const {
-    getConversationId,
-    getMessageId,
-    getCallId,
-    getRunId,
-    isToolChunk,
     isPlanningChunk,
     isThinkingChunk,
     isReflectionChunk,
-    isSubAgentChunk,
-    isContentChunk,
-    isErrorChunk,
-    isStatusChunk,
     getAgentDisplayName,
     getErrorInfo
   } = useChunkUtils();
@@ -246,7 +222,6 @@ export function useChatApiAndStream({
   // const thinkingState = reactive({ ... }); // REMOVED
 
   // --- These refs are part of indicator update logic, keep them if setIndicator stays here ---
-  const lastIndicatorUpdateTime = ref<number>(0);
   const pendingIndicatorTimeoutId = ref<ReturnType<typeof setTimeout> | null>(null);
   
   const hasFinalContentStarted = ref(false); 
@@ -289,10 +264,7 @@ export function useChatApiAndStream({
   };
 
   // --- Constants moved from ChatInterface ---
-  const MIN_INDICATOR_DISPLAY_MS = 800; // Standardized to match ChatMessageDisplay
   const MAX_BUFFER_SIZE = 1024 * 1024;
-  const MAX_RETRIES = 3;
-  const RETRY_DELAYS = [1000, 3000, 5000];
 
   // --- Tracking for thinking indicator timing ---
   const thinkingIndicatorStartTime = ref<number | null>(null);
@@ -381,36 +353,7 @@ export function useChatApiAndStream({
     console.log('→ Set indicator:', { name: activityName, icon, iconComponent: iconComponent?.name });
   };
 
-  // Helper to clear indicator with timing logic
-  const clearIndicatorWithTiming = () => {
-    console.log('[DEBUG TIMING] clearIndicatorWithTiming called');
-    console.log('[DEBUG TIMING] thinkingIndicatorStartTime.value:', thinkingIndicatorStartTime.value);
-    
-    // If thinking indicator was shown and hasn't been displayed long enough, delay clearing
-    if (MIN_THINKING_DISPLAY_DURATION > 0 && thinkingIndicatorStartTime.value) {
-      const elapsed = Date.now() - thinkingIndicatorStartTime.value;
-      console.log('[DEBUG TIMING] Elapsed time since thinking started:', elapsed, 'ms');
-      console.log('[DEBUG TIMING] Minimum display duration:', MIN_THINKING_DISPLAY_DURATION, 'ms');
-      
-      if (elapsed < MIN_THINKING_DISPLAY_DURATION) {
-        const remainingTime = MIN_THINKING_DISPLAY_DURATION - elapsed;
-        console.log(`[DEBUG TIMING] → Delaying indicator clear by ${remainingTime}ms to meet minimum display time`);
-        setTimeout(() => {
-          console.log('[DEBUG TIMING] → Delayed clear timeout fired');
-          setIndicator(null);
-        }, remainingTime);
-        return;
-      } else {
-        console.log('[DEBUG TIMING] → Minimum time has passed, clearing immediately');
-      }
-    } else {
-      console.log('[DEBUG TIMING] → No minimum duration or no thinking indicator tracked - clearing immediately');
-    }
-    
-    // Clear immediately if minimum time has passed or no thinking indicator was active
-    console.log('[DEBUG TIMING] → Clearing indicator immediately');
-    setIndicator(null);
-  };
+
 
   // Freeze status line with plain text (no icon, no shimmer)
   const freezeStatusLine = () => setIndicator('Thought for a few seconds', 'default');
@@ -419,7 +362,7 @@ export function useChatApiAndStream({
   const handleStreamChunk = (data: StreamChunk, targetMessage: Message) => {
       // --- Enhanced routing logic (STEP 1) ---
       const executionLevel = data.execution_level || 'master_agent';
-      const agentName = data.agent_name || 'Unknown';
+      const agentName = getAgentName(data);
       const parentCallId = data.parent_call_id;
       
       // Initialize displayableEvents if it doesn't exist

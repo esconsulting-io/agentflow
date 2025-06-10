@@ -1,24 +1,14 @@
 <script setup lang="ts">
-import { ref, watch, nextTick, onUnmounted, computed } from 'vue';
-import type { Message, DisplayToolResponse, GroupedToolResponse, DisplayableTimelineEvent, StreamingStageData } from './composables/useChatState';
-import { ChevronDownIcon, ChevronRightIcon, ArrowPathIcon, XCircleIcon, SparklesIcon } from '@heroicons/vue/24/outline';
+import { ref, watch, nextTick, computed } from 'vue';
+import type { Message, GroupedToolResponse, DisplayableTimelineEvent, StreamingStageData } from './composables/useChatState';
+import {  XCircleIcon } from '@heroicons/vue/24/outline';
 import { SparklesIcon as SparklesIconSolid } from '@heroicons/vue/24/solid';
-import { marked } from 'marked';
-import hljs from 'highlight.js';
-import { 
-  LightBulbIcon, 
-  DocumentTextIcon, 
-  AdjustmentsHorizontalIcon,
-  CheckCircleIcon,
-  MagnifyingGlassIcon,
-  ExclamationTriangleIcon,
-  WrenchScrewdriverIcon
-} from '@heroicons/vue/24/outline';
+import { getMarkedContent } from '@/utils/markdown';
 
 import ToolDisplay from './ToolDisplay.vue';
+import EnhancedStageBlock from '@/components/shared/EnhancedStageBlock.vue';
 import { useUniversalDisplay } from '@/composables/useUniversalDisplay';
-import type { PlanResult, ThinkingResult, ReflectionResult, TimelineEvent } from './composables/useToolStateandLogic';
-import { getStageIcon } from '@/utils/stageRegistry';
+import type { TimelineEvent } from './composables/useToolStateandLogic';
 
 // --- Props ---
 const props = defineProps<{
@@ -50,42 +40,9 @@ const props = defineProps<{
   suggestions: string[];
 }>();
 
-// --- Emits ---
-const emit = defineEmits<{
-  (e: 'suggestion-click', suggestion: string): void;
-  (e: 'toggleToolExpansion', groupId: string): void;
-  (e: 'retryToolCall', toolResponse: DisplayToolResponse): void;
-}>();
-
-// --- Configure marked ONCE during setup ---
-marked.use({
-  gfm: true,
-  breaks: true,
-  renderer: {
-    code(code, language) {
-      const validLanguage = language && hljs.getLanguage(language);
-      const highlightedCode = validLanguage
-        ? hljs.highlight(code, { language, ignoreIllegals: true }).value
-        : hljs.highlightAuto(code).value;
-      return `<pre class="hljs custom-scrollbar"><code class="language-${validLanguage ? language : 'plaintext'}">${highlightedCode}</code></pre>`;
-    }
-  }
-});
-
 // --- Local State & Logic for this component ---
 const messageContainer = ref<HTMLDivElement | null>(null);
 const autoScroll = ref(true);
-
-const getMarkedContent = (content: string): string => {
-  if (!content || typeof content !== 'string') return '';
-  
-  try {
-    return marked(content) as string;
-  } catch (e) {
-    console.error('[ChatMessageDisplay] Error rendering markdown:', e);
-    return `<p class="text-red-500">Error rendering content.</p>`;
-  }
-};
 
 const scrollToBottom = async () => {
   if (!autoScroll.value || !messageContainer.value) return;
@@ -142,31 +99,12 @@ const asTool    = (e: DisplayableTimelineEvent) => e.data as ToolBlockData;
 
 // Unified stage data helpers that work with StreamingStageData
 const getStageData = (e: DisplayableTimelineEvent) => e.data as StreamingStageData;
-const getStageResult = (e: DisplayableTimelineEvent) => {
-  const stageData = getStageData(e);
-  return stageData.finalResult || null;
-};
-const getStageContent = (e: DisplayableTimelineEvent) => {
-  const stageData = getStageData(e);
-  return stageData.streamingContent || '';
-};
+
 const isStageStreaming = (e: DisplayableTimelineEvent) => {
   const stageData = getStageData(e);
   return stageData.isStreaming || false;
 };
-const hasStageError = (e: DisplayableTimelineEvent) => {
-  const stageData = getStageData(e);
-  return stageData.isError || false;
-};
-const getStageError = (e: DisplayableTimelineEvent) => {
-  const stageData = getStageData(e);
-  return stageData.error || null;
-};
 
-// Type-safe result getters for specific stage types
-const getPlanningResult = (e: DisplayableTimelineEvent) => getStageResult(e) as PlanResult | null;
-const getThinkingResult = (e: DisplayableTimelineEvent) => getStageResult(e) as ThinkingResult | null;
-const getReflectionResult = (e: DisplayableTimelineEvent) => getStageResult(e) as ReflectionResult | null;
 
 // Use the timelines passed down from ChatInterface (single source of truth)
 const liveSubAgentTimelines = computed(() => props.subAgentTimelines);
@@ -239,100 +177,32 @@ const liveSubAgentTimelines = computed(() => props.subAgentTimelines);
                        v-html="getMarkedContent(asContent(eventItem).text)">
                   </div>
 
-                  <div v-else-if="eventItem.type === 'planning_summary' && eventItem.data" class="mb-4">
-                    <button @click="toggleExpansionForKey(eventItem.id)" class="flex items-center text-sm text-gray-500 hover:text-gray-700 mb-2 w-full text-left">
-                      <component :is="expandedItems[eventItem.id] ? ChevronDownIcon : ChevronRightIcon" class="h-3 w-3 mr-1" />
-                      <span>Generated a plan</span>
-                    </button>
-                    <div v-if="expandedItems[eventItem.id]" class="bg-gray-50/70 rounded-lg p-3 border border-gray-100/50">
-                      <div class="flex items-center space-x-2 mb-2 pb-2 border-b border-gray-200/50">
-                        <component :is="getStageIcon('planning_content')" class="h-3 w-3 text-gray-400" />
-                        <span class="text-xs font-medium text-gray-500 uppercase tracking-wide">Internal Planning</span>
-                      </div>
-                      <div class="planning-content text-sm text-gray-800 prose prose-sm break-words">
-                        <!-- Show streaming content if actively streaming -->
-                        <div v-if="isStageStreaming(eventItem) && getStageContent(eventItem)" 
-                             v-html="getMarkedContent(getStageContent(eventItem))" class="mb-2"></div>
-                        
-                        <!-- Show final result if completed -->
-                        <template v-else-if="getPlanningResult(eventItem)">
-                          <div v-if="getPlanningResult(eventItem)?.thoughts" v-html="getMarkedContent(getPlanningResult(eventItem)!.thoughts)" class="mb-2"></div>
-                          <ul v-if="getPlanningResult(eventItem)?.plan_steps && getPlanningResult(eventItem)!.plan_steps.length > 0" class="list-decimal pl-5 space-y-1">
-                            <li v-for="(step, index) in getPlanningResult(eventItem)!.plan_steps" :key="index" v-html="getMarkedContent(typeof step === 'string' ? step : (step as any).description || String(step))"></li>
-                          </ul>
-                        </template>
-                        
-                        <!-- Show error if present -->
-                        <div v-if="hasStageError(eventItem)" class="text-red-500 text-xs">Error: {{ getStageError(eventItem) }}</div>
-                      </div>
-                    </div>
-                  </div>
+                  <EnhancedStageBlock
+                    v-if="eventItem.type === 'planning_summary' && eventItem.data"
+                    stage-type="planning_content"
+                    :stage-data="getStageData(eventItem)"
+                    :status="isStageStreaming(eventItem) ? 'streaming' : 'completed'"
+                    :is-expanded="expandedItems[eventItem.id] || false"
+                    @toggle="toggleExpansionForKey(eventItem.id)"
+                  />
 
-                  <div v-else-if="eventItem.type === 'thinking_summary' && eventItem.data" class="mb-4">
-                     <button @click="toggleExpansionForKey(eventItem.id)" class="flex items-center text-sm text-gray-500 hover:text-gray-700 mb-2 w-full text-left">
-                      <component :is="expandedItems[eventItem.id] ? ChevronDownIcon : ChevronRightIcon" class="h-3 w-3 mr-1" />
-                      <span>Internal Reasoning</span>
-                    </button>
-                    <div v-if="expandedItems[eventItem.id]" class="bg-gray-50/70 rounded-lg p-3 border border-gray-100/50">
-                       <div class="flex items-center space-x-2 mb-2 pb-2 border-b border-gray-200/50">
-                        <component :is="getStageIcon('reasoning_chunk')" class="h-3 w-3 text-gray-400" />
-                        <span class="text-xs font-medium text-gray-500 uppercase tracking-wide">Internal Reasoning</span>
-                      </div>
-                      <div class="thinking-content prose prose-sm text-gray-700">
-                        <!-- Show streaming content if actively streaming -->
-                        <div v-if="isStageStreaming(eventItem) && getStageContent(eventItem)" 
-                             v-html="getMarkedContent(getStageContent(eventItem))"></div>
-                        
-                        <!-- Show final result if completed -->
-                        <div v-else-if="getThinkingResult(eventItem)?.thoughts" 
-                             v-html="getMarkedContent(getThinkingResult(eventItem)!.thoughts)"></div>
-                        
-                        <!-- Show error if present -->
-                        <div v-if="hasStageError(eventItem)" class="text-red-500 text-xs">Error: {{ getStageError(eventItem) }}</div>
-                      </div>
-                    </div>
-                  </div>
+                  <EnhancedStageBlock
+                    v-if="eventItem.type === 'thinking_summary' && eventItem.data"
+                    stage-type="reasoning_chunk"
+                    :stage-data="getStageData(eventItem)"
+                    :status="isStageStreaming(eventItem) ? 'streaming' : 'completed'"
+                    :is-expanded="expandedItems[eventItem.id] || false"
+                    @toggle="toggleExpansionForKey(eventItem.id)"
+                  />
 
-                  <div v-else-if="eventItem.type === 'reflection_summary' && eventItem.data" class="mb-4">
-                    <button @click="toggleExpansionForKey(eventItem.id)" class="flex items-center text-sm text-gray-500 hover:text-gray-700 mb-2 w-full text-left">
-                      <component :is="expandedItems[eventItem.id] ? ChevronDownIcon : ChevronRightIcon" class="h-3 w-3 mr-1" />
-                      <span>Reflection</span>
-                    </button>
-                    <div v-if="expandedItems[eventItem.id]" class="bg-gray-50/70 rounded-lg p-3 border border-gray-100/50">
-                      <div class="flex items-center space-x-2 mb-2 pb-2 border-b border-gray-200/50">
-                        <component :is="getStageIcon('reflection_content')" class="h-3 w-3 text-gray-400" />
-                        <span class="text-xs font-medium text-gray-500 uppercase tracking-wide">Internal Reflection</span>
-                      </div>
-                      <div class="reflection-content prose prose-sm">
-                        <!-- Show streaming content if actively streaming -->
-                        <div v-if="isStageStreaming(eventItem) && getStageContent(eventItem)" 
-                             v-html="getMarkedContent(getStageContent(eventItem))" class="mb-2"></div>
-                        
-                        <!-- Show final result if completed -->
-                        <template v-else-if="getReflectionResult(eventItem)">
-                          <div v-if="getReflectionResult(eventItem)!.is_adequate === false && getReflectionResult(eventItem)!.refined_response" 
-                               class="mb-2 p-2 bg-yellow-50 border border-yellow-200 rounded-md flex items-center text-yellow-700 text-xs">
-                             <ExclamationTriangleIcon class="h-4 w-4 mr-2 flex-shrink-0" />
-                             <span class="font-medium">Response was refined.</span>
-                          </div>
-                          <div class="mb-2 flex items-center text-xs font-medium">
-                            <CheckCircleIcon v-if="getReflectionResult(eventItem)!.is_adequate" class="h-4 w-4 mr-1.5 text-green-500 flex-shrink-0" />
-                            <XCircleIcon v-else class="h-4 w-4 mr-1.5 text-red-500 flex-shrink-0" />
-                            <span class="text-gray-700">
-                              {{ getReflectionResult(eventItem)!.is_adequate ? 'Response deemed adequate' : 'Response deemed inadequate' }}
-                            </span>
-                          </div>
-                          <div v-if="getReflectionResult(eventItem)!.critique" class="mb-2">
-                            <strong class="text-xs text-gray-600">Critique:</strong>
-                            <div class="text-gray-700" v-html="getMarkedContent(getReflectionResult(eventItem)!.critique!)"></div>
-                          </div>
-                        </template>
-                        
-                        <!-- Show error if present -->
-                        <div v-if="hasStageError(eventItem)" class="text-red-500 text-xs">Error: {{ getStageError(eventItem) }}</div>
-                      </div>
-                    </div>
-                  </div>
+                  <EnhancedStageBlock
+                    v-if="eventItem.type === 'reflection_summary' && eventItem.data"
+                    stage-type="reflection_content"
+                    :stage-data="getStageData(eventItem)"
+                    :status="isStageStreaming(eventItem) ? 'streaming' : 'completed'"
+                    :is-expanded="expandedItems[eventItem.id] || false"
+                    @toggle="toggleExpansionForKey(eventItem.id)"
+                  />
 
                   <div v-else-if="eventItem.type === 'tool_call_block' && eventItem.data" class="mb-4">
                     <ToolDisplay
@@ -409,13 +279,18 @@ const liveSubAgentTimelines = computed(() => props.subAgentTimelines);
   height: 6px; 
 }
 .custom-scrollbar::-webkit-scrollbar-track { 
-  @apply bg-transparent rounded-full; 
+  background: transparent;
+  border-radius: 9999px; 
 }
 .custom-scrollbar::-webkit-scrollbar-thumb { 
-  @apply bg-gray-300/70 rounded-full hover:bg-gray-400/70; 
+  background: rgba(209, 213, 219, 0.7);
+  border-radius: 9999px;
+}
+.custom-scrollbar::-webkit-scrollbar-thumb:hover { 
+  background: rgba(156, 163, 175, 0.7);
 }
 .custom-scrollbar::-webkit-scrollbar-corner {
-  @apply bg-transparent;
+  background: transparent;
 }
 
 /* Enhanced fade animations */
@@ -533,73 +408,127 @@ const liveSubAgentTimelines = computed(() => props.subAgentTimelines);
 
 /* Enhanced prose styling for markdown content */
 .prose {
-  @apply text-gray-800 leading-relaxed;
+  color: #374151;
+  line-height: 1.625;
   max-width: none !important;
 }
 
 .prose :deep(h1) { 
-  @apply text-xl font-semibold text-gray-900 mb-3 mt-0;
+  font-size: 1.25rem;
+  font-weight: 600;
+  color: #111827;
+  margin-bottom: 0.75rem;
+  margin-top: 0;
 }
 
 .prose :deep(h2) { 
-  @apply text-lg font-semibold text-gray-900 mb-2 mt-4;
+  font-size: 1.125rem;
+  font-weight: 600;
+  color: #111827;
+  margin-bottom: 0.5rem;
+  margin-top: 1rem;
 }
 
 .prose :deep(h3) { 
-  @apply text-base font-semibold text-gray-900 mb-2 mt-3;
+  font-size: 1rem;
+  font-weight: 600;
+  color: #111827;
+  margin-bottom: 0.5rem;
+  margin-top: 0.75rem;
 }
 
 .prose :deep(p) { 
-  @apply mb-3 leading-relaxed text-gray-800;
+  margin-bottom: 0.75rem;
+  line-height: 1.625;
+  color: #374151;
 }
 
 .prose :deep(ul), .prose :deep(ol) { 
-  @apply mb-4 pl-5;
+  margin-bottom: 1rem;
+  padding-left: 1.25rem;
 }
 
 .prose :deep(li) { 
-  @apply mb-1 leading-relaxed;
+  margin-bottom: 0.25rem;
+  line-height: 1.625;
 }
 
 .prose :deep(blockquote) { 
-  @apply border-l-4 border-gray-300 pl-4 italic text-gray-700 my-4;
+  border-left: 4px solid #d1d5db;
+  padding-left: 1rem;
+  font-style: italic;
+  color: #374151;
+  margin: 1rem 0;
 }
 
 .prose :deep(code:not(.hljs)) { 
-  @apply bg-gray-100 text-gray-800 px-1.5 py-0.5 rounded text-sm font-mono;
+  background-color: #f3f4f6;
+  color: #374151;
+  padding: 0.125rem 0.375rem;
+  border-radius: 0.25rem;
+  font-size: 0.875rem;
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Consolas, "Liberation Mono", Menlo, monospace;
 }
 
 .prose :deep(pre.hljs) {
-  @apply bg-gray-50 border border-gray-200 text-gray-800 p-4 rounded-xl my-4 text-sm font-mono overflow-x-auto;
+  background-color: #f9fafb;
+  border: 1px solid #e5e7eb;
+  color: #374151;
+  padding: 1rem;
+  border-radius: 0.75rem;
+  margin: 1rem 0;
+  font-size: 0.875rem;
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Consolas, "Liberation Mono", Menlo, monospace;
+  overflow-x: auto;
   box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.1), 0 1px 2px 0 rgba(0, 0, 0, 0.06);
 }
 
 .prose :deep(pre.hljs code) {
-  @apply bg-transparent text-inherit p-0;
+  background: transparent;
+  color: inherit;
+  padding: 0;
 }
 
 .prose :deep(a) { 
-  @apply text-blue-600 hover:text-blue-700 hover:underline transition-colors;
+  color: #2563eb;
+  transition: color 0.15s ease-in-out;
+  text-decoration: underline;
+}
+
+.prose :deep(a:hover) { 
+  color: #1d4ed8;
 }
 
 .prose :deep(strong) { 
-  @apply font-semibold text-gray-900;
+  font-weight: 600;
+  color: #111827;
 }
 
 .prose :deep(em) { 
-  @apply italic text-gray-700;
+  font-style: italic;
+  color: #374151;
 }
 
 .prose :deep(table) {
-  @apply w-full border-collapse border border-gray-300 my-4;
+  width: 100%;
+  border-collapse: collapse;
+  border: 1px solid #d1d5db;
+  margin: 1rem 0;
 }
 
 .prose :deep(th) {
-  @apply bg-gray-50 border border-gray-300 px-3 py-2 text-left font-semibold text-gray-900;
+  background-color: #f9fafb;
+  border: 1px solid #d1d5db;
+  padding: 0.75rem;
+  text-align: left;
+  font-weight: 600;
+  color: #111827;
 }
 
 .prose :deep(td) {
-  @apply border border-gray-300 px-3 py-2 text-gray-800;
+  border: 1px solid #d1d5db;
+  padding: 0.75rem;
+  color: #374151;
 }
 
 /* Message spacing and layout improvements */
@@ -609,16 +538,16 @@ const liveSubAgentTimelines = computed(() => props.subAgentTimelines);
 
 /* Interactive button improvements */
 button {
-  @apply transition-all duration-200 ease-out;
+  transition: all 0.2s ease-out;
 }
 
 button:active {
-  @apply scale-[0.98];
+  transform: scale(0.98);
 }
 
 /* Remove focus states */
 button:focus-visible {
-  @apply outline-none;
+  outline: none;
 }
 
 /* Card hover effects */
@@ -641,7 +570,10 @@ button:focus-visible {
 
 /* Status badge improvements */
 .status-badge {
-  @apply inline-flex items-center font-medium tracking-wide;
+  display: inline-flex;
+  align-items: center;
+  font-weight: 500;
+  letter-spacing: 0.025em;
 }
 
 /* Loading and activity indicators */
@@ -734,38 +666,58 @@ button:focus-visible {
 
 /* Enhanced error states */
 .error-state {
-  @apply bg-red-50 border border-red-200 text-red-700 rounded-xl p-4;
+  background-color: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #b91c1c;
+  border-radius: 0.75rem;
+  padding: 1rem;
 }
 
 .error-state .error-icon {
-  @apply text-red-500 flex-shrink-0;
+  color: #ef4444;
+  flex-shrink: 0;
 }
 
 /* Success states */
 .success-state {
-  @apply bg-green-50 border border-green-200 text-green-700 rounded-xl p-4;
+  background-color: #f0fdf4;
+  border: 1px solid #bbf7d0;
+  color: #15803d;
+  border-radius: 0.75rem;
+  padding: 1rem;
 }
 
 .success-state .success-icon {
-  @apply text-green-500 flex-shrink-0;
+  color: #22c55e;
+  flex-shrink: 0;
 }
 
 /* Info states */
 .info-state {
-  @apply bg-blue-50 border border-blue-200 text-blue-700 rounded-xl p-4;
+  background-color: #eff6ff;
+  border: 1px solid #bfdbfe;
+  color: #1d4ed8;
+  border-radius: 0.75rem;
+  padding: 1rem;
 }
 
 .info-state .info-icon {
-  @apply text-blue-500 flex-shrink-0;
+  color: #3b82f6;
+  flex-shrink: 0;
 }
 
 /* Warning states */
 .warning-state {
-  @apply bg-amber-50 border border-amber-200 text-amber-700 rounded-xl p-4;
+  background-color: #fffbeb;
+  border: 1px solid #fed7aa;
+  color: #b45309;
+  border-radius: 0.75rem;
+  padding: 1rem;
 }
 
 .warning-state .warning-icon {
-  @apply text-amber-500 flex-shrink-0;
+  color: #f59e0b;
+  flex-shrink: 0;
 }
 
 /* Enhanced container with atmospheric background */
@@ -872,15 +824,15 @@ button:focus-visible {
 /* High contrast mode support */
 @media (prefers-contrast: high) {
   .border-gray-100 {
-    @apply border-gray-400;
+    border-color: #9ca3af;
   }
   
   .border-gray-200 {
-    @apply border-gray-500;
+    border-color: #6b7280;
   }
   
   .text-gray-600 {
-    @apply text-gray-800;
+    color: #1f2937;
   }
   
   .chat-container::before,
@@ -1300,10 +1252,6 @@ button:hover {
   margin-bottom: 0;
 }
 
-.reasoning-steps-list {
-  /* Add any specific container styles if needed, but mostly handled by li */
-}
-
 .reasoning-step-item::before { /* Vertical line */
   content: '';
   position: absolute;
@@ -1341,9 +1289,4 @@ button:hover {
     display: none;
 }
 
-/* Adjust padding for the content of the list item */
-.reasoning-step-item > div:first-of-type { 
-  /* Ensure text content doesn't overlap with the line/bullet */
-  /* padding-left: already handled by pl-8 on li, adjust if needed */
-}
 </style>

@@ -1,8 +1,8 @@
-import { ref, reactive, type Ref, watchEffect } from 'vue';
+import { ref, reactive, watchEffect } from 'vue';
 // Import necessary types (Message, DisplayToolResponse, GroupedToolResponse, StreamChunk, etc.)
 // Ensure these types are exported from useChatState.ts or a dedicated types file
-import type { Message, DisplayToolResponse, GroupedToolResponse } from './useChatState';
-import type { StreamChunk, ExecutionContext } from '@/types/api';
+import type { Message, DisplayToolResponse } from './useChatState';
+import type { StreamChunk } from '@/types/api';
 // Import all necessary specific chunk types that actually exist
 import type {
   ContentChunk,
@@ -21,10 +21,7 @@ import type {
   ReflectionCritiqueDataChunk,
   ReflectionRefinementDataChunk,
   ReflectionResultChunk,
-  ReflectionEndChunk,
-  SubAgentStartChunk,
   SubAgentStepChunk,
-  SubAgentEndChunk,
   SubAgentFinalResponseChunk,
   ToolProgressChunk,
   ToolPhase,
@@ -231,9 +228,6 @@ export function useToolStateAndLogic() {
   }>>({});
   const orphanedTimelineAdditions = reactive<Record<string, string[]>>({});
   
-  // Add chunk deduplication tracking
-  const processedChunkIds = reactive<Set<string>>(new Set());
-
   const generateTimelineItemId = (): string => {
     return `timeline_item_${uuidv4()}`; // Using uuid for better uniqueness
   };
@@ -248,16 +242,15 @@ export function useToolStateAndLogic() {
       parentToolCallId = chunk.parent_call_id;
     }
 
-    // FIXME: Backend issue - SalesforceAgent chunks don't have parent_call_id set properly
-    // For now, we need to find the parent tool call ID by looking at active tool calls
+    // Fallback: Find parent tool call ID when not provided by backend
+    // This handles cases where chunks are missing parent_call_id
     if (!parentToolCallId && chunk.agent_name && chunk.agent_name !== PRIMARY_AGENT_NAME) {
-      // Find the tool call for this sub-agent by looking at toolResponses
       const subAgentTool = message.toolResponses?.find(tr => 
         tr.name === chunk.agent_name && tr.status === 'processing'
       );
       if (subAgentTool && subAgentTool.tool_call_id) {
         parentToolCallId = subAgentTool.tool_call_id;
-        DEBUG_TOOL_STATE && console.log(`[ToolState] Found parent tool call ID: ${parentToolCallId} for agent: ${chunk.agent_name}`);
+        DEBUG_TOOL_STATE && console.log(`[ToolState] Resolved parent tool call ID: ${parentToolCallId} for agent: ${chunk.agent_name}`);
       }
     }
 
