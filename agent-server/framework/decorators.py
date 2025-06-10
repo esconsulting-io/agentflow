@@ -88,6 +88,8 @@ class ToolMetadata:
     tags: Optional[List[str]] = None
     group: Optional[str] = None
     icon: Optional[str] = None
+    icon_variant: Optional[str] = "outline"  # outline or solid
+    icon_color: Optional[str] = None         # blue, green, red, etc.
     callable_type: str = "tool"
     
     # Retry configuration
@@ -598,6 +600,8 @@ def tool(
     tags: Optional[List[str]] = None,
     group: Optional[str] = None,
     icon: Optional[str] = None,
+    icon_variant: Optional[str] = "outline",  # "outline" or "solid"
+    icon_color: Optional[str] = None,         # "blue", "green", "red", etc.
     callable_type: str = "tool",
     retry_config: Optional[RetryConfig] = None,
     examples: Optional[List[ToolExample]] = None,
@@ -632,6 +636,8 @@ def tool(
             if tags: builder.metadata.tags = tags
             if group: builder.metadata.group = group
             if icon: builder.metadata.icon = icon
+            if icon_variant: builder.metadata.icon_variant = icon_variant
+            if icon_color: builder.metadata.icon_color = icon_color
             builder.metadata.callable_type = callable_type
             builder.metadata.inject_context_on_error = inject_context_on_error
             
@@ -796,6 +802,8 @@ def agent(
     llm_config: Optional[Dict[str, Any]] = None,
     examples: Optional[List[Dict[str, Any]]] = None,
     icon: Optional[str] = None,
+    icon_variant: Optional[str] = "outline",  # "outline" or "solid"
+    icon_color: Optional[str] = None,         # "blue", "green", "red", etc.
     enable_planning: bool = False,
     planning_llm_config: Optional[Dict[str, Any]] = None,
     planning_prompt_template: Optional[str] = None,
@@ -853,6 +861,8 @@ def agent(
             "system_prompt": system_prompt,
             "examples": examples,
             "icon": icon,
+            "icon_variant": icon_variant,
+            "icon_color": icon_color,
             "agent_class": cls, 
             "enable_planning": enable_planning,
             "planning_llm_config": planning_llm_config,

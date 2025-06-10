@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, onMounted, computed } from 'vue'
 import { ChevronDownIcon, ChevronRightIcon, MagnifyingGlassIcon, WrenchScrewdriverIcon, CloudIcon, SparklesIcon, CpuChipIcon } from '@heroicons/vue/24/outline'
+import { useUniversalDisplay } from '@/composables/useUniversalDisplay'
 
 // Interface for Tool (matches backend ToolAPIResponse now, includes agent_name)
 interface Tool {
@@ -117,16 +118,15 @@ const groupedByAgent = computed(() => {
   }, {} as Record<string, Tool[]>)
 })
 
-// Helper to get agent icon
+// Helper to get agent icon - UNIFIED SYSTEM
+const { getAgentDisplayConfig } = useUniversalDisplay();
+
 const getAgentIcon = (agentName: string) => {
-  switch (agentName.toLowerCase()) {
-    case 'masteragent':
-      return SparklesIcon;
-    case 'salesforceagent':
-      return CloudIcon;
-    default:
-      return CpuChipIcon;
-  }
+  const config = getAgentDisplayConfig({
+    name: agentName,
+    icon: agentName.toLowerCase() // Backend should eventually provide icon metadata
+  });
+  return config.iconComponent;
 };
 
 // Helper to get agent description

@@ -378,14 +378,179 @@ class ChunkType(str, Enum):
     RESEARCH_REFLECTION_END = "research_reflection_end"
 
 
-class PhaseStatus(str, Enum):
-    """Universal status states for tool progress phases."""
-    PENDING = "pending"      # Phase defined but not started
-    RUNNING = "running"      # Phase currently executing
-    COMPLETED = "completed"  # Phase finished successfully  
-    FAILED = "failed"        # Phase encountered error
-    CANCELLED = "cancelled"  # Phase cancelled before completion
-    SKIPPED = "skipped"      # Phase conditionally skipped
+# --- Universal Status System (CONSOLIDATION) ---
+
+class UniversalStatus(str, Enum):
+    """
+    Universal status system that consolidates all status enums.
+    Replaces PhaseStatus, CallResultStatus, and scattered string status values.
+    """
+    # Execution States
+    PENDING = "pending"          # Defined but not started
+    RUNNING = "running"          # Currently executing  
+    COMPLETED = "completed"      # Finished successfully
+    FAILED = "failed"           # Encountered error
+    CANCELLED = "cancelled"      # Cancelled before completion
+    TIMEOUT = "timeout"          # Timed out
+    
+    # Special States
+    SKIPPED = "skipped"         # Conditionally skipped
+    WAITING = "waiting"         # Waiting for dependency/input
+    QUEUED = "queued"          # Queued for execution
+
+
+# Legacy status mapping for backward compatibility
+def map_call_result_to_universal(status: CallResultStatus) -> UniversalStatus:
+    """Map legacy CallResultStatus to UniversalStatus"""
+    mapping = {
+        CallResultStatus.SUCCESS: UniversalStatus.COMPLETED,
+        CallResultStatus.ERROR: UniversalStatus.FAILED
+    }
+    return mapping[status]
+
+
+def map_phase_status_to_universal(status: PhaseStatus) -> UniversalStatus:
+    """Map legacy PhaseStatus to UniversalStatus"""
+    mapping = {
+        PhaseStatus.PENDING: UniversalStatus.PENDING,
+        PhaseStatus.RUNNING: UniversalStatus.RUNNING,
+        PhaseStatus.COMPLETED: UniversalStatus.COMPLETED,
+        PhaseStatus.FAILED: UniversalStatus.FAILED,
+        PhaseStatus.CANCELLED: UniversalStatus.CANCELLED,
+        PhaseStatus.SKIPPED: UniversalStatus.SKIPPED
+    }
+    return mapping[status]
+
+
+# --- Icon Metadata System ---
+
+class IconVariant(str, Enum):
+    """Icon variant types for visual styling"""
+    OUTLINE = "outline"
+    SOLID = "solid"
+
+
+class IconColor(str, Enum):
+    """Icon color hints from backend"""
+    BLUE = "blue"
+    GREEN = "green" 
+    RED = "red"
+    YELLOW = "yellow"
+    GRAY = "gray"
+    PURPLE = "purple"
+    INDIGO = "indigo"
+
+
+@dataclass
+class IconSpec:
+    """Complete icon specification from backend"""
+    icon: str                                   # Icon name identifier
+    icon_variant: IconVariant = IconVariant.OUTLINE
+    icon_color: Optional[IconColor] = None
+
+
+# --- Enhanced Tool Progress with Icon Support ---
+
+@dataclass 
+class EnhancedToolProgressChunk:
+    """
+    Enhanced tool progress chunk with unified status and icon support.
+    Replaces ToolProgressChunk for new implementations.
+    """
+    # Required fields (no defaults first)
+    tool_call_id: str                           # Associates with specific tool execution
+    phase: str                                  # Unique phase identifier ("planning", "search_1", "analysis")
+    phase_name: str                             # Human-readable phase name ("Planning", "Web Search", "Gap Analysis")
+    status: UniversalStatus                     # Universal status using consolidated enum
+    visual: VisualTreatment                     # Visual treatment for frontend
+    message: str                                # Detailed status message
+    
+    # Icon metadata (phase-specific icons can override tool icons)
+    icon: Optional[str] = None                  # Phase-specific icon name
+    icon_variant: IconVariant = IconVariant.OUTLINE
+    icon_color: Optional[IconColor] = None
+    
+    # Fields with defaults
+    type: ChunkType = ChunkType.TOOL_PROGRESS
+    metadata: Dict[str, Any] = field(default_factory=dict)
+    timestamp: datetime = field(default_factory=datetime.utcnow)
+
+
+# --- Enhanced Stream Chunk with Icon Support ---
+
+@dataclass
+class EnhancedStreamChunk:
+    """Enhanced StreamChunk with complete icon specification support"""
+
+    # === REQUIRED FIELDS (Order: Non-defaults first) ===
+    type: "ChunkType"
+    conversation_id: str
+    message_id: str
+    agent_name: str 
+    execution_level: "ExecutionLevel"
+    call_id: str 
+    root_call_id: str
+
+    # === OPTIONAL / DEFAULTED FIELDS ===
+    # Core Content
+    content: Optional[str] = None
+    role: "MessageRole" = None # Defaulted in __post_init__
+    
+    # TIMING & SEQUENCING
+    timestamp: datetime = field(default_factory=datetime.utcnow)
+    global_sequence: int = 0
+    agent_sequence: int = 0 
+    chunk_id: str = field(default_factory=lambda: f"chunk_{uuid.uuid4().hex[:8]}")
+    
+    # EXECUTION TRACKING (continued)
+    parent_call_id: Optional[str] = None 
+    is_final_chunk: bool = False      
+    
+    # TOOL CALL HIERARCHY
+    tool_call_id: Optional[str] = None 
+    parent_tool_call_id: Optional[str] = None
+    tool_name: Optional[str] = None    
+    # Batching identifier for concurrent tool calls initiated together (optional)
+    tool_request_batch_id: Optional[str] = None
+    
+    # ERROR CONTEXT
+    error: Optional[Dict[str, Any]] = None
+    
+    # TYPE-SPECIFIC DATA
+    arguments: Optional[Dict[str, Any]] = None
+    result: Optional[Any] = None          
+    
+    # ENHANCED ICON METADATA
+    icon: Optional[str] = None                  # Icon name identifier
+    icon_variant: IconVariant = IconVariant.OUTLINE
+    icon_color: Optional[IconColor] = None
+    
+    # AGENT METADATA
+    agent_metadata: Dict[str, Any] = field(default_factory=dict)
+
+    # Reflection / answer versioning
+    reflection_attempt: Optional[int] = None  # 0 for first candidate answer, increments on each refinement cycle
+
+    def __post_init__(self):
+        """Set default role if not provided"""
+        if self.role is None:
+            self.role = MessageRole.ASSISTANT
+
+    def to_icon_spec(self) -> Optional[IconSpec]:
+        """Convert chunk icon fields to IconSpec"""
+        if not self.icon:
+            return None
+        return IconSpec(
+            icon=self.icon,
+            icon_variant=self.icon_variant,
+            icon_color=self.icon_color
+        )
+
+
+# Maintain backward compatibility with PhaseStatus (now extending UniversalStatus)
+class PhaseStatus(UniversalStatus):
+    """Backward compatible PhaseStatus using UniversalStatus"""
+    pass
 
 
 class VisualTreatment(str, Enum):

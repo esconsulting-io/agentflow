@@ -16,6 +16,7 @@ import {
 } from '@heroicons/vue/24/outline';
 
 import ToolDisplay from './ToolDisplay.vue';
+import { useUniversalDisplay } from '@/composables/useUniversalDisplay';
 import type { PlanResult, ThinkingResult, ReflectionResult, TimelineEvent } from './composables/useToolStateandLogic';
 
 // --- Props ---
@@ -113,16 +114,23 @@ const lastMessageStatusContext = computed(() => {
   return { text: "", type: 'empty' }; // Default empty state if nothing is active
 });
 
+// UNIFIED STATUS ICON SYSTEM - Replaces hardcoded switch statement
+const { getStageDisplayConfig } = useUniversalDisplay();
+
+// --- Dynamic Stage Icons ---
+const getStageIcon = (stageType: string) => {
+  const config = getStageDisplayConfig({ stageType });
+  return config.iconComponent;
+};
+
 const getStatusIcon = (iconType: string) => {
-  switch (iconType) {
-    case 'thinking': return SparklesIcon;
-    case 'tool': return WrenchScrewdriverIcon;
-    case 'planning': return LightBulbIcon;
-    case 'reflection': return MagnifyingGlassIcon;
-    case 'default': return null;
-    case 'empty': return null;
-    default: return SparklesIcon;
-  }
+  if (iconType === 'default' || iconType === 'empty') return null;
+  
+  const config = getStageDisplayConfig({
+    stageType: iconType,
+    status: iconType === 'thinking' || iconType === 'planning' || iconType === 'reflection' ? 'running' : 'completed'
+  });
+  return config.iconComponent;
 };
 
 // --- Strongly-typed helpers to avoid `any` casts in the template ---
@@ -211,7 +219,7 @@ const liveSubAgentTimelines = computed(() => props.subAgentTimelines);
                     </button>
                     <div v-if="expandedItems[eventItem.id]" class="bg-gray-50/70 rounded-lg p-3 border border-gray-100/50">
                       <div class="flex items-center space-x-2 mb-2 pb-2 border-b border-gray-200/50">
-                        <DocumentTextIcon class="h-3 w-3 text-gray-400" />
+                        <component :is="getStageIcon('planning')" class="h-3 w-3 text-gray-400" />
                         <span class="text-xs font-medium text-gray-500 uppercase tracking-wide">Internal Planning</span>
                       </div>
                       <div class="planning-content text-sm text-gray-800 prose prose-sm break-words">
@@ -231,7 +239,7 @@ const liveSubAgentTimelines = computed(() => props.subAgentTimelines);
                     </button>
                     <div v-if="expandedItems[eventItem.id]" class="bg-gray-50/70 rounded-lg p-3 border border-gray-100/50">
                        <div class="flex items-center space-x-2 mb-2 pb-2 border-b border-gray-200/50">
-                        <LightBulbIcon class="h-3 w-3 text-gray-400" />
+                        <component :is="getStageIcon('thinking')" class="h-3 w-3 text-gray-400" />
                         <span class="text-xs font-medium text-gray-500 uppercase tracking-wide">Internal Reasoning</span>
                       </div>
                       <div class="thinking-content prose prose-sm text-gray-700">
@@ -248,7 +256,7 @@ const liveSubAgentTimelines = computed(() => props.subAgentTimelines);
                     </button>
                     <div v-if="expandedItems[eventItem.id]" class="bg-gray-50/70 rounded-lg p-3 border border-gray-100/50">
                       <div class="flex items-center space-x-2 mb-2 pb-2 border-b border-gray-200/50">
-                        <MagnifyingGlassIcon class="h-3 w-3 text-gray-400" />
+                        <component :is="getStageIcon('reflection')" class="h-3 w-3 text-gray-400" />
                         <span class="text-xs font-medium text-gray-500 uppercase tracking-wide">Internal Reflection</span>
                       </div>
                       <div class="reflection-content prose prose-sm">

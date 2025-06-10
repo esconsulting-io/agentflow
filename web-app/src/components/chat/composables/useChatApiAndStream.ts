@@ -35,6 +35,8 @@ import type { TimelineEvent } from './useToolStateandLogic';
 import { useChunkUtils } from '@/composables/useChunkUtils';
 // Import other composables or stores if needed directly (e.g., toolStore)
 import { useToolStore } from '@/stores/tools';
+// Import unified display system
+import { useUniversalDisplay } from '@/composables/useUniversalDisplay';
 // *** Import SparklesIcon ***
 import { SparklesIcon } from '@heroicons/vue/24/outline'; // Or solid
 // *** Import CalculatorIcon, CloudIcon, RectangleGroupIcon, BeakerIcon, CpuChipIcon ***
@@ -90,30 +92,15 @@ const getAgentName = (chunk: any): string => {
   return 'Unknown';
 };
 
-// *** Helper to get icon component reference ***
-// (Moved this logic here as setIndicator needs it)
+// *** UNIFIED ICON SYSTEM - Replaces 20+ lines of hardcoded mappings ***
+const { getToolDisplayConfig } = useUniversalDisplay();
+
 const getIconComponent = (iconName: string | null | undefined) => {
-    switch (iconName?.toLowerCase()) {
-        case 'calculator': return CalculatorIcon;
-        case 'weather': return CloudIcon;
-        case 'sub_agent_icon': return CpuChipIcon; // Better icon for sub-agent delegation
-        case 'salesforceagent': return CloudIcon; // Add SalesforceAgent case
-        case 'run_soql_query': return CommandLineIcon; // Salesforce SOQL query tool
-        case 'thinking': return SparklesIcon;
-        case 'thinking_start': return SparklesIcon;
-        case 'planning_start': return SparklesIcon;
-        case 'reflection_start': return SparklesIcon;
-        case 'tool_start': return BeakerIcon;
-        case 'tool_end': return BeakerIcon;
-        // Add specific handling for known sub-agents
-        case 'masteragent': return CpuChipIcon;
-        default: 
-            // For sub-agents, use CpuChipIcon; for unknown tools, use BeakerIcon
-            if (iconName && (iconName.toLowerCase().includes('agent') || iconName.toLowerCase().includes('subagent'))) {
-                return CpuChipIcon; // CPU chip represents AI agent processing
-            }
-            return BeakerIcon; // Default for unknown tools
-    }
+    const config = getToolDisplayConfig({
+        icon: iconName,
+        itemType: iconName?.includes('agent') ? 'agent' : 'tool'
+    });
+    return config.iconComponent;
 };
 
 // *** Helper function to compute grouped responses ***

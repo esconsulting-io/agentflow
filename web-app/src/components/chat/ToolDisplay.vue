@@ -34,6 +34,8 @@ import { SparklesIcon as SparklesIconSolid, LightBulbIcon as LightBulbIconSolid 
 import AgentTimelineDisplay from './AgentTimelineDisplay.vue';
 // Import the new ToolProgressDisplay component
 import ToolProgressDisplay from './ToolProgressDisplay.vue';
+// Import the unified display system
+import { useUniversalDisplay } from '@/composables/useUniversalDisplay';
 // Note: Using AcademicCapIcon as brain icon substitute
 import { marked } from 'marked';
 import hljs from 'highlight.js';
@@ -120,35 +122,31 @@ const getMarkedContent = (content: string): string => {
 };
 // *** End reinstate ***
 
-// Helper to determine icon based on group/call
-const getToolTypeIcon = (iconName: string | null | undefined, itemType?: 'tool' | 'sub_agent' | 'reasoning' | 'reflection' | 'sub_agent_log' | 'task') => {
-    if (itemType === 'reasoning') return LightBulbIcon;
-    if (itemType === 'reflection') return AdjustmentsHorizontalIcon;
-    if (itemType === 'sub_agent_log') return ChatBubbleLeftEllipsisIcon;
-    if (itemType === 'task') return ClipboardDocumentListIcon;
-    
-    // For tool type icons
-    switch (iconName?.toLowerCase()) {
-        case 'calculator': return CalculatorIcon;
-        case 'weather': return CloudIcon;
-        case 'sub_agent_icon': return CpuChipIcon; // Better icon for sub-agent delegation
-        case 'salesforceagent': return CloudIcon; // For SalesforceAgent
-        case 'run_soql_query': return CommandLineIcon; // Example, assign a specific icon if desired
-        // Add more specific agent icons
-        case 'masteragent': return CpuChipIcon;
-        default: 
-            // For unknown sub-agents, use a delegation icon instead of generic tool icon
-            if (iconName && (iconName.toLowerCase().includes('agent') || iconName.toLowerCase().includes('subagent'))) {
-                return CpuChipIcon; // CPU chip represents AI agent processing
-            }
-            return BeakerIcon; 
-    }
+// UNIFIED ICON SYSTEM - Replaces all hardcoded mappings
+const { getToolDisplayConfig, getLegacyStatusConfig } = useUniversalDisplay();
+
+// Single function replaces 20+ lines of hardcoded mappings
+const getToolIcon = (iconName: string | null | undefined, itemType?: string) => {
+    const config = getToolDisplayConfig({
+        icon: iconName,
+        itemType
+    });
+    return config.iconComponent;
 };
 
 const getStatusOrThoughtIcon = (itemType?: 'thought' | 'tool_status' | 'reasoning' | 'reflection' | 'assessment' | 'refinement_start' | 'refinement_end' | 'reflection_end_status', status?: string) => {
+    // Use unified system for reasoning and reflection
+    if (itemType === 'reasoning') {
+        const config = getToolDisplayConfig({ itemType: 'reasoning' });
+        return config.iconComponent;
+    }
+    if (itemType === 'reflection') {
+        const config = getToolDisplayConfig({ itemType: 'reflection' });
+        return config.iconComponent;
+    }
+    
+    // Keep specific hardcoded mappings for non-standard cases
     if (itemType === 'thought') return ChatBubbleLeftEllipsisIcon;
-    if (itemType === 'reasoning') return LightBulbIconSolid;
-    if (itemType === 'reflection') return SparklesIconSolid;
     if (itemType === 'assessment') return AdjustmentsHorizontalIcon;
     if (itemType === 'refinement_start') return DocumentTextIcon;
     if (itemType === 'refinement_end' || itemType === 'reflection_end_status') return CheckCircleIcon;
@@ -157,7 +155,7 @@ const getStatusOrThoughtIcon = (itemType?: 'thought' | 'tool_status' | 'reasonin
         if (status === 'error') return XCircleIcon;
         if (status === 'completed') return CheckCircleIcon;
     }
-    return BeakerIcon; // Fallback, though ideally this path isn't hit for status/thought
+    return BeakerIcon; // Fallback
 };
 
 // Helper to safely get tool_activity data
@@ -180,11 +178,19 @@ const getStatusColor = (status: string | undefined, isNested: boolean = false) =
   return `${baseClasses} ${isNested ? 'bg-gray-400 text-gray-50 border-gray-500 shadow-lg' : 'bg-gray-50 text-gray-700 border-gray-200 hover:border-gray-300'}`;
 };
 
+// UNIFIED STATUS SYSTEM - Replaces hardcoded status logic
+const getUnifiedStatusBadge = (status: string | undefined) => {
+  const config = getLegacyStatusConfig(status || 'pending');
+  return {
+    text: config.statusText,
+    classes: config.statusBadgeClasses,
+    isAnimated: config.isAnimated
+  };
+};
+
+// Legacy compatibility function
 const getStatusText = (status: string | undefined) => {
-  if (status === 'completed') return 'Done';
-  if (status === 'error') return 'Error';
-  if (status === 'processing') return 'Running';
-  return 'Tool';
+  return getUnifiedStatusBadge(status).text;
 };
 
 const getFormattedResult = (result: any): string => {
@@ -280,10 +286,10 @@ const getFilteredTimelineEventsForGroup = (groupId: string | undefined): Timelin
           class="w-full flex items-center justify-between p-4 text-left hover:bg-gradient-to-r hover:from-gray-50 hover:to-gray-100 transition-all duration-150 group/header"
         >
           <div class="flex items-center space-x-3 flex-1">
-            <!-- Tool Icon -->
+            <!-- Tool Icon - UNIFIED SYSTEM -->
             <div class="flex-shrink-0">
               <component 
-                :is="getStatusIcon(group.status)" 
+                :is="getToolIcon(group.icon, group.type)" 
                 class="h-5 w-5 text-gray-500 transition-all duration-150 group-hover/header:scale-110" 
               />
             </div>
@@ -300,15 +306,10 @@ const getFilteredTimelineEventsForGroup = (groupId: string | undefined): Timelin
                 {{ group.calls.length }} calls
               </span>
               
-              <!-- Status Badge -->
+              <!-- Status Badge - UNIFIED SYSTEM -->
               <span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium transition-all duration-200 flex-shrink-0"
-                    :class="{
-                      'bg-emerald-100 text-gray-800 border border-emerald-200': group.status === 'completed',
-                      'bg-red-100 text-gray-800 border border-red-200': group.status === 'error',
-                      'bg-blue-100 text-gray-800 border border-blue-200': group.status === 'processing',
-                      'bg-gray-100 text-gray-800 border border-gray-200': !group.status
-                    }">
-                {{ getStatusText(group.status) }}<span v-if="isProcessing(group.status)" class="animated-ellipsis"></span>
+                    :class="getUnifiedStatusBadge(group.status).classes">
+                {{ getUnifiedStatusBadge(group.status).text }}<span v-if="getUnifiedStatusBadge(group.status).isAnimated" class="animated-ellipsis"></span>
               </span>
             </div>
           </div>
@@ -433,24 +434,14 @@ const getFilteredTimelineEventsForGroup = (groupId: string | undefined): Timelin
                                                  <div class="flex items-center space-x-3">
                            <span class="text-sm font-semibold text-gray-700">Call {{ index + 1 }}</span>
                            <component 
-                             :is="getStatusIcon(tool.status)" 
+                             :is="getToolIcon(tool.icon || group.icon, 'tool')" 
                              class="h-4 w-4 transition-all duration-200"
-                             :class="{
-                               'text-emerald-600': tool.status === 'completed',
-                               'text-gray-800': tool.status === 'error',
-                               'text-blue-600': tool.status === 'processing',
-                               'text-gray-400': !tool.status
-                             }"
+                             :class="getUnifiedStatusBadge(tool.status).classes.split(' ').find(c => c.startsWith('text-')) || 'text-gray-600'"
                            />
                          </div>
                         <span class="text-xs font-medium px-2 py-0.5 rounded-full transition-all duration-200"
-                              :class="{
-                                'bg-emerald-100 text-gray-800': tool.status === 'completed',
-                                'bg-red-100 text-gray-800': tool.status === 'error',
-                                'bg-blue-100 text-gray-800': tool.status === 'processing',
-                                'bg-gray-100 text-gray-800': !tool.status
-                              }">
-                          {{ getStatusText(tool.status) }}<span v-if="isProcessing(tool.status)" class="animated-ellipsis"></span>
+                              :class="getUnifiedStatusBadge(tool.status).classes">
+                          {{ getUnifiedStatusBadge(tool.status).text }}<span v-if="getUnifiedStatusBadge(tool.status).isAnimated" class="animated-ellipsis"></span>
                         </span>
                       </div>
                     </div>

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import type { ToolProgressState, ToolPhase, VisualTreatment } from '@/types/api';
+import { useUniversalDisplay } from '@/composables/useUniversalDisplay';
 import {
   CheckCircleIcon,
   XCircleIcon,
@@ -44,14 +45,18 @@ const progressSummary = computed(() => {
   return 'Done';
 });
 
+// Add unified status badge configuration
+const { getStatusBadge } = useUniversalDisplay();
+const statusBadgeConfig = computed(() => getStatusBadge(overallStatus.value, 'tool'));
+
 const progressPercentage = computed(() => {
   if (totalPhases.value === 0) return 0;
   return Math.round((completedPhases.value / totalPhases.value) * 100);
 });
 
 const overallStatus = computed(() => {
-  if (hasFailures.value) return 'error';
-  if (currentPhase.value) return 'active';
+  if (hasFailures.value) return 'failed';
+  if (currentPhase.value) return 'running';
   if (completedPhases.value === totalPhases.value && totalPhases.value > 0) return 'completed';
   return 'pending';
 });
@@ -137,9 +142,9 @@ const getStatusIndicator = () => {
   switch (overallStatus.value) {
     case 'completed':
       return { icon: CheckCircleIcon, class: 'text-emerald-600' };
-    case 'error':
+    case 'failed':
       return { icon: ExclamationTriangleIcon, class: 'text-red-600' };
-    case 'active':
+    case 'running':
       return { icon: PlayIcon, class: 'text-blue-600 animate-pulse' };
     default:
       return { icon: ClockIcon, class: 'text-gray-400' };
@@ -173,13 +178,9 @@ const getStatusIndicator = () => {
             <div class="flex items-center space-x-2">
               <!-- Status Badge -->
               <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium"
-                    :class="{
-                      'bg-emerald-100 text-gray-800': overallStatus === 'completed',
-                      'bg-red-100 text-gray-800': overallStatus === 'error',
-                      'bg-blue-100 text-gray-800': overallStatus === 'active',
-                      'bg-gray-100 text-gray-800': overallStatus === 'pending'
-                    }">
+                    :class="statusBadgeConfig.classes">
                 {{ progressSummary }}
+                <span v-if="statusBadgeConfig.isAnimated" class="animated-ellipsis"></span>
               </span>
             </div>
           </div>
