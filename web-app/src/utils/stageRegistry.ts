@@ -41,7 +41,7 @@ export const STAGE_REGISTRY: Record<string, StageConfig> = {
   planning_content: {
     type: 'planning_content',
     displayName: {
-      streaming: 'Planning...',
+      streaming: 'Planning',
       completed: 'Generated a plan'
     },
     icon: DocumentTextIcon,
@@ -52,7 +52,7 @@ export const STAGE_REGISTRY: Record<string, StageConfig> = {
   reasoning_chunk: {
     type: 'reasoning_chunk', 
     displayName: {
-      streaming: 'Thinking...',
+      streaming: 'Thinking',
       completed: 'Thought for a few seconds'
     },
     icon: LightBulbIcon,
@@ -63,7 +63,7 @@ export const STAGE_REGISTRY: Record<string, StageConfig> = {
   reflection_content: {
     type: 'reflection_content',
     displayName: {
-      streaming: 'Reflecting...',
+      streaming: 'Reflecting',
       completed: 'Reflection'
     },
     icon: MagnifyingGlassIcon,
@@ -75,7 +75,7 @@ export const STAGE_REGISTRY: Record<string, StageConfig> = {
   knowledge_retrieval: {
     type: 'knowledge_retrieval',
     displayName: {
-      streaming: 'Retrieving knowledge...',
+      streaming: 'Retrieving knowledge',
       completed: 'Retrieved knowledge'
     },
     icon: CircleStackIcon,
@@ -86,7 +86,7 @@ export const STAGE_REGISTRY: Record<string, StageConfig> = {
   code_analysis: {
     type: 'code_analysis',
     displayName: {
-      streaming: 'Analyzing code...',
+      streaming: 'Analyzing code',
       completed: 'Code analysis complete'
     },
     icon: CodeBracketIcon,

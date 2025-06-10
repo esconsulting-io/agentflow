@@ -71,10 +71,22 @@ export interface DisplayableTimelineEvent {
   data: 
     | { text: string, originalChunkId?: string } // For content_segment
     | { groupedToolResponses: GroupedToolResponse[] } // For tool_call_block
-    | PlanResult // For planning_summary (type from useToolStateandLogic)
-    | ThinkingResult // For thinking_summary (type from useToolStateandLogic)
-    | ReflectionResult; // For reflection_summary (type from useToolStateandLogic)
+    | StreamingStageData // For planning_summary, thinking_summary, reflection_summary
   originalChunkIds?: string[];
+}
+
+// **NEW**: Unified streaming stage data that handles both streaming and final states
+export interface StreamingStageData {
+  // Streaming state (accumulates content during *_data chunks)
+  streamingContent?: string;
+  isStreaming?: boolean;
+  
+  // Final parsed result (from *_result chunks)
+  finalResult?: PlanResult | ThinkingResult | ReflectionResult;
+  
+  // Error state
+  error?: string;
+  isError?: boolean;
 }
 
 export interface Message {
@@ -84,44 +96,6 @@ export interface Message {
   isRetryMessage?: boolean;
   id: string;
   timestamp: number;
-  planDetails?: {
-    text: string;
-    isExpanded: boolean;
-    error?: string | { message: string; type?: string; details?: any } | null;
-    status: 'completed' | 'error' | 'pending';
-    timestamp?: number;
-    result?: {
-      requires_plan: boolean;
-      thoughts: string;
-      plan_steps: string[];
-      error?: string | null;
-    };
-  };
-  thinkingDetails?: {
-    text: string;
-    isExpanded: boolean;
-    error?: string | { message: string; type?: string; details?: any } | null;
-    status: 'completed' | 'error' | 'pending';
-    timestamp?: number;
-    result?: {
-      thoughts: string;
-      error?: string | null;
-    };
-  };
-  reflectionDetails?: {
-    isExpanded: boolean;
-    error?: string | { message: string; type?: string; details?: any } | null;
-    status: 'completed' | 'error' | 'pending';
-    timestamp?: number;
-    critiqueText: string;
-    refinementText: string;
-    result?: {
-      is_adequate: boolean;
-      critique?: string | null;
-      refined_response?: string | null;
-      error?: string | null;
-    };
-  };
   tool_calls?: any[]; // For backend compatibility if needed
   // Timeline metadata for chronological reconstruction
   timelineEvents?: Array<{
@@ -139,7 +113,7 @@ export interface Message {
     events: Array<TimelineEvent>;
     status: 'in_progress' | 'completed' | 'error';
   }>;
-  // **NEW**: Primary source for rendering assistant message components chronologically.
+  // **PRIMARY**: Unified display system - replaces all legacy fields
   displayableEvents?: DisplayableTimelineEvent[]; // Optional because it's built up during streaming
 }
 

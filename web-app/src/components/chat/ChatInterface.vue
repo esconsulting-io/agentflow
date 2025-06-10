@@ -88,9 +88,6 @@ const handleActualSubmit = async () => {
     content: '',
     toolResponses: [],
     timestamp: Date.now(),
-    planDetails: undefined, 
-    thinkingDetails: undefined,
-    reflectionDetails: undefined,
   };
 
   // Step 3: Add both to messages array (user first, assistant second)

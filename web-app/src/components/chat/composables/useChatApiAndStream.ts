@@ -1,6 +1,6 @@
 import { ref, reactive, type Ref, type UnwrapNestedRefs } from 'vue';
 // Import types
-import type { Message, DisplayToolResponse, GroupedToolResponse, IndicatorState } from './useChatState';
+import type { Message, DisplayToolResponse, GroupedToolResponse, IndicatorState, DisplayableTimelineEvent, StreamingStageData } from './useChatState';
 import type { 
   StreamChunk, 
   AgentResponse,
@@ -253,17 +253,39 @@ export function useChatApiAndStream({
   const retryCount = ref(0); 
   const activePrimaryToolCalls = reactive(new Set<string>()); 
 
-  const ensureReflectionDetails = (message: Message) => {
-      if (!message.reflectionDetails) {
-          message.reflectionDetails = {
-              isExpanded: false,
-              status: 'pending',
-              error: null,
-              critiqueText: '',
-              refinementText: '',
-              timestamp: Date.now() // Add timestamp for chronological ordering
-          };
-      }
+  // Helper functions for unified DisplayableTimelineEvent management
+  const findStageEvent = (message: Message, eventType: 'planning_summary' | 'thinking_summary' | 'reflection_summary'): DisplayableTimelineEvent | undefined => {
+    return message.displayableEvents?.find(event => event.type === eventType);
+  };
+
+  const createStreamingStageEvent = (message: Message, eventType: 'planning_summary' | 'thinking_summary' | 'reflection_summary', id: string, timestamp: number) => {
+    if (!message.displayableEvents) {
+      message.displayableEvents = [];
+    }
+    
+    const stageEvent: DisplayableTimelineEvent = {
+      id,
+      type: eventType,
+      timestamp,
+      data: {
+        streamingContent: '',
+        isStreaming: true
+      } as StreamingStageData
+    };
+    
+    message.displayableEvents.push(stageEvent);
+    return stageEvent;
+  };
+
+  const updateStreamingContent = (stageEvent: DisplayableTimelineEvent, content: string) => {
+    const data = stageEvent.data as StreamingStageData;
+    data.streamingContent = (data.streamingContent || '') + content;
+  };
+
+  const finalizeStageEvent = (stageEvent: DisplayableTimelineEvent, result: any) => {
+    const data = stageEvent.data as StreamingStageData;
+    data.finalResult = result;
+    data.isStreaming = false;
   };
 
   // --- Constants moved from ChatInterface ---
@@ -544,77 +566,61 @@ export function useChatApiAndStream({
               case 'planning_result':
                   const planResultChunk = data as PlanningResultChunk;
                   // Find and update existing planning_summary event created by planning_start
-                  const existingPlanEvent = targetMessage.displayableEvents!.find(
-                      event => event.type === 'planning_summary' && event.id.includes(planResultChunk.call_id)
-                  );
+                  const existingPlanEvent = findStageEvent(targetMessage, 'planning_summary');
                   if (existingPlanEvent) {
-                      // Update existing event with final data (keep original start timestamp)
-                      existingPlanEvent.data = planResultChunk.result as PlanResult;
+                      // Finalize with result data (keep original start timestamp)
+                      finalizeStageEvent(existingPlanEvent, planResultChunk.result);
                   } else {
                       // Fallback: create new event if somehow missing (shouldn't happen normally)
                       targetMessage.displayableEvents!.push({
                           id: `plan-${planResultChunk.call_id}-${planResultChunk.timestamp}`,
                           type: 'planning_summary',
                           timestamp: new Date(planResultChunk.timestamp!).getTime(),
-                          data: planResultChunk.result as PlanResult
+                          data: {
+                              finalResult: planResultChunk.result,
+                              isStreaming: false
+                          } as StreamingStageData
                       });
                   }
-                  // ... existing plannerState and indicator logic for master agent ...
-                  if (targetMessage.planDetails) { // Keep legacy fields for now if used elsewhere
-                      targetMessage.planDetails.result = planResultChunk.result;
-                      targetMessage.planDetails.status = 'completed';
-                  }
+                  // Cleanup planner state
+                  plannerState.isPlanning = false;
                   break;
 
               case 'thinking_result':
                   const thinkResultChunk = data as ThinkingResultChunk;
                   // Find and update existing thinking_summary event created by thinking_start
-                  const existingThinkEvent = targetMessage.displayableEvents!.find(
-                      event => event.type === 'thinking_summary' && event.id.includes(thinkResultChunk.call_id)
-                  );
+                  const existingThinkEvent = findStageEvent(targetMessage, 'thinking_summary');
                   if (existingThinkEvent) {
-                      // Update existing event with final data (keep original start timestamp)
-                      existingThinkEvent.data = thinkResultChunk.result as ThinkingResult;
+                      // Finalize with result data (keep original start timestamp)
+                      finalizeStageEvent(existingThinkEvent, thinkResultChunk.result);
                   } else {
                       // Fallback: create new event if somehow missing (shouldn't happen normally)
                       targetMessage.displayableEvents!.push({
                           id: `think-${thinkResultChunk.call_id}-${thinkResultChunk.timestamp}`,
                           type: 'thinking_summary',
                           timestamp: new Date(thinkResultChunk.timestamp!).getTime(),
-                          data: thinkResultChunk.result as ThinkingResult
+                          data: {
+                              finalResult: thinkResultChunk.result,
+                              isStreaming: false
+                          } as StreamingStageData
                       });
                   }
-                  // ... existing thinkingState and indicator logic for master agent ...
-                   if (targetMessage.thinkingDetails) { // Keep legacy fields for now
-                      targetMessage.thinkingDetails.result = thinkResultChunk.result;
-                      targetMessage.thinkingDetails.status = 'completed';
-                  }
+                  // Cleanup thinking state
+                  thinkingState.isActive = false;
                   break;
 
               case 'reflection_start':
-                  ensureReflectionDetails(targetMessage);
                   const reflectStartChunk = data as ReflectionStartChunk;
                   const reflectionStartTs = reflectStartChunk.timestamp ? new Date(reflectStartChunk.timestamp).getTime() : Date.now();
                   
-                  // Create DisplayableTimelineEvent immediately with start timestamp
-                  targetMessage.displayableEvents!.push({
-                      id: `reflect-${reflectStartChunk.call_id}-${reflectStartChunk.timestamp}`,
-                      type: 'reflection_summary',
-                      timestamp: reflectionStartTs,
-                      data: { is_adequate: false, critique: null, refined_response: null } // Placeholder data structure
-                  });
+                  // Create streaming reflection event immediately
+                  createStreamingStageEvent(
+                      targetMessage, 
+                      'reflection_summary',
+                      `reflect-${reflectStartChunk.call_id}-${reflectStartChunk.timestamp}`,
+                      reflectionStartTs
+                  );
                   
-                  // Keep legacy reflectionDetails for backward compatibility
-                  if (targetMessage.reflectionDetails) {
-                      targetMessage.reflectionDetails.status = 'pending';
-                      targetMessage.reflectionDetails.critiqueText = '';
-                      targetMessage.reflectionDetails.refinementText = '';
-                      targetMessage.reflectionDetails.error = null;
-                      targetMessage.reflectionDetails.timestamp = reflectionStartTs;
-                  }
-                  // Store start timestamp and call_id for later use in reflection_result
-                  (reflectionState as any).startTimestamp = reflectionStartTs;
-                  (reflectionState as any).callId = reflectStartChunk.call_id;
                   setIndicator('Reflecting...', data.type);
                   reflectionState.isReflecting = true;
                   reflectionState.accumulatedCritiqueText = "";
@@ -624,41 +630,51 @@ export function useChatApiAndStream({
 
               case 'reflection_critique_data':
                   const critDataChunk = data as ReflectionCritiqueDataChunk;
-                  if (reflectionState.isReflecting) { reflectionState.accumulatedCritiqueText += critDataChunk.content || ""; }
-                  if (targetMessage.reflectionDetails) { targetMessage.reflectionDetails.critiqueText = reflectionState.accumulatedCritiqueText; }
+                  if (reflectionState.isReflecting) { 
+                      reflectionState.accumulatedCritiqueText += critDataChunk.content || "";
+                      // Update streaming content in DisplayableTimelineEvent
+                      const reflectionEvent = findStageEvent(targetMessage, 'reflection_summary');
+                      if (reflectionEvent) {
+                          updateStreamingContent(reflectionEvent, critDataChunk.content || "");
+                      }
+                  }
                   break;
               case 'reflection_refinement_data':
                   const refineDataChunk = data as ReflectionRefinementDataChunk;
-                  if (reflectionState.isReflecting) { reflectionState.accumulatedRefinementText += refineDataChunk.content || ""; }
-                  if (targetMessage.reflectionDetails) { targetMessage.reflectionDetails.refinementText = reflectionState.accumulatedRefinementText; }
+                  if (reflectionState.isReflecting) { 
+                      reflectionState.accumulatedRefinementText += refineDataChunk.content || "";
+                      // Update streaming content in DisplayableTimelineEvent
+                      const reflectionEvent = findStageEvent(targetMessage, 'reflection_summary');
+                      if (reflectionEvent) {
+                          updateStreamingContent(reflectionEvent, refineDataChunk.content || "");
+                      }
+                  }
                   break;
               case 'reflection_end':
-                  if (targetMessage.reflectionDetails) { targetMessage.reflectionDetails.status = reflectionState.error ? 'error' : 'completed'; if(reflectionState.error) targetMessage.reflectionDetails.error = { message: reflectionState.error }; }
-                  reflectionState.isReflecting = false; /* ... existing indicator logic ... */ break;
+                  reflectionState.isReflecting = false;
+                  break;
               
               case 'reflection_result':
                   const reflectResultChunk = data as ReflectionResultChunk;
-                  // Find and update existing reflection_summary event created by reflection_start
-                  const existingReflectEvent = targetMessage.displayableEvents!.find(
-                      event => event.type === 'reflection_summary' && event.id.includes(reflectResultChunk.call_id)
-                  );
+                  // Find and finalize existing reflection_summary event created by reflection_start
+                  const existingReflectEvent = findStageEvent(targetMessage, 'reflection_summary');
                   if (existingReflectEvent) {
-                      // Update existing event with final data (keep original start timestamp)
-                      existingReflectEvent.data = reflectResultChunk.result as ReflectionResult;
+                      // Finalize with result data (keep original start timestamp)
+                      finalizeStageEvent(existingReflectEvent, reflectResultChunk.result);
                   } else {
                       // Fallback: create new event if somehow missing (shouldn't happen normally)
                       targetMessage.displayableEvents!.push({
                           id: `reflect-${reflectResultChunk.call_id}-${reflectResultChunk.timestamp}`,
                           type: 'reflection_summary',
                           timestamp: reflectResultChunk.timestamp ? new Date(reflectResultChunk.timestamp).getTime() : Date.now(),
-                          data: reflectResultChunk.result as ReflectionResult
+                          data: {
+                              finalResult: reflectResultChunk.result,
+                              isStreaming: false
+                          } as StreamingStageData
                       });
                   }
-                   // ... existing reflectionState and indicator logic for master agent ...
-                  if (targetMessage.reflectionDetails) { // Keep legacy fields for now
-                      targetMessage.reflectionDetails.result = reflectResultChunk.result;
-                      targetMessage.reflectionDetails.status = 'completed';
-                  }
+                  // Cleanup reflection state
+                  reflectionState.isReflecting = false;
                   break;
 
               // Cases for *_start and *_data for cognitive phases for Master Agent:
@@ -668,54 +684,64 @@ export function useChatApiAndStream({
                   const planStartChunk = data as PlanningStartChunk;
                   const planStartTs = planStartChunk.timestamp ? new Date(planStartChunk.timestamp).getTime() : Date.now();
                   
-                  // Create DisplayableTimelineEvent immediately with start timestamp
-                  targetMessage.displayableEvents!.push({
-                      id: `plan-${planStartChunk.call_id}-${planStartChunk.timestamp}`,
-                      type: 'planning_summary',
-                      timestamp: planStartTs,
-                      data: { requires_plan: true, thoughts: '', plan_steps: [] } // Placeholder data structure
-                  });
+                  // Create streaming planning event immediately
+                  createStreamingStageEvent(
+                      targetMessage, 
+                      'planning_summary',
+                      `plan-${planStartChunk.call_id}-${planStartChunk.timestamp}`,
+                      planStartTs
+                  );
                   
-                  // Keep legacy planDetails for backward compatibility
-                  if (!targetMessage.planDetails) { targetMessage.planDetails = { text: '', isExpanded: false, status: 'pending', timestamp: planStartTs }; }
-                  else { targetMessage.planDetails.status = 'pending'; targetMessage.planDetails.text = ''; targetMessage.planDetails.error = null; targetMessage.planDetails.timestamp = planStartTs;}
                   setIndicator('Planning...', data.type);
-                  plannerState.isPlanning = true; plannerState.accumulatedPlanText = ""; plannerState.error = null;
+                  plannerState.isPlanning = true; 
+                  plannerState.accumulatedPlanText = ""; 
+                  plannerState.error = null;
                   break;
               case 'planning_data':
                   const planDataChunk = data as PlanningDataChunk;
-                  if (plannerState.isPlanning) { plannerState.accumulatedPlanText += planDataChunk.content || ""; }
-                  if (targetMessage.planDetails) { targetMessage.planDetails.text = plannerState.accumulatedPlanText; }
+                  if (plannerState.isPlanning) { 
+                      plannerState.accumulatedPlanText += planDataChunk.content || "";
+                      // Update streaming content in DisplayableTimelineEvent
+                      const planningEvent = findStageEvent(targetMessage, 'planning_summary');
+                      if (planningEvent) {
+                          updateStreamingContent(planningEvent, planDataChunk.content || "");
+                      }
+                  }
                   break;
               case 'planning_end':
-                  if (targetMessage.planDetails) { targetMessage.planDetails.status = plannerState.error ? 'error' : 'completed'; if(plannerState.error) targetMessage.planDetails.error = plannerState.error; }
-                  plannerState.isPlanning = false; /* ... existing indicator logic ... */ break;
+                  plannerState.isPlanning = false;
+                  break;
               case 'thinking_start':
                   const thinkStartChunk = data as ThinkingStartChunk;
                   const thinkStartTs = thinkStartChunk.timestamp ? new Date(thinkStartChunk.timestamp).getTime() : Date.now();
                   
-                  // Create DisplayableTimelineEvent immediately with start timestamp
-                  targetMessage.displayableEvents!.push({
-                      id: `think-${thinkStartChunk.call_id}-${thinkStartChunk.timestamp}`,
-                      type: 'thinking_summary',
-                      timestamp: thinkStartTs,
-                      data: { thoughts: '' } // Placeholder data structure
-                  });
+                  // Create streaming thinking event immediately
+                  createStreamingStageEvent(
+                      targetMessage, 
+                      'thinking_summary',
+                      `think-${thinkStartChunk.call_id}-${thinkStartChunk.timestamp}`,
+                      thinkStartTs
+                  );
                   
-                  // Keep legacy thinkingDetails for backward compatibility
-                  if (!targetMessage.thinkingDetails) { targetMessage.thinkingDetails = { text: '', isExpanded: false, status: 'pending', timestamp: thinkStartTs }; }
-                  else { targetMessage.thinkingDetails.status = 'pending'; targetMessage.thinkingDetails.text = ''; targetMessage.thinkingDetails.error = null; targetMessage.thinkingDetails.timestamp = thinkStartTs; }
                   setIndicator('Thinking...', data.type); 
-                  thinkingState.isActive = true; thinkingState.accumulatedText = ""; thinkingState.error = null;
+                  thinkingState.isActive = true; 
+                  thinkingState.accumulatedText = ""; 
+                  thinkingState.error = null;
                   break;
               case 'thinking_data':
                   const thinkDataChunk = data as ThinkingDataChunk;
-                  if (thinkingState.isActive) { thinkingState.accumulatedText += thinkDataChunk.content || ""; }
-                  if (targetMessage.thinkingDetails) { targetMessage.thinkingDetails.text = thinkingState.accumulatedText; }
+                  if (thinkingState.isActive) { 
+                      thinkingState.accumulatedText += thinkDataChunk.content || "";
+                      // Update streaming content in DisplayableTimelineEvent
+                      const thinkingEvent = findStageEvent(targetMessage, 'thinking_summary');
+                      if (thinkingEvent) {
+                          updateStreamingContent(thinkingEvent, thinkDataChunk.content || "");
+                      }
+                  }
                   break;
               case 'thinking_end':
-                  if (targetMessage.thinkingDetails) { targetMessage.thinkingDetails.status = thinkingState.error ? 'error' : 'completed'; if(thinkingState.error) targetMessage.thinkingDetails.error = { message: thinkingState.error }; }
-                  thinkingState.isActive = false; /* ... existing indicator logic ... */ break;
+                  thinkingState.isActive = false;
+                  break;
               case 'error':
                   const errorInfo = getErrorInfo(data);
                   if (errorInfo) {
@@ -724,9 +750,13 @@ export function useChatApiAndStream({
                       // Handle planning errors
                       if (plannerState.isPlanning) {
                           plannerState.error = { message: errorInfo.message, type: errorInfo.type };
-                          if (targetMessage.planDetails) {
-                              targetMessage.planDetails.status = 'error';
-                              targetMessage.planDetails.error = { message: errorInfo.message, type: errorInfo.type };
+                          // Update planning event with error state
+                          const planningEvent = findStageEvent(targetMessage, 'planning_summary');
+                          if (planningEvent) {
+                              const data = planningEvent.data as StreamingStageData;
+                              data.error = errorInfo.message;
+                              data.isError = true;
+                              data.isStreaming = false;
                           }
                           plannerState.isPlanning = false;
                       }
@@ -734,9 +764,13 @@ export function useChatApiAndStream({
                       // Handle thinking errors
                       if (thinkingState.isActive) {
                           thinkingState.error = errorInfo.message;
-                          if (targetMessage.planDetails) {
-                              targetMessage.planDetails.status = 'error';
-                              targetMessage.planDetails.error = { message: errorInfo.message, type: errorInfo.type };
+                          // Update thinking event with error state
+                          const thinkingEvent = findStageEvent(targetMessage, 'thinking_summary');
+                          if (thinkingEvent) {
+                              const data = thinkingEvent.data as StreamingStageData;
+                              data.error = errorInfo.message;
+                              data.isError = true;
+                              data.isStreaming = false;
                           }
                           thinkingState.isActive = false;
                       }

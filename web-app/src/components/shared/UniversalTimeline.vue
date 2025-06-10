@@ -170,7 +170,7 @@ const isStageExpanded = (stageType: string, eventId: string): boolean => {
         class="bg-blue-50 rounded-lg p-3 border border-blue-200 text-blue-700">
         <div class="flex items-center gap-2 mb-2">
           <LightBulbIcon class="h-4 w-4 text-blue-500 animate-pulse" />
-          <div class="text-xs font-medium">Thinking<span class="animated-ellipsis"></span></div>
+          <div class="text-xs font-medium status-text-animated">Thinking</div>
         </div>
         <div class="text-sm prose prose-sm break-words" v-html="getMarkedContent(event.content || '')"></div>
       </div>
@@ -208,6 +208,18 @@ const isStageExpanded = (stageType: string, eventId: string): boolean => {
 
 .animated-ellipsis::after {
   content: "";
+  animation: ellipsis 1.5s infinite;
+}
+
+/* Status text animated for consistent ellipsis display */
+.status-text-animated {
+  position: relative;
+}
+
+.status-text-animated::after {
+  content: "";
+  position: absolute;
+  left: 100%;
   animation: ellipsis 1.5s infinite;
 }
 

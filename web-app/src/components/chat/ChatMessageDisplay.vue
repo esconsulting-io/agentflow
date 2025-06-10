@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, watch, nextTick, onUnmounted, computed } from 'vue';
-import type { Message, DisplayToolResponse, GroupedToolResponse, DisplayableTimelineEvent } from './composables/useChatState';
+import type { Message, DisplayToolResponse, GroupedToolResponse, DisplayableTimelineEvent, StreamingStageData } from './composables/useChatState';
 import { ChevronDownIcon, ChevronRightIcon, ArrowPathIcon, XCircleIcon, SparklesIcon } from '@heroicons/vue/24/outline';
 import { SparklesIcon as SparklesIconSolid } from '@heroicons/vue/24/solid';
 import { marked } from 'marked';
@@ -110,7 +110,7 @@ const lastMessageStatusContext = computed(() => {
   if (props.thinkingState?.isActive) return { text: "Thinking...", type: 'thinking' };
   if (props.plannerState?.isPlanning) return { text: "Planning...", type: 'planning' };
   if (props.reflectionState?.isReflecting) return { text: "Reflecting...", type: 'reflection' };
-  if (props.isLoading) return { text: "Processing...", type: 'default' };
+  if (props.isLoading) return { text: "Processing...", type: 'processing' };
   return { text: "", type: 'empty' }; // Default empty state if nothing is active
 });
 
@@ -133,13 +133,38 @@ const getStatusIcon = (iconType: string) => {
   return config.iconComponent;
 };
 
-// --- Strongly-typed helpers to avoid `any` casts in the template ---
+// --- Strongly-typed helpers for unified DisplayableTimelineEvent structure ---
 type ToolBlockData = { groupedToolResponses: GroupedToolResponse[] };
 const asContent = (e: DisplayableTimelineEvent) => e.data as { text: string };
-const asPlan    = (e: DisplayableTimelineEvent) => e.data as PlanResult;
-const asThink   = (e: DisplayableTimelineEvent) => e.data as ThinkingResult;
-const asReflect = (e: DisplayableTimelineEvent) => e.data as ReflectionResult;
 const asTool    = (e: DisplayableTimelineEvent) => e.data as ToolBlockData;
+
+// Unified stage data helpers that work with StreamingStageData
+const getStageData = (e: DisplayableTimelineEvent) => e.data as StreamingStageData;
+const getStageResult = (e: DisplayableTimelineEvent) => {
+  const stageData = getStageData(e);
+  return stageData.finalResult || null;
+};
+const getStageContent = (e: DisplayableTimelineEvent) => {
+  const stageData = getStageData(e);
+  return stageData.streamingContent || '';
+};
+const isStageStreaming = (e: DisplayableTimelineEvent) => {
+  const stageData = getStageData(e);
+  return stageData.isStreaming || false;
+};
+const hasStageError = (e: DisplayableTimelineEvent) => {
+  const stageData = getStageData(e);
+  return stageData.isError || false;
+};
+const getStageError = (e: DisplayableTimelineEvent) => {
+  const stageData = getStageData(e);
+  return stageData.error || null;
+};
+
+// Type-safe result getters for specific stage types
+const getPlanningResult = (e: DisplayableTimelineEvent) => getStageResult(e) as PlanResult | null;
+const getThinkingResult = (e: DisplayableTimelineEvent) => getStageResult(e) as ThinkingResult | null;
+const getReflectionResult = (e: DisplayableTimelineEvent) => getStageResult(e) as ReflectionResult | null;
 
 // Use the timelines passed down from ChatInterface (single source of truth)
 const liveSubAgentTimelines = computed(() => props.subAgentTimelines);
@@ -195,7 +220,7 @@ const liveSubAgentTimelines = computed(() => props.subAgentTimelines);
                       aria-hidden="true" 
                     />
                     <div 
-                      :class="{ 'status-text-animated': ['thinking','planning','tool','reflection','default'].includes(lastMessageStatusContext.type) }"
+                      :class="{ 'status-text-animated': ['thinking','planning','tool','reflection','processing'].includes(lastMessageStatusContext.type) }"
                       :data-text="lastMessageStatusContext.text"
                     >
                       {{ lastMessageStatusContext.text.endsWith('...') ? lastMessageStatusContext.text.slice(0, -3) : lastMessageStatusContext.text }}
@@ -223,11 +248,20 @@ const liveSubAgentTimelines = computed(() => props.subAgentTimelines);
                         <span class="text-xs font-medium text-gray-500 uppercase tracking-wide">Internal Planning</span>
                       </div>
                       <div class="planning-content text-sm text-gray-800 prose prose-sm break-words">
-                        <div v-if="asPlan(eventItem).thoughts" v-html="getMarkedContent(asPlan(eventItem).thoughts)" class="mb-2"></div>
-                        <ul v-if="asPlan(eventItem).plan_steps && asPlan(eventItem).plan_steps.length > 0" class="list-decimal pl-5 space-y-1">
-                          <li v-for="(step, index) in asPlan(eventItem).plan_steps" :key="index" v-html="getMarkedContent(typeof step === 'string' ? step : (step as any).description || String(step))"></li>
-                        </ul>
-                        <div v-if="asPlan(eventItem).error" class="text-red-500 text-xs">Error: {{ asPlan(eventItem).error }}</div>
+                        <!-- Show streaming content if actively streaming -->
+                        <div v-if="isStageStreaming(eventItem) && getStageContent(eventItem)" 
+                             v-html="getMarkedContent(getStageContent(eventItem))" class="mb-2"></div>
+                        
+                        <!-- Show final result if completed -->
+                        <template v-else-if="getPlanningResult(eventItem)">
+                          <div v-if="getPlanningResult(eventItem)?.thoughts" v-html="getMarkedContent(getPlanningResult(eventItem)!.thoughts)" class="mb-2"></div>
+                          <ul v-if="getPlanningResult(eventItem)?.plan_steps && getPlanningResult(eventItem)!.plan_steps.length > 0" class="list-decimal pl-5 space-y-1">
+                            <li v-for="(step, index) in getPlanningResult(eventItem)!.plan_steps" :key="index" v-html="getMarkedContent(typeof step === 'string' ? step : (step as any).description || String(step))"></li>
+                          </ul>
+                        </template>
+                        
+                        <!-- Show error if present -->
+                        <div v-if="hasStageError(eventItem)" class="text-red-500 text-xs">Error: {{ getStageError(eventItem) }}</div>
                       </div>
                     </div>
                   </div>
@@ -243,8 +277,16 @@ const liveSubAgentTimelines = computed(() => props.subAgentTimelines);
                         <span class="text-xs font-medium text-gray-500 uppercase tracking-wide">Internal Reasoning</span>
                       </div>
                       <div class="thinking-content prose prose-sm text-gray-700">
-                        <div v-if="asThink(eventItem).thoughts" v-html="getMarkedContent(asThink(eventItem).thoughts)"></div>
-                        <div v-if="asThink(eventItem).error" class="text-red-500 text-xs">Error: {{ asThink(eventItem).error }}</div>
+                        <!-- Show streaming content if actively streaming -->
+                        <div v-if="isStageStreaming(eventItem) && getStageContent(eventItem)" 
+                             v-html="getMarkedContent(getStageContent(eventItem))"></div>
+                        
+                        <!-- Show final result if completed -->
+                        <div v-else-if="getThinkingResult(eventItem)?.thoughts" 
+                             v-html="getMarkedContent(getThinkingResult(eventItem)!.thoughts)"></div>
+                        
+                        <!-- Show error if present -->
+                        <div v-if="hasStageError(eventItem)" class="text-red-500 text-xs">Error: {{ getStageError(eventItem) }}</div>
                       </div>
                     </div>
                   </div>
@@ -260,23 +302,32 @@ const liveSubAgentTimelines = computed(() => props.subAgentTimelines);
                         <span class="text-xs font-medium text-gray-500 uppercase tracking-wide">Internal Reflection</span>
                       </div>
                       <div class="reflection-content prose prose-sm">
-                        <div v-if="asReflect(eventItem).is_adequate === false && asReflect(eventItem).refined_response" 
-                             class="mb-2 p-2 bg-yellow-50 border border-yellow-200 rounded-md flex items-center text-yellow-700 text-xs">
-                           <ExclamationTriangleIcon class="h-4 w-4 mr-2 flex-shrink-0" />
-                           <span class="font-medium">Response was refined.</span>
-                        </div>
-                        <div class="mb-2 flex items-center text-xs font-medium">
-                          <CheckCircleIcon v-if="asReflect(eventItem).is_adequate" class="h-4 w-4 mr-1.5 text-green-500 flex-shrink-0" />
-                          <XCircleIcon v-else class="h-4 w-4 mr-1.5 text-red-500 flex-shrink-0" />
-                          <span class="text-gray-700">
-                            {{ asReflect(eventItem).is_adequate ? 'Response deemed adequate' : 'Response deemed inadequate' }}
-                          </span>
-                        </div>
-                        <div v-if="asReflect(eventItem).critique" class="mb-2">
-                          <strong class="text-xs text-gray-600">Critique:</strong>
-                          <div class="text-gray-700" v-html="getMarkedContent(asReflect(eventItem).critique!)"></div>
-                        </div>
-                        <div v-if="asReflect(eventItem).error" class="text-red-500 text-xs">Error: {{ asReflect(eventItem).error }}</div>
+                        <!-- Show streaming content if actively streaming -->
+                        <div v-if="isStageStreaming(eventItem) && getStageContent(eventItem)" 
+                             v-html="getMarkedContent(getStageContent(eventItem))" class="mb-2"></div>
+                        
+                        <!-- Show final result if completed -->
+                        <template v-else-if="getReflectionResult(eventItem)">
+                          <div v-if="getReflectionResult(eventItem)!.is_adequate === false && getReflectionResult(eventItem)!.refined_response" 
+                               class="mb-2 p-2 bg-yellow-50 border border-yellow-200 rounded-md flex items-center text-yellow-700 text-xs">
+                             <ExclamationTriangleIcon class="h-4 w-4 mr-2 flex-shrink-0" />
+                             <span class="font-medium">Response was refined.</span>
+                          </div>
+                          <div class="mb-2 flex items-center text-xs font-medium">
+                            <CheckCircleIcon v-if="getReflectionResult(eventItem)!.is_adequate" class="h-4 w-4 mr-1.5 text-green-500 flex-shrink-0" />
+                            <XCircleIcon v-else class="h-4 w-4 mr-1.5 text-red-500 flex-shrink-0" />
+                            <span class="text-gray-700">
+                              {{ getReflectionResult(eventItem)!.is_adequate ? 'Response deemed adequate' : 'Response deemed inadequate' }}
+                            </span>
+                          </div>
+                          <div v-if="getReflectionResult(eventItem)!.critique" class="mb-2">
+                            <strong class="text-xs text-gray-600">Critique:</strong>
+                            <div class="text-gray-700" v-html="getMarkedContent(getReflectionResult(eventItem)!.critique!)"></div>
+                          </div>
+                        </template>
+                        
+                        <!-- Show error if present -->
+                        <div v-if="hasStageError(eventItem)" class="text-red-500 text-xs">Error: {{ getStageError(eventItem) }}</div>
                       </div>
                     </div>
                   </div>
@@ -316,7 +367,10 @@ const liveSubAgentTimelines = computed(() => props.subAgentTimelines);
         </div>
         <div class="flex-1">
           <div class="flex items-center space-x-3">
-            <div class="status-text-animated" :data-text="lastMessageStatusContext.text || 'Processing...'">
+            <div 
+              :class="{ 'status-text-animated': ['thinking','planning','tool','reflection','processing'].includes(lastMessageStatusContext.type) }"
+              :data-text="lastMessageStatusContext.text || 'Processing...'"
+            >
               {{ (lastMessageStatusContext.text || "Processing...").endsWith('...') ? (lastMessageStatusContext.text || "Processing...").slice(0, -3) : (lastMessageStatusContext.text || "Processing...") }}
             </div>
           </div>
