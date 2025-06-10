@@ -399,6 +399,20 @@ class UniversalStatus(str, Enum):
     QUEUED = "queued"          # Queued for execution
 
 
+# Maintain backward compatibility with PhaseStatus (type alias for UniversalStatus)
+PhaseStatus = UniversalStatus
+
+
+class VisualTreatment(str, Enum):
+    """Visual treatment for tool progress phases - separates logic from presentation."""
+    NEUTRAL = "neutral"      # Gray icon, neutral background
+    SUCCESS = "success"      # Green icon, neutral background  
+    ERROR = "error"          # Red icon, neutral background
+    ACTIVE = "active"        # Blue icon + animation, neutral background
+    WARNING = "warning"      # Yellow/orange icon, neutral background
+    INFO = "info"            # Blue icon (no animation), neutral background
+
+
 # Legacy status mapping for backward compatibility
 def map_call_result_to_universal(status: CallResultStatus) -> UniversalStatus:
     """Map legacy CallResultStatus to UniversalStatus"""
@@ -545,22 +559,6 @@ class EnhancedStreamChunk:
             icon_variant=self.icon_variant,
             icon_color=self.icon_color
         )
-
-
-# Maintain backward compatibility with PhaseStatus (now extending UniversalStatus)
-class PhaseStatus(UniversalStatus):
-    """Backward compatible PhaseStatus using UniversalStatus"""
-    pass
-
-
-class VisualTreatment(str, Enum):
-    """Visual treatment for tool progress phases - separates logic from presentation."""
-    NEUTRAL = "neutral"      # Gray icon, neutral background
-    SUCCESS = "success"      # Green icon, neutral background  
-    ERROR = "error"          # Red icon, neutral background
-    ACTIVE = "active"        # Blue icon + animation, neutral background
-    WARNING = "warning"      # Yellow/orange icon, neutral background
-    INFO = "info"            # Blue icon (no animation), neutral background
 
 
 @dataclass 

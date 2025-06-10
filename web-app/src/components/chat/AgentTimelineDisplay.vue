@@ -340,9 +340,8 @@ const filteredEvents = computed(() => {
             <div class="text-sm font-medium text-gray-700 mb-2">
               Consulting Sub-Agent: {{ (event as TimelineToolEvent).data.name || 'Unknown Agent' }} 
               <span class="text-xs px-2 py-0.5 rounded-full ml-2" 
-                    :class="getSubAgentStatusDisplay(subAgentTimelines[(event as TimelineToolEvent).data.tool_call_id!]?.status).statusBadgeClasses">
+                    :class="[getSubAgentStatusDisplay(subAgentTimelines[(event as TimelineToolEvent).data.tool_call_id!]?.status).statusBadgeClasses, getSubAgentStatusDisplay(subAgentTimelines[(event as TimelineToolEvent).data.tool_call_id!]?.status).isAnimated ? 'status-text-animated' : '']">
                 {{ getSubAgentStatusDisplay(subAgentTimelines[(event as TimelineToolEvent).data.tool_call_id!]?.status).statusText }}
-                <span v-if="getSubAgentStatusDisplay(subAgentTimelines[(event as TimelineToolEvent).data.tool_call_id!]?.status).isAnimated" class="animated-ellipsis"></span>
               </span>
             </div>
             <AgentTimelineDisplay
@@ -374,7 +373,7 @@ const filteredEvents = computed(() => {
            class="bg-blue-50 rounded-lg p-3 border border-blue-200 text-blue-700">
         <div class="flex items-center gap-2 mb-2">
           <LightBulbIcon class="h-4 w-4 text-blue-500 animate-pulse" />
-          <div class="text-xs font-medium">Thinking<span class="animated-ellipsis"></span></div>
+          <div class="text-xs font-medium status-text-animated">Thinking</div>
         </div>
         <div class="text-sm prose prose-sm break-words" v-html="getMarkedContent((event as TimelineThoughtEvent).content || '')"></div>
       </div>
@@ -415,6 +414,18 @@ const filteredEvents = computed(() => {
 
 .animated-ellipsis::after {
   content: "";
+  animation: ellipsis 1.5s infinite;
+}
+
+/* Status text animated for consistent ellipsis display */
+.status-text-animated {
+  position: relative;
+}
+
+.status-text-animated::after {
+  content: "";
+  position: absolute;
+  left: 100%;
   animation: ellipsis 1.5s infinite;
 }
 

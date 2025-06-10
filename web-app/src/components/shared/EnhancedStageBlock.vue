@@ -103,9 +103,7 @@ const contentProps = computed(() => {
         :is="isExpanded ? ChevronDownIcon : ChevronRightIcon" 
         class="h-3 w-3 mr-1" 
       />
-      <span>{{ stageTitle }}</span>
-      <!-- Show ellipsis for streaming stages -->
-      <span v-if="isStreaming" class="animated-ellipsis ml-1"></span>
+      <span :class="{ 'status-text-animated': isStreaming }">{{ stageTitle }}</span>
     </button>
     
     <!-- EXACT content area styling from current implementation -->
@@ -151,6 +149,18 @@ const contentProps = computed(() => {
 
 .animated-ellipsis::after {
   content: "";
+  animation: ellipsis 1.5s infinite;
+}
+
+/* Status text animated for consistent ellipsis display */
+.status-text-animated {
+  position: relative;
+}
+
+.status-text-animated::after {
+  content: "";
+  position: absolute;
+  left: 100%;
   animation: ellipsis 1.5s infinite;
 }
 

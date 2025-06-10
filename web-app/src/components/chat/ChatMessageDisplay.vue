@@ -603,10 +603,10 @@ button:focus-visible {
   position: relative;
 }
 
-.status-text-animated[data-text$="..."]::after {
+.status-text-animated::after {
   content: "";
   position: absolute;
-  left: calc(100% - 3ch);
+  left: 100%;
   animation: ellipsis 1.5s infinite;
 }
 
@@ -959,40 +959,37 @@ button:focus-visible {
   }
 }
 
-.status-text-animated {
-  position: relative; /* Needed for the ::after pseudo-element */
+/* Enhanced status text with shimmer effect - keep for potential future use */
+.status-text-shimmer {
+  position: relative;
   font-size: 0.875rem;
   font-weight: 400;
-  color: #374151; /* Base text is normally visible */
+  color: #374151;
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen', 'Ubuntu', 'Cantarell', sans-serif;
   letter-spacing: 0.01em;
   line-height: 1.5;
-  /* Ensure no background or direct animation on the parent that would obscure pseudo-element */
 }
 
-.status-text-animated::after { 
-  content: attr(data-text); /* Use the text from the parent's data-text attribute */
+.status-text-shimmer::after { 
+  content: attr(data-text);
   position: absolute;
   left: 0; 
   top: 0;
-  right: 0; /* Ensure it covers the full width of the parent text */
-  bottom: 0; /* Ensure it covers the full height */
-  pointer-events: none; /* So it doesn't interfere with text selection/events */
-
-  /* Shimmer properties applied to this pseudo-element's text content */
+  right: 0;
+  bottom: 0;
+  pointer-events: none;
   background: linear-gradient(
     90deg,
-    transparent 30%,        /* Fully transparent before highlight */
-    rgba(200, 200, 220, 0.8) 45%, /* Lighter, less saturated shimmer (adjust as needed) */
-    rgba(230, 230, 255, 0.9) 50%, /* Peak highlight (e.g., very light lavender/white) */
+    transparent 30%,
+    rgba(200, 200, 220, 0.8) 45%,
+    rgba(230, 230, 255, 0.9) 50%,
     rgba(200, 200, 220, 0.8) 55%,
-    transparent 70%         /* Fully transparent after highlight */
+    transparent 70%
   );
-  background-size: 300% 100%; /* Gradient is wider than the element for sweep */
+  background-size: 300% 100%;
   -webkit-background-clip: text;
   background-clip: text;
-  color: transparent; /* Makes this pseudo-element's text transparent, showing its gradient */
-  
+  color: transparent;
   animation: shimmer-overlay-sweep 4s linear infinite;
 }
 

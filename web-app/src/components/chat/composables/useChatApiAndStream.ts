@@ -274,7 +274,7 @@ export function useChatApiAndStream({
 
   // --- Tracking for thinking indicator timing ---
   const thinkingIndicatorStartTime = ref<number | null>(null);
-  const MIN_THINKING_DISPLAY_DURATION = 500; // Show thinking for at least 500ms (was 5000ms for testing)
+  const MIN_THINKING_DISPLAY_DURATION = 0; // NO DELAYS - immediate responsiveness for content
   const initialThinkingDisplayUntil = ref<number | null>(null); // ADDED: To enforce initial "Thinking..." display
 
   // --- Refined Indicator Logic --- ADAPTED to use indicatorState
@@ -282,7 +282,8 @@ export function useChatApiAndStream({
     const now = Date.now();
 
     // If we are trying to set a new non-Thinking status while initial Thinking should be enforced
-    if (initialThinkingDisplayUntil.value && 
+    if (MIN_THINKING_DISPLAY_DURATION > 0 && // Only apply delays if we have a minimum duration
+        initialThinkingDisplayUntil.value && 
         now < initialThinkingDisplayUntil.value && 
         activityName && 
         !activityName.includes('Thinking') && 
@@ -323,7 +324,7 @@ export function useChatApiAndStream({
     const isStartingInitialThinking = activityName.includes('Thinking') && 
                                     (icon === 'thinking_start' || !thinkingIndicatorStartTime.value);
 
-    if (isStartingInitialThinking && !initialThinkingDisplayUntil.value) { // Only set override if not already in an override period
+    if (isStartingInitialThinking && !initialThinkingDisplayUntil.value && MIN_THINKING_DISPLAY_DURATION > 0) { // Only set override if not already in an override period and we have a delay
         console.log(`[DEBUG TIMING] Initial "Thinking..." detected. Enforcing ${MIN_THINKING_DISPLAY_DURATION}ms display.`);
         if (!thinkingIndicatorStartTime.value) thinkingIndicatorStartTime.value = now; // Set general thinking start time
         initialThinkingDisplayUntil.value = now + MIN_THINKING_DISPLAY_DURATION;
@@ -364,7 +365,7 @@ export function useChatApiAndStream({
     console.log('[DEBUG TIMING] thinkingIndicatorStartTime.value:', thinkingIndicatorStartTime.value);
     
     // If thinking indicator was shown and hasn't been displayed long enough, delay clearing
-    if (thinkingIndicatorStartTime.value) {
+    if (MIN_THINKING_DISPLAY_DURATION > 0 && thinkingIndicatorStartTime.value) {
       const elapsed = Date.now() - thinkingIndicatorStartTime.value;
       console.log('[DEBUG TIMING] Elapsed time since thinking started:', elapsed, 'ms');
       console.log('[DEBUG TIMING] Minimum display duration:', MIN_THINKING_DISPLAY_DURATION, 'ms');
@@ -381,7 +382,7 @@ export function useChatApiAndStream({
         console.log('[DEBUG TIMING] → Minimum time has passed, clearing immediately');
       }
     } else {
-      console.log('[DEBUG TIMING] → No thinking indicator start time tracked');
+      console.log('[DEBUG TIMING] → No minimum duration or no thinking indicator tracked - clearing immediately');
     }
     
     // Clear immediately if minimum time has passed or no thinking indicator was active
@@ -484,8 +485,9 @@ export function useChatApiAndStream({
                           targetMessage.content += contentChunk.content;
                           hasFinalContentStarted.value = true;
                       }
+                      // IMMEDIATE indicator clear when content arrives - NO DELAYS for content!
                       if (activePrimaryToolCalls.size === 0) {
-                          clearIndicatorWithTiming();
+                          setIndicator(null); // Direct clear, no timing delays for content
                       }
                   } else {
                       // Content not for master assistant or not role=assistant, might be tool content for sub-agent handled elsewhere
@@ -527,8 +529,9 @@ export function useChatApiAndStream({
                   }
                   refreshToolCallBlock(targetMessage, subAgentTimelines);
 
+                  // IMMEDIATE indicator clear when tools finish - NO DELAYS for content!
                   if (teChunk.execution_level !== 'sub_agent' && activePrimaryToolCalls.size === 0) {
-                      clearIndicatorWithTiming();
+                      setIndicator(null); // Direct clear, no timing delays for content
                   }
                   break;
 
@@ -540,12 +543,22 @@ export function useChatApiAndStream({
             
               case 'planning_result':
                   const planResultChunk = data as PlanningResultChunk;
-                  targetMessage.displayableEvents!.push({
-                      id: `plan-${planResultChunk.call_id}-${planResultChunk.timestamp}`,
-                      type: 'planning_summary',
-                      timestamp: new Date(planResultChunk.timestamp!).getTime(), // Assert timestamp exists
-                      data: planResultChunk.result as PlanResult
-                  });
+                  // Find and update existing planning_summary event created by planning_start
+                  const existingPlanEvent = targetMessage.displayableEvents!.find(
+                      event => event.type === 'planning_summary' && event.id.includes(planResultChunk.call_id)
+                  );
+                  if (existingPlanEvent) {
+                      // Update existing event with final data (keep original start timestamp)
+                      existingPlanEvent.data = planResultChunk.result as PlanResult;
+                  } else {
+                      // Fallback: create new event if somehow missing (shouldn't happen normally)
+                      targetMessage.displayableEvents!.push({
+                          id: `plan-${planResultChunk.call_id}-${planResultChunk.timestamp}`,
+                          type: 'planning_summary',
+                          timestamp: new Date(planResultChunk.timestamp!).getTime(),
+                          data: planResultChunk.result as PlanResult
+                      });
+                  }
                   // ... existing plannerState and indicator logic for master agent ...
                   if (targetMessage.planDetails) { // Keep legacy fields for now if used elsewhere
                       targetMessage.planDetails.result = planResultChunk.result;
@@ -555,12 +568,22 @@ export function useChatApiAndStream({
 
               case 'thinking_result':
                   const thinkResultChunk = data as ThinkingResultChunk;
-                  targetMessage.displayableEvents!.push({
-                      id: `think-${thinkResultChunk.call_id}-${thinkResultChunk.timestamp}`,
-                      type: 'thinking_summary',
-                      timestamp: new Date(thinkResultChunk.timestamp!).getTime(), // Assert timestamp exists
-                      data: thinkResultChunk.result as ThinkingResult
-                  });
+                  // Find and update existing thinking_summary event created by thinking_start
+                  const existingThinkEvent = targetMessage.displayableEvents!.find(
+                      event => event.type === 'thinking_summary' && event.id.includes(thinkResultChunk.call_id)
+                  );
+                  if (existingThinkEvent) {
+                      // Update existing event with final data (keep original start timestamp)
+                      existingThinkEvent.data = thinkResultChunk.result as ThinkingResult;
+                  } else {
+                      // Fallback: create new event if somehow missing (shouldn't happen normally)
+                      targetMessage.displayableEvents!.push({
+                          id: `think-${thinkResultChunk.call_id}-${thinkResultChunk.timestamp}`,
+                          type: 'thinking_summary',
+                          timestamp: new Date(thinkResultChunk.timestamp!).getTime(),
+                          data: thinkResultChunk.result as ThinkingResult
+                      });
+                  }
                   // ... existing thinkingState and indicator logic for master agent ...
                    if (targetMessage.thinkingDetails) { // Keep legacy fields for now
                       targetMessage.thinkingDetails.result = thinkResultChunk.result;
@@ -570,7 +593,18 @@ export function useChatApiAndStream({
 
               case 'reflection_start':
                   ensureReflectionDetails(targetMessage);
-                  const reflectionStartTs = data.timestamp ? new Date(data.timestamp).getTime() : Date.now();
+                  const reflectStartChunk = data as ReflectionStartChunk;
+                  const reflectionStartTs = reflectStartChunk.timestamp ? new Date(reflectStartChunk.timestamp).getTime() : Date.now();
+                  
+                  // Create DisplayableTimelineEvent immediately with start timestamp
+                  targetMessage.displayableEvents!.push({
+                      id: `reflect-${reflectStartChunk.call_id}-${reflectStartChunk.timestamp}`,
+                      type: 'reflection_summary',
+                      timestamp: reflectionStartTs,
+                      data: { is_adequate: false, critique: null, refined_response: null } // Placeholder data structure
+                  });
+                  
+                  // Keep legacy reflectionDetails for backward compatibility
                   if (targetMessage.reflectionDetails) {
                       targetMessage.reflectionDetails.status = 'pending';
                       targetMessage.reflectionDetails.critiqueText = '';
@@ -578,8 +612,9 @@ export function useChatApiAndStream({
                       targetMessage.reflectionDetails.error = null;
                       targetMessage.reflectionDetails.timestamp = reflectionStartTs;
                   }
-                  // Store start timestamp for later use in reflection_result
+                  // Store start timestamp and call_id for later use in reflection_result
                   (reflectionState as any).startTimestamp = reflectionStartTs;
+                  (reflectionState as any).callId = reflectStartChunk.call_id;
                   setIndicator('Reflecting...', data.type);
                   reflectionState.isReflecting = true;
                   reflectionState.accumulatedCritiqueText = "";
@@ -603,15 +638,22 @@ export function useChatApiAndStream({
               
               case 'reflection_result':
                   const reflectResultChunk = data as ReflectionResultChunk;
-                  // Use the backend timestamp from reflection_result chunk for ordering
-                  const summaryTs = reflectResultChunk.timestamp ? new Date(reflectResultChunk.timestamp).getTime() : Date.now();
-
-                  targetMessage.displayableEvents!.push({
-                      id: `reflect-${reflectResultChunk.call_id}-${reflectResultChunk.timestamp}`,
-                      type: 'reflection_summary',
-                      timestamp: summaryTs,
-                      data: reflectResultChunk.result as ReflectionResult
-                  });
+                  // Find and update existing reflection_summary event created by reflection_start
+                  const existingReflectEvent = targetMessage.displayableEvents!.find(
+                      event => event.type === 'reflection_summary' && event.id.includes(reflectResultChunk.call_id)
+                  );
+                  if (existingReflectEvent) {
+                      // Update existing event with final data (keep original start timestamp)
+                      existingReflectEvent.data = reflectResultChunk.result as ReflectionResult;
+                  } else {
+                      // Fallback: create new event if somehow missing (shouldn't happen normally)
+                      targetMessage.displayableEvents!.push({
+                          id: `reflect-${reflectResultChunk.call_id}-${reflectResultChunk.timestamp}`,
+                          type: 'reflection_summary',
+                          timestamp: reflectResultChunk.timestamp ? new Date(reflectResultChunk.timestamp).getTime() : Date.now(),
+                          data: reflectResultChunk.result as ReflectionResult
+                      });
+                  }
                    // ... existing reflectionState and indicator logic for master agent ...
                   if (targetMessage.reflectionDetails) { // Keep legacy fields for now
                       targetMessage.reflectionDetails.result = reflectResultChunk.result;
@@ -620,13 +662,23 @@ export function useChatApiAndStream({
                   break;
 
               // Cases for *_start and *_data for cognitive phases for Master Agent:
-              // These primarily set indicators and might accumulate data in plannerState, thinkingState, reflectionState.
-              // The actual DisplayableTimelineEvent is created from the *_result chunk.
-              // Ensure legacy planDetails, thinkingDetails, reflectionDetails on Message are updated if still used.
+              // Create DisplayableTimelineEvent immediately on *_start (for responsive UX), update on *_result
               case 'planning_start':
                   DEBUG && console.log("[API Stream] Primary agent planning_start");
-                  if (!targetMessage.planDetails) { targetMessage.planDetails = { text: '', isExpanded: false, status: 'pending', timestamp: Date.now() }; }
-                  else { targetMessage.planDetails.status = 'pending'; targetMessage.planDetails.text = ''; targetMessage.planDetails.error = null; targetMessage.planDetails.timestamp = Date.now();}
+                  const planStartChunk = data as PlanningStartChunk;
+                  const planStartTs = planStartChunk.timestamp ? new Date(planStartChunk.timestamp).getTime() : Date.now();
+                  
+                  // Create DisplayableTimelineEvent immediately with start timestamp
+                  targetMessage.displayableEvents!.push({
+                      id: `plan-${planStartChunk.call_id}-${planStartChunk.timestamp}`,
+                      type: 'planning_summary',
+                      timestamp: planStartTs,
+                      data: { requires_plan: true, thoughts: '', plan_steps: [] } // Placeholder data structure
+                  });
+                  
+                  // Keep legacy planDetails for backward compatibility
+                  if (!targetMessage.planDetails) { targetMessage.planDetails = { text: '', isExpanded: false, status: 'pending', timestamp: planStartTs }; }
+                  else { targetMessage.planDetails.status = 'pending'; targetMessage.planDetails.text = ''; targetMessage.planDetails.error = null; targetMessage.planDetails.timestamp = planStartTs;}
                   setIndicator('Planning...', data.type);
                   plannerState.isPlanning = true; plannerState.accumulatedPlanText = ""; plannerState.error = null;
                   break;
@@ -639,8 +691,20 @@ export function useChatApiAndStream({
                   if (targetMessage.planDetails) { targetMessage.planDetails.status = plannerState.error ? 'error' : 'completed'; if(plannerState.error) targetMessage.planDetails.error = plannerState.error; }
                   plannerState.isPlanning = false; /* ... existing indicator logic ... */ break;
               case 'thinking_start':
-                  if (!targetMessage.thinkingDetails) { targetMessage.thinkingDetails = { text: '', isExpanded: false, status: 'pending', timestamp: Date.now() }; }
-                  else { targetMessage.thinkingDetails.status = 'pending'; targetMessage.thinkingDetails.text = ''; targetMessage.thinkingDetails.error = null; targetMessage.thinkingDetails.timestamp = Date.now(); }
+                  const thinkStartChunk = data as ThinkingStartChunk;
+                  const thinkStartTs = thinkStartChunk.timestamp ? new Date(thinkStartChunk.timestamp).getTime() : Date.now();
+                  
+                  // Create DisplayableTimelineEvent immediately with start timestamp
+                  targetMessage.displayableEvents!.push({
+                      id: `think-${thinkStartChunk.call_id}-${thinkStartChunk.timestamp}`,
+                      type: 'thinking_summary',
+                      timestamp: thinkStartTs,
+                      data: { thoughts: '' } // Placeholder data structure
+                  });
+                  
+                  // Keep legacy thinkingDetails for backward compatibility
+                  if (!targetMessage.thinkingDetails) { targetMessage.thinkingDetails = { text: '', isExpanded: false, status: 'pending', timestamp: thinkStartTs }; }
+                  else { targetMessage.thinkingDetails.status = 'pending'; targetMessage.thinkingDetails.text = ''; targetMessage.thinkingDetails.error = null; targetMessage.thinkingDetails.timestamp = thinkStartTs; }
                   setIndicator('Thinking...', data.type); 
                   thinkingState.isActive = true; thinkingState.accumulatedText = ""; thinkingState.error = null;
                   break;

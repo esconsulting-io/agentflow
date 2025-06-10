@@ -320,6 +320,29 @@ export function useToolStateAndLogic() {
     // Similar for reflection content if you make it a distinct event type
 
     switch (chunkType) {
+      case 'planning_start':
+        const planningTimestamp = chunk.timestamp ? new Date(chunk.timestamp).getTime() : Date.now();
+        timeline.events.push({
+          type: 'planning_start',
+          id: generateTimelineItemId(),
+          call_id: (chunk as PlanningStartChunk).call_id,
+          timestamp: planningTimestamp,
+        } as TimelinePlanningEvent);
+
+        // Create an empty streaming planning_content placeholder so the UI shows the block immediately
+        const lastPlanEvt = timeline.events[timeline.events.length - 1];
+        if (!lastPlanEvt || lastPlanEvt.type !== 'planning_content') {
+          timeline.events.push({
+            type: 'planning_content',
+            id: generateTimelineItemId(),
+            content: '',
+            status: 'streaming',
+            timestamp: planningTimestamp,
+          } as TimelinePlanningContentEvent);
+        }
+        DEBUG_TOOL_STATE && console.log(`[Timeline: ${parentToolCallId}] Added planning_start`);
+        break;
+
       case 'thinking_start':
         const thinkingTimestamp = chunk.timestamp ? new Date(chunk.timestamp).getTime() : Date.now();
         timeline.events.push({
@@ -343,6 +366,25 @@ export function useToolStateAndLogic() {
         DEBUG_TOOL_STATE && console.log(`[Timeline: ${parentToolCallId}] Added thinking_start`);
         break;
 
+      case 'planning_data':
+        const pChunk = chunk as PlanningDataChunk;
+        const lastPlanningEvent = timeline.events[timeline.events.length - 1];
+        if (lastPlanningEvent && lastPlanningEvent.type === 'planning_content' && (lastPlanningEvent as any).status === 'streaming') {
+            // Append to existing streaming planning chunk
+            (lastPlanningEvent as TimelinePlanningContentEvent).content += pChunk.content;
+        } else {
+            // Create new planning chunk
+            timeline.events.push({
+                type: 'planning_content',
+                id: generateTimelineItemId(),
+                content: pChunk.content,
+                status: 'streaming', // Mark as streaming
+                timestamp: pChunk.timestamp ? new Date(pChunk.timestamp).getTime() : Date.now(),
+            } as TimelinePlanningContentEvent);
+        }
+        DEBUG_TOOL_STATE && console.log(`[Timeline: ${parentToolCallId}] Added/Appended planning_data`);
+        break;
+
       case 'thinking_data':
         const tChunk = chunk as ThinkingDataChunk;
         const lastReasoningEvent = timeline.events[timeline.events.length - 1];
@@ -355,7 +397,8 @@ export function useToolStateAndLogic() {
                 type: 'reasoning_chunk',
                 id: generateTimelineItemId(),
                 content: tChunk.content,
-                status: 'streaming' // Mark as streaming
+                status: 'streaming', // Mark as streaming
+                timestamp: tChunk.timestamp ? new Date(tChunk.timestamp).getTime() : Date.now(),
             } as TimelineReasoningContentEvent);
         }
         DEBUG_TOOL_STATE && console.log(`[Timeline: ${parentToolCallId}] Added/Appended thinking_data`);
@@ -371,15 +414,18 @@ export function useToolStateAndLogic() {
           id: generateTimelineItemId(),
           call_id: (chunk as ThinkingEndChunk).call_id,
           summary: "Thinking completed",
+          timestamp: chunk.timestamp ? new Date(chunk.timestamp).getTime() : Date.now(),
         } as TimelineReasoningEvent);
         DEBUG_TOOL_STATE && console.log(`[Timeline: ${parentToolCallId}] Added thinking_end`);
         break;
 
       case 'reflection_start':
         const reflectStartChunk = chunk as ReflectionStartChunk;
+        const reflectionStartTimestamp = reflectStartChunk.timestamp ? new Date(reflectStartChunk.timestamp).getTime() : Date.now();
         timeline.events.push({
             type: 'reflection_start',
             id: generateTimelineItemId(),
+            timestamp: reflectionStartTimestamp,
         } as TimelineReflectionEvent);
         DEBUG_TOOL_STATE && console.log(`[Timeline: ${parentToolCallId}] Added reflection_start`);
         break;
@@ -390,13 +436,14 @@ export function useToolStateAndLogic() {
         if (lastReflectionEvent && lastReflectionEvent.type === 'reflection_content' && lastReflectionEvent.status === 'streaming_refinement') {
             lastReflectionEvent.content += reflectCritiqueChunk.content;
         } else {
-            // Create new reflection content event
+            // Create new reflection content event using backend timestamp
             timeline.events.push({
                 id: generateTimelineItemId(),
                 type: 'reflection_content',
                 content: reflectCritiqueChunk.content,
                 is_refinement: false,
-                status: 'streaming_refinement'
+                status: 'streaming_refinement',
+                timestamp: reflectCritiqueChunk.timestamp ? new Date(reflectCritiqueChunk.timestamp).getTime() : Date.now(),
             } as TimelineReflectionContentEvent);
         }
         DEBUG_TOOL_STATE && console.log(`[Timeline: ${parentToolCallId}] Added/Appended reflection_critique_data`);
@@ -413,7 +460,8 @@ export function useToolStateAndLogic() {
                 type: 'reflection_content',
                 content: refineChunk.content,
                 is_refinement: true,
-                status: 'streaming_refinement'
+                status: 'streaming_refinement',
+                timestamp: refineChunk.timestamp ? new Date(refineChunk.timestamp).getTime() : Date.now(),
             } as TimelineReflectionContentEvent);
         }
         DEBUG_TOOL_STATE && console.log(`[Timeline: ${parentToolCallId}] Added/Appended reflection_refinement_data`);
@@ -467,7 +515,8 @@ export function useToolStateAndLogic() {
             content: '', // No accumulated content as we missed data chunks
             is_refinement: false, // Default
             parsedResult: fallbackParsedResult,
-            status: 'completed_refinement'
+            status: 'completed_refinement',
+            timestamp: reflectResultChunk.timestamp ? new Date(reflectResultChunk.timestamp).getTime() : Date.now(),
           } as TimelineReflectionContentEvent);
           DEBUG_TOOL_STATE && console.warn(`[Timeline: ${parentToolCallId}] Added reflection_result as a new event because no prior reflection_content was found.`);
         }
@@ -544,7 +593,8 @@ export function useToolStateAndLogic() {
             id: generateTimelineItemId(),
             content: '',
             parsedResult: fallbackParsedResult,
-            status: 'completed'
+            status: 'completed',
+            timestamp: planResultChunk.timestamp ? new Date(planResultChunk.timestamp).getTime() : Date.now(),
           } as TimelinePlanningContentEvent);
           DEBUG_TOOL_STATE && console.warn(`[Timeline: ${parentToolCallId}] Added planning_result as a new event because no prior planning_content was found.`);
         }
@@ -560,6 +610,7 @@ export function useToolStateAndLogic() {
           id: generateTimelineItemId(),
           call_id: (chunk as PlanningEndChunk).call_id,
           summary: "Planning completed",
+          timestamp: chunk.timestamp ? new Date(chunk.timestamp).getTime() : Date.now(),
         } as TimelinePlanningEndEvent);
         DEBUG_TOOL_STATE && console.log(`[Timeline: ${parentToolCallId}] Added planning_end`);
         break;
@@ -607,7 +658,8 @@ export function useToolStateAndLogic() {
             id: generateTimelineItemId(),
             content: '',
             parsedResult: fallbackParsedResult,
-            status: 'completed'
+            status: 'completed',
+            timestamp: thinkingResultChunk.timestamp ? new Date(thinkingResultChunk.timestamp).getTime() : Date.now(),
           } as TimelineReasoningContentEvent);
           DEBUG_TOOL_STATE && console.warn(`[Timeline: ${parentToolCallId}] Added thinking_result as a new event because no prior reasoning_chunk was found.`);
         }
@@ -628,6 +680,7 @@ export function useToolStateAndLogic() {
                 type: 'thought',
                 content: stepData.content,
                 status: 'completed',
+                timestamp: stepData.timestamp ? new Date(stepData.timestamp).getTime() : Date.now(),
             } as TimelineThoughtEvent);
             DEBUG_TOOL_STATE && console.log(`[Timeline: ${parentToolCallId}] Added sub-agent step`);
         }
@@ -662,6 +715,7 @@ export function useToolStateAndLogic() {
                     type: 'thought',
                     content: finalData.content,
                     status: 'completed',
+                    timestamp: finalData.timestamp ? new Date(finalData.timestamp).getTime() : Date.now(),
                 } as TimelineThoughtEvent);
                 DEBUG_TOOL_STATE && console.log(`[Timeline: ${parentToolCallId}] Added new final response thought`);
             }
