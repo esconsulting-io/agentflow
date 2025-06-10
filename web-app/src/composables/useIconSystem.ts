@@ -57,15 +57,16 @@ export const useIconSystem = () => {
         const mapping: Record<string, IconName> = {
             // Backend name → Frontend enum mapping
             'sparkles': IconName.SPARKLES,
-            'thinking': IconName.SPARKLES,
             'light_bulb': IconName.LIGHT_BULB,
             'lightbulb': IconName.LIGHT_BULB,
-            'planning': IconName.LIGHT_BULB,
+            'thinking': IconName.LIGHT_BULB,
+            'reasoning': IconName.LIGHT_BULB,
             'magnifying_glass': IconName.MAGNIFYING_GLASS,
             'search': IconName.MAGNIFYING_GLASS,
             'reflection': IconName.MAGNIFYING_GLASS,
             'document_text': IconName.DOCUMENT_TEXT,
             'document': IconName.DOCUMENT_TEXT,
+            'planning': IconName.DOCUMENT_TEXT,
             'adjustments_horizontal': IconName.ADJUSTMENTS_HORIZONTAL,
             'check_circle': IconName.CHECK_CIRCLE,
             'check': IconName.CHECK_CIRCLE,
@@ -190,7 +191,7 @@ export const useIconSystem = () => {
             return resolveIcon('light_bulb', 'stage');
         }
         if (itemType === 'reflection') {
-            return resolveIcon('adjustments_horizontal', 'stage');
+            return resolveIcon('magnifying_glass', 'stage');
         }
         if (itemType === 'sub_agent_log') {
             return resolveIcon('cpu_chip', 'agent');

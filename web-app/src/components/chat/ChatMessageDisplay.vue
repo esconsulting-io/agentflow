@@ -18,29 +18,43 @@ import {
 import ToolDisplay from './ToolDisplay.vue';
 import { useUniversalDisplay } from '@/composables/useUniversalDisplay';
 import type { PlanResult, ThinkingResult, ReflectionResult, TimelineEvent } from './composables/useToolStateandLogic';
+import { getStageIcon } from '@/utils/stageRegistry';
 
 // --- Props ---
 const props = defineProps<{
   messages: Message[];
   isLoading: boolean;
-  activeToolCallInfo: { name: string; iconComponent: any | null } | null;
+  activeToolCallInfo: { name: string; } | null;
   expandedTools: { [key: string]: boolean };
-  prettyPrintFn: (data: any) => string;
-  thinkingState: { isActive: boolean; } | null;
-  plannerState: { isPlanning: boolean; } | null;
-  reflectionState: { isReflecting: boolean; } | null;
   subAgentTimelines: Record<string, {
     events: Array<TimelineEvent>;
     status: 'in_progress' | 'completed' | 'error';
   }>;
+  prettyPrintFn: (data: any) => string;
+  plannerState?: {
+    isPlanning: boolean;
+    accumulatedPlanText?: string;
+    error?: string | { message: string; type?: string; details?: any; } | null;
+  };
+  thinkingState?: {
+    isActive: boolean;
+    accumulatedText?: string;
+    error?: string | null;
+  };
+  reflectionState?: {
+    isReflecting: boolean;
+    accumulatedCritiqueText?: string;
+    accumulatedRefinementText?: string;
+    error?: string | { message: string; type?: string; details?: any; } | null;
+  };
+  suggestions: string[];
 }>();
 
 // --- Emits ---
 const emit = defineEmits<{
-  (e: 'toggleToolExpansion', callId: string): void;
-  (e: 'copyToClipboard', text: string): void;
-  (e: 'retryToolCall', toolCall: DisplayToolResponse): void;
   (e: 'suggestion-click', suggestion: string): void;
+  (e: 'toggleToolExpansion', groupId: string): void;
+  (e: 'retryToolCall', toolResponse: DisplayToolResponse): void;
 }>();
 
 // --- Configure marked ONCE during setup ---
@@ -62,15 +76,9 @@ marked.use({
 const messageContainer = ref<HTMLDivElement | null>(null);
 const autoScroll = ref(true);
 
-const suggestions = ref([
-  "What tools are available?",
-  "Add two numbers using calculator",
-  "Help me understand your capabilities", 
-  "Show me some examples"
-]);
-
 const getMarkedContent = (content: string): string => {
   if (!content || typeof content !== 'string') return '';
+  
   try {
     return marked(content) as string;
   } catch (e) {
@@ -116,12 +124,6 @@ const lastMessageStatusContext = computed(() => {
 
 // UNIFIED STATUS ICON SYSTEM - Replaces hardcoded switch statement
 const { getStageDisplayConfig } = useUniversalDisplay();
-
-// --- Dynamic Stage Icons ---
-const getStageIcon = (stageType: string) => {
-  const config = getStageDisplayConfig({ stageType });
-  return config.iconComponent;
-};
 
 const getStatusIcon = (iconType: string) => {
   if (iconType === 'default' || iconType === 'empty') return null;
@@ -244,7 +246,7 @@ const liveSubAgentTimelines = computed(() => props.subAgentTimelines);
                     </button>
                     <div v-if="expandedItems[eventItem.id]" class="bg-gray-50/70 rounded-lg p-3 border border-gray-100/50">
                       <div class="flex items-center space-x-2 mb-2 pb-2 border-b border-gray-200/50">
-                        <component :is="getStageIcon('planning')" class="h-3 w-3 text-gray-400" />
+                        <component :is="getStageIcon('planning_content')" class="h-3 w-3 text-gray-400" />
                         <span class="text-xs font-medium text-gray-500 uppercase tracking-wide">Internal Planning</span>
                       </div>
                       <div class="planning-content text-sm text-gray-800 prose prose-sm break-words">
@@ -273,7 +275,7 @@ const liveSubAgentTimelines = computed(() => props.subAgentTimelines);
                     </button>
                     <div v-if="expandedItems[eventItem.id]" class="bg-gray-50/70 rounded-lg p-3 border border-gray-100/50">
                        <div class="flex items-center space-x-2 mb-2 pb-2 border-b border-gray-200/50">
-                        <component :is="getStageIcon('thinking')" class="h-3 w-3 text-gray-400" />
+                        <component :is="getStageIcon('reasoning_chunk')" class="h-3 w-3 text-gray-400" />
                         <span class="text-xs font-medium text-gray-500 uppercase tracking-wide">Internal Reasoning</span>
                       </div>
                       <div class="thinking-content prose prose-sm text-gray-700">
@@ -298,7 +300,7 @@ const liveSubAgentTimelines = computed(() => props.subAgentTimelines);
                     </button>
                     <div v-if="expandedItems[eventItem.id]" class="bg-gray-50/70 rounded-lg p-3 border border-gray-100/50">
                       <div class="flex items-center space-x-2 mb-2 pb-2 border-b border-gray-200/50">
-                        <component :is="getStageIcon('reflection')" class="h-3 w-3 text-gray-400" />
+                        <component :is="getStageIcon('reflection_content')" class="h-3 w-3 text-gray-400" />
                         <span class="text-xs font-medium text-gray-500 uppercase tracking-wide">Internal Reflection</span>
                       </div>
                       <div class="reflection-content prose prose-sm">

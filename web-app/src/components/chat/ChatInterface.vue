@@ -18,6 +18,13 @@ const {
   indicatorState
 } = useChatState()
 
+const suggestions = [
+  "What tools are available?",
+  "Add two numbers using calculator", 
+  "Help me understand your capabilities",
+  "Show me some examples"
+]
+
 // Helper to generate unique IDs (if not available from useChatState)
 const generateMsgId = () => `msg_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
 
@@ -142,6 +149,7 @@ onUnmounted(() => {
           :thinking-state="thinkingState"
           :planner-state="plannerState"
           :reflection-state="reflectionState"
+          :suggestions="suggestions"
           @toggle-tool-expansion="toggleToolResult"
           @retry-tool-call="retryToolCall"
           @suggestion-click="newMessage = $event; debouncedSubmit?.()"
