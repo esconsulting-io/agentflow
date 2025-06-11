@@ -371,7 +371,14 @@ export function useChatApiAndStream({
 
   // --- Stream Processing Logic ---
   const handleStreamChunk = (data: StreamChunk, targetMessage: Message) => {
-      // --- Enhanced routing logic (STEP 1) ---
+      // --- Universal Placeholder Creation (STEP 1) ---
+      // This is the new, architecturally correct location.
+      // Every tool call, regardless of level, must have its reactive placeholder created first.
+      if (data.type === 'tool_start') {
+        addToolCallPlaceholder(targetMessage, data);
+      }
+
+      // --- Enhanced routing logic ---
       const executionLevel = data.execution_level || 'master_agent';
       const agentName = getAgentName(data);
       const parentCallId = data.parent_call_id;
@@ -459,16 +466,12 @@ export function useChatApiAndStream({
 
               case 'tool_start':
                   const tsChunk = data as ToolStartChunk;
-                  // Use addToolCallPlaceholder to ensure toolResponses array is populated
-                  addToolCallPlaceholder(targetMessage, tsChunk); 
-                  // Enhance the entry in toolResponses (if needed) or rely on addToolCallPlaceholder to set all fields
+                  // The placeholder is now created universally above. We just handle UI updates here.
                   const existingToolResponse = targetMessage.toolResponses?.find(tr => tr.tool_call_id === tsChunk.tool_call_id);
-                  if (existingToolResponse) {
-                      existingToolResponse.tool_request_batch_id = tsChunk.tool_request_batch_id; // Add batch_id
-                      existingToolResponse.timestamp_start = tsChunk.timestamp ? new Date(tsChunk.timestamp).getTime() : Date.now();
-                      if (tsChunk.execution_level !== 'sub_agent') activePrimaryToolCalls.add(tsChunk.tool_call_id);
+                  if (existingToolResponse && tsChunk.execution_level !== 'sub_agent') {
+                      activePrimaryToolCalls.add(tsChunk.tool_call_id);
                   } 
-                  // Ensure tool block appears/updates
+                  // Ensure tool block appears/updates for top-level calls
                   refreshToolCallBlock(targetMessage, subAgentTimelines);
 
                   // --- Status line update for master-agent tools ---
@@ -498,8 +501,10 @@ export function useChatApiAndStream({
                   break;
 
               case 'tool_progress':
-                  // Tool progress chunks are handled by the routing logic above
-                  // They get routed to updateSubAgentContent since they have tool_call_id
+                  // This is now correctly handled for master agent tools.
+                  updateToolProgress(targetMessage, data);
+                  // We need to refresh the tool block to show the progress update
+                  refreshToolCallBlock(targetMessage, subAgentTimelines);
                   console.log(`[API Stream] Tool progress chunk processed for tool_call_id: ${(data as any).tool_call_id}`);
                   break;
             

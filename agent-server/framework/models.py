@@ -565,7 +565,37 @@ class EnhancedStreamChunk:
 class ToolProgressChunk:
     """
     Chunk for streaming tool progress updates.
-    Allows tools to provide real-time execution phase updates.
+    Allows both standard tools and sub-agents to provide real-time execution phase updates.
+
+    This chunk type is used for:
+    1. Standard Tools:
+       - Progress updates during tool execution
+       - Phase transitions (start/update/complete)
+       - Error reporting
+       - Visual feedback
+
+    2. Sub-Agents:
+       - Progress updates during sub-agent execution
+       - Phase transitions in sub-agent workflow
+       - Error reporting from sub-agent
+       - Visual feedback with proper agent hierarchy
+
+    The client can distinguish between standard tool and sub-agent progress by:
+    - tool_call_id: Identifies the specific execution (tool or sub-agent)
+    - agent_name: Indicates which agent is reporting progress
+    - metadata: Can contain additional context about the progress source
+
+    Fields:
+        tool_call_id: Associates with specific tool execution
+        phase: Unique phase identifier ("planning", "search_1", "analysis")
+        phase_name: Human-readable phase name ("Planning", "Web Search", "Gap Analysis")
+        status: Universal status using enum
+        visual: Visual treatment for frontend
+        message: Detailed status message
+        agent_name: Name of the agent that owns the tool
+        type: Always ChunkType.TOOL_PROGRESS
+        metadata: Additional context for UI consumption
+        timestamp: When the progress update was generated
     """
     # Required fields (no defaults first)
     tool_call_id: str                           # Associates with specific tool execution
@@ -574,6 +604,7 @@ class ToolProgressChunk:
     status: PhaseStatus                         # Universal status using enum
     visual: VisualTreatment                     # Visual treatment for frontend
     message: str                                # Detailed status message
+    agent_name: Optional[str] = None            # Name of the agent that owns the tool
     
     # Fields with defaults
     type: ChunkType = ChunkType.TOOL_PROGRESS

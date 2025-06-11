@@ -275,13 +275,12 @@ export function useToolStateAndLogic() {
   ) => {
     const { dataChunks, resultChunk, endChunk, contentEventType } = phaseConfig;
     const chunkType = chunk.type;
-    const timestamp = chunk.timestamp ? new Date(chunk.timestamp).getTime() : Date.now();
+    const chunkTimestamp = chunk.timestamp ? new Date(chunk.timestamp).getTime() : Date.now();
 
     // Handle Data Chunks (e.g., planning_data, thinking_data, reflection_critique_data)
     if (dataChunks.includes(chunkType)) {
       const data = (chunk as any).content;
       
-      const lastEvent = timeline.events[timeline.events.length - 1];
       // Find the last event of the correct type that is still streaming
       const lastStreamingEvent = timeline.events
         .slice()
@@ -297,7 +296,7 @@ export function useToolStateAndLogic() {
           id: generateTimelineItemId(),
           content: data,
           status: 'streaming',
-          timestamp,
+          timestamp: chunkTimestamp,
         } as any);
       }
     }
@@ -311,7 +310,7 @@ export function useToolStateAndLogic() {
 
       if (contentEvent) {
         contentEvent.status = 'completed';
-        const { parsed: parsedResult, error } = safeJsonParse(result);
+        const { parsed: parsedResult } = safeJsonParse(result);
         const finalRes = parsedResult ?? { isError: true, message: "Failed to parse result string.", originalContent: result };
         contentEvent.parsedResult = finalRes;
       }
@@ -334,7 +333,7 @@ export function useToolStateAndLogic() {
           id: generateTimelineItemId(),
           content: '',
           status: 'streaming',
-          timestamp,
+          timestamp: chunkTimestamp,
         } as any);
     }
   };
@@ -342,6 +341,8 @@ export function useToolStateAndLogic() {
   // --- Logic Functions (Moved from ChatInterface) ---
 
   const updateSubAgentContent = (message: Message, chunk: StreamChunk) => {
+    const chunkTimestamp = chunk.timestamp ? new Date(chunk.timestamp).getTime() : Date.now();
+    
     if (DEBUG_TOOL_STATE) console.log(`[SUB-AGENT] updateSubAgentContent`, {
       chunkType: chunk.type,
       agentName: chunk.agent_name,
@@ -393,7 +394,7 @@ export function useToolStateAndLogic() {
             id: generateTimelineItemId(),
             arguments: toolStartChunk.arguments,
             status: 'completed',
-            timestamp: toolStartChunk.timestamp ? new Date(toolStartChunk.timestamp).getTime() : Date.now(),
+            timestamp: chunkTimestamp,
           } as TimelineArgumentsEvent);
           
           DEBUG_TOOL_STATE && console.log(`[Timeline: ${parentToolCallId}] Added arguments as timeline event`);
@@ -460,7 +461,7 @@ export function useToolStateAndLogic() {
                       type: 'intermediateResult',
                       content: contentChunk.content,
                       status: 'completed',
-                      timestamp: contentTimestamp,
+                      timestamp: chunkTimestamp,
                   } as TimelineIntermediateResultEvent);
                   DEBUG_TOOL_STATE && console.log(`[Timeline: ${parentToolCallId}] Created intermediate result event`);
               }
@@ -482,7 +483,7 @@ export function useToolStateAndLogic() {
                   type: 'thought',
                   content: stepData.content,
                   status: 'completed',
-                  timestamp: stepData.timestamp ? new Date(stepData.timestamp).getTime() : Date.now(),
+                  timestamp: chunkTimestamp,
               } as TimelineThoughtEvent);
           }
           break;
@@ -496,7 +497,7 @@ export function useToolStateAndLogic() {
                   type: 'result',
                   content: finalData.content,
                   status: 'completed',
-                  timestamp: finalData.timestamp ? new Date(finalData.timestamp).getTime() : Date.now(),
+                  timestamp: chunkTimestamp,
               } as TimelineResultEvent);
               DEBUG_TOOL_STATE && console.log(`[Timeline: ${parentToolCallId}] Created final result event`);
               
@@ -508,40 +509,19 @@ export function useToolStateAndLogic() {
         // Existing tool_start, tool_end, error handling for nested tools
         case 'tool_start':
           const toolStartChunk = chunk as ToolStartChunk;
-          if (toolStartChunk.tool_name) {
-              const existingToolCall = timeline.events.find(ev => ev.type === 'tool' && ev.id === toolStartChunk.tool_call_id);
-              if (!existingToolCall) {
-                const toolTimestamp = toolStartChunk.timestamp ? new Date(toolStartChunk.timestamp).getTime() : Date.now();
+          if (toolStartChunk.tool_name && toolStartChunk.tool_call_id) {
+            const existingToolResponse = message.toolResponses?.find(tr => tr.tool_call_id === toolStartChunk.tool_call_id);
+            if (existingToolResponse) {
+              const existingTimelineEvent = timeline.events.find(ev => ev.type === 'tool' && ev.id === toolStartChunk.tool_call_id);
+              if (!existingTimelineEvent) {
                 timeline.events.push({
                   type: 'tool',
                   id: toolStartChunk.tool_call_id,
-                  timestamp: toolTimestamp,
-                  data: {
-                    tool_call_id: toolStartChunk.tool_call_id,
-                    name: toolStartChunk.tool_name,
-                    arguments: toolStartChunk.arguments,
-                    status: 'processing',
-                    result: null,
-                    icon: toolStartChunk.icon,
-                    execution_context: {
-                      conversation_id: toolStartChunk.conversation_id,
-                      message_id: toolStartChunk.message_id,
-                      call_id: toolStartChunk.call_id,
-                      agent_name: toolStartChunk.agent_name,
-                      parent_call_id: toolStartChunk.parent_call_id,
-                      tool_name: toolStartChunk.tool_name,
-                      tool_call_id: toolStartChunk.tool_call_id,
-                      execution_level: toolStartChunk.execution_level,
-                      run_id: toolStartChunk.call_id,
-                      timestamp_start: toolTimestamp,
-                    },
-                    call_id: toolStartChunk.call_id,
-                    parent_tool_call_id: parentToolCallId, // The sub-agent's invocation ID
-                    retryCount: 0,
-                    nestedToolResponses: [],
-                  } as DisplayToolResponse,
-                } as TimelineToolEvent);
+                  timestamp: chunkTimestamp,
+                  data: existingToolResponse,
+                });
               }
+            }
           }
           break;
           
@@ -587,7 +567,7 @@ export function useToolStateAndLogic() {
                       }
                   }
                   toolEvent.data.result = parsedNestedResult;
-                  toolEvent.data.timestamp_end = toolEndChunk.timestamp ? new Date(toolEndChunk.timestamp).getTime() : Date.now();
+                  toolEvent.data.timestamp_end = chunkTimestamp;
               }
           }
           break;
@@ -601,7 +581,7 @@ export function useToolStateAndLogic() {
               if (toolEvent) {
                   toolEvent.data.status = 'error';
                   toolEvent.data.result = errorChunk.error || { message: 'Unknown error in nested tool' };
-                  toolEvent.data.timestamp_end = errorChunk.timestamp ? new Date(errorChunk.timestamp).getTime() : Date.now();
+                  toolEvent.data.timestamp_end = chunkTimestamp;
               }
           }
           break;
@@ -750,6 +730,9 @@ export function useToolStateAndLogic() {
     const newPlaceholder: DisplayToolResponse = reactive({
       name: toolName,
       tool_call_id: placeholderId,
+      // Ensure the root-level timestamp and parent ID are set for consistent filtering and sorting
+      timestamp_start: toolStartChunk.timestamp ? new Date(toolStartChunk.timestamp).getTime() : Date.now(),
+      parent_tool_call_id: toolStartChunk.parent_call_id,
       execution_id: executionId,
       call_id: executionId,
       arguments: toolArguments,
@@ -817,37 +800,6 @@ export function useToolStateAndLogic() {
         }
       }
     }
-
-    // Handle nested tool calls within sub-agents
-    if (chunk.type === 'tool_start' && toolStartChunk.tool_name) {
-      const toolCallId = toolStartChunk.tool_call_id;
-      const subAgentContext = toolStartChunk;
-      
-      // Only process nested tool calls if they belong to a sub-agent
-      if (subAgentContext?.agent_name && 
-          subAgentContext.agent_name !== PRIMARY_AGENT_NAME && 
-          subAgentContext.execution_level === 'standard_tool') {
-          
-        // Find parent sub-agent's timeline
-        const parentTimelineKey = subAgentContext?.parent_call_id;
-                                 
-        if (parentTimelineKey && subAgentTimelines[parentTimelineKey]) {
-          // Add to nested timeline for this sub-agent
-          subAgentTimelines[parentTimelineKey].events.push({
-            type: 'tool',
-            id: `tool_${toolCallId}`,
-            data: {
-              tool_call_id: toolCallId,
-              name: toolStartChunk.tool_name,
-              arguments: toolStartChunk.arguments,
-              status: 'processing',
-              result: null,
-              timestamp_start: toolStartChunk.timestamp ? new Date(toolStartChunk.timestamp).getTime() : Date.now(),
-            }
-          } as TimelineToolEvent);
-        }
-      }
-    }
   };
 
   const toggleToolResult = (callId: string) => {
@@ -863,88 +815,64 @@ export function useToolStateAndLogic() {
     const toolCallId = progressChunk.tool_call_id;
 
     if (!toolCallId || !message.toolResponses) {
-      DEBUG_TOOL_STATE && console.warn('[ToolState] updateToolProgress: Missing tool_call_id or toolResponses');
       return;
     }
 
-    // Find the tool response to update
-    const toolResponse = message.toolResponses.find((tr: any) => tr.tool_call_id === toolCallId);
-    if (!toolResponse) {
-      DEBUG_TOOL_STATE && console.warn(`[ToolState] updateToolProgress: Tool response not found for tool_call_id: ${toolCallId}`);
-      return;
-    }
+    const toolResponse = message.toolResponses.find(tr => tr.tool_call_id === toolCallId);
 
-    // Extract progress data from agent_metadata
-    const progressData = progressChunk.agent_metadata;
-    const phase = progressData.phase;
-    const phaseName = progressData.phase_name;
-    const status = progressData.status;
-    const message_text = progressChunk.content;
-    const metadata = progressData.progress_metadata;
-
-    // Initialize progress state if it doesn't exist
-    if (!(toolResponse as any).progress) {
-      (toolResponse as any).progress = reactive({
-        tool_call_id: toolCallId,
-        tool_name: toolResponse.name,
-        phases: [],
-        is_expanded: false,
-        last_updated: Date.now()
-      }) as ToolProgressState;
-    }
-
-    const progressState = (toolResponse as any).progress as ToolProgressState;
-    
-    // Find existing phase or create new one
-    let existingPhase = progressState.phases.find((p: ToolPhase) => p.phase === phase);
-    
-    if (existingPhase) {
-      // Update existing phase
-      existingPhase.status = status;
-      existingPhase.message = message_text;
-      existingPhase.timestamp = Date.now();
-      
-      // Merge metadata
-      Object.assign(existingPhase.metadata, metadata);
-      
-      // Add duration if completed
-      if (status === 'completed' && metadata.duration_ms) {
-        existingPhase.duration_ms = metadata.duration_ms;
+    if (toolResponse) {
+      // Ensure the progress object and phases array exist
+      if (!toolResponse.progress) {
+        toolResponse.progress = reactive({
+          tool_call_id: toolCallId,
+          tool_name: toolResponse.name, // Initialize with the tool's name
+          phases: [],
+          is_expanded: true, // Default to expanded
+          last_updated: Date.now()
+        });
       }
-    } else {
-      // Create new phase
-      const newPhase: ToolPhase = {
-        phase: phase,
-        phase_name: phaseName,
-        status: status,
-        message: message_text,
-        timestamp: Date.now(),
-        metadata: { ...metadata },
-        visual: String(status) === 'completed' ? 'success' : String(status) === 'failed' ? 'error' : 'active'
-      };
-      
-      if (status === 'completed' && metadata.duration_ms) {
-        newPhase.duration_ms = metadata.duration_ms;
-      }
-      
-      progressState.phases.push(newPhase);
-    }
 
-    // Update current phase and last updated timestamp
-    if (String(status) === 'started' || String(status) === 'active') {
-      progressState.current_phase = phase;
-    } else if (String(status) === 'completed' || String(status) === 'failed') {
-      // Clear current phase if this was the active one
-      if (progressState.current_phase === phase) {
-        progressState.current_phase = undefined;
-      }
-    }
-    
-    progressState.last_updated = Date.now();
+      // The type definition for ToolProgressChunk might be out of sync with the backend.
+      // Casting to 'any' allows us to destructure properties that we know exist on the stream.
+      const {
+        phase,
+        phase_name,
+        status,
+        visual,
+        metadata,
+        message: phaseMessage,
+        timestamp,
+      } = progressChunk as any;
 
-    // Auto-expand progress on first phase start
-    if (progressState.phases.length === 1 && String(status) === 'started') {
-      progressState.is_expanded = false;
+      const duration_ms = metadata?.duration_ms;
+      const progressTimestamp = timestamp ? new Date(timestamp).getTime() : Date.now();
+
+      const existingPhase = toolResponse.progress.phases.find(p => p.phase === phase);
+
+      if (existingPhase) {
+        // Update existing phase
+        existingPhase.status = status;
+        existingPhase.visual = visual;
+        existingPhase.message = phaseMessage;
+        existingPhase.timestamp = progressTimestamp;
+        if (duration_ms) existingPhase.duration_ms = duration_ms;
+        if (metadata) {
+          Object.assign(existingPhase.metadata, metadata);
+        }
+      } else {
+        // Add new phase, ensuring all required properties of ToolPhase are present
+        toolResponse.progress.phases.push(reactive({
+          phase,
+          phase_name,
+          status,
+          visual,
+          message: phaseMessage,
+          metadata: metadata || {},
+          duration_ms,
+          timestamp: progressTimestamp,
+        }));
+      }
+      toolResponse.progress.last_updated = Date.now();
     }
   };
 

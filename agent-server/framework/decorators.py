@@ -1,42 +1,48 @@
 """
-This module provides decorators used to configure and register components
-within the agent framework, facilitating a declarative approach to defining
-agent behaviors, tools, and their interactions.
+agent-server/framework/decorators.py
 
-Decorators included:
-- @tool: Registers a Python function as a callable tool for an agent.
-  It extracts metadata (name, description, argument schema) from the function
-  and its docstring/type hints. It supports deferred registration, meaning
-  tool definitions are collected and then processed during a bootstrap phase
-  to create and register BaseTool instances with the appropriate agent's
-  ToolManager. It also handles retry configurations for the tool.
+This module provides the core decorators for defining and registering agents and tools
+within the framework. It uses a deferred registration pattern, where decorators
+collect metadata, and a central bootstrap process later instantiates and links
+the components.
 
-- @agent: Configures a class that inherits from BaseAgent. It allows setting
-  core agent properties like name, description, system_prompt, default LLM
-  configuration, UI icon, examples, and planning/self-reflection settings.
-  This configuration is stored on the class and used by BaseAgent.__init__
-  during instantiation, with a defined precedence for how arguments from
-  instantiation, decorator, and BaseAgent defaults are applied.
+Key Decorators:
+- @tool:
+  - Registers a function as a tool, making it available to agents.
+  - Automatically generates a Pydantic schema and OpenAI-compatible schema from
+    type hints and docstrings (supporting Google, NumPy, and reST styles).
+  - Handles deferred registration to a specified agent (or MasterAgent by default).
+  - Manages tool-specific retry configuration and error handling.
 
-- @register_agent: Marks a sub-agent class (which must also be decorated
-  with @agent) for deferred instantiation and registration as a callable
-  tool onto a specified master agent. This enables a hierarchical agent
-  structure where specialized sub-agents can be invoked by a primary agent.
+- @agent:
+  - Configures a class inheriting from BaseAgent with its core identity and
+    capabilities (name, description, system prompt, LLM settings, etc.).
+  - Enables/disables advanced features like Planning, Thinking, and Reflection.
+  - The configuration is stored on the class and merged with instantiation
+    arguments, allowing for default settings with runtime overrides.
 
-These decorators help in organizing the codebase by keeping agent and tool
-definitions close to their implementing classes/functions while centralizing
-the registration and instantiation logic, typically handled in a bootstrap
-process.
+- @register_agent:
+  - Designates an @agent-decorated class as a sub-agent.
+  - Registers the sub-agent as a callable tool for a specified master agent,
+    enabling hierarchical agent structures.
+  - Dynamically creates a tool wrapper that handles context and stream handler
+    inheritance from the calling (master) agent to the sub-agent.
+
+- @track_call / @end_call_tracking:
+  - Utility decorators for call lifecycle tracking, used internally for
+    monitoring and logging the execution flow of agent methods.
+
+This declarative approach simplifies agent and tool definition, keeping the
+configuration close to the implementation while decoupling it from the
+instantiation and registration process.
 """
 
 import ast
 import asyncio
 import inspect
-import logging
 import re
 import threading
 import uuid
-import warnings
 from collections.abc import Callable, AsyncGenerator
 from dataclasses import dataclass, field
 from enum import Enum
@@ -576,14 +582,6 @@ class DeferredRegistryManager:
     def add_registration(self, registration: Dict[str, Any]) -> None:
         with self._lock:
             self._registrations.append(registration)
-            reg_type = registration.get("registration_type", "unknown")
-            target = registration.get("target_agent_name") or registration.get("target_master_agent_name", "unknown")
-            name = registration.get("name")
-            if reg_type == "sub_agent":
-                agent_cfg = registration.get("agent_config", {})
-                name = agent_cfg.get("name", "unknown_sub_agent")
-
-            # logger.debug(f"Added {reg_type} registration: '{name}' targeting '{target}'")
     
     def get_registrations(self) -> List[Dict[str, Any]]:
         with self._lock:
@@ -675,7 +673,6 @@ def tool(
                             if inject_context_on_error:
                                 # Extract documentation link from the original function's docstring
                                 if func.__doc__:
-                                    doc_link = None
                                     doc_content = None
                                     try:
                                         logger.debug(f"Extracting documentation link from docstring for tool '{registration['name']}'")
@@ -733,7 +730,6 @@ def tool(
                             if inject_context_on_error:
                                 # Extract documentation link from the original function's docstring
                                 if func.__doc__:
-                                    doc_link = None
                                     doc_content = None
                                     try:
                                         logger.debug(f"Extracting documentation link from docstring for tool '{registration['name']}'")
@@ -786,12 +782,12 @@ def tool(
             return wrapper
             
         except Exception as e:
-            tool_actual_name = name or func.__name__
+            tool_name_for_error = name or func.__name__
             logger.error(
-                f"Failed to register tool '{tool_actual_name}': {e}",
+                f"Failed to register tool '{tool_name_for_error}': {e}",
                 exc_info=True
             )
-            raise InvalidToolDefinitionError(tool_actual_name, str(e)) from e
+            raise InvalidToolDefinitionError(tool_name_for_error, str(e)) from e
     return decorator
 
 
@@ -1065,13 +1061,12 @@ def _create_sub_agent_wrapper_factory() -> Callable:
                 async for item in sub_agent_run_output:
                     if isinstance(item, AgentResponse):
                         final_sub_agent_response = item
-                    elif isinstance(item, dict) and item.get("type") == ChunkType.ERROR_CHUNK.value:
+                    elif isinstance(item, dict) and item.get("type") == ChunkType.ERROR.value:
                         logger.error(f"Sub-agent '{sub_agent_instance.name}' yielded an error chunk in non-streaming mode: {item}")
                         # Propagate error. BaseAgent.call_tool expects a ToolResponse or raises.
                         # This should ideally be converted to a ToolResponse with an error.
                         # For now, let's return a string indicating error to simplify.
-                        error_content = item.get("error", {})
-                        return f"Sub-agent error: {error_content.get('message', 'Unknown error')}"
+                        return f"Sub-agent error: {item.get('error', {}).get('message', 'Unknown error')}"
                 
                 if final_sub_agent_response:
                     # BaseAgent.call_tool expects the "result" content for ToolResponse.
@@ -1172,9 +1167,8 @@ def track_call(
                 sig = inspect.signature(func)
                 param_names = list(sig.parameters.keys())
                 if extract_call_id_from in param_names:
-                    param_index = param_names.index(extract_call_id_from)
-                    if param_index < len(args):
-                        call_id = args[param_index]
+                    if param_names.index(extract_call_id_from) < len(args):
+                        call_id = args[param_names.index(extract_call_id_from)]
             
             # Auto-generate if requested and still no call_id
             if not call_id and auto_generate_call_id:
@@ -1268,9 +1262,8 @@ def end_call_tracking(success_message: str = "Operation completed"):
                 sig = inspect.signature(func)
                 param_names = list(sig.parameters.keys())
                 if 'call_id' in param_names:
-                    call_id_index = param_names.index('call_id')
-                    if call_id_index < len(args):
-                        call_id = args[call_id_index]
+                    if param_names.index('call_id') < len(args):
+                        call_id = args[param_names.index('call_id')]
             
             # Skip tracking if no call tracker or call_id
             if not (hasattr(self, 'call_tracker') and self.call_tracker and call_id):

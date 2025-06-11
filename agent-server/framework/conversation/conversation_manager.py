@@ -1,8 +1,45 @@
 """
 agent-server/framework/conversation/conversation_manager.py
 
-This module contains the Conversation class, which serves as the central coordinator
-for agent-based conversations.
+This module serves as the entry point for all agent-based
+conversations. It's responsible for managing the lifecycle of a single conversation turn.
+
+Key Features:
+1. Conversation Management:
+   - Agent selection and initialization
+   - Message processing and routing
+   - Stream handling setup
+   - Error handling and recovery
+
+2. Stream Management:
+   - Sets up stream handlers for agents
+   - Ensures proper chunk propagation
+   - Handles streaming errors gracefully
+   - Manages conversation state
+
+3. Error Handling:
+   - Agent not found errors
+   - Critical execution errors
+   - Stream handling errors
+   - Error chunk generation
+
+Usage:
+    manager = Conversation()
+    await manager.process_message(
+        agent_name="research_agent",
+        message="What is quantum computing?",
+        conversation_id="conv_123",
+        message_id="msg_123",
+        history=[...],
+        stream_handler=my_stream_handler
+    )
+
+Important Notes:
+- Zero middleware design (minimal processing)
+- Delegates actual execution to agents
+- Handles streaming setup only
+- Manages critical error states
+- Ensures proper cleanup
 """
 
 import uuid
@@ -16,8 +53,6 @@ from ..models import (
 )
 from ..registry import agent_registry
 from ..base_agent import BaseAgent
-
-logger = get_logger()
 
 class Conversation:
     """
@@ -33,7 +68,7 @@ class Conversation:
         """
         Initialize the Conversation manager.
         """
-        self.logger = logger
+        self.logger = get_logger()
         self.logger.debug("Conversation manager initialized (Zero Middleware).")
 
     async def process_message(
@@ -63,26 +98,23 @@ class Conversation:
         try:
             agent: Optional[BaseAgent] = agent_registry.get(agent_name)
             if not agent:
-                err_msg = f"Agent '{agent_name}' not found in registry."
-                self.logger.error(err_msg)
+                self.logger.error(f"Agent '{agent_name}' not found in registry.")
                 # If stream_handler is available, send an error chunk
+                error_call_id = f"err_conv_{uuid.uuid4().hex[:8]}"
                 error_chunk = StreamChunk(
                     type=ChunkType.ERROR,
                     role=MessageRole.SYSTEM,
-                    error={"message": err_msg, "type": "AgentNotFoundError"},
+                    error={"message": f"Agent '{agent_name}' not found in registry.", "type": "AgentNotFoundError"},
                     conversation_id=conversation_id,
                     message_id=message_id,
                     agent_name=agent_name, # Technically agent context not fully established
                     execution_level=ExecutionLevel.MASTER_AGENT, # Or a general error level
-                    is_final_chunk=True
+                    is_final_chunk=True,
+                    call_id=error_call_id,
+                    root_call_id=error_call_id,
+                    timestamp=datetime.utcnow(),
+                    chunk_id=f"chk_{uuid.uuid4().hex[:8]}"
                 )
-                # Fill other required fields for StreamChunk if necessary by stream_handler's expectations
-                # (e.g. call_id, root_call_id might be generated here or expected to be None)
-                error_chunk.call_id = f"err_conv_{uuid.uuid4().hex[:8]}"
-                error_chunk.root_call_id = error_chunk.call_id 
-                error_chunk.timestamp = datetime.utcnow()
-                error_chunk.chunk_id = f"chk_{uuid.uuid4().hex[:8]}"
-
                 await stream_handler(error_chunk)
                 return
             

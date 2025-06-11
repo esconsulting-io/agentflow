@@ -7,7 +7,6 @@ Uses tool progress streaming for real-time user feedback.
 
 
 import json
-import logging
 import re
 from datetime import datetime
 from typing import Any, Dict, List, Optional, AsyncGenerator
@@ -22,6 +21,7 @@ from framework.models import (
     VisualTreatment
 )
 from framework.tool_streaming import ToolProgress
+from framework.enhanced_logger import get_logger
 from core.config import (
     DEFAULT_RESEARCH_MAX_ITERATIONS,
     DEFAULT_RESEARCH_QUALITY_THRESHOLD,
@@ -34,7 +34,7 @@ from core.config import (
 from framework.services import ServiceRegistry
 from tools.search_web import search_web
 
-logger = logging.getLogger(__name__)
+logger = get_logger()
 
 # Content processing constants
 SUMMARY_LIMIT = 200
@@ -181,7 +181,7 @@ examples = [
 
 @tool(
     agent="MasterAgent",
-    tags=["research", "web", "analysis", "synthesis", "investigation", "ai-powered", "iterative"],
+    tags=["research", "web", "analysis"],
     group="Research & Analysis",
     icon="search",
     examples=examples,

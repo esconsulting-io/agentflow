@@ -1,21 +1,72 @@
 """
 agent-server/framework/conversation/tool_executor.py
 
-This module defines the ToolExecutor class, responsible for managing the
-lifecycle of tool and sub-agent executions within a conversation. It handles:
+This module provides the core tool execution functionality for the agent framework.
+It handles both standard tools and sub-agents, managing their execution lifecycle
+and streaming capabilities.
 
-1.  Argument Validation: Parses and validates arguments for requested tools
-    against their Pydantic schemas before execution.
-2.  Concurrent Execution: Manages the concurrent execution of multiple tools,
-    supporting both streaming and non-streaming modes.
-3.  Streaming & Sub-Agent Handling: For tools that stream results (e.g., sub-agents
-    or tools returning an AsyncGenerator), it directly forwards or wraps chunks for the framework.
-4.  Error Handling: Provides robust error handling for all stages of tool
-    execution, generating standardized error chunks.
-5.  Chunk Generation: Creates TOOL_START, TOOL_END, and ERROR chunks to report status and results.
+Key Features:
+1. Tool Execution:
+   - Validates and executes tools with proper error handling
+   - Supports both synchronous and asynchronous tools
+   - Handles tool retries and timeouts
+   - Manages concurrent tool execution
 
-The ToolExecutor is designed to be used by a higher-level orchestrator (like a
-BaseAgent) to offload the complexities of the tool execution phase.
+2. Progress Streaming:
+   - Handles ToolProgressChunk updates from both tools and sub-agents
+   - Maintains proper tool_call_id and agent_name for UI hierarchy
+   - Supports visual treatments and phase status updates
+   - Preserves metadata for UI consumption
+
+3. Sub-Agent Support:
+   - Executes sub-agents as specialized tools
+   - Inherits stream handler from parent agent
+   - Handles sub-agent progress updates
+   - Maintains proper execution context and hierarchy
+
+4. Result Handling:
+   - Captures tool results for agent history
+   - Handles different result types (string, dict, custom objects)
+   - Manages streaming of tool results
+   - Supports error reporting and recovery
+
+Usage:
+    # Standard tool execution
+    tool_response = await tool_executor.execute_tool(
+        tool_name="search",
+        llm_tool_call_id="call_123",
+        args_str='{"query": "example"}',
+        conversation_id="conv_123",
+        message_id="msg_123",
+        agent_call_id="agent_123",
+        agent_parent_call_id=None,
+        agent_root_call_id="root_123",
+        invoking_agent_name="main_agent"
+    )
+
+    # Sub-agent execution (same interface)
+    sub_agent_response = await tool_executor.execute_tool(
+        tool_name="research_agent",
+        llm_tool_call_id="call_456",
+        args_str='{"message": "Research topic X"}',
+        conversation_id="conv_123",
+        message_id="msg_123",
+        agent_call_id="agent_123",
+        agent_parent_call_id=None,
+        agent_root_call_id="root_123",
+        invoking_agent_name="main_agent"
+    )
+
+Important Notes:
+- Tools can emit progress updates via ToolProgressChunk
+- Sub-agents inherit stream handler from parent agent
+- ToolExecutor handles both standard and sub-agent progress
+- Client can distinguish progress source via tool_call_id and agent_name
+- Results are captured for agent history in a priority order:
+  1. SUB_AGENT_FINAL_RESPONSE (highest priority)
+  2. TOOL_END result
+  3. CONTENT chunks (for standard tools only)
+  4. Other yielded items (lowest priority)
 """
 
 import asyncio
@@ -429,7 +480,7 @@ class ToolExecutor:
                                 visual=yielded_item.visual,
                                 message=yielded_item.message,
                                 metadata=yielded_item.metadata,
-                                agent_name=yielded_item.agent_name or invoking_agent_name
+                                agent_name=invoking_agent_name
                             )
                             await self.stream_handler(progress_chunk)
 

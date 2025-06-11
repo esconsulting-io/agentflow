@@ -1,49 +1,54 @@
 """
 agent-server/framework/base_tool.py
 
-This module defines the BaseTool class, which encapsulates a function
-to be used as a tool by an agent. It standardizes the representation of tools,
-making them discoverable and executable within the agent framework.
+This module defines a standardized interface for tool execution, validation, and streaming.
+It handles both regular tools and sub-agents through the same interface.
 
-The BaseTool class is responsible for:
+Key Features:
+1. Tool Definition & Metadata:
+   - Function wrapping with standardized metadata (name, description, schema)
+   - Pydantic schema validation for arguments
+   - OpenAI-compatible function schema generation
+   - Tool categorization (tags, group, icon)
+   - Support for examples and documentation
 
-1.  Metadata Storage: Holding essential information about the tool, including:
-    - The actual callable function (`func`).
-    - A unique `name` and a human-readable `description`.
-    - An optional Pydantic `args_schema` for input validation and generating
-      OpenAI-compatible schemas.
-    - `param_descriptions` extracted or provided for arguments.
-    - `examples` illustrating tool usage.
-    - Categorization metadata like `tags`, `group`, and `icon`.
-    - `callable_type` (e.g., "tool", "sub_agent") to indicate its nature.
+2. Execution & Streaming:
+   - Unified execution interface for sync/async functions
+   - Built-in streaming support via AsyncGenerator
+   - Context injection (conversation_id, message_id, etc.)
+   - Progress tracking via ToolProgress chunks
+   - Sub-agent execution with proper context inheritance
 
-2.  Configuration Storage: Storing operational configurations such as:
-    - Retry behavior: `max_retries`, `retry_strategy`, `retry_delay`,
-      `backoff_factor`, `retry_on_exceptions`, and `max_retry_time`.
-    - `inject_context_on_error` flag for error handling.
+3. Error Handling & Retries:
+   - Configurable retry strategies
+   - Standardized error formatting
+   - Timeout management
+   - Cancellation support
 
-3.  Schema Generation:
-    - Dynamically generating an `input_schema_openai` (JSON schema) from the
-      `args_schema` for compatibility with OpenAI's function/tool calling.
-    - Creating a complete `function_schema` that includes the name, description,
-      and parameters in the format expected by OpenAI.
+Usage:
+    # Regular tool
+    @tool(name="search", description="Search the web")
+    async def search(query: str) -> str:
+        return await web_search(query)
 
-4.  Callable Interface:
-    - Implementing the `__call__` method, allowing an instance of BaseTool
-      to be invoked directly. This call executes the underlying tool function.
-    - Note: Argument validation, retry logic, and detailed error handling
-      during execution are typically managed by higher-level components
-      (e.g., BaseAgent, ConversationManager, or a dedicated ToolExecutor)
-      which use the metadata and configuration stored in the BaseTool instance.
+    # Sub-agent tool
+    @tool(name="research", description="Research a topic", callable_type=CallableType.SUB_AGENT)
+    async def research(topic: str) -> AsyncGenerator[StreamChunk, None]:
+        agent = ResearchAgent()
+        async for chunk in agent.run(topic):
+            yield chunk
 
-Instances of BaseTool are typically created and registered with an agent's
-ToolManager, often via the `@tool` decorator, which facilitates the collection
-of metadata and instantiation of the BaseTool object.
+Important Notes:
+- Tools can be sync or async functions
+- Tools can yield progress updates using ToolProgress
+- Tools that return AsyncGenerator will be streamed by the ToolExecutor
+- Tools receive context (conversation_id, message_id) automatically
+- Tools are executed by ToolExecutor, not directly
+- Sub-agents inherit parent context and handle their own streaming
 """
 
 import asyncio
 import inspect
-import logging
 from collections.abc import Callable, Coroutine
 from typing import (
     Any,
@@ -56,13 +61,14 @@ from typing import (
 )
 from enum import Enum
 import json
+from .enhanced_logger import get_logger
 
-from pydantic import BaseModel, create_model, ValidationError, Field
+from pydantic import BaseModel
 
 # Import ToolExample and RetryStrategy directly from models where they are now defined
 from .models import ToolExample, RetryStrategy, StreamChunk, ChunkType, CallableType, ExecutionLevel, MessageRole
 
-logger = logging.getLogger(__name__)
+logger = get_logger()
 
 
 class BaseTool:
@@ -86,7 +92,6 @@ class BaseTool:
         group: Optional[str] = None,
         icon: Optional[str] = None,
         callable_type: CallableType = CallableType.TOOL,
-        # --- Updated Configuration Parameters ---
         param_descriptions: Optional[Dict[str, str]] = None,
         max_retries: Optional[int] = None,
         retry_strategy: Optional[RetryStrategy] = None,
@@ -156,13 +161,12 @@ class BaseTool:
 
                 # Ensure 'required' field is accurate based on Pydantic model fields
                 # (Handles fields without defaults or Optional/Union[..., None])
-                required_fields = [
+                if required_field_names := [
                     field_name
                     for field_name, model_field in self.args_schema.model_fields.items()
                     if model_field.is_required()
-                ]
-                if required_fields:
-                    self.input_schema_openai["required"] = required_fields
+                ]:
+                    self.input_schema_openai["required"] = required_field_names
                 elif "required" in self.input_schema_openai:
                     # Remove empty required list if no fields are actually required
                     del self.input_schema_openai["required"]
@@ -188,14 +192,10 @@ class BaseTool:
 
     def _create_function_schema(self) -> Dict[str, Any]:
         """Create a function schema compatible with OpenAI Tools format."""
-        parameters_schema = self.input_schema_openai or {
-            "type": "object",
-            "properties": {},
-        }
         return {
             "name": self.name,
             "description": self.description,
-            "parameters": parameters_schema,
+            "parameters": self.input_schema_openai or {"type": "object", "properties": {}},
         }
 
     def get_tool_definition(self) -> Dict[str, Any]:
@@ -241,8 +241,7 @@ class BaseTool:
         tool_kwargs = args.copy()
         try:
             logger.info(f"🔧 Getting function signature for '{self.name}'")
-            func_signature = inspect.signature(self.func)
-            tool_params = func_signature.parameters
+            tool_params = inspect.signature(self.func).parameters
             logger.info(f"🔧 Function signature obtained for '{self.name}': {list(tool_params.keys())}")
 
             # Inject contextual parameters if the tool function expects them
@@ -272,8 +271,7 @@ class BaseTool:
                 tool_output = await self.func(**tool_kwargs)
             else:
                 # For sync functions, run in executor
-                loop = asyncio.get_running_loop()
-                tool_output = await loop.run_in_executor(
+                tool_output = await asyncio.get_running_loop().run_in_executor(
                     None, lambda kw=tool_kwargs: self.func(**kw)
                 )
             logger.info(f"🔧 ✅ Tool function execution completed for '{self.name}'. Processing output...")

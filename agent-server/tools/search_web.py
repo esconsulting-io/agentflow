@@ -1,16 +1,15 @@
 import json
-import logging
 import os
 import re
 from typing import Any, Optional
-
 import httpx
+from pydantic import BaseModel
 
 from error_handling import ToolError
 from framework import tool
-from pydantic import BaseModel
+from framework.enhanced_logger import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger()
 
 
 class SearchWebInput(BaseModel):
@@ -32,7 +31,7 @@ async def search_web(
     Search the web using Perplexity AI for intelligent, research-focused results.
     
     Perplexity uses LLMs to understand queries, rank results by relevance, filter quality sources,
-    and synthesize factual responses - no additional processing needed.
+    and synthesize factual responses.
 
     Args:
         query: The search query

@@ -104,10 +104,9 @@ const getFilteredTimelineEventsForGroup = (groupId: string | undefined): Timelin
   if (!groupId || !props.subAgentTimelines || !props.subAgentTimelines[groupId]) {
     return [];
   }
-  // Return the events exactly as recorded – they are already being pushed in arrival (timestamp) order
-  // Any necessary chronological sorting should be handled at the point of insertion (updateSubAgentContent)
+  // Sort events by timestamp to ensure chronological order, as arrival order isn't guaranteed.
   const events = props.subAgentTimelines[groupId].events;
-  return events;
+  return events.slice().sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
 };
 
 </script>
@@ -203,13 +202,13 @@ const getFilteredTimelineEventsForGroup = (groupId: string | undefined): Timelin
                       </div>
                     </div>
                     <div class="p-4">
-                      <pre class="text-sm font-mono text-gray-700 whitespace-pre-wrap break-words bg-gray-50 rounded-lg p-3 border border-gray-200">{{ JSON.stringify(tool.arguments, null, 2) }}</pre>
+                      <pre class="w-full text-sm text-gray-800 bg-transparent whitespace-pre-wrap break-all font-mono"><code>{{ props.prettyPrintFn(tool.arguments) }}</code></pre>
                     </div>
                   </div>
                   
                   <!-- Tool Progress Display (chronologically positioned) -->
                   <ToolProgressDisplay 
-                    v-if="tool.progress && tool.progress.phases.length > 0"
+                    v-if="tool.progress && tool.progress.phases"
                     :progress="tool.progress"
                     :tool-name="tool.name"
                     @toggle-expansion="toggleProgressExpansion(tool)"
@@ -289,7 +288,7 @@ const getFilteredTimelineEventsForGroup = (groupId: string | undefined): Timelin
                        
                        <!-- Tool Progress Display (chronologically positioned) -->
                        <ToolProgressDisplay 
-                         v-if="tool.progress && tool.progress.phases.length > 0"
+                         v-if="tool.progress && tool.progress.phases"
                          :progress="tool.progress"
                          :tool-name="tool.name"
                          @toggle-expansion="toggleProgressExpansion(tool)"

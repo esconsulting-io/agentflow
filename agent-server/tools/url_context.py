@@ -9,7 +9,7 @@ import httpx
 from bs4 import BeautifulSoup
 
 from framework.decorators import tool
-from framework.models import ToolError
+from error_handling import ToolError
 
 # Default timeout for HTTP requests
 DEFAULT_TIMEOUT = 10 

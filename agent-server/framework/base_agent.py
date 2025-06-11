@@ -1,10 +1,67 @@
 """
-This module defines the BaseAgent class, the foundational building block for
-all autonomous agents within the framework. It orchestrates core agent behaviors
-including initialization, tool management, and agent interaction.
+agent-server/framework/base_agent.py
 
-The BaseAgent uses capability mixins for planning, thinking, and reflection,
-and delegates orchestration to the conversation manager for simplicity.
+This module provides an agent with planning, thinking, and reflection capabilities.
+It supports both standalone agents and sub-agents that can be called by other agents.
+
+Key Features:
+1. Core Capabilities:
+   - Planning: Pre-execution strategy development
+   - Thinking: Post-tool execution analysis
+   - Reflection: Response quality assessment
+   - Tool Management: Tool registration and execution
+   - Sub-agent Support: Can be called as a tool by other agents
+
+2. Conversation Flow:
+   - Turn-based conversation management
+   - LLM interaction handling
+   - Tool execution orchestration
+   - Stream chunk generation
+   - Sub-agent context management
+
+3. Configuration & State:
+   - Configurable capabilities
+   - State management
+   - Call tracking
+   - Stream handling
+   - Parent/child agent relationships
+
+Usage:
+    # Standalone agent
+    class MyAgent(BaseAgent):
+        def __init__(self):
+            super().__init__(
+                name="my_agent",
+                description="A custom agent",
+                has_planning=True,
+                has_thinking=True,
+                has_reflection=True
+            )
+            # Register tools
+            self.register_tool(search_tool)
+            self.register_tool(analyze_tool)
+
+    # Sub-agent
+    class ResearchAgent(BaseAgent):
+        def __init__(self):
+            super().__init__(
+                name="research_agent",
+                description="A research sub-agent",
+                has_planning=True,
+                has_thinking=False,  # Sub-agents can have different capabilities
+                has_reflection=False
+            )
+
+Important Notes:
+- Inherits from PlanningMixin, ThinkingMixin, ReflectionMixin
+- Manages its own conversation state
+- Handles tool execution via ToolExecutor
+- Streams results via StreamChunks
+- Supports sub-agent execution
+- Configurable via AgentConfig
+- Sub-agents inherit parent context
+- Sub-agents can be called as tools
+- Sub-agents maintain their own state
 """
 
 import json
@@ -13,7 +70,6 @@ from collections.abc import AsyncGenerator
 from typing import Any, TypedDict, Optional, Dict, List, Union, Callable, Tuple, Awaitable
 from functools import cached_property
 from datetime import datetime
-# import asyncio
 
 # Import prompts
 from prompts import (
@@ -566,13 +622,12 @@ class BaseAgent(PlanningMixin, ThinkingMixin, ReflectionMixin):
                     yield StreamChunk(type=ChunkType.CONTENT, role=MessageRole.ASSISTANT, content=assistant_content_original, **agent_chunk_context)
                 
                 # Note: openai_tool_calls is already parsed by _process_llm_turn, so no need to parse again
-                parsed_tool_calls = openai_tool_calls
-                logger.debug(f"Parsed tool calls: {parsed_tool_calls}")
+                logger.debug(f"Parsed tool calls: {openai_tool_calls}")
                 # No pre-tool thinking announcement here anymore.
 
                 # --- TOOL EXECUTION ---
                 tool_results_for_history = await self._execute_tools(
-                    tool_calls=parsed_tool_calls,
+                    tool_calls=openai_tool_calls,
                     conversation_id=conversation_id,
                     message_id=message_id
                 )
@@ -617,8 +672,7 @@ class BaseAgent(PlanningMixin, ThinkingMixin, ReflectionMixin):
                                  logger.warning(f"Thinking completed with an error in its outcome: {thinking_outcome_from_stream.error}")
                                  # Error within outcome already part of THINKING_RESULT or an ERROR chunk from think()
                             elif thinking_outcome_from_stream.thoughts: # Only add if thoughts are non-empty
-                                thinking_message_for_llm = f"[My thoughts on the recent tool activity]: {thinking_outcome_from_stream.thoughts}"
-                                current_messages_for_turn.append({"role": MessageRole.ASSISTANT.value, "content": thinking_message_for_llm})
+                                current_messages_for_turn.append({"role": MessageRole.ASSISTANT.value, "content": f"[My thoughts on the recent tool activity]: {thinking_outcome_from_stream.thoughts}"})
                                 logger.info(f"Thinking completed: Added thoughts to conversation for next LLM turn")
                             else:
                                 logger.info(f"Thinking completed: No thoughts to add (empty thoughts)")
@@ -648,39 +702,37 @@ class BaseAgent(PlanningMixin, ThinkingMixin, ReflectionMixin):
             # Scenario 2: LLM does NOT request tool calls. It's attempting a direct response.
             # This response needs to be reflected upon if reflection is enabled.
             logger.debug(f"SCENARIO 2: Direct response path - no tool calls. Content length: {len(assistant_content_original) if assistant_content_original else 0}")
-            current_candidate_content = assistant_content_original
             
             # Per user requirements, send the final response *before* reflection begins.
-            if current_candidate_content:
+            if assistant_content_original:
                 final_chunk_type = ChunkType.SUB_AGENT_FINAL_RESPONSE if execution_level == ExecutionLevel.SUB_AGENT else ChunkType.AGENT_RESPONSE_FINAL
                 final_response_chunk = StreamChunk(
                     type=final_chunk_type,
                     role=MessageRole.ASSISTANT,
-                    content=current_candidate_content,
+                    content=assistant_content_original,
                     is_final_chunk=False, # This is not the end of the stream if reflection follows
+                    timestamp=datetime.utcnow(), # Set timestamp at creation before reflection starts
                     **agent_chunk_context
                 )
                 # Don't call _emit_chunk here - let the run method handle emission to avoid duplication
                 # The run method will receive this chunk and call _emit_chunk() once
                 yield final_response_chunk
-                current_messages_for_turn.append({"role": MessageRole.ASSISTANT.value, "content": current_candidate_content})
+                current_messages_for_turn.append({"role": MessageRole.ASSISTANT.value, "content": assistant_content_original})
 
             # Now, reflect on the answer that was just sent.
             use_reflection = enable_reflection_override if enable_reflection_override is not None else self.has_reflection
             reflection_passed = True # Default to true; only set to false if reflection runs and fails.
             
-            if use_reflection and current_candidate_content:
+            if use_reflection and assistant_content_original:
                 final_reflection_outcome: Optional[ReflectionOutcome] = None
                 reflection_error_from_stream: Optional[str] = None
-                history_for_reflection = current_messages_for_turn[:]
                 
-                logger.info(f"Starting reflection phase for agent '{self.name}' on response: '{current_candidate_content[:100]}{'...' if len(current_candidate_content) > 100 else ''}'")
-
+                logger.info(f"Starting reflection phase for agent '{self.name}' on response: '{assistant_content_original[:100]}{'...' if len(assistant_content_original) > 100 else ''}'")
                 try:
                     async for chunk in self.reflect(
                         original_user_query=message, 
-                        conversation_history=history_for_reflection,
-                        agent_answer=current_candidate_content, 
+                        conversation_history=current_messages_for_turn[:],
+                        agent_answer=assistant_content_original, 
                         execution_context={**agent_chunk_context, "reflection_attempt": reflection_attempt},
                         stream=True,
                         llm_config_override=turn_llm_config_override
@@ -700,8 +752,7 @@ class BaseAgent(PlanningMixin, ThinkingMixin, ReflectionMixin):
                         reflection_passed = final_reflection_outcome.is_adequate
                         logger.info(f"Reflection completed. Adequate: {reflection_passed}")
                         if not reflection_passed and final_reflection_outcome.critique:
-                            critique_msg = f"[Self-Reflection Critique]: {final_reflection_outcome.critique}"
-                            current_messages_for_turn.append({"role": MessageRole.SYSTEM.value, "content": critique_msg})
+                            current_messages_for_turn.append({"role": MessageRole.SYSTEM.value, "content": f"[Self-Reflection Critique]: {final_reflection_outcome.critique}"})
                     else:
                         logger.info("Reflection stream completed without a result object.")
 
@@ -785,16 +836,13 @@ class BaseAgent(PlanningMixin, ThinkingMixin, ReflectionMixin):
             assistant_message = completion.choices[0].message
             
             if assistant_message.tool_calls:
-                tool_names = [tc.function.name for tc in assistant_message.tool_calls]
                 # Show tool arguments for better debugging
                 tool_details = []
                 for tc in assistant_message.tool_calls:
-                    args_preview = tc.function.arguments[:100] + "..." if len(tc.function.arguments) > 100 else tc.function.arguments
-                    tool_details.append(f"{tc.function.name}({args_preview})")
+                    tool_details.append(f"{tc.function.name}({tc.function.arguments[:100]}{'...' if len(tc.function.arguments) > 100 else ''})")
                 logger.info(f"LLM requested tools: {tool_details}")
             elif assistant_message.content:
-                content_preview = assistant_message.content[:100] + "..." if len(assistant_message.content) > 100 else assistant_message.content
-                logger.info(f"LLM response: {content_preview}")
+                logger.info(f"LLM response: {assistant_message.content[:100]}{'...' if len(assistant_message.content) > 100 else ''}")
             
             # Return structured result
             return {
@@ -1060,7 +1108,11 @@ class BaseAgent(PlanningMixin, ThinkingMixin, ReflectionMixin):
             
         chunk.agent_name = self.name
         chunk.agent_sequence = self._sequence_counter
-        chunk.timestamp = datetime.utcnow()  
+        # Only set timestamp if it wasn't set at creation time.
+        # This is critical for ensuring events are ordered by when they logically occurred,
+        # not when they were emitted from the stream buffer.
+        if chunk.timestamp is None:
+            chunk.timestamp = datetime.utcnow()  
 
         if chunk.call_id is None and self.current_call_id is not None:
             chunk.call_id = self.current_call_id
@@ -1076,8 +1128,8 @@ class BaseAgent(PlanningMixin, ThinkingMixin, ReflectionMixin):
         # Only log important chunk types to avoid noise
         if chunk.type in [ChunkType.CONTENT, ChunkType.TOOL_START, ChunkType.TOOL_END, ChunkType.ERROR]:
             if chunk.type == ChunkType.CONTENT and chunk.content:
-                content_preview = str(chunk.content)[:50] + "..." if len(str(chunk.content)) > 50 else str(chunk.content)
-                logger.debug(f"📤 Streaming content: {content_preview}")
+                chunk_content_str = str(chunk.content)
+                logger.debug(f"📤 Streaming content: {chunk_content_str[:50]}{'...' if len(chunk_content_str) > 50 else ''}")
             elif chunk.type == ChunkType.TOOL_START:
                 logger.debug(f"📤 Tool started: {chunk.tool_name}")
             elif chunk.type == ChunkType.TOOL_END:

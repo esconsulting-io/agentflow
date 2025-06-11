@@ -1,8 +1,69 @@
 """
-Tool Progress Streaming Framework
+agent-server/framework/tool_streaming.py
 
-Provides helper classes for tools to emit real-time progress updates.
-Tools can use these helpers to provide transparent execution feedback to users.
+This module provides a helper for tools to emit structured progress updates
+during execution. It standardizes how tools communicate their status to the UI.
+
+Key Features:
+1. Progress Tracking:
+   - Phase-based progress updates
+   - Iterative progress tracking
+   - Visual status indicators
+   - Metadata support
+
+2. Standardized Phases:
+   - Start/Update/Complete/Fail states
+   - Iteration tracking
+   - Duration tracking
+   - Error reporting
+
+3. Visual Feedback:
+   - Consistent visual treatments
+   - Progress indicators
+   - Status messages
+   - Error visualization
+
+4. Sub-Agent Support:
+   - Sub-agents can emit progress updates just like standard tools
+   - Progress chunks include agent_name for proper UI hierarchy
+   - ToolExecutor handles both sub-agent and standard tool progress
+   - Client can distinguish progress source via tool_call_id and agent_name
+
+Usage:
+    # Standard tool with progress updates
+    async def my_tool():
+        yield ToolProgress.start("search", "Starting web search...")
+        # ... do work ...
+        yield ToolProgress.update("search", "Found 5 results")
+        # ... more work ...
+        yield ToolProgress.complete("search", "Search complete", duration_ms=1500)
+
+    # Sub-agent with progress updates
+    @agent(name="research_agent")
+    class ResearchAgent(BaseAgent):
+        async def run(self, message: str):
+            yield ToolProgress.start("research", "Starting research...")
+            # ... do work ...
+            yield ToolProgress.update("research", "Found relevant sources")
+            # ... more work ...
+            yield ToolProgress.complete("research", "Research complete")
+
+    # For iterative work:
+    for i in range(3):
+        yield ToolProgress.iteration(
+            "analysis",
+            iteration=i+1,
+            total_iterations=3,
+            message=f"Analyzing result {i+1}"
+        )
+
+Important Notes:
+- Progress chunks are automatically handled by ToolExecutor
+- Visual treatments affect UI display
+- Metadata is preserved for UI consumption
+- Phases should be descriptive and consistent
+- Sub-agents inherit stream handler from parent agent
+- Client can distinguish progress source via tool_call_id and agent_name
 """
 
 from typing import Dict, Any, Optional
@@ -149,9 +210,6 @@ class ToolProgress:
         Returns:
             ToolProgressChunk configured for iterative phase
         """
-        phase_id = f"{phase_base}_{iteration}"
-        phase_name = f"{_format_phase_name(phase_base)} {iteration}/{total_iterations}"
-        
         final_metadata = metadata or {}
         final_metadata.update({
             'iteration': iteration,
@@ -161,8 +219,8 @@ class ToolProgress:
         return ToolProgressChunk(
             type=ChunkType.TOOL_PROGRESS,
             tool_call_id="",  # Will be set by tool executor
-            phase=phase_id,
-            phase_name=phase_name,
+            phase=f"{phase_base}_{iteration}",
+            phase_name=f"{_format_phase_name(phase_base)} {iteration}/{total_iterations}",
             status=status,
             visual=visual,
             message=message,
