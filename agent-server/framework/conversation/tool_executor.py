@@ -20,12 +20,9 @@ BaseAgent) to offload the complexities of the tool execution phase.
 
 import asyncio
 import json
+import uuid
 from collections.abc import AsyncGenerator
-# from collections.abc import Callable
-from typing import TYPE_CHECKING, Any, Dict
-# from datetime import datetime
-# import inspect
-# import uuid
+from typing import TYPE_CHECKING, Any, Dict, get_type_hints
 
 from pydantic import ValidationError
 
@@ -39,15 +36,13 @@ from error_handling import (
 
 # Framework imports
 from ..enhanced_logger import get_logger
-from ..models import CallableType, ChunkType, MessageRole, ToolResponse, StreamChunk, ExecutionLevel, RetryStrategy
+from ..models import CallableType, ChunkType, MessageRole, ToolResponse, StreamChunk, ExecutionLevel, RetryStrategy, ToolProgressChunk
 from ..utils.serialization import serialize_tool_result
 from ..retry_manager import RetryManager
 
 # Type checking imports
 if TYPE_CHECKING:
     from ..base_tool import BaseTool
-
-logger = get_logger()
 
 DEFAULT_TOOL_TIMEOUT = 1800.0  # Default timeout for tool execution in seconds (30 minutes for deep research)
 
@@ -294,22 +289,20 @@ class ToolExecutor:
             return ToolResponse(name=tool_name, llm_tool_call_id=llm_tool_call_id, error=err_msg, error_type="ToolNotFoundError", conversation_id=conversation_id, call_id=agent_call_id)
 
         final_result_for_agent_history: Any = None
-        tool_icon = getattr(tool_instance, 'icon', None)
-        should_stream_to_handler = bool(self.stream_handler)
-        current_tool_execution_id = llm_tool_call_id
 
         try:
-            if should_stream_to_handler:
-                self.logger.debug(f"Streaming tool_start for {tool_name} (Exec ID: {current_tool_execution_id})")
+            if self.stream_handler:
+                self.logger.debug(f"Streaming tool_start for {tool_name} (Exec ID: {llm_tool_call_id})")
                 start_chunk = StreamChunk(
-                    type=ChunkType.TOOL_START, role=MessageRole.TOOL, arguments=validated_args, icon=tool_icon,
+                    type=ChunkType.TOOL_START, role=MessageRole.TOOL, arguments=validated_args, 
+                    icon=getattr(tool_instance, 'icon', None),
                     conversation_id=conversation_id, message_id=message_id, call_id=agent_call_id,
                     parent_call_id=agent_parent_call_id, root_call_id=agent_root_call_id,
                     agent_name=invoking_agent_name,
-                    execution_level=current_execution_level, tool_name=tool_name, tool_call_id=current_tool_execution_id,
+                    execution_level=current_execution_level, tool_name=tool_name, tool_call_id=llm_tool_call_id,
                     tool_request_batch_id=tool_request_batch_id
                 )
-                self.logger.info(f"🚀 EMITTING TOOL_START CHUNK: {tool_name} (ID: {current_tool_execution_id}) to stream_handler: {self.stream_handler is not None}")
+                self.logger.info(f"🚀 EMITTING TOOL_START CHUNK: {tool_name} (ID: {llm_tool_call_id}) to stream_handler: {self.stream_handler is not None}")
                 await self.stream_handler(start_chunk)
             
             retry_params = {
@@ -320,7 +313,7 @@ class ToolExecutor:
                 "retry_on_exceptions": tool_instance.retry_on_exceptions, # Can be None
                 "max_retry_time": tool_instance.max_retry_time, # Can be None
             }
-            self.logger.debug(f"Tool '{tool_name}' (Exec ID: {current_tool_execution_id}) retry config: {retry_params}")
+            self.logger.debug(f"Tool '{tool_name}' (Exec ID: {llm_tool_call_id}) retry config: {retry_params}")
             
             active_retry_params = {k: v for k, v in retry_params.items() if v is not None or k == 'retry_on_exceptions'} 
             if 'strategy' not in active_retry_params: active_retry_params['strategy'] = RetryStrategy.NONE
@@ -331,8 +324,8 @@ class ToolExecutor:
                 # For sub-agent tools, pass the tool_call_id as invoking_agent_call_id so sub-agent can use it as parent_call_id
                 # For regular tools, pass the agent_call_id
                 if tool_instance.callable_type == CallableType.SUB_AGENT:
-                    effective_invoking_agent_call_id = current_tool_execution_id  # Pass tool_call_id for sub-agents
-                    self.logger.info(f"Sub-agent tool '{tool_name}': passing tool_call_id '{current_tool_execution_id}' as invoking_agent_call_id")
+                    effective_invoking_agent_call_id = llm_tool_call_id  # Pass tool_call_id for sub-agents
+                    self.logger.info(f"Sub-agent tool '{tool_name}': passing tool_call_id '{llm_tool_call_id}' as invoking_agent_call_id")
                 else:
                     effective_invoking_agent_call_id = agent_call_id  # Pass agent_call_id for regular tools
                     self.logger.info(f"Regular tool '{tool_name}': passing agent_call_id '{agent_call_id}' as invoking_agent_call_id")
@@ -340,15 +333,15 @@ class ToolExecutor:
                 self.logger.info(f"🔧 About to call tool_instance.execute() for '{tool_name}'...")
                 self.logger.info(f"🔧 tool_instance type: {type(tool_instance)}")
                 self.logger.info(f"🔧 tool_instance.execute method: {tool_instance.execute}")
-                self.logger.info(f"🔧 Calling with args: validated_args={list(validated_args.keys())}, conversation_id={conversation_id}, stream={should_stream_to_handler}")
+                self.logger.info(f"🔧 Calling with args: validated_args={list(validated_args.keys())}, conversation_id={conversation_id}, stream={self.stream_handler is not None}")
                 
                 result = await tool_instance.execute(
                     args=validated_args,
                     conversation_id=conversation_id,
                     message_id=message_id,
                     invoking_agent_call_id=effective_invoking_agent_call_id,
-                    llm_tool_call_id=current_tool_execution_id,
-                    stream=should_stream_to_handler,
+                    llm_tool_call_id=llm_tool_call_id,
+                    stream=self.stream_handler is not None,
                     invoking_agent_name=invoking_agent_name,
                     root_call_id=agent_root_call_id,
                     execution_level=current_execution_level
@@ -356,13 +349,13 @@ class ToolExecutor:
                 self.logger.info(f"🔧 ✅ tool_instance.execute() completed for '{tool_name}'")
                 return result
             cancellation_event = asyncio.Event()
-            self._cancellation_events[current_tool_execution_id] = cancellation_event
+            self._cancellation_events[llm_tool_call_id] = cancellation_event
             tool_timeout_seconds = getattr(tool_instance, 'timeout', DEFAULT_TOOL_TIMEOUT)
             self.logger.info(f"🔧 Tool '{tool_name}' timeout configuration: tool_instance.timeout={getattr(tool_instance, 'timeout', 'NOT SET')}, DEFAULT_TOOL_TIMEOUT={DEFAULT_TOOL_TIMEOUT}, using={tool_timeout_seconds}s")
             self.logger.info(f"🔧 About to call RetryManager.execute_with_retry for '{tool_name}'...")
             execution_task = asyncio.create_task(RetryManager.execute_with_retry(actual_tool_execution_func, retry_config))
             self.logger.info(f"🔧 ✅ RetryManager.execute_with_retry task created for '{tool_name}'")
-            self._running_tasks[current_tool_execution_id] = execution_task
+            self._running_tasks[llm_tool_call_id] = execution_task
             timeout_task = asyncio.create_task(asyncio.sleep(tool_timeout_seconds))
             cancellation_wait_task = asyncio.create_task(cancellation_event.wait())
             done, pending = await asyncio.wait([execution_task, timeout_task, cancellation_wait_task], return_when=asyncio.FIRST_COMPLETED)
@@ -372,31 +365,35 @@ class ToolExecutor:
                 except asyncio.CancelledError: pass
             
             if execution_task in done: # ... (handle execution_task done) ...
-                if execution_task.cancelled(): raise asyncio.CancelledError(f"Tool {tool_name} (Exec ID: {current_tool_execution_id}) was cancelled by task.cancel().")
+                if execution_task.cancelled(): raise asyncio.CancelledError(f"Tool {tool_name} (Exec ID: {llm_tool_call_id}) was cancelled by task.cancel().")
                 raw_tool_output = await execution_task
             elif timeout_task in done: # ... (handle timeout) ...
                 execution_task.cancel(); # ... (cancel execution) ...
                 try: await execution_task 
                 except asyncio.CancelledError: pass
                 except Exception: pass 
-                raise TimeoutError(f"Tool {tool_name} (Exec ID: {current_tool_execution_id}) timed out after {tool_timeout_seconds}s.")
+                raise TimeoutError(f"Tool {tool_name} (Exec ID: {llm_tool_call_id}) timed out after {tool_timeout_seconds}s.")
             elif cancellation_wait_task in done: # ... (handle cancellation event) ...
                 execution_task.cancel(); # ... (cancel execution) ...
                 try: await execution_task
                 except asyncio.CancelledError: pass
                 except Exception: pass
-                raise asyncio.CancelledError(f"Tool {tool_name} (Exec ID: {current_tool_execution_id}) was cancelled via API call.")
-            else: raise ToolExecutionError(f"Unexpected state in tool execution for {tool_name} (Exec ID: {current_tool_execution_id}).")
+                raise asyncio.CancelledError(f"Tool {tool_name} (Exec ID: {llm_tool_call_id}) was cancelled via API call.")
+            else: raise ToolExecutionError(f"Unexpected state in tool execution for {tool_name} (Exec ID: {llm_tool_call_id}).")
 
-            import inspect, types
+            import inspect
             if inspect.isasyncgen(raw_tool_output):
-                # Determine if the *original* tool function was declared as an async generator.
-                # Prefer direct inspection via `inspect.isasyncgenfunction`; fall back to type hints.
+                # Sub-agents handle their own streaming via inherited stream handler
+                is_sub_agent = tool_instance.callable_type == CallableType.SUB_AGENT
+                
+                # Check if the original function was declared as async generator
+                # Sub-agents should never emit content chunks (they handle their own streaming)
+                # Regular async generator tools should emit content chunks
                 original_func_returns_async_gen = inspect.isasyncgenfunction(tool_instance.func)
-
-                if not original_func_returns_async_gen:
+                
+                # For complex type hints, fallback to type annotation inspection
+                if not original_func_returns_async_gen and not is_sub_agent:
                     try:
-                        # Fallback: inspect return annotation for AsyncGenerator
                         type_hints = get_type_hints(tool_instance.func)
                         return_annotation = type_hints.get('return')
                         if return_annotation is not None:
@@ -404,7 +401,7 @@ class ToolExecutor:
                             if origin is AsyncGenerator:
                                 original_func_returns_async_gen = True
                             elif origin is not None and hasattr(return_annotation, '__args__'):
-                                # Handle Union[..., AsyncGenerator]
+                                # Handle Union[..., AsyncGenerator] type hints
                                 for arg in return_annotation.__args__:
                                     if getattr(arg, '__origin__', None) is AsyncGenerator:
                                         original_func_returns_async_gen = True
@@ -412,132 +409,135 @@ class ToolExecutor:
                     except Exception as e:
                         self.logger.debug(f"Could not inspect return type for tool '{tool_name}': {e}")
                 
-                # Also check if it's a sub-agent (sub-agents always handle their own streaming)
-                is_sub_agent = tool_instance.callable_type == CallableType.SUB_AGENT
-                
-                # Only tools that are NATIVELY AsyncGenerator (or sub-agents) should handle their own emission
-                # Tools that return dict/str should NOT emit - let base agent handle it
-                should_emit_responses = original_func_returns_async_gen or is_sub_agent
+                # Only native async generator tools should emit content chunks
+                # Sub-agents handle all their own streaming and should not emit content chunks here
+                should_emit_responses = original_func_returns_async_gen and not is_sub_agent
                 
                 self.logger.debug(f"Tool '{tool_name}': original_async_gen={original_func_returns_async_gen}, is_sub_agent={is_sub_agent}, should_emit={should_emit_responses}")
                 
                 async for yielded_item in raw_tool_output:
-                    # Import ToolProgressChunk here to avoid circular imports
-                    from ..models import ToolProgressChunk
-                    
                     if isinstance(yielded_item, ToolProgressChunk):
                         # Handle tool progress chunks specifically
-                        if should_stream_to_handler:
-                            # Set the tool_call_id if not already set
-                            if not yielded_item.tool_call_id:
-                                yielded_item.tool_call_id = current_tool_execution_id
-                            
-                            # Convert ToolProgressChunk to StreamChunk for emission
-                            progress_stream_chunk = StreamChunk(
-                                type=ChunkType.TOOL_PROGRESS,
-                                role=MessageRole.TOOL,
-                                content=yielded_item.message,
-                                conversation_id=conversation_id,
-                                message_id=message_id,
-                                call_id=agent_call_id,
-                                parent_call_id=agent_parent_call_id,
-                                root_call_id=agent_root_call_id,
-                                agent_name=invoking_agent_name,
-                                execution_level=current_execution_level,
-                                tool_name=tool_name,
-                                tool_call_id=current_tool_execution_id,
-                                tool_request_batch_id=tool_request_batch_id,
-                                # Store progress-specific data in agent_metadata
-                                agent_metadata={
-                                    'phase': yielded_item.phase,
-                                    'phase_name': yielded_item.phase_name,
-                                    'status': yielded_item.status,
-                                    'progress_metadata': yielded_item.metadata
-                                }
+                        if self.stream_handler:
+                            # Create a copy to avoid mutating the original chunk
+                            progress_chunk = ToolProgressChunk(
+                                type=yielded_item.type,
+                                tool_call_id=yielded_item.tool_call_id or llm_tool_call_id,
+                                phase=yielded_item.phase,
+                                phase_name=yielded_item.phase_name,
+                                status=yielded_item.status,
+                                visual=yielded_item.visual,
+                                message=yielded_item.message,
+                                metadata=yielded_item.metadata,
+                                agent_name=yielded_item.agent_name or invoking_agent_name
                             )
-                            await self.stream_handler(progress_stream_chunk)
-                    elif isinstance(yielded_item, StreamChunk):
-                        # Forward StreamChunk directly to the stream handler when appropriate so that
-                        # callers (e.g. the chat UI) can receive real-time progress updates from
-                        # natively streaming tools such as `deep_research`. Without this forwarding the
-                        # tool appears to hang even though it is actively yielding chunks.
-                        if should_emit_responses and should_stream_to_handler and not is_sub_agent:
-                            # Ensure the chunk carries the correct tool context before emitting.
-                            if yielded_item.tool_name is None:
-                                yielded_item.tool_name = tool_name
-                            if yielded_item.tool_call_id is None:
-                                yielded_item.tool_call_id = current_tool_execution_id
-                            if yielded_item.execution_level is None:
-                                yielded_item.execution_level = current_execution_level
-                            # It is important to await the handler to maintain back-pressure.
-                            await self.stream_handler(yielded_item)
+                            await self.stream_handler(progress_chunk)
 
-                        # Collect results for conversation history
-                        if yielded_item.type == ChunkType.CONTENT and isinstance(yielded_item.content, str):
+                    elif isinstance(yielded_item, StreamChunk):
+                        # ToolExecutor only collects results for agent history - no UI forwarding
+                        # All UI streaming is handled by sub-agent's inherited stream handler
+                        if yielded_item.type == ChunkType.SUB_AGENT_FINAL_RESPONSE and isinstance(yielded_item.content, str):
+                            # SUB_AGENT_FINAL_RESPONSE always takes precedence as the definitive final answer
                             final_result_for_agent_history = yielded_item.content
+                            self.logger.debug(f"Tool '{tool_name}': Captured SUB_AGENT_FINAL_RESPONSE for agent history: {yielded_item.content[:100]}...")
                         elif yielded_item.type == ChunkType.TOOL_END and yielded_item.result is not None:
-                             final_result_for_agent_history = yielded_item.result
+                            # TOOL_END has high priority but can be overridden by CONTENT chunks for regular tools
+                            if final_result_for_agent_history is None or not is_sub_agent:
+                                final_result_for_agent_history = yielded_item.result
+                                self.logger.debug(f"Tool '{tool_name}': Captured TOOL_END result for agent history: {str(yielded_item.result)[:100]}...")
+                        elif yielded_item.type == ChunkType.CONTENT and yielded_item.content is not None and not is_sub_agent:
+                            # For regular tools, CONTENT chunks have high priority (represent properly formatted results)
+                            # They can override earlier dict/string captures but not SUB_AGENT_FINAL_RESPONSE
+                            # Try to parse JSON content back to original format if possible
+                            try:
+                                # If content is JSON string, try to parse it back to dict/object
+                                if isinstance(yielded_item.content, str) and yielded_item.content.strip().startswith(('{', '[')):
+                                    final_result_for_agent_history = json.loads(yielded_item.content)
+                                else:
+                                    final_result_for_agent_history = yielded_item.content
+                            except json.JSONDecodeError:
+                                # If parsing fails, use string content as-is
+                                final_result_for_agent_history = yielded_item.content
+                            self.logger.debug(f"Tool '{tool_name}': Captured CONTENT chunk for agent history: {str(final_result_for_agent_history)[:100]}...")
+                        
                     elif isinstance(yielded_item, dict):
-                        content_str = json.dumps(yielded_item) if not isinstance(yielded_item.get("content"), str) else yielded_item.get("content")
-                        if not isinstance(content_str, str): content_str = json.dumps(content_str)
+                        # Convert dict to string for content chunks and result capture
+                        dict_content = json.dumps(yielded_item) if not isinstance(yielded_item.get("content"), str) else yielded_item.get("content")
+                        if not isinstance(dict_content, str):
+                            dict_content = json.dumps(dict_content)
                         
                         # Only emit content chunks for natively AsyncGenerator tools
-                        if should_emit_responses and should_stream_to_handler and not is_sub_agent:
+                        if should_emit_responses and self.stream_handler and not is_sub_agent:
                             chunk = StreamChunk(
-                                type=ChunkType.CONTENT, role=MessageRole.TOOL, content=content_str,
+                                type=ChunkType.CONTENT, role=MessageRole.TOOL, content=dict_content,
                                 conversation_id=conversation_id, message_id=message_id, call_id=agent_call_id,
                                 parent_call_id=agent_parent_call_id, root_call_id=agent_root_call_id,
                                 agent_name=invoking_agent_name,
-                                execution_level=current_execution_level, tool_name=tool_name, tool_call_id=current_tool_execution_id,
+                                execution_level=current_execution_level, tool_name=tool_name, tool_call_id=llm_tool_call_id,
                                 tool_request_batch_id=tool_request_batch_id
                             )
                             await self.stream_handler(chunk)
-                        final_result_for_agent_history = content_str
+                        
+                        # Low priority capture - only if no higher priority results exist
+                        if final_result_for_agent_history is None:
+                            final_result_for_agent_history = dict_content
+                            self.logger.debug(f"Tool '{tool_name}': Captured dict result for agent history: {dict_content[:100]}...")
+                            
                     elif isinstance(yielded_item, str):
                         # Only emit content chunks for natively AsyncGenerator tools
-                        if should_emit_responses and should_stream_to_handler and not is_sub_agent:
+                        if should_emit_responses and self.stream_handler and not is_sub_agent:
                             chunk = StreamChunk(
                                 type=ChunkType.CONTENT, role=MessageRole.TOOL, content=yielded_item,
                                 conversation_id=conversation_id, message_id=message_id, call_id=agent_call_id,
                                 parent_call_id=agent_parent_call_id, root_call_id=agent_root_call_id,
                                 agent_name=invoking_agent_name,
-                                execution_level=current_execution_level, tool_name=tool_name, tool_call_id=current_tool_execution_id,
+                                execution_level=current_execution_level, tool_name=tool_name, tool_call_id=llm_tool_call_id,
                                 tool_request_batch_id=tool_request_batch_id
                             )
                             await self.stream_handler(chunk)
-                        final_result_for_agent_history = yielded_item
+                        
+                        # Low priority capture - only if no higher priority results exist
+                        if final_result_for_agent_history is None:
+                            final_result_for_agent_history = yielded_item
+                            self.logger.debug(f"Tool '{tool_name}': Captured string result for agent history: {yielded_item[:100]}...")
+                            
                     else:
                         # Handle any other yielded type (e.g., ResearchOutcome, custom result objects)
-                        # This is likely the final result from the tool
-                        logger.info(f"Tool '{tool_name}' yielded final result of type: {type(yielded_item)}")
-                        final_result_for_agent_history = yielded_item
+                        # Low priority capture - only if no higher priority results exist
+                        if final_result_for_agent_history is None and yielded_item is not None:
+                            final_result_for_agent_history = yielded_item
+                            self.logger.debug(f"Tool '{tool_name}': Captured other result of type {type(yielded_item)} for agent history: {str(yielded_item)[:100]}...")
                         
                         # Don't emit unknown types as content chunks - they should only appear in tool_end chunks
                 # Log what we captured as the final result after processing the async generator
-                logger.info(f"Tool '{tool_name}' async generator completed. Final result type: {type(final_result_for_agent_history)}, is None: {final_result_for_agent_history is None}")
+                if final_result_for_agent_history is not None:
+                    result_str = str(final_result_for_agent_history)
+                    self.logger.info(f"Tool '{tool_name}' async generator completed. Final result type: {type(final_result_for_agent_history)}, preview: {result_str[:100]}{'...' if len(result_str) > 100 else ''}")
+                else:
+                    self.logger.warning(f"Tool '{tool_name}' async generator completed but no meaningful result was captured for agent history!")
             else: # Direct, non-streaming result from tool
                 final_result_for_agent_history = raw_tool_output
-                logger.info(f"Tool '{tool_name}' returned direct result. Type: {type(final_result_for_agent_history)}")
+                self.logger.info(f"Tool '{tool_name}' returned direct result. Type: {type(final_result_for_agent_history)}")
                 # Note: Don't send tool results as content chunks since they get concatenated
                 # with agent responses. Tool results should only appear in tool_end chunks.
             
-            if should_stream_to_handler:
-                self.logger.debug(f"Streaming tool_end for {tool_name} (LLM ID: {current_tool_execution_id})")
+            if self.stream_handler:
+                self.logger.debug(f"Streaming tool_end for {tool_name} (LLM ID: {llm_tool_call_id})")
                 tool_end_result_display = serialize_tool_result(final_result_for_agent_history)
                 end_chunk = StreamChunk(
                     type=ChunkType.TOOL_END, role=MessageRole.TOOL, result=tool_end_result_display,
                     conversation_id=conversation_id, message_id=message_id, call_id=agent_call_id,
                     parent_call_id=agent_parent_call_id, root_call_id=agent_root_call_id,
                     agent_name=invoking_agent_name,
-                    execution_level=current_execution_level, tool_name=tool_name, tool_call_id=current_tool_execution_id,
+                    execution_level=current_execution_level, tool_name=tool_name, tool_call_id=llm_tool_call_id,
                     is_final_chunk=True,
                     tool_request_batch_id=tool_request_batch_id
                 )
-                self.logger.info(f"🏁 EMITTING TOOL_END CHUNK: {tool_name} (ID: {current_tool_execution_id}) result: {tool_end_result_display[:100]}")
+                self.logger.info(f"🏁 EMITTING TOOL_END CHUNK: {tool_name} (ID: {llm_tool_call_id}) result: {tool_end_result_display[:100]}")
                 await self.stream_handler(end_chunk)
 
         except ToolRetryFailedError as e_retry:
-            self.logger.error(f"Tool '{tool_name}' (Exec ID: {current_tool_execution_id}) failed after all retries: {e_retry.last_exception}", exc_info=False)
+            self.logger.error(f"Tool '{tool_name}' (Exec ID: {llm_tool_call_id}) failed after all retries: {e_retry.last_exception}", exc_info=False)
             err_msg = f"Tool '{tool_name}' failed after {e_retry.attempts} attempts. Last error: {e_retry.last_exception}"
             error_details_dict = {"message": err_msg, "type": type(e_retry.last_exception).__name__ if e_retry.last_exception else "RetryFailed", "details": str(e_retry.last_exception), "attempts": e_retry.attempts}
             if self.stream_handler:
@@ -546,15 +546,15 @@ class ToolExecutor:
                     conversation_id=conversation_id, message_id=message_id, call_id=agent_call_id,
                     parent_call_id=agent_parent_call_id, root_call_id=agent_root_call_id,
                     agent_name=invoking_agent_name,
-                    execution_level=current_execution_level, tool_name=tool_name, tool_call_id=current_tool_execution_id,
+                    execution_level=current_execution_level, tool_name=tool_name, tool_call_id=llm_tool_call_id,
                     tool_request_batch_id=tool_request_batch_id
                 )
                 try: await self.stream_handler(error_chunk)
                 except Exception as e_stream: self.logger.error(f"Error streaming retry-failed error chunk for {tool_name}: {e_stream}")
-            return ToolResponse(name=tool_name, llm_tool_call_id=current_tool_execution_id, error=err_msg, error_type=type(e_retry.last_exception).__name__ if e_retry.last_exception else "RetryFailed", details=error_details_dict, conversation_id=conversation_id, call_id=agent_call_id)
+            return ToolResponse(name=tool_name, llm_tool_call_id=llm_tool_call_id, error=err_msg, error_type=type(e_retry.last_exception).__name__ if e_retry.last_exception else "RetryFailed", details=error_details_dict, conversation_id=conversation_id, call_id=agent_call_id)
 
         except TimeoutError as e_timeout:
-            self.logger.warning(f"Tool '{tool_name}' (Exec ID: {current_tool_execution_id}) timed out: {e_timeout}")
+            self.logger.warning(f"Tool '{tool_name}' (Exec ID: {llm_tool_call_id}) timed out: {e_timeout}")
             err_msg = str(e_timeout)
             error_details_dict = {"message": err_msg, "type": "TimeoutError"}
             if self.stream_handler:
@@ -563,15 +563,15 @@ class ToolExecutor:
                     conversation_id=conversation_id, message_id=message_id, call_id=agent_call_id,
                     parent_call_id=agent_parent_call_id, root_call_id=agent_root_call_id,
                     agent_name=invoking_agent_name,
-                    execution_level=current_execution_level, tool_name=tool_name, tool_call_id=current_tool_execution_id,
+                    execution_level=current_execution_level, tool_name=tool_name, tool_call_id=llm_tool_call_id,
                     tool_request_batch_id=tool_request_batch_id
                 )
                 try: await self.stream_handler(error_chunk)
                 except Exception as e_stream: self.logger.error(f"Error streaming timeout error chunk for {tool_name}: {e_stream}")
-            return ToolResponse(name=tool_name, llm_tool_call_id=current_tool_execution_id, error=err_msg, error_type="TimeoutError", conversation_id=conversation_id, call_id=agent_call_id)
+            return ToolResponse(name=tool_name, llm_tool_call_id=llm_tool_call_id, error=err_msg, error_type="TimeoutError", conversation_id=conversation_id, call_id=agent_call_id)
 
         except asyncio.CancelledError as e_cancel:
-            self.logger.info(f"Tool '{tool_name}' (Exec ID: {current_tool_execution_id}) was cancelled: {e_cancel}")
+            self.logger.info(f"Tool '{tool_name}' (Exec ID: {llm_tool_call_id}) was cancelled: {e_cancel}")
             err_msg = f"Tool '{tool_name}' was cancelled."
             error_details_dict = {"message": err_msg, "type": "CancelledError", "details": str(e_cancel)}
             if self.stream_handler:
@@ -582,12 +582,12 @@ class ToolExecutor:
                     conversation_id=conversation_id, message_id=message_id, call_id=agent_call_id,
                     parent_call_id=agent_parent_call_id, root_call_id=agent_root_call_id,
                     agent_name=invoking_agent_name,
-                    execution_level=current_execution_level, tool_name=tool_name, tool_call_id=current_tool_execution_id,
+                    execution_level=current_execution_level, tool_name=tool_name, tool_call_id=llm_tool_call_id,
                     tool_request_batch_id=tool_request_batch_id
                 )
                 try: await self.stream_handler(error_chunk)
                 except Exception as e_stream: self.logger.error(f"Error streaming cancellation error chunk for {tool_name}: {e_stream}")
-            return ToolResponse(name=tool_name, llm_tool_call_id=current_tool_execution_id, result=None, error=err_msg, error_type="CancelledError", details={"reason": str(e_cancel)}, conversation_id=conversation_id, call_id=agent_call_id)
+            return ToolResponse(name=tool_name, llm_tool_call_id=llm_tool_call_id, result=None, error=err_msg, error_type="CancelledError", details={"reason": str(e_cancel)}, conversation_id=conversation_id, call_id=agent_call_id)
         
         except Exception as e:
             self.logger.error(f"Error during execution of tool {tool_name}: {e}", exc_info=True)
@@ -599,7 +599,7 @@ class ToolExecutor:
                     conversation_id=conversation_id, message_id=message_id, call_id=agent_call_id,
                     parent_call_id=agent_parent_call_id, root_call_id=agent_root_call_id,
                     agent_name=invoking_agent_name,
-                    execution_level=current_execution_level, tool_name=tool_name, tool_call_id=current_tool_execution_id,
+                    execution_level=current_execution_level, tool_name=tool_name, tool_call_id=llm_tool_call_id,
                     tool_request_batch_id=tool_request_batch_id
                 )
                 try:
@@ -608,16 +608,16 @@ class ToolExecutor:
                     self.logger.error(f"Error streaming execution error chunk for {tool_name}: {e_stream}")
             
             return ToolResponse(
-                name=tool_name, llm_tool_call_id=current_tool_execution_id, result=None, error=err_msg, error_type=type(e).__name__, 
+                name=tool_name, llm_tool_call_id=llm_tool_call_id, result=None, error=err_msg, error_type=type(e).__name__, 
                 details={"exception_str": str(e)}, conversation_id=conversation_id, call_id=agent_call_id
             )
         finally:
-            self._cancellation_events.pop(current_tool_execution_id, None)
-            self._running_tasks.pop(current_tool_execution_id, None)
-            self.logger.debug(f"Cleaned up cancellation resources for tool exec ID: {current_tool_execution_id}")
+            self._cancellation_events.pop(llm_tool_call_id, None)
+            self._running_tasks.pop(llm_tool_call_id, None)
+            self.logger.debug(f"Cleaned up cancellation resources for tool exec ID: {llm_tool_call_id}")
 
         return ToolResponse(
-            name=tool_name, result=final_result_for_agent_history, llm_tool_call_id=current_tool_execution_id, 
+            name=tool_name, result=final_result_for_agent_history, llm_tool_call_id=llm_tool_call_id, 
             conversation_id=conversation_id, call_id=agent_call_id
         )
 
@@ -635,7 +635,6 @@ class ToolExecutor:
         self.logger.debug(f"Executing {len(tool_calls)} tools concurrently for agent_call_id: {agent_call_id}")
         tasks = []
         # Generate a shared batch ID if multiple tools are invoked concurrently
-        import uuid
         batch_id: str | None = f"batch_{uuid.uuid4().hex[:8]}" if len(tool_calls) > 1 else None
         for llm_tc_id, tool_info in tool_calls.items():
             task = self.execute_tool(

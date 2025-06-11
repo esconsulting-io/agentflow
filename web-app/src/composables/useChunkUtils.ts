@@ -1,4 +1,4 @@
-import type { BaseStreamChunk, StreamChunk, ExecutionContext } from '@/types/api'
+import type { StreamChunk } from '@/types/api'
 
 /**
  * Utility composable for working with stream chunks that include execution_context
@@ -156,7 +156,6 @@ export function useChunkUtils() {
    * Create a unique key for timeline grouping
    */
   const getTimelineGroupKey = (chunk: any): string => {
-    const executionContext = chunk.execution_context
     
     if (isToolChunk(chunk as StreamChunk)) {
       return `tool_${getToolCallId(chunk) || getCallId(chunk)}`

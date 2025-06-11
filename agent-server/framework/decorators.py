@@ -1017,7 +1017,7 @@ def _create_sub_agent_wrapper_factory() -> Callable:
             # CRITICAL FIX: Inherit stream_handler from the calling agent
             # The target_master_agent is the agent that called this sub-agent
             if should_stream_sub_agent and hasattr(target_master_agent, '_stream_handler') and target_master_agent._stream_handler:
-                logger.info(f"🔗 INHERITING STREAM_HANDLER: Sub-agent '{sub_agent_instance.name}' inheriting stream_handler from '{target_master_agent.name}'")
+                logger.debug(f"🔗 INHERITING STREAM_HANDLER: Sub-agent '{sub_agent_instance.name}' inheriting stream_handler from '{target_master_agent.name}'")
                 sub_agent_instance.set_stream_handler(target_master_agent._stream_handler)
             else:
                 logger.warning(f"⚠️ NO STREAM_HANDLER: Sub-agent '{sub_agent_instance.name}' will NOT inherit stream_handler (stream={should_stream_sub_agent}, has_handler={hasattr(target_master_agent, '_stream_handler') and target_master_agent._stream_handler is not None})")

@@ -177,6 +177,34 @@ const liveSubAgentTimelines = computed(() => props.subAgentTimelines);
                        v-html="getMarkedContent(asContent(eventItem).text)">
                   </div>
 
+                  <!-- NEW: Intermediate Result Display (Blue) -->
+                  <div v-else-if="eventItem.type === 'intermediate_result'" 
+                       class="bg-white rounded-xl border border-blue-200 overflow-hidden mb-4">
+                    <div class="bg-gradient-to-r from-blue-50 to-blue-100 px-4 py-2 border-b border-blue-200">
+                      <div class="flex items-center space-x-2">
+                        <span class="text-xs font-semibold text-blue-700 uppercase tracking-wide">Intermediate Result</span>
+                      </div>
+                    </div>
+                    <div class="p-4">
+                      <div class="prose prose-gray max-w-none" v-html="getMarkedContent(asContent(eventItem).text)"></div>
+                    </div>
+                  </div>
+
+                  <!-- NEW: Final Result Display (Green) -->
+                  <div v-else-if="eventItem.type === 'final_result'" 
+                       class="bg-white rounded-xl border border-gray-200 overflow-hidden mb-4">
+                    <div class="bg-gradient-to-r from-emerald-50 to-green-50 px-4 py-2 border-b border-emerald-200">
+                      <div class="flex items-center space-x-2">
+                        <span class="text-xs font-semibold text-emerald-700 uppercase tracking-wide">Final Result</span>
+                      </div>
+                    </div>
+                    <div class="p-4">
+                      <div class="p-3 rounded-lg border bg-gray-50 border-gray-200 max-h-96 overflow-y-auto">
+                        <div class="prose prose-gray max-w-none" v-html="getMarkedContent(asContent(eventItem).text)"></div>
+                      </div>
+                    </div>
+                  </div>
+
                   <EnhancedStageBlock
                     v-if="eventItem.type === 'planning_summary' && eventItem.data"
                     stage-type="planning_content"
@@ -209,7 +237,6 @@ const liveSubAgentTimelines = computed(() => props.subAgentTimelines);
                       :expanded-tools="props.expandedTools" 
                       :sub-agent-timelines="messageIndex === messages.length - 1 ? liveSubAgentTimelines : message.subAgentTimelines" 
                       @toggle-tool-expansion="$emit('toggleToolExpansion', $event)" 
-                      @retry-tool-call="$emit('retryToolCall', $event)" 
                       :pretty-print-fn="props.prettyPrintFn"
                       :grouped-tool-responses="asTool(eventItem).groupedToolResponses"
                     />

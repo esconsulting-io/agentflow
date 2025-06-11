@@ -1,4 +1,3 @@
-import { computed } from 'vue';
 import { 
     IconName, IconVariant, IconColor, BackendIconSpec, ResolvedIcon,
     OUTLINE_ICONS, SOLID_ICONS, DEFAULT_ICONS 

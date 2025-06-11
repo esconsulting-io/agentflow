@@ -385,18 +385,12 @@ class BaseAgent(PlanningMixin, ThinkingMixin, ReflectionMixin):
         ):
             # _emit_chunk will use self.current_... if chunk fields are not set
             # and will enrich with sequence numbers, timestamp, etc.
+
             await self._emit_chunk(chunk) 
             
-            # Only yield chunks if no stream handler is set (master agent)
-            # Sub-agents send chunks through stream handler to avoid duplication
-            # BUT they still need to yield for tool executor to collect results
-            if not self._stream_handler:
-                yield chunk
-            else:
-                # Sub-agent: only yield content chunks for tool executor result collection
-                # Don't yield display chunks to avoid duplication in stream
-                if chunk.type == ChunkType.CONTENT and chunk.role == MessageRole.ASSISTANT:
-                    yield chunk
+            # Master agents: yield all chunks (conversation manager needs them)
+            # Sub-agents: yield all chunks (tool executor will pick what it needs for result collection)
+            yield chunk
 
     async def _run_conversation(
         self,
@@ -466,8 +460,8 @@ class BaseAgent(PlanningMixin, ThinkingMixin, ReflectionMixin):
                     stream=True,
                     llm_config_override=turn_llm_config_override
                 ):
-                    # Enrich and emit planning chunks through _emit_chunk instead of yielding
-                    await self._emit_chunk(chunk)
+                    # Let run() method handle emission to avoid duplication
+                    yield chunk
 
                     if chunk.type == ChunkType.PLANNING_DATA and isinstance(chunk.content, str):
                         accumulated_planning_json_str += chunk.content # In case direct parsing is needed from raw data
@@ -603,8 +597,8 @@ class BaseAgent(PlanningMixin, ThinkingMixin, ReflectionMixin):
                             stream=True,
                             llm_config_override=turn_llm_config_override
                         ):
-                            # Enrich and emit thinking chunks through _emit_chunk instead of yielding
-                            await self._emit_chunk(chunk)
+                            # Let run() method handle emission to avoid duplication
+                            yield chunk
 
                             if chunk.type == ChunkType.THINKING_RESULT and chunk.result:
                                 if isinstance(chunk.result, dict):
@@ -655,104 +649,79 @@ class BaseAgent(PlanningMixin, ThinkingMixin, ReflectionMixin):
             # This response needs to be reflected upon if reflection is enabled.
             logger.debug(f"SCENARIO 2: Direct response path - no tool calls. Content length: {len(assistant_content_original) if assistant_content_original else 0}")
             current_candidate_content = assistant_content_original
-            reflection_passed_or_not_enabled = True # Default to true, set to false if reflection runs and is inadequate
-            final_reflection_outcome: Optional[ReflectionOutcome] = None
-            reflection_error_from_stream: Optional[str] = None
-
-            # --- Emit candidate content immediately (attempt N) ---
+            
+            # Per user requirements, send the final response *before* reflection begins.
             if current_candidate_content:
-                yield StreamChunk(
-                    type=ChunkType.CONTENT,
+                final_chunk_type = ChunkType.SUB_AGENT_FINAL_RESPONSE if execution_level == ExecutionLevel.SUB_AGENT else ChunkType.AGENT_RESPONSE_FINAL
+                final_response_chunk = StreamChunk(
+                    type=final_chunk_type,
                     role=MessageRole.ASSISTANT,
                     content=current_candidate_content,
-                    reflection_attempt=reflection_attempt,
-                    is_final_chunk=False,
+                    is_final_chunk=False, # This is not the end of the stream if reflection follows
                     **agent_chunk_context
                 )
+                # Don't call _emit_chunk here - let the run method handle emission to avoid duplication
+                # The run method will receive this chunk and call _emit_chunk() once
+                yield final_response_chunk
                 current_messages_for_turn.append({"role": MessageRole.ASSISTANT.value, "content": current_candidate_content})
 
+            # Now, reflect on the answer that was just sent.
             use_reflection = enable_reflection_override if enable_reflection_override is not None else self.has_reflection
-            if use_reflection and current_candidate_content: 
-                # START/END chunks are now handled by self.reflect(stream=True)
-                history_for_reflection = current_messages_for_turn[:] 
+            reflection_passed = True # Default to true; only set to false if reflection runs and fails.
+            
+            if use_reflection and current_candidate_content:
+                final_reflection_outcome: Optional[ReflectionOutcome] = None
+                reflection_error_from_stream: Optional[str] = None
+                history_for_reflection = current_messages_for_turn[:]
                 
-                logger.info(f"Starting reflection phase for agent '{self.name}' on response: '{current_candidate_content[:100]}{'...' if len(current_candidate_content) > 100 else ''}' (effective_setting={use_reflection}, override={enable_reflection_override})")
-                
+                logger.info(f"Starting reflection phase for agent '{self.name}' on response: '{current_candidate_content[:100]}{'...' if len(current_candidate_content) > 100 else ''}'")
+
                 try:
                     async for chunk in self.reflect(
                         original_user_query=message, 
                         conversation_history=history_for_reflection,
                         agent_answer=current_candidate_content, 
                         execution_context={**agent_chunk_context, "reflection_attempt": reflection_attempt},
-                        stream=True, # Ensure we call the streaming version
+                        stream=True,
                         llm_config_override=turn_llm_config_override
                     ):
-                        # Enrich and emit reflection chunks through _emit_chunk instead of yielding
-                        await self._emit_chunk(chunk)
-
+                        # Let run() method handle emission to avoid duplication
+                        yield chunk
                         if chunk.type == ChunkType.REFLECTION_RESULT and chunk.result:
                             if isinstance(chunk.result, dict):
                                 final_reflection_outcome = ReflectionOutcome(**chunk.result)
-                            # No need for elif isinstance(chunk.result, ReflectionOutcome) if it's always model_dumped
                         elif chunk.type == ChunkType.ERROR and chunk.error:
                             reflection_error_from_stream = chunk.error.get("message") if isinstance(chunk.error, dict) else str(chunk.error)
                     
                     if reflection_error_from_stream:
-                        logger.error(f"Error received from reflection stream: {reflection_error_from_stream}")
-                        reflection_passed_or_not_enabled = True # Default to pass if reflection stream itself errors
+                        logger.error(f"Error from reflection stream: {reflection_error_from_stream}")
+                        reflection_passed = True # Default to pass if reflection itself errors to prevent loops
                     elif final_reflection_outcome:
-                        if final_reflection_outcome.error:
-                            logger.error(f"Reflection completed with an error in its outcome: {final_reflection_outcome.error}")
-                            reflection_passed_or_not_enabled = True # Pass if outcome has error (to avoid loop on reflection internal error)
-                        else:
-                            reflection_passed_or_not_enabled = final_reflection_outcome.is_adequate
-                            if final_reflection_outcome.refined_response:
-                                current_candidate_content = final_reflection_outcome.refined_response 
-                                logger.info(f"Reflection Completed: Response refined, is_adequate={final_reflection_outcome.is_adequate}")
-                            else:
-                                logger.info(f"Reflection Completed: No refinement needed, is_adequate={final_reflection_outcome.is_adequate}")
-                    # If no outcome and no stream error (e.g. skipped), reflection_passed_or_not_enabled remains True
+                        reflection_passed = final_reflection_outcome.is_adequate
+                        logger.info(f"Reflection completed. Adequate: {reflection_passed}")
+                        if not reflection_passed and final_reflection_outcome.critique:
+                            critique_msg = f"[Self-Reflection Critique]: {final_reflection_outcome.critique}"
+                            current_messages_for_turn.append({"role": MessageRole.SYSTEM.value, "content": critique_msg})
                     else:
-                        logger.info("Reflection Completed: Stream completed without a result object")
+                        logger.info("Reflection stream completed without a result object.")
 
-                except Exception as e_reflect_consume: 
-                    logger.error(f"Error consuming reflection stream in BaseAgent: {e_reflect_consume}", exc_info=True)
-                    # Yield a generic error from BaseAgent if consumption itself fails
-                    # This error chunk is from BaseAgent, not the mixin.
-                    base_agent_error_chunk = StreamChunk(
-                        type=ChunkType.ERROR, 
-                        error={"message": f"BaseAgent error processing reflection stream: {str(e_reflect_consume)}", "type": "InternalError"}, 
-                        role=MessageRole.SYSTEM, 
-                        **agent_chunk_context
+                except Exception as e_reflect_consume:
+                    logger.error(f"Error consuming reflection stream: {e_reflect_consume}", exc_info=True)
+                    yield create_error_chunk(
+                        error_message=f"Error processing reflection: {str(e_reflect_consume)}",
+                        error_type="InternalError",
+                        execution_context=agent_chunk_context
                     )
-                    yield base_agent_error_chunk
-                    reflection_passed_or_not_enabled = True # Let agent proceed with original content
+                    reflection_passed = True # Let agent proceed to avoid error loops
             
-            # Decision point: stream final content and break, or continue loop if reflection deemed inadequate
-            if reflection_passed_or_not_enabled:
-                # The last emitted CONTENT chunk is the final answer; mark turn complete.
-                break 
-            else: # Reflection occurred and deemed content inadequate (final_reflection_outcome exists and is_adequate is False)
-                if final_reflection_outcome and final_reflection_outcome.critique: # Add the latest critique to history
-                    critique_msg_for_history = f"[Self-Reflection Critique on previous attempt]: {final_reflection_outcome.critique}"
-                    current_messages_for_turn.append({"role": MessageRole.SYSTEM.value, "content": critique_msg_for_history})
-                
-                if llm_turn >= self.MAX_TURNS:
-                    logger.warning(f"MAX_TURNS reached. Last response after reflection (is_adequate=False) will be emitted with a warning. Content: {current_candidate_content[:100]}...")
-                    yield StreamChunk(type=ChunkType.SYSTEM, content="Warning: Max conversation turns reached; last response did not pass self-reflection. Displaying best available response.", role=MessageRole.SYSTEM, **agent_chunk_context)
-                    if current_candidate_content: 
-                        yield StreamChunk(type=ChunkType.CONTENT, role=MessageRole.ASSISTANT, content=current_candidate_content, **agent_chunk_context)
-                        # Only add to history if it wasn't the original_assistant_content that was already added or if it was refined.
-                        # This part can be tricky; current_candidate_content *is* the one to show.
-                        # It might already be in current_messages_for_turn if it was the original and no refinement happened.
-                        # For simplicity, let's ensure the version being sent to user is what's in history if we break.
-                        if not any(msg["role"] == MessageRole.ASSISTANT.value and msg["content"] == current_candidate_content for msg in current_messages_for_turn):
-                             current_messages_for_turn.append({"role": MessageRole.ASSISTANT.value, "content": current_candidate_content})
-                    break 
-                else:
-                    reflection_attempt += 1
-                    llm_turn += 1
-                    yield StreamChunk(type=ChunkType.SYSTEM, content="Attempting to generate a new response based on reflection critique.", role=MessageRole.SYSTEM, **agent_chunk_context)
+            # If reflection passed (or was disabled), end the turn.
+            if reflection_passed:
+                break
+            
+            # If reflection failed, continue the loop for another LLM turn.
+            llm_turn += 1
+            reflection_attempt += 1
+            yield StreamChunk(type=ChunkType.SYSTEM, content="Response was not adequate. Continuing based on reflection.", role=MessageRole.SYSTEM, **agent_chunk_context)
         
         # Emit stream end
         yield StreamChunk(

@@ -66,10 +66,12 @@ export interface DisplayableTimelineEvent {
     | 'tool_call_block'
     | 'planning_summary'
     | 'thinking_summary'
-    | 'reflection_summary';
+    | 'reflection_summary'
+    | 'intermediate_result'
+    | 'final_result';
   timestamp: number; // Milliseconds UTC, parsed directly from the corresponding backend chunk's `timestamp`.
   data: 
-    | { text: string, originalChunkId?: string } // For content_segment
+    | { text: string, originalChunkId?: string } // For content_segment, intermediate_result, final_result
     | { groupedToolResponses: GroupedToolResponse[] } // For tool_call_block
     | StreamingStageData // For planning_summary, thinking_summary, reflection_summary
   originalChunkIds?: string[];

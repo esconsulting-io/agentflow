@@ -39,7 +39,6 @@ const {
 const {
   hasFinalContentStarted,
   sendMessage,
-  retryToolCall,
   prettyPrint,
   clearPendingIndicator,
   setIndicator
@@ -147,7 +146,6 @@ onUnmounted(() => {
           :reflection-state="reflectionState"
           :suggestions="suggestions"
           @toggle-tool-expansion="toggleToolResult"
-          @retry-tool-call="retryToolCall"
           @suggestion-click="newMessage = $event; debouncedSubmit?.()"
           :pretty-print-fn="prettyPrint"
         />

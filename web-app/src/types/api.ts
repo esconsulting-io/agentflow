@@ -236,6 +236,12 @@ export interface SubAgentFinalResponseChunk extends BaseStreamChunk {
   content: string;
 }
 
+// NEW: Agent response final chunk for master agents
+export interface AgentResponseFinalChunk extends BaseStreamChunk {
+  type: 'agent_response_final';
+  content: string;
+}
+
 // UPDATED: Status chunk interface
 export interface StatusChunk extends BaseStreamChunk {
   type: 'status';
@@ -343,6 +349,7 @@ export type StreamChunk =
   | SubAgentStepChunk
   | SubAgentEndChunk
   | SubAgentFinalResponseChunk
+  | AgentResponseFinalChunk
   | StatusChunk
   | SystemChunk
   | ResearchStartChunk

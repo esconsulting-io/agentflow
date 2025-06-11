@@ -1,60 +1,35 @@
 <template>
   <div 
     ref="containerRef"
-    :style="containerStyle"
     class="performant-timeline"
   >
-    <!-- Virtual scrolling spacer -->
-    <div :style="spacerStyle">
-      <!-- Only render visible timeline events -->
-      <div 
-        v-for="virtualItem in virtualItems" 
-        :key="`virtual-${virtualItem.index}`"
-        :style="getVirtualItem(virtualItem).style"
-        class="virtual-timeline-item"
-      >
-        <!-- Lazy-loaded timeline event -->
-        <TimelineEventRenderer
-          v-if="shouldLoadEvent(virtualItem.index)"
-          :event="getVirtualItem(virtualItem).item"
-          :index="virtualItem.index"
-          :nesting-level="nestingLevel"
-          :parent-group-id="parentGroupId"
-          :expanded-sections="expandedSections"
-          :expanded-tools="expandedTools"
-          @toggle-section="$emit('toggle-section', $event)"
-          @toggle-tool="$emit('toggle-tool', $event)"
-        />
-        
-        <!-- Skeleton placeholder for non-loaded items -->
-        <TimelineEventSkeleton
-          v-else
-          :height="itemHeight"
-        />
-      </div>
+    <!-- Direct rendering without virtual scrolling for debugging -->
+    <div v-for="(event, index) in chronologicalEvents" :key="event.id || index">
+      <TimelineEventRenderer
+        :event="event"
+        :index="index"
+        :nesting-level="nestingLevel"
+        :parent-group-id="parentGroupId"
+        :expanded-sections="expandedSections"
+        :expanded-tools="expandedTools"
+        :sub-agent-timelines="subAgentTimelines"
+        @toggle-section="$emit('toggle-section', $event)"
+        @toggle-tool="$emit('toggle-tool', $event)"
+      />
     </div>
-    
-    <!-- Performance stats overlay (development only) -->
-    <PerformanceStatsOverlay
-      v-if="showPerformanceStats && isDevelopment"
-      :virtual-stats="virtualScrollStats"
-      :lazy-stats="lazyLoadingStats"
-      :memo-stats="memoizationStats"
-      class="absolute top-0 right-0 m-4"
-    />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch, onMounted } from 'vue'
+import { computed, ref, onMounted } from 'vue'
 import { useVirtualScrolling } from '@/composables/useVirtualScrolling'
-import { useLazyLoading } from '@/composables/useLazyLoading'
 import { useMemoryManagement, memoizedTimelineProcessing } from '@/utils/memoization'
-import { isSupportedStage } from '@/utils/stageRegistry'
+
+import type { TimelineEvent, TimelineToolEvent } from '@/components/chat/composables/useToolStateandLogic'
+import type { GroupedToolResponse } from '@/components/chat/composables/useChatState'
 
 // Import child components
 import TimelineEventRenderer from './TimelineEventRenderer.vue'
-import TimelineEventSkeleton from './TimelineEventSkeleton.vue'
 import PerformanceStatsOverlay from './PerformanceStatsOverlay.vue'
 
 // Props
@@ -79,6 +54,82 @@ const emit = defineEmits<{
   'toggle-tool': [payload: any]
 }>()
 
+// --- Event Grouping Logic (from AgentTimelineDisplay) ---
+type TimelineToolGroupEvent = {
+  id: string;
+  type: 'timeline_tool_group';
+  group: GroupedToolResponse;
+  timestamp?: number;
+};
+
+const groupedEvents = computed((): Array<TimelineEvent | TimelineToolGroupEvent> => {
+  const events = props.timelineEvents;
+  
+  if (!events) return [];
+  const result: Array<TimelineEvent | TimelineToolGroupEvent> = [];
+  let i = 0;
+  while (i < events.length) {
+    const event = events[i];
+
+    if (event.type === 'tool') {
+      const toolEvent = event as TimelineToolEvent;
+      if (toolEvent.data.execution_context?.execution_level === 'sub_agent') {
+        result.push(event);
+        i++;
+        continue;
+      }
+      
+      const batch: TimelineToolEvent[] = [toolEvent];
+      let j = i + 1;
+      const batchId = toolEvent.data.tool_request_batch_id;
+
+      if (batchId) {
+        while (j < events.length && events[j].type === 'tool') {
+          const lookaheadEvent = events[j] as TimelineToolEvent;
+          if (lookaheadEvent.data.tool_request_batch_id === batchId && lookaheadEvent.data.execution_context?.execution_level !== 'sub_agent') {
+            batch.push(lookaheadEvent);
+            j++;
+          } else {
+            break;
+          }
+        }
+      }
+
+      const calls = batch.map(e => e.data);
+      const status = calls.some(c => c.status === 'error') ? 'error' :
+                     calls.some(c => c.status === 'processing') ? 'processing' :
+                     calls.every(c => c.status === 'completed') ? 'completed' : 'mixed';
+
+      const toolGroup: GroupedToolResponse = {
+        id: `sub-tool-group-${toolEvent.id}`,
+        type: 'tool',
+        name: calls.length > 1 ? `${calls.length} Tool Calls` : calls[0].name,
+        icon: null,
+        count: calls.length,
+        status: status,
+        calls: calls,
+        subAgentCall: undefined,
+      };
+      
+      const earliestTimestamp = Math.min(...batch.map(e => e.timestamp || Date.now()));
+      
+      result.push({
+        id: toolGroup.id,
+        type: 'timeline_tool_group',
+        group: toolGroup,
+        timestamp: earliestTimestamp,
+      });
+
+      i = j;
+      continue;
+    }
+
+    result.push(event);
+    i++;
+  }
+  return result;
+});
+
 // Configuration
 const itemHeight = props.virtualScrollConfig?.itemHeight || 100 // Average height per timeline event
 const containerHeight = props.virtualScrollConfig?.containerHeight || 600
@@ -86,17 +137,15 @@ const overscan = props.virtualScrollConfig?.overscan || 5
 
 const isDevelopment = import.meta.env.DEV
 
-// Memoized chronological processing
+// Memoized chronological processing, now with grouping
 const chronologicalEvents = computed(() => 
-  memoizedTimelineProcessing(props.timelineEvents)
+  memoizedTimelineProcessing(groupedEvents.value)
 )
 
 // Virtual scrolling setup
 const {
   containerRef,
   virtualItems,
-  totalHeight,
-  offsetY,
   containerStyle,
   spacerStyle,
   getVirtualItem,
@@ -108,52 +157,20 @@ const {
   overscan
 })
 
-// Lazy loading setup
-const {
-  registerLazyItem,
-  shouldLoad,
-  getLoadingStats
-} = useLazyLoading({
-  threshold: 0.1,
-  rootMargin: '100px',
-  triggerOnce: false // Allow re-loading when scrolling back
-})
-
 // Memory management
 const {
   startPeriodicCleanup,
   getCacheStats
 } = useMemoryManagement()
 
-// Check if an event should be loaded
-const shouldLoadEvent = (index: number): boolean => {
-  const eventId = `timeline-event-${index}`
-  return shouldLoad(eventId)
-}
-
 // Performance statistics
 const virtualScrollStats = computed(() => getVirtualScrollStats())
-const lazyLoadingStats = computed(() => getLoadingStats())
 const memoizationStats = computed(() => getCacheStats())
-
-// Register lazy loading for visible items
-watch(virtualItems, (newItems) => {
-  newItems.forEach((item) => {
-    const eventId = `timeline-event-${item.index}`
-    registerLazyItem(eventId)
-  })
-}, { immediate: true })
 
 // Lifecycle
 onMounted(() => {
   // Start memory cleanup
   startPeriodicCleanup()
-  
-  // Register initial visible items for lazy loading
-  virtualItems.value.forEach((item) => {
-    const eventId = `timeline-event-${item.index}`
-    registerLazyItem(eventId)
-  })
 })
 
 // Public methods for external control
@@ -161,7 +178,7 @@ defineExpose({
   scrollToIndex,
   getStats: () => ({
     virtualScroll: virtualScrollStats.value,
-    lazyLoading: lazyLoadingStats.value,
+    lazyLoading: {},
     memoization: memoizationStats.value
   })
 })

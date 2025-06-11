@@ -236,22 +236,10 @@ class BaseTool:
             The direct result of the tool if stream=False and the tool returns a single item,
             or an AsyncGenerator yielding dictionaries or StreamChunk objects if stream=True.
         """
-        print(f"🚨 ABSOLUTE FIRST LINE: BaseTool.execute() for '{self.name}'")
-        print(f"🚨 LINE 2: About to call logger.info")
         logger.info(f"🔧 BaseTool.execute() STARTED for tool '{self.name}'")
-        print(f"🚨 LINE 3: logger.info completed successfully")
-        print(f"🚨 LINE 4: About to call logger.debug")
-        logger.debug(
-            f"Executing tool '{self.name}' ({self.callable_type.value if isinstance(self.callable_type, Enum) else self.callable_type}) with args: {args}. Context: conv={conversation_id}, msg={message_id}, agent_call={invoking_agent_call_id}, llm_tool_call={llm_tool_call_id}, stream_hint={stream}"
-        )
-        print(f"🚨 LINE 5: logger.debug completed, about to copy args")
 
         tool_kwargs = args.copy()
-        print(f"🚨 LINE 6: args.copy() completed")
-        logger.info(f"🔧 Setting up tool_kwargs for '{self.name}'")
-        print(f"🚨 LINE 7: About to try block")
         try:
-            print(f"🚨 LINE 8: INSIDE TRY BLOCK!")
             logger.info(f"🔧 Getting function signature for '{self.name}'")
             func_signature = inspect.signature(self.func)
             tool_params = func_signature.parameters
@@ -272,12 +260,7 @@ class BaseTool:
             if "invoking_agent_name" in tool_params:
                 tool_kwargs["invoking_agent_name"] = invoking_agent_name
             
-            logger.info(f"🔧 Context injection complete for '{self.name}'. Final kwargs keys: {list(tool_kwargs.keys())}")
-            
             # Execute the actual tool function (sync or async)
-            logger.info(f"🔧 About to call tool function '{self.name}'. Function type check...")
-            logger.info(f"🔧 inspect.isasyncgenfunction(self.func): {inspect.isasyncgenfunction(self.func)}")
-            logger.info(f"🔧 asyncio.iscoroutinefunction(self.func): {asyncio.iscoroutinefunction(self.func)}")
             if inspect.isasyncgenfunction(self.func):
                 # For async generator functions, we return the generator object itself.
                 # The ToolExecutor is responsible for iterating over it.
@@ -286,22 +269,16 @@ class BaseTool:
 
             elif asyncio.iscoroutinefunction(self.func):
                 # For regular async functions, await the call
-                logger.info(f"🔧 AWAITING regular async function '{self.name}'...")
                 tool_output = await self.func(**tool_kwargs)
-                logger.info(f"🔧 ✅ Regular async function '{self.name}' completed successfully")
             else:
                 # For sync functions, run in executor
-                logger.info(f"🔧 RUNNING sync function '{self.name}' in executor...")
                 loop = asyncio.get_running_loop()
                 tool_output = await loop.run_in_executor(
                     None, lambda kw=tool_kwargs: self.func(**kw)
                 )
-                logger.info(f"🔧 ✅ Sync function '{self.name}' completed successfully")
-            logger.debug(f"Tool '{self.name}' raw execution finished. Output type: {type(tool_output)}")
             logger.info(f"🔧 ✅ Tool function execution completed for '{self.name}'. Processing output...")
 
             if stream:
-                logger.info(f"🔧 Stream=True requested for '{self.name}'. Checking output type...")
                 if inspect.isasyncgen(tool_output):
                     logger.debug(f"Tool '{self.name}' returned an async generator. Returning it directly.")
                     # This path should now be less common due to the explicit handling above,
@@ -363,14 +340,11 @@ class BaseTool:
                     return tool_output
 
         except Exception as e:
-            print(f"🚨 EXCEPTION CAUGHT in execute() for '{self.name}': {e}")
             logger.error(
                 f"Exception during execution of tool '{self.name}': {e}",
                 exc_info=True,
             )
             raise
-        
-        print(f"🚨 END OF EXECUTE METHOD for '{self.name}' - this should not be reached normally")
 
     async def __call__(self, **kwargs: Any) -> Any:
         """

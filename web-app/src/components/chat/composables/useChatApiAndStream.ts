@@ -98,7 +98,10 @@ function computeGroupedTools(
 ): GroupedToolResponse[] {
   if (!toolResponses || toolResponses.length === 0) return [];
 
-  const topLevel = toolResponses.filter(tr => !tr.parent_tool_call_id && tr.execution_context?.agent_name === PRIMARY_AGENT_NAME);
+  // Top-level calls are those that have no parent_tool_call_id.
+  // Include both master-agent standard tools and sub-agent invocations so that
+  // the UI can render a container for sub-agent timelines.
+  const topLevel = toolResponses.filter(tr => !tr.parent_tool_call_id);
   if (topLevel.length === 0) return [];
 
   // Build map keyed by batch id (or unique per call)
@@ -230,7 +233,14 @@ export function useChatApiAndStream({
 
   // Helper functions for unified DisplayableTimelineEvent management
   const findStageEvent = (message: Message, eventType: 'planning_summary' | 'thinking_summary' | 'reflection_summary'): DisplayableTimelineEvent | undefined => {
-    return message.displayableEvents?.find(event => event.type === eventType);
+    // Find the most recent event of the given type (highest timestamp)
+    const events = message.displayableEvents?.filter(event => event.type === eventType);
+    if (!events || events.length === 0) return undefined;
+    
+    // Return the event with the highest timestamp (most recent)
+    return events.reduce((latest, current) => 
+      current.timestamp > latest.timestamp ? current : latest
+    );
   };
 
   const createStreamingStageEvent = (message: Message, eventType: 'planning_summary' | 'thinking_summary' | 'reflection_summary', id: string, timestamp: number) => {
@@ -264,7 +274,8 @@ export function useChatApiAndStream({
   };
 
   // --- Constants moved from ChatInterface ---
-  const MAX_BUFFER_SIZE = 1024 * 1024;
+  const MAX_BUFFER_SIZE = 10 * 1024 * 1024; // Increased to 10MB for very long conversations
+  const BUFFER_WARNING_SIZE = 5 * 1024 * 1024; // Warn at 5MB
 
   // --- Tracking for thinking indicator timing ---
   const thinkingIndicatorStartTime = ref<number | null>(null);
@@ -376,57 +387,28 @@ export function useChatApiAndStream({
       // Alternatively, `targetMessage.toolResponses` can serve as this temporary store before being finalized into `displayableEvents`.
       // Let's refine `targetMessage.toolResponses` to ensure it has all necessary fields including `tool_request_batch_id`.
 
-      const routeToUpdateSubAgentContent = 
-        agentName !== PRIMARY_AGENT_NAME && agentName !== 'Unknown' ||
-        (data.type === 'tool_start' || data.type === 'tool_end') && parentCallId ||
-        (data.type === 'tool_progress' && data.tool_call_id); // Route tool progress to tool containers
+      // --- Chunk Routing ---
+      // Determine if chunk belongs to a sub-agent timeline or the main message body.
+      // A chunk belongs to a sub-agent if it has a `parent_call_id`, which links it
+      // to the master agent's tool call that invoked the sub-agent.
+      const isSubAgentChunk = !!parentCallId;
 
-      DEBUG && console.log(`[API Stream] Chunk type: ${data.type}, ExecutionLevel: ${executionLevel}, Agent: ${agentName}, ParentCallId: ${parentCallId}, routeToUpdateSubAgentContent: ${routeToUpdateSubAgentContent}`);
-
-      if (routeToUpdateSubAgentContent) {
-          console.log(`[DEBUG ROUTING] Routing ${data.type} chunk from ${agentName} to updateSubAgentContent`);
-          updateSubAgentContent(targetMessage, data);
-          
-          // Handle tool progress specifically
-          if (data.type === 'tool_progress') {
-              console.log(`[DEBUG ROUTING] Also routing tool_progress chunk to updateToolProgress`);
-              updateToolProgress(targetMessage, data);
-          }
-          
-          // Indicator logic for sub-agent's internal phases
-          if (data.agent_name && data.agent_name !== PRIMARY_AGENT_NAME) {
-              const subAgentDisplayName = getAgentDisplayName(data);
-              if (data.type === 'tool_start' && 'tool_name' in data) {
-                  const toolName = (data as ToolStartChunk).tool_name || 'tool';
-                  setIndicator(`Running ${toolName}…`, 'tool');
-              } else if (data.type === 'tool_end') {
-                  // When that tool finishes, revert indicator back to executing the sub-agent itself
-                  setIndicator(`Executing ${subAgentDisplayName}…`, 'sub_agent_icon');
-              }
-              if (isThinkingChunk(data)) {
-                  if (data.type === 'thinking_start') setIndicator(`Thinking (${subAgentDisplayName})...`, 'thinking_start');
-                  else if (data.type === 'thinking_end') setIndicator(`Executing ${subAgentDisplayName}...`, 'sub_agent_icon'); 
-              } else if (isReflectionChunk(data)) {
-                  if (data.type === 'reflection_start') setIndicator(`Reflecting (${subAgentDisplayName})...`, 'thinking_start');
-                  else if (data.type === 'reflection_end') setIndicator(`Executing ${subAgentDisplayName}...`, 'sub_agent_icon');
-              } else if (isPlanningChunk(data)) {
-                  if (data.type === 'planning_start') setIndicator(`Planning (${subAgentDisplayName})...`, 'thinking_start');
-                  else if (data.type === 'planning_end') setIndicator(`Executing ${subAgentDisplayName}...`, 'sub_agent_icon');
-              }
-          }
-      } else { 
+      if (isSubAgentChunk) {
+        // Route to sub-agent timeline handler
+        updateSubAgentContent(targetMessage, data);
+      } else {
           console.log(`[DEBUG ROUTING] Routing ${data.type} chunk from ${agentName} to main handler`);
           switch (data.type) {
               case 'stream_start':
                   targetMessage.timestamp = data.timestamp ? new Date(data.timestamp).getTime() : Date.now();
-                  DEBUG && console.log(`[API Stream] ${data.type} chunk processed, message timestamp set to: ${targetMessage.timestamp}`);
+                  console.log(`[API Stream] ${data.type} chunk processed, message timestamp set to: ${targetMessage.timestamp}`);
                   break;
               case 'stream_end':
                   // Finalize tool_call_block events from targetMessage.toolResponses
                   refreshToolCallBlock(targetMessage, subAgentTimelines);
                   // Sort all displayable events by timestamp finally
                   targetMessage.displayableEvents?.sort((a, b) => a.timestamp - b.timestamp);
-                  DEBUG && console.log(`[API Stream] ${data.type} chunk processed, displayableEvents finalized and sorted.`);
+                  console.log(`[API Stream] ${data.type} chunk processed, displayableEvents finalized and sorted.`);
                   // Freeze the status line for this message (no icon/shimmer)
                   freezeStatusLine();
                   break;
@@ -436,14 +418,15 @@ export function useChatApiAndStream({
                   
                   // Check if this content chunk belongs to a tool (has tool_call_id)
                   if (contentChunk.tool_call_id) {
-                      DEBUG && console.log(`[DEBUG ROUTING] Content chunk with tool_call_id ${contentChunk.tool_call_id} - routing to updateSubAgentContent`);
+                      console.log(`[DEBUG ROUTING] Content chunk with tool_call_id ${contentChunk.tool_call_id} - routing to updateSubAgentContent`);
                       updateSubAgentContent(targetMessage, data);
                   } else if (contentChunk.role === 'assistant' && agentName === PRIMARY_AGENT_NAME) {
                       if (contentChunk.content) { // Ensure content is not empty or null
+                          // Master agent content = intermediate result (blue)
                           targetMessage.displayableEvents!.push({
-                              id: `cs-${contentChunk.chunk_id || Date.now()}`,
-                              type: 'content_segment',
-                              timestamp: new Date(contentChunk.timestamp!).getTime(), // Assert timestamp exists
+                              id: `intermediate-${contentChunk.chunk_id || Date.now()}`,
+                              type: 'intermediate_result',
+                              timestamp: new Date(contentChunk.timestamp!).getTime(),
                               data: { text: contentChunk.content, originalChunkId: contentChunk.chunk_id },
                           });
                           // Still update the main content field for final accumulation
@@ -456,7 +439,21 @@ export function useChatApiAndStream({
                       }
                   } else {
                       // Content not for master assistant or not role=assistant, might be tool content for sub-agent handled elsewhere
-                      DEBUG && console.log(`[API Stream] Skipping content chunk: role=${contentChunk.role}, agent=${agentName}`);
+                      console.log(`[API Stream] Skipping content chunk: role=${contentChunk.role}, agent=${agentName}`);
+                  }
+                  break;
+
+              case 'agent_response_final':
+                  // Master agent final response = final result (green)
+                  const agentFinalChunk = data as import('@/types/api').AgentResponseFinalChunk;
+                  if (agentFinalChunk.content && agentName === PRIMARY_AGENT_NAME) {
+                      targetMessage.displayableEvents!.push({
+                          id: `final-result-${agentFinalChunk.chunk_id || Date.now()}`,
+                          type: 'final_result',
+                          timestamp: new Date(agentFinalChunk.timestamp!).getTime(),
+                          data: { text: agentFinalChunk.content, originalChunkId: agentFinalChunk.chunk_id },
+                      });
+                      console.log(`[API Stream] Master agent final result processed`);
                   }
                   break;
 
@@ -503,7 +500,7 @@ export function useChatApiAndStream({
               case 'tool_progress':
                   // Tool progress chunks are handled by the routing logic above
                   // They get routed to updateSubAgentContent since they have tool_call_id
-                  DEBUG && console.log(`[API Stream] Tool progress chunk processed for tool_call_id: ${(data as any).tool_call_id}`);
+                  console.log(`[API Stream] Tool progress chunk processed for tool_call_id: ${(data as any).tool_call_id}`);
                   break;
             
               case 'planning_result':
@@ -623,7 +620,7 @@ export function useChatApiAndStream({
               // Cases for *_start and *_data for cognitive phases for Master Agent:
               // Create DisplayableTimelineEvent immediately on *_start (for responsive UX), update on *_result
               case 'planning_start':
-                  DEBUG && console.log("[API Stream] Primary agent planning_start");
+                  console.log("[API Stream] Primary agent planning_start");
                   const planStartChunk = data as PlanningStartChunk;
                   const planStartTs = planStartChunk.timestamp ? new Date(planStartChunk.timestamp).getTime() : Date.now();
                   
@@ -688,7 +685,7 @@ export function useChatApiAndStream({
               case 'error':
                   const errorInfo = getErrorInfo(data);
                   if (errorInfo) {
-                      DEBUG && console.log(`[API Stream] Error: ${errorInfo.message}`);
+                      console.log(`[API Stream] Error: ${errorInfo.message}`);
                       
                       // Handle planning errors
                       if (plannerState.isPlanning) {
@@ -734,16 +731,16 @@ export function useChatApiAndStream({
 
               case 'status':
                   const statusChunk = data as StatusChunk;
-                  DEBUG && console.log(`[API Stream] Status (${statusChunk.level}): ${statusChunk.content}`);
+                  console.log(`[API Stream] Status (${statusChunk.level}): ${statusChunk.content}`);
                   break;
 
               case 'system':
                   // Handle system chunks
-                  DEBUG && console.log(`[API Stream] System chunk processed`);
+                  console.log(`[API Stream] System chunk processed`);
                   break;
 
               default:
-                  DEBUG && console.log(`[API Stream] Unhandled chunk type for master agent displayableEvents: ${data.type}`);
+                  console.log(`[API Stream] Unhandled chunk type for master agent displayableEvents: ${data.type}`);
                   break;
           }
       }
@@ -762,7 +759,7 @@ export function useChatApiAndStream({
                   const data = JSON.parse(jsonData) as StreamChunk;
                   handleStreamChunk(data, assistantMessage); // Call local handler
               } catch (e: any) {
-                   DEBUG && console.error('[API Stream] Error parsing chunk:', e.message, 'Raw line start:', line.substring(0, 30)); // Made less verbose
+                   console.error('[API Stream] Error parsing chunk:', e.message, 'Raw line start:', line.substring(0, 30)); // Made less verbose
               }
           }
       }
@@ -872,7 +869,7 @@ export function useChatApiAndStream({
                               if (Object.keys(subAgentTimelines).length > 0) {
                                   try {
                                       assistantMessageReactive.subAgentTimelines = JSON.parse(JSON.stringify(subAgentTimelines));
-                                      DEBUG && console.log(`[API Stream] Persisted subAgentTimelines for message ${assistantMessageReactive.id}`, assistantMessageReactive.subAgentTimelines);
+                                      console.log(`[API Stream] Persisted subAgentTimelines for message ${assistantMessageReactive.id}`, assistantMessageReactive.subAgentTimelines);
                                   } catch (cloneError) {
                                       console.error("[API Stream] Error cloning subAgentTimelines for persistence:", cloneError);
                                       // Fallback: store a reference, though this is not ideal for historical state
@@ -881,17 +878,26 @@ export function useChatApiAndStream({
                               }
                               break; // Exit stream reading loop
                           }
+                          // Dynamic buffer management for very long conversations
+                          if (buffer.length > BUFFER_WARNING_SIZE) {
+                              console.warn(`[API Stream] Buffer approaching limit: ${(buffer.length / 1024 / 1024).toFixed(1)}MB of ${MAX_BUFFER_SIZE / 1024 / 1024}MB`);
+                          }
+                          
                           if (buffer.length > MAX_BUFFER_SIZE) { // Buffer overflow protection
-                              DEBUG && console.error("[API Stream] Buffer size limit exceeded."); 
-                              buffer = ""; // Clear buffer to prevent further issues
-                              assistantMessageReactive.content = '[Error: Response stream too large]';
-                              assistantMessageReactive.role = 'error';
-                              break; // Exit stream reading loop
+                              console.error("[API Stream] Buffer size limit exceeded. Processing accumulated data..."); 
+                              // Process what we have before clearing
+                              buffer = processBuffer(buffer, assistantMessageReactive);
+                              // If still too large after processing, we need to truncate
+                              if (buffer.length > MAX_BUFFER_SIZE * 0.8) { // Keep some safety margin
+                                  console.error("[API Stream] Critical: Buffer still too large after processing. Conversation may be truncated.");
+                                  buffer = buffer.substring(0, MAX_BUFFER_SIZE * 0.5); // Keep first half
+                                  assistantMessageReactive.content += '\n\n[Warning: Very long response was partially truncated]';
+                              }
                           }
                           buffer += decoder.decode(value, { stream: true });
                           buffer = processBuffer(buffer, assistantMessageReactive);
                       } catch (streamReadError) { // Catch errors during reader.read() or processing
-                           DEBUG && console.error('[API Stream] Error reading or processing stream chunk:', streamReadError);
+                           console.error('[API Stream] Error reading or processing stream chunk:', streamReadError);
                            assistantMessageReactive.content = '[Error: Connection issue while streaming data]';
                            assistantMessageReactive.role = 'error';
                            break; // Exit stream reading loop
@@ -903,7 +909,7 @@ export function useChatApiAndStream({
               } else { // Non-streaming response
                   console.log('[DEBUG] Entering non-streaming branch');
                   const data: AgentResponse = await response.json();
-                  DEBUG && console.log('[DEBUG] Non-streaming response data:', data);
+                  console.log('[DEBUG] Non-streaming response data:', data);
 
                   // --- Build displayableEvents for non-streaming path ---
                   if (!assistantMessageReactive.displayableEvents) {
@@ -1025,7 +1031,7 @@ export function useChatApiAndStream({
           toolResponse.result = result.result; // Assuming { result: ... }
           toolResponse.status = 'completed';
       } catch (error: unknown) {
-           DEBUG && console.error('[API Retry] Tool retry failed:', error);
+           console.error('[API Retry] Tool retry failed:', error);
           let errMsg = 'Unknown error'; if (error instanceof Error) errMsg = error.message; else if (typeof error === 'string') errMsg = error;
           toolResponse.result = `Retry attempt ${toolResponse.retryCount} failed: ${errMsg}`;
           toolResponse.status = 'error';
@@ -1036,7 +1042,7 @@ export function useChatApiAndStream({
   const copyToClipboard = async (text: string) => {
       try {
           await navigator.clipboard.writeText(text);
-           DEBUG && console.log('[Util] Copied to clipboard');
+           console.log('[Util] Copied to clipboard');
       } catch (err) {
           console.error('Failed to copy text: ', err);
           // Maybe show feedback to user?
@@ -1067,7 +1073,7 @@ export function useChatApiAndStream({
           // General JSON stringification for other objects
           return JSON.stringify(data, null, 2);
       } catch (e) {
-           DEBUG && console.error('[Util] Error pretty printing:', e); return '[Error displaying]';
+           console.error('[Util] Error pretty printing:', e); return '[Error displaying]';
       }
   };
 

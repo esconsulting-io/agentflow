@@ -1,19 +1,20 @@
 <script setup lang="ts">
 // Import necessary types (ensure these are exported from useChatState.ts or a dedicated types file)
-import type { GroupedToolResponse, DisplayToolResponse } from './composables/useChatState';
+import type { GroupedToolResponse } from './composables/useChatState';
 // Import Icons needed for display
 import {
   ChevronDownIcon,
-  ChevronRightIcon,
-  ClockIcon
+  ChevronRightIcon
 } from '@heroicons/vue/24/outline';
-// Import the new AgentTimelineDisplay component
-import AgentTimelineDisplay from './AgentTimelineDisplay.vue';
+// Import the new PerformantUniversalTimeline component
+import PerformantUniversalTimeline from '@/components/shared/PerformantUniversalTimeline.vue';
 // Import the new ToolProgressDisplay component
 import ToolProgressDisplay from './ToolProgressDisplay.vue';
 // Import the unified display system
 import { useUniversalDisplay } from '@/composables/useUniversalDisplay';
 import type { TimelineEvent } from './composables/useToolStateandLogic'; 
+import { ref } from 'vue';
+import { getMarkedContent } from '@/utils/markdown';
 
 // --- Props ---
 const props = defineProps<{
@@ -29,9 +30,13 @@ const props = defineProps<{
 // --- Emits ---
 const emit = defineEmits<{
   (e: 'toggleToolExpansion', groupId: string): void;
-  (e: 'copyToClipboard', text: string): void;
-  (e: 'retryToolCall', toolCall: DisplayToolResponse): void; // Define if retry happens here
 }>();
+
+// --- NEW: Local state for nested timeline sections ---
+const expandedTimelineSections = ref<{ [key: string]: boolean }>({});
+const toggleTimelineSection = (key: string) => {
+  expandedTimelineSections.value[key] = !expandedTimelineSections.value[key];
+};
 
 // --- Local Functions ---
 const toggleProgressExpansion = (tool: any) => {
@@ -101,7 +106,8 @@ const getFilteredTimelineEventsForGroup = (groupId: string | undefined): Timelin
   }
   // Return the events exactly as recorded – they are already being pushed in arrival (timestamp) order
   // Any necessary chronological sorting should be handled at the point of insertion (updateSubAgentContent)
-  return props.subAgentTimelines[groupId].events;
+  const events = props.subAgentTimelines[groupId].events;
+  return events;
 };
 
 </script>
@@ -114,7 +120,9 @@ const getFilteredTimelineEventsForGroup = (groupId: string | undefined): Timelin
         
         <!-- Enhanced Tool header -->
         <button
-          @click="emit('toggleToolExpansion', group.id)"
+          @click.stop="(event) => { 
+            emit('toggleToolExpansion', group.id); 
+          }"
           class="w-full flex items-center justify-between p-4 text-left hover:bg-gradient-to-r hover:from-gray-50 hover:to-gray-100 transition-all duration-150 group/header"
         >
           <div class="flex items-center space-x-3 flex-1">
@@ -158,37 +166,25 @@ const getFilteredTimelineEventsForGroup = (groupId: string | undefined): Timelin
           
           <!-- Sub-agent timeline content -->
           <div v-if="group.type === 'sub_agent' && group.subAgentCall?.tool_call_id" class="p-4">
-            <!-- Request to Sub-Agent, styled exactly like tool arguments -->
-             <div v-if="group.subAgentCall?.arguments" class="bg-white rounded-xl border border-gray-200 overflow-hidden mb-4">
-                <div class="bg-gradient-to-r from-gray-50 to-gray-100 px-4 py-2 border-b border-gray-200">
-                  <div class="flex items-center space-x-2">
-                    <span class="text-xs font-semibold text-gray-700 uppercase tracking-wide">Arguments</span>
-                  </div>
+            <!-- Sub-agent timeline events - everything is part of the timeline -->
+            <template v-if="props.subAgentTimelines">
+              <template v-for="(timeline, timelineKey) in props.subAgentTimelines" :key="timelineKey">
+                <div v-if="timelineKey === group.subAgentCall.tool_call_id || timelineKey === group.id">
+                  <PerformantUniversalTimeline 
+                    :timelineEvents="timeline.events"
+                    :subAgentTimelines="props.subAgentTimelines" 
+                    :parentGroupId="timelineKey"
+                    :nestingLevel="0"
+                    :expandedSections="expandedTimelineSections"
+                    :expandedTools="expandedTools"
+                    @toggle-section="toggleTimelineSection"
+                    @toggle-tool="(key) => emit('toggleToolExpansion', key)"
+                  />
                 </div>
-                <div class="p-4">
-                   <pre class="text-sm font-mono text-gray-700 whitespace-pre-wrap break-words bg-gray-50 rounded-lg p-3 border border-gray-200">{{ JSON.stringify(group.subAgentCall.arguments, null, 2) }}</pre>
-                </div>
-              </div>
+              </template>
+            </template>
             
-            <!-- Sub-agent timeline events -->
-            <AgentTimelineDisplay 
-              v-if="group.subAgentCall?.tool_call_id && props.subAgentTimelines && props.subAgentTimelines[group.subAgentCall.tool_call_id]"
-              :timelineEvents="getFilteredTimelineEventsForGroup(group.subAgentCall.tool_call_id)"
-              :subAgentTimelines="props.subAgentTimelines || {}" 
-              :parentGroupId="group.subAgentCall.tool_call_id"
-              :nestingLevel="0"
-            />
-             <div v-else-if="group.subAgentCall?.tool_call_id && props.subAgentTimelines && !props.subAgentTimelines[group.subAgentCall.tool_call_id]" 
-                  class="text-center py-8 text-gray-500 text-sm">
-                  <div class="animate-pulse">
-                    <ClockIcon class="h-8 w-8 mx-auto mb-2 text-gray-300" />
-                    <div class="italic">Loading execution details for {{ group.name }}...</div>
-                  </div>
-            </div>
-            <div v-else class="text-center py-8 text-gray-500 text-sm">
-                <ExclamationTriangleIcon class="h-8 w-8 mx-auto mb-2 text-gray-300" />
-                <div class="italic">No execution details available for {{ group.name }}.</div>
-            </div>
+            <!-- No separate Result section - everything flows in timeline -->
           </div>
           
           <!-- Enhanced Regular tool execution details -->
