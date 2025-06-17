@@ -12,7 +12,7 @@ try:
 except ImportError:
     try:
         # Fallback for different structure or direct execution
-        from framework.models import ToolResponse
+        from framework.models.core_models import ToolResponse
     except ImportError:
         # Basic fallback if import fails during intermediate steps
         ToolResponse = dict
@@ -124,3 +124,26 @@ def serialize_tool_result(result: Any, tool_name: str | None = None) -> str:
         )
         # Return a JSON error message
         return json.dumps({"error": error_msg, "error_type": "SERIALIZATION_ERROR"})
+
+
+def cleanup_json_response(json_str: str) -> str:
+    """Clean up JSON response string by removing markdown code blocks and whitespace.
+    
+    Args:
+        json_str: The JSON string to clean up
+        
+    Returns:
+        Cleaned JSON string
+    """
+    # Remove any leading/trailing whitespace
+    cleaned = json_str.strip()
+    
+    # Remove any markdown code block markers
+    if cleaned.startswith("```json"):
+        cleaned = cleaned[7:]
+    if cleaned.startswith("```"):
+        cleaned = cleaned[3:]
+    if cleaned.endswith("```"):
+        cleaned = cleaned[:-3]
+    
+    return cleaned.strip()

@@ -2,23 +2,21 @@
 Application startup and initialization.
 This replaces the complex bootstrap.py
 """
-import asyncio
 import importlib
 import pkgutil
 from typing import Dict, Any
-
-from framework.enhanced_logger import get_logger
-from framework.registry import agent_registry, deferred_registrations
-from framework.llm_service import OpenAICompletionService
-from framework.call_tracker import CallTracker
-from framework.tool_manager import ToolManager
-from framework.models import AgentConfig, PlanningConfig, ReflectionConfig
-from framework.services import ServiceRegistry
-from agents.master_agent import MasterAgent
 from openai import AsyncOpenAI
+
+from framework.registry import agent_registry, deferred_agent_registrations, deferred_tool_registrations
+from framework.llm.llm_service import OpenAICompletionService
+from framework.streaming.call_tracker import CallTracker
+from framework.services import ServiceRegistry
+
+from agents.master_agent import MasterAgent
 
 from .config import settings, MASTER_AGENT_NAME
 
+from framework.streaming.enhanced_logger import get_logger
 logger = get_logger()
 
 
@@ -90,109 +88,91 @@ def load_modules(package_name: str, recursive: bool = True) -> None:
 
 
 def process_deferred_registrations(services: Dict[str, Any]) -> None:
-    """Process deferred tool and agent registrations."""
-    from framework.base_tool import BaseTool
+    """Process deferred registrations in two passes: agents, then tools."""
+    from framework.tools.base_tool import BaseTool
     
-    if not deferred_registrations:
-        logger.info("No deferred registrations to process.")
-        return
-        
-    logger.info(f"Processing {len(deferred_registrations)} deferred registrations...")
+    # --- PASS 1: AGENT REGISTRATION ---
+    if not deferred_agent_registrations:
+        logger.info("No deferred agent registrations to process.")
+    else:
+        logger.info(f"Processing {len(deferred_agent_registrations)} deferred agent registrations...")
+        for reg_info in deferred_agent_registrations:
+            sub_agent_class = reg_info.get("sub_agent_class")
+            agent_config = reg_info.get("agent_config", {})
+            agent_name = agent_config.get("name", "UnnamedSubAgent")
+            master_agent_name = reg_info.get("target_master_agent_name")
+            master_agent = agent_registry.get(master_agent_name)
+
+            if not master_agent:
+                logger.error(f"Master agent '{master_agent_name}' not found for sub-agent '{agent_name}'. Skipping.")
+                continue
+
+            if agent_name not in agent_registry:
+                logger.info(f"Sub-agent '{agent_name}' not in registry, instantiating now.")
+                instance = sub_agent_class(name=agent_name)
+                agent_registry[agent_name] = instance
     
-    processed_count = 0
-    failed_count = 0
+    # --- PASS 2: TOOL REGISTRATION ---
+    if not deferred_tool_registrations:
+        logger.info("No deferred tool registrations to process.")
+    else:
+        logger.info(f"Processing {len(deferred_tool_registrations)} deferred tool registrations...")
+        for reg_info in deferred_tool_registrations:
+            tool_name = reg_info.get("name")
+            target_agent_name = reg_info.get("target_agent_name", MASTER_AGENT_NAME)
+            target_agent = agent_registry.get(target_agent_name)
 
-    for reg_info in list(deferred_registrations):
-        reg_type = reg_info.get("registration_type")
-        target_agent_name = reg_info.get("target_agent_name") or reg_info.get("target_master_agent_name", MASTER_AGENT_NAME)
-        item_name = reg_info.get("name", "Unnamed item")
-        
-        target_agent = agent_registry.get(target_agent_name)
-
-        if not target_agent:
-            logger.warning(f"Target agent '{target_agent_name}' not found for {reg_type} '{item_name}'. Skipping.")
-            failed_count +=1
-            continue
+            if not target_agent:
+                logger.warning(f"Target agent '{target_agent_name}' not found for tool '{tool_name}'. Skipping.")
+                continue
             
-        try:
-            if reg_type == "standard_tool":
-                tool_instance = BaseTool(
-                    func=reg_info["func"], 
-                    name=reg_info["name"], 
-                    description=reg_info["description"],
-                    args_schema=reg_info.get("args_schema"), 
-                    tags=reg_info.get("tags"),
-                    group=reg_info.get("group"), 
-                    icon=reg_info.get("icon"),
-                    callable_type=reg_info.get("callable_type", "tool"),
-                    param_descriptions=reg_info.get("param_descriptions"),
-                    max_retries=reg_info.get("max_retries"), 
-                    retry_strategy=reg_info.get("retry_strategy"),
-                    retry_delay=reg_info.get("retry_delay"),
-                    backoff_factor=reg_info.get("backoff_factor"),
-                    retry_on_exceptions=reg_info.get("retry_on_exceptions"),
-                    max_retry_time=reg_info.get("max_retry_time"), 
-                    examples=reg_info.get("examples"),
-                    inject_context_on_error=reg_info.get("inject_context_on_error"),
-                )
-                target_agent.register_tool(tool_instance)
-                logger.debug(f"Registered tool '{item_name}' with agent '{target_agent_name}'.")
-                processed_count += 1
-            
-            elif reg_type == "sub_agent":
-                sub_agent_class = reg_info.get("sub_agent_class")
-                decorator_agent_config_dict = reg_info.get("agent_config", {})
-                sub_agent_reg_name = decorator_agent_config_dict.get("name", "UnnamedSubAgent")
+            tool_instance = BaseTool(
+                func=reg_info["func"], 
+                name=tool_name, 
+                description=reg_info["description"],
+                args_schema=reg_info.get("args_schema"),
+                tags=reg_info.get("tags"),
+                group=reg_info.get("group"), 
+                icon=reg_info.get("icon"),
+                callable_type=reg_info.get("callable_type", "tool"),
+                param_descriptions=reg_info.get("param_descriptions"),
+                max_retries=reg_info.get("max_retries"), 
+                retry_strategy=reg_info.get("retry_strategy"),
+                retry_delay=reg_info.get("retry_delay"),
+                backoff_factor=reg_info.get("backoff_factor"),
+                retry_on_exceptions=reg_info.get("retry_on_exceptions"),
+                max_retry_time=reg_info.get("max_retry_time"), 
+                examples=reg_info.get("examples"),
+                inject_context_on_error=reg_info.get("inject_context_on_error"),
+            )
+            target_agent.register_tool(tool_instance)
+            logger.debug(f"Registered tool '{tool_name}' with agent '{target_agent_name}'.")
 
-                if not sub_agent_class:
-                    logger.error(f"Sub-agent class missing for '{sub_agent_reg_name}'. Skipping.")
-                    failed_count += 1
-                    continue
-
-                sub_agent_instance = agent_registry.get(sub_agent_reg_name)
-                if not sub_agent_instance:
-                    logger.info(f"Sub-agent '{sub_agent_reg_name}' not in registry, instantiating now.")
-                    sub_agent_instance = sub_agent_class(name=sub_agent_reg_name)
-                    agent_registry[sub_agent_reg_name] = sub_agent_instance
-                
-                # Get schema and wrapper factory from class
-                schema_model = getattr(sub_agent_class, "_sub_agent_tool_schema_def", None)
-                wrapper_factory = getattr(sub_agent_class, "_sub_agent_tool_wrapper_factory", None)
-
-                if not schema_model or not wrapper_factory:
-                    logger.error(f"Sub-agent '{sub_agent_reg_name}' missing schema or wrapper factory. Skipping tool registration for it.")
-                    failed_count += 1
-                    continue
-                
-                tool_wrapper = wrapper_factory(sub_agent_instance, target_agent)
-                
-                tool_instance = BaseTool(
-                    func=tool_wrapper, name=sub_agent_reg_name,
-                    description=decorator_agent_config_dict.get("description", f"A specialized sub-agent: {sub_agent_reg_name}"),
-                    args_schema=schema_model, callable_type="sub_agent",
-                    icon=decorator_agent_config_dict.get("icon"), examples=decorator_agent_config_dict.get("examples"),
-                    max_retries=0,
-                )
-                target_agent.register_tool(tool_instance)
-                logger.debug(f"Registered sub-agent '{sub_agent_reg_name}' as tool with agent '{target_agent_name}'.")
-                processed_count += 1
-            else:
-                logger.warning(f"Unknown registration type '{reg_type}' for item '{item_name}'. Skipping.")
-                failed_count +=1
-                
-        except Exception as e:
-            logger.error(f"Failed to process registration for {reg_type} '{item_name}': {e}", exc_info=True)
-            failed_count +=1
-            
-    logger.info(f"Deferred registration processing complete. Processed: {processed_count}, Failed/Skipped: {failed_count}.")
-    
-    # Log final tool count
+    # --- PASS 3: TOOL INHERITANCE ---
+    logger.info("Starting tool inheritance process...")
     master_agent = agent_registry.get(MASTER_AGENT_NAME)
-    if master_agent:
-        tool_count = len(master_agent.tool_manager.list_tools())
-        logger.info(f"Master agent '{MASTER_AGENT_NAME}' has {tool_count} tools after all registrations.")
+    if not master_agent:
+        logger.error("MasterAgent not found in registry. Cannot perform tool inheritance.")
+        return
+
+    for agent_name, agent_instance in agent_registry.items():
+        if agent_name == MASTER_AGENT_NAME:
+            continue # Skip the master agent itself
+
+        logger.debug(f"Inheriting tools from sub-agent '{agent_name}' to '{MASTER_AGENT_NAME}'.")
+        for tool_name, tool_instance in agent_instance.tool_manager.tools.items():
+            if master_agent.tool_manager.get_tool(tool_name):
+                logger.warning(f"Tool '{tool_name}' from sub-agent '{agent_name}' already exists in MasterAgent. Skipping.")
+            else:
+                master_agent.register_tool(tool_instance)
+                logger.debug(f"Inherited tool '{tool_name}' from '{agent_name}' to MasterAgent.")
     
-    deferred_registrations.clear()
+    # Log final tool count again after inheritance
+    final_tool_count = len(master_agent.tool_manager.list_tools())
+    logger.info(f"Master agent '{MASTER_AGENT_NAME}' has {final_tool_count} tools after inheritance.")
+
+    deferred_agent_registrations.clear()
+    deferred_tool_registrations.clear()
 
 
 async def initialize_app() -> Dict[str, Any]:
@@ -207,9 +187,10 @@ async def initialize_app() -> Dict[str, Any]:
     core.config.call_tracker = services["call_tracker"]
     core.config.master_agent = services["master_agent"]
     
-    logger.debug("Loading 'agents' and 'tools' packages to trigger decorators...")
+    logger.debug("Loading 'agents', 'tools', and 'framework.tools.internal' packages to trigger decorators...")
     load_modules("agents")
     load_modules("tools")
+    load_modules("framework.tools.internal")
     
     # Process deferred registrations
     process_deferred_registrations(services)

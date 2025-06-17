@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
-import type { Tool } from '@/types/api'
+import type { Tool } from '@/types/api/request-response'
 import { getTools } from '@/services/api'
 
 const tools = ref<Tool[]>([])

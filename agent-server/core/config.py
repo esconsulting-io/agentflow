@@ -3,7 +3,7 @@ Application configuration.
 Constants are defined BEFORE imports to avoid circular dependencies.
 """
 
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Optional, List
 
 # ============ CONSTANTS  ============
 # These can be imported by decorators.py without causing circular imports
@@ -22,12 +22,57 @@ DEFAULT_PLANNING_LLM_MODEL = "gpt-4o"
 DEFAULT_PLANNING_LLM_TEMPERATURE = 0.5
 # DEFAULT_PLANNING_MAX_TOKENS = 768
 
-DEFAULT_ENABLE_THINKING = False
-DEFAULT_THINKING_LLM_MODEL = "gpt-4o"
-DEFAULT_THINKING_LLM_TEMPERATURE = 1.0
+DEFAULT_ENABLE_REASONING = False
+DEFAULT_REASONING_LLM_MODEL = "gpt-4o"
+DEFAULT_REASONING_LLM_TEMPERATURE = 1.0
+
+DEFAULT_MAX_TURNS = 10
+DEFAULT_ENABLE_RETRIEVAL = False
+
+# Planning defaults (none needed - using hardcoded values in PlanningConfig)
+
+# Reflection defaults  
+DEFAULT_REFLECTION_MAX_ATTEMPTS = 1
+
+# Retrieval defaults
+DEFAULT_RETRIEVAL_TOP_K = 5
+DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD = 0.5
+DEFAULT_RETRIEVAL_SEARCH_TYPE = "semantic"
+DEFAULT_RETRIEVAL_CONTEXT_WINDOW = 0
 
 MASTER_AGENT_NAME = "MasterAgent"
 CALL_TRACKER_MAX_HISTORY = 1000
+
+# Global Knowledge Base Configurations
+GLOBAL_KNOWLEDGE_BASES: List[Dict[str, Any]] = [
+    {
+        "name": "playbook",
+        "source_type": "file",
+        "source_paths": ["knowledge_docs/mock_playbook.txt"],
+        "vector_db_type": "faiss",
+        "collection_name": "playbook_collection",  # Optional, defaults to name if not provided
+        "search_type": "hybrid",  # semantic, bm25, hybrid
+        "similarity_threshold": 0.50,
+        "context_window": 2,  # Number of surrounding chunks to include
+        
+        # Document processing parameters
+        "chunk_size": 500,  # Size of text chunks for processing
+        "chunk_overlap": 50,  # Overlap between chunks
+        "top_k": 10,  # Number of top documents to retrieve
+        
+        # Optional advanced configs
+        "reranker_config": {
+            "enabled": True,
+            "model_name": "ms-marco-TinyBERT-L-2-v2",  # Default FlashRank model
+            "top_n": 1  # Keep top 5 results after reranking
+        },
+        "query_rewriter_config": {
+            "enabled": False,
+            "model_name": "gpt-4o",
+            "prompt_template": None  # Will use default template
+        }
+    }
+]
 
 # Export these for backward compatibility & direct use
 DEFAULT_AGENT_LLM_CONFIG: Dict[str, Any] = { # Added type hint
@@ -48,42 +93,54 @@ DEFAULT_PLANNING_LLM_CONFIG: Dict[str, Any] = { # Added type hint
     # "max_tokens": DEFAULT_PLANNING_MAX_TOKENS, # Uncomment if using
 }
 
-DEFAULT_THINKING_LLM_CONFIG: Dict[str, Any] = {
-    "model": DEFAULT_THINKING_LLM_MODEL,
-    "temperature": DEFAULT_THINKING_LLM_TEMPERATURE,
+DEFAULT_REASONING_LLM_CONFIG: Dict[str, Any] = {
+    "model": DEFAULT_REASONING_LLM_MODEL,
+    "temperature": DEFAULT_REASONING_LLM_TEMPERATURE,
+    "max_tokens": 4000,
+    "top_p": 1.0,
+    "frequency_penalty": 0.0,
+    "presence_penalty": 0.0,
+    "stream": True,
 }
 
-# ERROR RECOVERY CONFIGURATION (TODO: Implement in BaseAgent)
-# When enabled, agents will use planning to recover from tool/sub-agent errors
-# DEFAULT_ERROR_RECOVERY_LLM_CONFIG = {
-#     "model": "gpt-4o-mini",  
-#     "temperature": 0.3,
-# }
-# DEFAULT_ERROR_RECOVERY_MAX_ATTEMPTS = 1
-# DEFAULT_ERROR_RECOVERY_PROMPT = """
-# You are an error recovery specialist. A tool or sub-agent has failed with the following error:
+# Research Tool Configuration
+DEFAULT_RESEARCH_MAX_ITERATIONS = 2
+DEFAULT_RESEARCH_QUALITY_THRESHOLD = 0.8
+DEFAULT_RESEARCH_SOURCES_PER_ITERATION = 3
 
-# Error Type: {error_type}
-# Error Message: {error_message}
-# Tool/Agent Name: {tool_name}
-# Original Task: {original_task}
-# Number of Attempts: {attempts}
+# Research Phase LLM Configurations
+DEFAULT_RESEARCH_PLANNING_LLM_CONFIG: Dict[str, Any] = {
+    "model": "gpt-4",
+    "temperature": 0.5,  # Creative for diverse search strategies
+}
 
-# Analyze this error and determine the best recovery strategy:
-# 1. Can this be resolved by modifying the input parameters?
-# 2. Is there an alternative tool or approach that could accomplish the same goal?
-# 3. Should we break down the task into smaller steps?
-# 4. Is this a permanent failure that requires user intervention?
+DEFAULT_RESEARCH_REASONING_LLM_CONFIG: Dict[str, Any] = {
+    "model": "gpt-4o",
+    "temperature": 0.7,
+    "max_tokens": 4000,
+    "top_p": 1.0,
+    "frequency_penalty": 0.0,
+    "presence_penalty": 0.0,
+    "stream": True,
+}
 
-# Provide your analysis and recommended next steps.
-# """
+DEFAULT_RESEARCH_REFLECTION_LLM_CONFIG: Dict[str, Any] = {
+    "model": "gpt-4", 
+    "temperature": 0.1,  # Conservative for evaluation
+}
+
+DEFAULT_RESEARCH_SYNTHESIS_LLM_CONFIG: Dict[str, Any] = {
+    "model": "gpt-4",
+    "temperature": 0.2,  # Balanced for synthesis
+}
+
 
 # ============ NOW SAFE TO IMPORT ============
 import os
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Only import logger AFTER constants are defined
-from framework.enhanced_logger import get_logger
+from framework.streaming.enhanced_logger import get_logger
 
 logger = get_logger()
 
@@ -124,12 +181,28 @@ __all__ = [
     "DEFAULT_AGENT_LLM_CONFIG",
     "DEFAULT_REFLECTION_LLM_CONFIG", 
     "DEFAULT_PLANNING_LLM_CONFIG",
-    "DEFAULT_THINKING_LLM_CONFIG",
+    "DEFAULT_REASONING_LLM_CONFIG",
     "DEFAULT_ENABLE_PLANNING",
     "DEFAULT_ENABLE_REFLECTION",
-    "DEFAULT_ENABLE_THINKING",
+    "DEFAULT_ENABLE_REASONING",
+    "DEFAULT_ENABLE_RETRIEVAL",
     "DEFAULT_MAX_REFLECTION_ATTEMPTS",
+    "DEFAULT_MAX_TURNS",
+    "DEFAULT_REFLECTION_MAX_ATTEMPTS", 
+    "DEFAULT_RETRIEVAL_TOP_K",
+    "DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD",
+    "DEFAULT_RETRIEVAL_SEARCH_TYPE",
+    "DEFAULT_RETRIEVAL_CONTEXT_WINDOW",
     "MASTER_AGENT_NAME",
+    
+    # Research Tool Configuration
+    "DEFAULT_RESEARCH_MAX_ITERATIONS",
+    "DEFAULT_RESEARCH_QUALITY_THRESHOLD",
+    "DEFAULT_RESEARCH_SOURCES_PER_ITERATION",
+    "DEFAULT_RESEARCH_PLANNING_LLM_CONFIG",
+    "DEFAULT_RESEARCH_REASONING_LLM_CONFIG",
+    "DEFAULT_RESEARCH_REFLECTION_LLM_CONFIG",
+    "DEFAULT_RESEARCH_SYNTHESIS_LLM_CONFIG",
     
     # Settings instance
     "settings",

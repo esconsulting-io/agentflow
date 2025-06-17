@@ -1,0 +1,387 @@
+/* ============================================================================
+   DESIGN TOKENS SYSTEM
+   Standardize ALL visual elements while preserving 100% visual fidelity
+   ============================================================================ */
+
+:root {
+  /* =========================================================================
+     BASE COLOR PALETTE - EXACT preservation of current colors
+     ========================================================================= */
+  
+  /* PRIMARY GRAYS (most used) */
+  --gray-50: #f9fafb;     /* Backgrounds, subtle fills */
+  --gray-100: #f3f4f6;    /* Code blocks, disabled states */
+  --gray-200: #e5e7eb;    /* Borders, dividers */
+  --gray-300: #d1d5db;    /* Inactive borders */
+  --gray-400: #9ca3af;    /* Secondary icons */
+  --gray-500: #6b7280;    /* Secondary text */
+  --gray-600: #4b5563;    /* Body text */
+  --gray-700: #374151;    /* Primary text */
+  --gray-800: #1f2937;    /* Headings */
+  --gray-900: #111827;    /* Maximum contrast */
+
+  /* STATUS COLORS - EXACT preservation */
+  --blue-50: #eff6ff;     /* Processing backgrounds */
+  --blue-100: #dbeafe;    /* Processing badges */
+  --blue-200: #bfdbfe;    /* Processing borders */
+  --blue-500: #3b82f6;    /* Active states */
+  --blue-600: #2563eb;    /* Primary blue */
+  --blue-700: #1d4ed8;    /* Processing text */
+
+  --emerald-50: #ecfdf5;  /* Success backgrounds */
+  --emerald-100: #d1fae5; /* Success badges */
+  --emerald-200: #a7f3d0; /* Success borders */
+  --emerald-600: #059669; /* Success icons */
+
+  --red-50: #fef2f2;      /* Error backgrounds */
+  --red-100: #fee2e2;     /* Error badges */
+  --red-200: #fecaca;     /* Error borders */
+  --red-500: #ef4444;     /* Error text/icons */
+
+  --yellow-50: #fffbeb;   /* Warning backgrounds */
+  --yellow-100: #fef3c7;  /* Warning badges */
+  --yellow-200: #fde68a;  /* Warning borders */
+  --yellow-600: #d97706;  /* Warning text */
+
+  /* =========================================================================
+     SEMANTIC COLOR MAPPING - Abstracted but preserves exact values
+     ========================================================================= */
+  
+  /* TEXT COLORS */
+  --text-primary: var(--gray-800);      /* Main headings */
+  --text-secondary: var(--gray-700);    /* Body text */
+  --text-tertiary: var(--gray-500);     /* Secondary text */
+  --text-muted: var(--gray-400);        /* Disabled text */
+  --text-inverse: #ffffff;              /* Text on dark backgrounds */
+
+  /* BACKGROUND COLORS */
+  --bg-primary: #ffffff;                /* Main surfaces */
+  --bg-secondary: var(--gray-50);       /* Secondary surfaces */
+  --bg-tertiary: var(--gray-100);       /* Code blocks */
+  --bg-stage: rgba(249, 250, 251, 0.7); /* Stage blocks - bg-gray-50/70 */
+
+  /* BORDER COLORS */
+  --border-primary: var(--gray-200);    /* Main borders */
+  --border-secondary: var(--gray-100);  /* Subtle borders */
+  --border-stage: rgba(243, 244, 246, 0.5); /* Stage borders - border-gray-100/50 */
+
+  /* INTERACTIVE COLORS */
+  --interactive-hover: var(--gray-50);  /* Hover backgrounds */
+  --interactive-active: var(--gray-100); /* Active backgrounds */
+  --interactive-focus: var(--blue-500); /* Focus ring color */
+
+  /* STATUS SEMANTIC MAPPING */
+  --status-success-bg: var(--emerald-100);
+  --status-success-border: var(--emerald-200);
+  --status-success-text: var(--gray-800);
+  --status-success-icon: var(--emerald-600);
+
+  --status-error-bg: var(--red-100);
+  --status-error-border: var(--red-200);
+  --status-error-text: var(--gray-800);
+  --status-error-icon: var(--red-500);
+
+  --status-warning-bg: var(--yellow-100);
+  --status-warning-border: var(--yellow-200);
+  --status-warning-text: var(--gray-800);
+  --status-warning-icon: var(--yellow-600);
+
+  --status-processing-bg: var(--blue-100);
+  --status-processing-border: var(--blue-200);
+  --status-processing-text: var(--gray-800);
+  --status-processing-icon: var(--blue-600);
+
+  /* =========================================================================
+     SPACING TOKENS - EXACT preservation of current spacing
+     ========================================================================= */
+  
+  /* BASE SPACING SCALE */
+  --space-0: 0;           /* 0px */
+  --space-1: 0.25rem;     /* 4px */
+  --space-2: 0.5rem;      /* 8px */
+  --space-3: 0.75rem;     /* 12px */
+  --space-4: 1rem;        /* 16px */
+  --space-5: 1.25rem;     /* 20px */
+  --space-6: 1.5rem;      /* 24px */
+  --space-8: 2rem;        /* 32px */
+  --space-12: 3rem;       /* 48px */
+
+  /* SEMANTIC SPACING - Component-specific */
+  --padding-button: var(--space-2) var(--space-4);      /* py-2 px-4 */
+  --padding-badge: var(--space-1) var(--space-2);       /* py-0.5 px-2 */
+  --padding-card: var(--space-4);                       /* p-4 */
+  --padding-section: var(--space-6);                    /* p-6 */
+  --padding-stage: var(--space-3);                      /* p-3 - stage blocks */
+
+  /* GAPS */
+  --gap-tight: var(--space-1);      /* space-x-1 */
+  --gap-normal: var(--space-2);     /* space-x-2 */
+  --gap-relaxed: var(--space-3);    /* space-x-3 */
+  --gap-loose: var(--space-4);      /* space-x-4 */
+
+  /* MARGINS */
+  --margin-stage-bottom: var(--space-3);     /* mb-3 - stage blocks */
+  --margin-header-bottom: var(--space-2);    /* mb-2 - stage headers */
+
+  /* =========================================================================
+     TYPOGRAPHY TOKENS - EXACT preservation of current typography
+     ========================================================================= */
+  
+  /* FONT SIZES */
+  --text-xs: 0.75rem;      /* 12px */
+  --text-sm: 0.875rem;     /* 14px */
+  --text-base: 1rem;       /* 16px */
+  --text-lg: 1.125rem;     /* 18px */
+  --text-xl: 1.25rem;      /* 20px */
+  --text-2xl: 1.5rem;      /* 24px */
+
+  /* FONT WEIGHTS */
+  --font-normal: 400;
+  --font-medium: 500;
+  --font-semibold: 600;
+  --font-bold: 700;
+
+  /* LINE HEIGHTS */
+  --leading-tight: 1.25;    /* 125% */
+  --leading-normal: 1.5;    /* 150% */
+  --leading-relaxed: 1.75;  /* 175% */
+
+  /* LETTER SPACING */
+  --tracking-normal: 0;
+  --tracking-wide: 0.05em;  /* For stage titles */
+
+  /* SEMANTIC TYPOGRAPHY - Component-specific */
+  --typography-stage-header: var(--text-sm) var(--font-medium);
+  --typography-stage-title: var(--text-xs) var(--font-medium);
+  --typography-tool-name: var(--text-sm) var(--font-medium);
+  --typography-body-text: var(--text-sm) var(--font-normal);
+  --typography-small-text: var(--text-xs) var(--font-normal);
+  --typography-badge-text: var(--text-xs) var(--font-medium);
+
+  /* =========================================================================
+     BORDER RADIUS TOKENS - EXACT preservation
+     ========================================================================= */
+  
+  --radius-sm: 0.375rem;    /* 6px - small elements */
+  --radius-md: 0.5rem;      /* 8px - buttons, badges */
+  --radius-lg: 0.75rem;     /* 12px - cards, stage blocks */
+  --radius-xl: 1rem;        /* 16px - large cards */
+  --radius-full: 9999px;    /* Circular - badges, buttons */
+
+  /* =========================================================================
+     SHADOW TOKENS - EXACT preservation
+     ========================================================================= */
+  
+  --shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
+  --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06);
+  --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05);
+
+  /* SEMANTIC SHADOWS */
+  --shadow-card: var(--shadow-sm);
+  --shadow-card-hover: var(--shadow-md);
+  --shadow-dropdown: var(--shadow-lg);
+
+  /* =========================================================================
+     ANIMATION TOKENS - EXACT preservation of current timings
+     ========================================================================= */
+  
+  /* DURATIONS */
+  --duration-fast: 150ms;    /* Quick hover states */
+  --duration-normal: 200ms;  /* Standard transitions */
+  --duration-slow: 300ms;    /* Complex animations */
+  --duration-ellipsis: 1.5s; /* Status ellipsis animation */
+
+  /* EASING FUNCTIONS */
+  --easing-smooth: cubic-bezier(0.4, 0, 0.2, 1);
+  --easing-bounce: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --easing-ease: ease;
+
+  /* SEMANTIC TRANSITIONS - Component-specific */
+  --transition-colors: color var(--duration-fast) var(--easing-smooth),
+                      background-color var(--duration-fast) var(--easing-smooth),
+                      border-color var(--duration-fast) var(--easing-smooth);
+  
+  --transition-transform: transform var(--duration-normal) var(--easing-ease);
+  --transition-all: all var(--duration-normal) var(--easing-smooth);
+  --transition-chevron: transform var(--duration-normal) var(--easing-ease); /* Chevron rotation */
+
+  /* =========================================================================
+     ICON SIZING TOKENS - EXACT preservation
+     ========================================================================= */
+  
+  --icon-xs: 0.75rem;       /* h-3 w-3 - chevrons, stage icons */
+  --icon-sm: 1rem;          /* h-4 w-4 - tool icons, status icons */
+  --icon-md: 1.25rem;       /* h-5 w-5 - medium icons */
+  --icon-lg: 1.5rem;        /* h-6 w-6 - large icons */
+
+  /* =========================================================================
+     Z-INDEX SCALE - For layering consistency
+     ========================================================================= */
+  
+  --z-base: 0;
+  --z-dropdown: 10;
+  --z-sticky: 20;
+  --z-fixed: 30;
+  --z-modal-backdrop: 40;
+  --z-modal: 50;
+  --z-toast: 60;
+  --z-tooltip: 70;
+
+  /* =========================================================================
+     COMPONENT-SPECIFIC TOKEN BUNDLES
+     EXACT preservation of current component styling
+     ========================================================================= */
+  
+  /* STAGE BLOCK TOKENS */
+  --stage-background: var(--bg-stage);
+  --stage-border: 1px solid var(--border-stage);
+  --stage-border-radius: var(--radius-lg);
+  --stage-padding: var(--padding-stage);
+  --stage-margin-bottom: var(--margin-stage-bottom);
+
+  /* STAGE HEADER TOKENS */
+  --stage-header-text-color: var(--text-tertiary);
+  --stage-header-text-color-hover: var(--text-secondary);
+  --stage-header-font: var(--typography-stage-header);
+  --stage-header-margin-bottom: var(--margin-header-bottom);
+  --stage-header-transition: var(--transition-colors);
+
+  /* STAGE TITLE TOKENS */
+  --stage-title-font: var(--typography-stage-title);
+  --stage-title-color: var(--text-tertiary);
+  --stage-title-text-transform: uppercase;
+  --stage-title-letter-spacing: var(--tracking-wide);
+
+  /* TOOL CONTAINER TOKENS */
+  --tool-background: var(--bg-primary);
+  --tool-border: 1px solid var(--border-primary);
+  --tool-border-radius: var(--radius-xl);
+  --tool-padding: var(--padding-card);
+  --tool-margin-bottom: var(--margin-stage-bottom);
+
+  /* STATUS BADGE TOKENS */
+  --badge-padding: var(--padding-badge);
+  --badge-border-radius: var(--radius-full);
+  --badge-font: var(--typography-badge-text);
+  --badge-margin-left: var(--space-2);
+
+  /* CHEVRON ICON TOKENS */
+  --chevron-size: var(--icon-xs);
+  --chevron-margin-right: var(--space-1);
+  --chevron-transition: var(--transition-chevron);
+  --chevron-color: var(--text-tertiary);
+
+  /* NESTED TIMELINE TOKENS */
+  --nested-margin-left: var(--space-4);
+  --nested-border-left: 2px solid var(--border-primary);
+  --nested-padding-left: var(--space-3);
+}
+
+/* ============================================================================
+   ANIMATION KEYFRAMES - EXACT preservation of current animations
+   ============================================================================ */
+
+@keyframes ellipsis {
+  0% { content: ""; }
+  25% { content: "."; }
+  50% { content: ".."; }
+  75% { content: "..."; }
+  100% { content: ""; }
+}
+
+@keyframes shimmer {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(100%); }
+}
+
+@keyframes pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.5; }
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes slideDown {
+  from { transform: translateY(-10px); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}
+
+/* ============================================================================
+   UTILITY CLASSES - Common design token applications
+   ============================================================================ */
+
+/* ANIMATION UTILITIES */
+.animate-ellipsis::after {
+  content: "";
+  animation: ellipsis 1.5s infinite;
+}
+
+.animate-shimmer {
+  background: linear-gradient(90deg, 
+    transparent 0%, 
+    rgba(255, 255, 255, 0.4) 50%, 
+    transparent 100%);
+  animation: shimmer 2s infinite;
+}
+
+.animate-pulse {
+  animation: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+/* TRANSITION UTILITIES */
+.transition-colors { transition: var(--transition-colors); }
+.transition-transform { transition: var(--transition-transform); }
+.transition-all { transition: var(--transition-all); }
+
+/* SPACING UTILITIES */
+.space-y-1 > * + * { margin-top: var(--space-1); }
+.space-y-2 > * + * { margin-top: var(--space-2); }
+.space-y-3 > * + * { margin-top: var(--space-3); }
+
+/* FOCUS UTILITIES */
+.focus-ring:focus {
+  outline: 2px solid var(--interactive-focus);
+  outline-offset: 2px;
+}
+
+/* ============================================================================
+   THEME VARIANTS - Future dark mode support
+   ============================================================================ */
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    /* Dark mode color overrides would go here */
+    /* Preserving structure for future enhancement */
+  }
+}
+
+/* High contrast mode support */
+@media (prefers-contrast: high) {
+  :root {
+    /* High contrast overrides would go here */
+    /* Ensuring accessibility compliance */
+  }
+}
+
+/* Reduced motion support - CRITICAL for accessibility */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --duration-fast: 0ms;
+    --duration-normal: 0ms;
+    --duration-slow: 0ms;
+    --duration-ellipsis: 0ms;
+  }
+
+  .animate-ellipsis::after {
+    animation: none;
+    content: "...";
+  }
+
+  .animate-shimmer,
+  .animate-pulse {
+    animation: none;
+  }
+} 

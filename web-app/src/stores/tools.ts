@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
-import type { Tool } from '@/types/api'
+import type { Tool } from '@/types/api/request-response'
 import { getTools } from '@/services/api'
 
 export const useToolStore = defineStore('tools', () => {

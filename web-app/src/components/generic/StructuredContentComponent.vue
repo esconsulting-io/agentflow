@@ -1,0 +1,309 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue';
+import type { UnifiedTimelineEvent } from '@/types/unifiedEvents';
+import type { DisplayConfig } from '@/types/api/universal-types';
+import { ChunkStage, ExecutionType } from '@/types/enums';
+import { getMarkedContent } from '@/utils/markdown';
+import { 
+  CheckCircleIcon,
+  CodeBracketIcon,
+  DocumentTextIcon,
+  XCircleIcon,
+  ClockIcon,
+
+  ChevronDownIcon,
+  ChevronRightIcon
+} from '@heroicons/vue/24/outline';
+
+// --- Props ---
+const props = defineProps<{
+  event: UnifiedTimelineEvent;
+}>();
+
+// --- DisplayConfig Processing ---
+const displayConfig = computed((): DisplayConfig | null => {
+  if (!props.event?.display_config) return null;
+  return {
+    ...props.event.display_config,
+    component_type: props.event.display_config.component_type as DisplayConfig['component_type'],
+    priority: props.event.display_config.priority as DisplayConfig['priority'],
+    accent_color: props.event.display_config.accent_color as DisplayConfig['accent_color'],
+    treatment: props.event.display_config.treatment as DisplayConfig['treatment'],
+  };
+});
+
+// --- Content Processing - Clean Backend Direct Access ---
+const rawContent = computed(() => props.event?.content);
+
+const isStringContent = computed(() => typeof rawContent.value === 'string');
+const isObjectContent = computed(() => typeof rawContent.value === 'object' && rawContent.value !== null);
+
+// Display content based on type
+const displayContent = computed(() => {
+  if (isStringContent.value) {
+    return rawContent.value as string;
+  }
+  
+  if (isObjectContent.value) {
+    // Pretty format JSON objects
+    return JSON.stringify(rawContent.value, null, 2);
+  }
+  
+  return '';
+});
+
+// Check for specific content types
+const isToolProgress = computed(() => {
+  return props.event?.stage === ChunkStage.PROGRESS && isObjectContent.value;
+});
+
+const isToolRequest = computed(() => {
+  return props.event?.stage === ChunkStage.INPUT && isObjectContent.value;
+});
+
+const isToolResponse = computed(() => {
+  return (props.event?.stage === ChunkStage.RESULT || props.event?.stage === ChunkStage.CONTENT) && 
+         isObjectContent.value;
+});
+
+const isErrorContent = computed(() => {
+  return props.event?.stage === ChunkStage.ERROR;
+});
+
+// --- Content Type Detection ---
+const contentType = computed(() => {
+  if (isToolProgress.value) return 'progress';
+  if (isToolRequest.value) return 'request';
+  if (isToolResponse.value) return 'response';
+  if (isErrorContent.value) return 'error';
+  if (isStringContent.value) return 'text';
+  if (isObjectContent.value) return 'json';
+  return 'empty';
+});
+
+// --- Display Properties ---
+const title = computed(() => {
+  return displayConfig.value?.title || 
+         getDefaultTitle(contentType.value, props.event?.execution.type);
+});
+
+const shouldShowExpandable = computed(() => {
+  return displayConfig.value?.expandable !== false && 
+         (isObjectContent.value || displayContent.value.length > 200);
+});
+
+const isExpanded = ref(displayConfig.value?.expandable === true);
+
+// --- Helper Functions ---
+function getDefaultTitle(type: string, executionType: ExecutionType): string {
+  switch (type) {
+    case 'progress':
+      return 'Progress';
+    case 'request':
+      return 'Input';
+    case 'response':
+      return 'Result';
+    case 'error':
+      return 'Error';
+    case 'text':
+      return executionType === ExecutionType.AGENT ? 'Response' : 'Output';
+    case 'json':
+      return 'Data';
+    default:
+      return 'Content';
+  }
+}
+
+function getIcon(type: string) {
+  switch (type) {
+    case 'progress':
+      return ClockIcon;
+    case 'request':
+      return DocumentTextIcon;
+    case 'response':
+      return CheckCircleIcon;
+    case 'error':
+      return XCircleIcon;
+    case 'json':
+      return CodeBracketIcon;
+    default:
+      return DocumentTextIcon;
+  }
+}
+
+function getColorClass(type: string): string {
+  switch (type) {
+    case 'progress':
+      return 'text-blue-500';
+    case 'response':
+      return 'text-green-500';
+    case 'error':
+      return 'text-red-500';
+    case 'json':
+      return 'text-purple-500';
+    default:
+      return 'text-gray-500';
+  }
+}
+
+const toggleExpanded = () => {
+  isExpanded.value = !isExpanded.value;
+};
+</script>
+
+<template>
+  <div class="structured-content">
+    <!-- Content Header (if title exists or expandable) -->
+    <div v-if="title || shouldShowExpandable" class="content-header">
+      <div class="flex items-center gap-2 flex-1">
+        <component 
+          :is="getIcon(contentType)"
+          class="w-4 h-4 flex-shrink-0"
+          :class="getColorClass(contentType)"
+        />
+        <span v-if="title" class="font-medium text-gray-900">{{ title }}</span>
+      </div>
+      
+      <button 
+        v-if="shouldShowExpandable"
+        @click="toggleExpanded"
+        class="flex items-center gap-1 text-sm text-gray-500 hover:text-gray-700 transition-colors"
+      >
+        <component 
+          :is="isExpanded ? ChevronDownIcon : ChevronRightIcon"
+          class="w-4 h-4"
+        />
+        {{ isExpanded ? 'Collapse' : 'Expand' }}
+      </button>
+    </div>
+
+    <!-- Content Display -->
+    <div class="content-body" :class="{ 'collapsed': shouldShowExpandable && !isExpanded }">
+      <!-- Text Content -->
+      <div 
+        v-if="contentType === 'text'"
+        class="prose prose-sm max-w-none"
+        v-html="getMarkedContent(displayContent)"
+      >
+      </div>
+
+      <!-- JSON/Object Content -->
+      <div v-else-if="contentType === 'json' || isObjectContent" class="json-display">
+        <div class="bg-white rounded-xl border border-gray-200 overflow-hidden">
+          <div class="bg-gradient-to-r from-purple-50 to-indigo-50 px-4 py-2 border-b border-purple-200">
+            <div class="flex items-center space-x-2">
+              <span class="text-xs font-semibold text-purple-700 uppercase tracking-wide">Data</span>
+            </div>
+          </div>
+          <div class="p-4">
+            <div class="bg-gray-50 border border-gray-200 rounded-lg p-3 max-h-96 overflow-y-auto">
+              <pre class="text-sm text-gray-800 whitespace-pre-wrap break-words font-mono"><code>{{ displayContent }}</code></pre>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Error Content -->
+      <div v-else-if="contentType === 'error'" class="error-display">
+        <div class="bg-white rounded-xl border border-red-200 overflow-hidden">
+          <div class="bg-gradient-to-r from-red-50 to-pink-50 px-4 py-2 border-b border-red-200">
+            <div class="flex items-center space-x-2">
+              <XCircleIcon class="w-4 h-4 text-red-500 flex-shrink-0" />
+              <span class="text-xs font-semibold text-red-900 uppercase tracking-wide">Error</span>
+            </div>
+          </div>
+          <div class="p-4">
+            <div class="bg-red-50 border border-red-200 rounded-lg p-3 text-sm text-red-900">
+              {{ displayContent }}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Empty Content -->
+      <div v-else-if="contentType === 'empty'" class="empty-display">
+        <div class="text-gray-500 text-sm italic">No content</div>
+      </div>
+
+      <!-- Fallback Display -->
+      <div v-else class="fallback-display">
+        <div class="text-gray-600 text-sm">{{ displayContent }}</div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.structured-content {
+  @apply w-full;
+}
+
+.content-header {
+  @apply flex items-center justify-between gap-3 mb-3;
+}
+
+.content-body {
+  @apply transition-all duration-200 ease-in-out;
+}
+
+.content-body.collapsed {
+  @apply max-h-20 overflow-hidden;
+  mask-image: linear-gradient(to bottom, black 70%, transparent 100%);
+}
+
+.prose {
+  @apply text-gray-700 leading-relaxed;
+}
+
+.prose :deep(h1) { 
+  @apply text-lg font-semibold text-gray-900 mb-2 mt-0;
+}
+
+.prose :deep(h2) { 
+  @apply text-base font-semibold text-gray-900 mb-2 mt-3;
+}
+
+.prose :deep(h3) { 
+  @apply text-sm font-semibold text-gray-900 mb-1 mt-2;
+}
+
+.prose :deep(p) { 
+  @apply mb-2 leading-relaxed;
+}
+
+.prose :deep(ul), .prose :deep(ol) { 
+  @apply mb-3 pl-4;
+}
+
+.prose :deep(li) { 
+  @apply mb-1;
+}
+
+.prose :deep(code:not(.hljs)) { 
+  @apply bg-gray-100 text-gray-800 px-1 py-0.5 rounded text-xs font-mono;
+}
+
+.prose :deep(pre.hljs) {
+  @apply bg-gray-50 border border-gray-200 rounded-lg p-3 text-xs font-mono overflow-x-auto;
+}
+
+.json-display {
+  @apply w-full;
+}
+
+.json-display pre {
+  @apply font-mono text-xs leading-relaxed;
+}
+
+.json-display code {
+  @apply text-gray-800;
+}
+
+.error-display {
+  @apply w-full;
+}
+
+.empty-display, .fallback-display {
+  @apply w-full;
+}
+</style> 

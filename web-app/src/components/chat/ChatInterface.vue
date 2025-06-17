@@ -1,9 +1,8 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, computed, nextTick } from 'vue'
 import { debounce, DebouncedFunc } from 'lodash-es'
-import { useChatState, type IndicatorState, type Message } from './composables/useChatState'
-import { useToolStateAndLogic } from './composables/useToolStateandLogic'
-import { useChatApiAndStream } from './composables/useChatApiAndStream'
+import { useChatState, type Message } from '@/composables/useChatState'
+import { useChatApiAndStream } from '@/composables/useChatApiAndStream'
 import ChatInput from './ChatInput.vue'
 import ChatMessageDisplay from './ChatMessageDisplay.vue'
 
@@ -12,44 +11,25 @@ const {
   newMessage,
   isLoading,
   isRetrying,
-  thinkingState,
-  plannerState,
-  reflectionState,
   indicatorState
 } = useChatState()
+
+import { DEFAULT_SUGGESTIONS, APP_CONFIG } from '@/config/app';
+
+const suggestions = DEFAULT_SUGGESTIONS;
 
 // Helper to generate unique IDs (if not available from useChatState)
 const generateMsgId = () => `msg_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
 
 const {
-  expandedTools,
-  subAgentTimelines,
-  updateSubAgentContent,
-  updateToolResponse,
-  addToolCallPlaceholder,
-  toggleToolResult,
-  clearToolState
-} = useToolStateAndLogic()
-
-const {
   hasFinalContentStarted,
   sendMessage,
-  retryToolCall,
   prettyPrint,
-  clearPendingIndicator,
-  setIndicator
+  clearPendingIndicator
 } = useChatApiAndStream({
   messages,
   isLoading,
   isRetrying,
-  subAgentTimelines,
-  addToolCallPlaceholder,
-  updateToolResponse,
-  updateSubAgentContent,
-  clearToolState,
-  thinkingState,
-  plannerState,
-  reflectionState,
   indicatorState
 })
 
@@ -86,19 +66,14 @@ const handleActualSubmit = async () => {
     content: '',
     toolResponses: [],
     timestamp: Date.now(),
-    planDetails: undefined, 
-    thinkingDetails: undefined,
-    reflectionDetails: undefined,
   };
 
   // Step 3: Add both to messages array (user first, assistant second)
   messages.value.push(userMessage, assistantPlaceholder);
   console.log('📝 Added user message:', userMessage.id, 'and assistant placeholder:', assistantPlaceholder.id);
 
-  // Step 4: Set initial thinking indicator & loading state
-  setIndicator('Thinking...', 'thinking_start');
-  isLoading.value = true; 
-  console.log('🧠 Indicator state after setIndicator:', indicatorState);
+  // Step 4: Set loading state - backend will provide display text via stage_start chunks
+  isLoading.value = true;
   console.log('⏳ isLoading set to:', isLoading.value);
   
   // Ensure DOM updates and prop changes are processed before calling sendMessage
@@ -113,10 +88,9 @@ const handleActualSubmit = async () => {
 };
 
 let debouncedSubmit: DebouncedFunc<() => Promise<void>> | null = null
-const DEBOUNCE_MS = 0
 
 onMounted(() => {
-  debouncedSubmit = debounce(handleActualSubmit, DEBOUNCE_MS, { leading: true, trailing: false })
+  debouncedSubmit = debounce(handleActualSubmit, APP_CONFIG.debounceMs, { leading: true, trailing: false })
 })
 
 onUnmounted(() => {
@@ -137,14 +111,8 @@ onUnmounted(() => {
           :messages="messages"
           :is-loading="isLoading"
           :active-tool-call-info="activeToolCallInfoForDisplay"
-          :expanded-tools="expandedTools"
-          :sub-agent-timelines="subAgentTimelines"
           :has-final-content-started="hasFinalContentStarted"
-          :thinking-state="thinkingState"
-          :planner-state="plannerState"
-          :reflection-state="reflectionState"
-          @toggle-tool-expansion="toggleToolResult"
-          @retry-tool-call="retryToolCall"
+          :suggestions="suggestions"
           @suggestion-click="newMessage = $event; debouncedSubmit?.()"
           :pretty-print-fn="prettyPrint"
         />

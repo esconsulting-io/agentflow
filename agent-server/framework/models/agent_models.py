@@ -1,0 +1,130 @@
+"""
+Agent Models
+
+Agent configuration models and outcome models for different agent capabilities
+like planning, thinking, reflection, and knowledge base integration.
+"""
+
+from typing import Any, Dict, List, Optional, Literal
+from pydantic import BaseModel, Field
+
+from core.config import (
+    DEFAULT_AGENT_LLM_CONFIG, 
+    DEFAULT_MAX_TURNS,
+    DEFAULT_ENABLE_PLANNING,
+    DEFAULT_ENABLE_REFLECTION,
+    DEFAULT_ENABLE_REASONING,
+    DEFAULT_ENABLE_RETRIEVAL,
+    DEFAULT_PLANNING_LLM_CONFIG,
+    DEFAULT_REASONING_LLM_CONFIG,
+    DEFAULT_REFLECTION_LLM_CONFIG,
+    DEFAULT_MAX_REFLECTION_ATTEMPTS,
+)
+from .core_models import BaseAgentInfo
+
+
+class QueryRewriterConfig(BaseModel):
+    """Configuration for query rewriting."""
+    enabled: bool = False
+    model_name: Optional[str] = None
+    prompt_template: Optional[str] = None
+
+
+class RerankerConfig(BaseModel):
+    """Configuration for reranking documents."""
+    enabled: bool = False
+    model_name: Optional[str] = None
+    top_n: int = 5
+
+
+class PlanningConfig(BaseModel):
+    """Configuration for planning capability."""
+    llm_config: Dict[str, Any] = Field(default_factory=lambda: DEFAULT_PLANNING_LLM_CONFIG.copy())
+    prompt_template: Optional[str] = None
+    max_thought_steps: Optional[int] = None
+
+
+class ReasoningConfig(BaseModel):
+    """Configuration for reasoning capability."""
+    llm_config: Dict[str, Any] = Field(default_factory=lambda: DEFAULT_REASONING_LLM_CONFIG.copy())
+    prompt_template: Optional[str] = None
+
+
+class ReflectionConfig(BaseModel):
+    """Configuration for reflection capability."""
+    llm_config: Dict[str, Any] = Field(default_factory=lambda: DEFAULT_REFLECTION_LLM_CONFIG.copy())
+    prompt_template: Optional[str] = None
+    max_attempts: int = DEFAULT_MAX_REFLECTION_ATTEMPTS
+
+
+class RetrievalConfig(BaseModel):
+    llm_config: Optional[dict] = None
+    auto_search: bool = True
+    query_rewriter_config: Optional[QueryRewriterConfig] = None
+    reranker_config: Optional[RerankerConfig] = None
+    top_k: int = 5
+    similarity_threshold: float = 0.5
+    search_type: Literal["semantic", "hybrid"] = "semantic"
+    context_window: int = 0
+
+
+class KnowledgeConfig(BaseModel):
+    """Configuration for knowledge base integration."""
+    name: str
+    source_type: str = "file"  # file, url, pdf, docx
+    source_paths: List[str] = Field(default_factory=list)
+    vector_db_type: str = "faiss"  # faiss, chroma
+    collection_name: Optional[str] = None
+    search_type: str = "hybrid"  # semantic, bm25, hybrid
+    similarity_threshold: float = 0.4  # Lower threshold for better recall in development
+    context_window: int = 2  # Number of surrounding chunks to include
+    
+    # Document processing parameters
+    chunk_size: int = 500  # Size of text chunks for processing
+    chunk_overlap: int = 50  # Overlap between chunks
+    top_k: int = 10  # Number of top documents to retrieve
+    
+    # Optional advanced configs
+    reranker_config: Optional[RerankerConfig] = None
+    query_rewriter_config: Optional[QueryRewriterConfig] = None
+
+
+class AgentConfig(BaseAgentInfo):
+    """Configuration for an agent."""
+    llm_config: Dict[str, Any] = Field(default_factory=lambda: DEFAULT_AGENT_LLM_CONFIG.copy())
+    system_prompt: Optional[str] = None
+    custom_instructions: Optional[str] = None
+    additional_context: Optional[Dict[str, Any]] = None
+    examples: Optional[List[Dict[str, Any]]] = None
+    max_turns: int = DEFAULT_MAX_TURNS
+    
+    # Capability toggles
+    enable_planning: bool = DEFAULT_ENABLE_PLANNING
+    enable_reasoning: bool = DEFAULT_ENABLE_REASONING
+    enable_reflection: bool = DEFAULT_ENABLE_REFLECTION
+    enable_retrieval: bool = DEFAULT_ENABLE_RETRIEVAL
+    
+    # Capability configurations - now properly included
+    planning_config: Optional[PlanningConfig] = None
+    reasoning_config: Optional[ReasoningConfig] = None
+    reflection_config: Optional[ReflectionConfig] = None
+    retrieval_config: Optional[RetrievalConfig] = None
+    
+    # Knowledge base configuration
+    knowledge_bases: Optional[List[str]] = None
+
+    class Config:
+        extra = "allow"
+
+
+class ResearchOutcome(BaseModel):
+    """Model for research tool outcomes."""
+    summary: str
+    detailed_findings: List[str]
+    sources: List[Dict[str, Any]]
+    citations: List[str]
+    confidence_score: float
+    iterations_used: int
+    search_queries_tried: List[str]
+    knowledge_gaps_identified: List[str]
+    research_metadata: Dict[str, Any]

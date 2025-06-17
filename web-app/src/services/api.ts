@@ -1,5 +1,5 @@
 import axios from 'axios'
-import type { AgentRequest, AgentResponse, Tool } from '@/types/api'
+import type { AgentRequest, AgentResponse, Tool } from '@/types/api/request-response'
 
 const api = axios.create({
   baseURL: '/api',
@@ -15,7 +15,7 @@ export async function getTools(): Promise<Tool[]> {
 
 export async function sendMessage(request: AgentRequest): Promise<AgentResponse> {
   try {
-    const response = await api.post<AgentResponse>('/agent', request)
+    const response = await api.post<AgentResponse>('/chat', request)
     return response.data
   } catch (error) {
     if (axios.isAxiosError(error)) {
