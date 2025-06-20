@@ -18,39 +18,42 @@ class MessageRole(str, Enum):
     TOOL = "tool"
 
 
-# === UNIVERSAL STATUS SYSTEM ===
-
-class ChunkStatus(str, Enum):
-    """
-    Universal status system for ALL operations.
-    Replaces all scattered status enums throughout the system.
-    """
-    # Execution States
-    PENDING = "pending"          # Pending user approval
-    RUNNING = "running"          # Currently executing  
-    COMPLETED = "completed"      # Finished successfully
-    FAILED = "failed"           # Encountered error
-    CANCELLED = "cancelled"      # Cancelled before completion
-    TIMEOUT = "timeout"          # Timed out
-    QUEUED = "queued"            # Queued for execution
-    SKIPPED = "skipped"         # Conditionally skipped
-
-
-
-# === UNIVERSAL STAGE SYSTEM ===
+# === THREE-FIELD STATUS SYSTEM ===
 
 class ChunkStage(str, Enum):
     """
-    Universal chunk types for streaming protocol.
-    Simplified to essential lifecycle phases only.
+    FIELD 1: Execution Phase - "What phase of execution is this?"
+    Always present on every chunk.
     """
-    START = "start"        # Begin any stage
-    INPUT = "input"        # Input from user
-    PROGRESS = "progress"  # Progress updates for any stage
-    RESULT = "result"      # Streaming content during stage  
-    CONTENT = "content"    # Content streaming (for tools that stream content)
-    END = "end"            # Complete stage
-    ERROR = "error"        # Errors in any stage or system
+    START = "start"        # Beginning execution
+    INPUT = "input"        # Processing input parameters
+    PROGRESS = "progress"  # Working on the task (with updates)
+    RESULT = "result"      # Producing output/response
+    END = "end"           # Wrapping up execution
+
+
+class ChunkState(str, Enum):
+    """
+    FIELD 2: Execution State - "Is it still running?"
+    Always present on every chunk.
+    """
+    PENDING = "pending"      # Waiting to start
+    ACTIVE = "active"        # Currently running
+    COMPLETE = "complete"    # Finished (success or failure)
+    CANCELLED = "cancelled"  # Stopped early by user
+    TIMEOUT = "timeout"      # Ran too long and stopped
+
+
+class ChunkStatus(str, Enum):
+    """
+    FIELD 3: Result Quality - "How did it go?"
+    Only set when there's something to assess.
+    """
+    SUCCESS = "success"      # Worked perfectly
+    WARNING = "warning"      # Worked but had issues
+    ERROR = "error"          # Failed to work
+    PARTIAL = "partial"      # Some parts worked, others didn't
+    NEUTRAL = "neutral"      # No quality assessment yet
 
 
 # === CALL TRACKING ===
@@ -60,6 +63,7 @@ class ExecutionType(str, Enum):
     AGENT = "agent"        # Agent execution (master or regular)
     SUB_AGENT = "sub_agent"  # Sub-agent execution
     TOOL = "tool"          # Tool execution
+    SUB_TOOL = "sub_tool"  # Sub-tool execution (e.g., progress updates)
 
 
 # === VISUAL & UI ENUMS ===

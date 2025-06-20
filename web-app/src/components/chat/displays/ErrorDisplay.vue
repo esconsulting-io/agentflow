@@ -31,17 +31,10 @@ const errorTitle = computed(() => {
 const enhancedClasses = computed(() => {
   const baseClasses = 'error-display bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800/50 rounded-lg p-3 text-sm';
   
-  if (!displayConfig.value) return baseClasses;
+  // Errors always get high attention styling 
+  const errorClasses = ' ring-2 ring-red-300';
   
-  // Add priority-based styling (subtle enhancements)
-  let additionalClasses = '';
-  if (displayConfig.value.priority === 'high') {
-    additionalClasses = ' ring-2 ring-red-300';
-  } else if (displayConfig.value.priority === 'low') {
-    additionalClasses = ' opacity-75';
-  }
-  
-  return baseClasses + additionalClasses;
+  return baseClasses + errorClasses;
 });
 </script>
 

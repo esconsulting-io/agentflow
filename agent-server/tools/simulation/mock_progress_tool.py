@@ -11,9 +11,8 @@ Perfect for testing frontend flexible server-side rendering capabilities.
 import asyncio
 from typing import AsyncGenerator, Any
 
-from framework import tool
-from framework.models.enums import VisualTreatment
-from framework.streaming.tool_streaming import ToolProgress
+# DISABLED: This mock tool needs updating to new progress system
+# from framework import tool, progress
 
 
 @tool(
@@ -30,13 +29,7 @@ async def mock_research_tool(query: str = "AI trends 2024", **kwargs) -> AsyncGe
     execution_context = kwargs
     
     # Phase 1: Planning with strategy assets
-    yield ToolProgress.update(
-        "planning",
-        "Analyzing research question and developing search strategy...",
-        execution_context=execution_context,
-        visual=VisualTreatment.ACTIVE,
-        icon="lightbulb"
-    )
+    yield progress("Analyzing research question and developing search strategy...", icon="lightbulb")
     await asyncio.sleep(1.0)
     
     strategies = [
@@ -47,10 +40,8 @@ async def mock_research_tool(query: str = "AI trends 2024", **kwargs) -> AsyncGe
     ]
     
     yield ToolProgress.complete(
-        "planning",
-        "Research strategy developed with 4 search approaches",
+        message="Research strategy developed with 4 search approaches",
         execution_context=execution_context,
-        visual=VisualTreatment.SUCCESS,
         assets=[
             {
                 "type": "strategy_list",
@@ -74,13 +65,9 @@ async def mock_research_tool(query: str = "AI trends 2024", **kwargs) -> AsyncGe
     ]
     
     for i, search_query in enumerate(search_queries, 1):
-        phase_id = f"search_{i}"
-        
         yield ToolProgress.update(
-            phase_id,
-            f"Searching: {search_query}...",
+            message=f"Searching: {search_query}...",
             execution_context=execution_context,
-            visual=VisualTreatment.ACTIVE,
             icon="magnifying_glass",
             percent_complete=(i-1) / len(search_queries)
         )
@@ -116,10 +103,8 @@ async def mock_research_tool(query: str = "AI trends 2024", **kwargs) -> AsyncGe
         ]
         
         yield ToolProgress.complete(
-            phase_id,
-            f"Found {len(websites)} authoritative sources",
+            message=f"Found {len(websites)} authoritative sources",
             execution_context=execution_context,
-            visual=VisualTreatment.SUCCESS,
             assets=websites,
             metadata={
                 "query": search_query,
@@ -132,10 +117,8 @@ async def mock_research_tool(query: str = "AI trends 2024", **kwargs) -> AsyncGe
     
     # Phase 3: Document Analysis with document assets
     yield ToolProgress.update(
-        "analysis",
-        "Analyzing retrieved documents and extracting key insights...",
+        message="Analyzing retrieved documents and extracting key insights...",
         execution_context=execution_context,
-        visual=VisualTreatment.ACTIVE,
         icon="document_text"
     )
     await asyncio.sleep(2.0)
@@ -165,10 +148,8 @@ async def mock_research_tool(query: str = "AI trends 2024", **kwargs) -> AsyncGe
     ]
     
     yield ToolProgress.complete(
-        "analysis",
-        f"Extracted {len(insights)} key insights from research",
+        message=f"Extracted {len(insights)} key insights from research",
         execution_context=execution_context,
-        visual=VisualTreatment.SUCCESS,
         assets=[
             {
                 "type": "insights_summary",
@@ -187,10 +168,8 @@ async def mock_research_tool(query: str = "AI trends 2024", **kwargs) -> AsyncGe
     
     # Phase 4: Citation Generation
     yield ToolProgress.update(
-        "citations",
-        "Generating formatted citations and references...",
+        message="Generating formatted citations and references...",
         execution_context=execution_context,
-        visual=VisualTreatment.ACTIVE,
         icon="bookmark"
     )
     await asyncio.sleep(1.0)
@@ -198,44 +177,32 @@ async def mock_research_tool(query: str = "AI trends 2024", **kwargs) -> AsyncGe
     citations = [
         {
             "type": "citation",
-            "id": 1,
+            "id": "mckinsey_2024",
             "title": "The State of AI in 2024",
             "authors": ["McKinsey & Company"],
-            "publication": "McKinsey Global Institute",
-            "year": 2024,
+            "source": "McKinsey Global Institute",
             "url": "https://www.mckinsey.com/capabilities/quantumblack/our-insights/the-state-of-ai",
-            "format": "web"
-        },
-        {
-            "type": "citation", 
-            "id": 2,
-            "title": "Top 15 AI Trends for 2024",
-            "authors": ["Cem Dilmegani"],
-            "publication": "AIMultiple Research",
-            "year": 2024,
-            "url": "https://research.aimultiple.com/ai-trends/",
-            "format": "web"
+            "date": "2024",
+            "format": "apa"
         },
         {
             "type": "citation",
-            "id": 3, 
-            "title": "Gartner Top Strategic Technology Trends for 2024",
-            "authors": ["Gartner Research"],
-            "publication": "Gartner Inc.",
-            "year": 2024,
-            "url": "https://www.gartner.com/en/newsroom/press-releases/2024-ai-trends",
-            "format": "web"
+            "id": "aimultiple_2024", 
+            "title": "Top 15 AI Trends for 2024",
+            "authors": ["AIMultiple Research Team"],
+            "source": "AIMultiple",
+            "url": "https://research.aimultiple.com/ai-trends/",
+            "date": "2024",
+            "format": "apa"
         }
     ]
     
     yield ToolProgress.complete(
-        "citations",
-        "Generated academic citations and references",
+        message="Research completed with comprehensive citations",
         execution_context=execution_context,
-        visual=VisualTreatment.SUCCESS,
         assets=[
             {
-                "type": "citations",
+                "type": "citation_list",
                 "title": "Research Citations",
                 "citations": citations,
                 "format": "apa",
@@ -243,22 +210,24 @@ async def mock_research_tool(query: str = "AI trends 2024", **kwargs) -> AsyncGe
             }
         ],
         metadata={
-            "citation_count": len(citations),
-            "format": "apa_style",
-            "auto_generated": True
+            "citations_count": len(citations),
+            "research_quality": "high",
+            "total_sources": 6
         },
         duration_ms=1000
     )
     
-    # Final comprehensive result
+    # Yield comprehensive research summary
     yield {
-        "status": "success",
-        "summary": f"Research completed on '{query}' with {len(websites)} sources analyzed and {len(insights)} key insights extracted.",
+        "query": query,
+        "summary": f"Completed comprehensive research on '{query}' with {len(search_queries)} search queries, {len(insights)} key insights, and {len(citations)} authoritative citations.",
         "insights": insights,
-        "sources": [w["url"] for w in websites],
         "citations": citations,
-        "confidence_score": 0.88,
-        "research_quality": "high"
+        "metadata": {
+            "research_depth": "comprehensive",
+            "quality_score": 0.92,
+            "total_duration_ms": 7500
+        }
     }
 
 
@@ -277,19 +246,15 @@ async def mock_data_analysis_tool(dataset: str = "sales_data_2024", **kwargs) ->
     
     # Phase 1: Data Loading with dataset preview
     yield ToolProgress.update(
-        "loading",
-        f"Loading dataset: {dataset}...",
+        message=f"Loading dataset: {dataset}...",
         execution_context=execution_context,
-        visual=VisualTreatment.ACTIVE,
         icon="database"
     )
     await asyncio.sleep(1.0)
     
     yield ToolProgress.complete(
-        "loading",
-        "Dataset loaded successfully",
+        message="Dataset loaded successfully",
         execution_context=execution_context,
-        visual=VisualTreatment.SUCCESS,
         assets=[
             {
                 "type": "dataset_info",
@@ -310,19 +275,15 @@ async def mock_data_analysis_tool(dataset: str = "sales_data_2024", **kwargs) ->
     
     # Phase 2: Statistical Analysis with metrics
     yield ToolProgress.update(
-        "statistics",
-        "Computing statistical metrics and correlations...",
+        message="Computing statistical metrics and correlations...",
         execution_context=execution_context,
-        visual=VisualTreatment.ACTIVE,
         icon="calculator"
     )
     await asyncio.sleep(1.5)
     
     yield ToolProgress.complete(
-        "statistics", 
-        "Statistical analysis completed",
+        message="Statistical analysis completed",
         execution_context=execution_context,
-        visual=VisualTreatment.SUCCESS,
         assets=[
             {
                 "type": "metrics_table",
@@ -340,19 +301,15 @@ async def mock_data_analysis_tool(dataset: str = "sales_data_2024", **kwargs) ->
     
     # Phase 3: Visualization Generation
     yield ToolProgress.update(
-        "visualization",
-        "Generating charts and visual representations...",
+        message="Generating charts and visual representations...",
         execution_context=execution_context,
-        visual=VisualTreatment.ACTIVE,
         icon="chart_line"
     )
     await asyncio.sleep(2.0)
     
     yield ToolProgress.complete(
-        "visualization",
-        "Generated 3 interactive visualizations",
+        message="Generated 3 interactive visualizations",
         execution_context=execution_context,
-        visual=VisualTreatment.SUCCESS,
         assets=[
             {
                 "type": "chart",
@@ -423,37 +380,31 @@ async def mock_failure_with_assets(fail_at_phase: str = "validation", **kwargs) 
     
     # Phase 1: Setup (always succeeds)
     yield ToolProgress.update(
-        "setup",
-        "Initializing system and checking prerequisites...",
+        message="Initializing system and checking prerequisites...",
         execution_context=execution_context,
-        visual=VisualTreatment.ACTIVE
+        icon="lightbulb"
     )
     await asyncio.sleep(0.8)
     
     yield ToolProgress.complete(
-        "setup",
-        "System initialization completed",
+        message="System initialization completed",
         execution_context=execution_context,
-        visual=VisualTreatment.SUCCESS,
         duration_ms=800
     )
     
     # Phase 2: Validation (fails if specified)
     yield ToolProgress.update(
-        "validation",
-        "Validating input parameters and system state...",
+        message="Validating input parameters and system state...",
         execution_context=execution_context,
-        visual=VisualTreatment.ACTIVE
+        icon="magnifying_glass"
     )
     await asyncio.sleep(1.0)
     
     if fail_at_phase == "validation":
         yield ToolProgress.fail(
-            "validation",
-            "Validation failed - invalid configuration detected",
+            message="Validation failed - invalid configuration detected",
             execution_context=execution_context,
             error="ConfigurationError: Missing required field 'api_key' in settings.json",
-            visual=VisualTreatment.ERROR,
             assets=[
                 {
                     "type": "error_details",
@@ -490,29 +441,24 @@ async def mock_failure_with_assets(fail_at_phase: str = "validation", **kwargs) 
         return
     
     yield ToolProgress.complete(
-        "validation",
-        "All validations passed",
+        message="All validations passed",
         execution_context=execution_context,
-        visual=VisualTreatment.SUCCESS,
         duration_ms=1000
     )
     
     # Phase 3: Processing (fails if specified)
     yield ToolProgress.update(
-        "processing",
-        "Processing data and executing core logic...",
+        message="Processing data and executing core logic...",
         execution_context=execution_context,
-        visual=VisualTreatment.ACTIVE
+        icon="lightbulb"
     )
     await asyncio.sleep(1.5)
     
     if fail_at_phase == "processing":
         yield ToolProgress.fail(
-            "processing",
-            "Processing failed due to external service error",
+            message="Processing failed due to external service error",
             execution_context=execution_context,
             error="ServiceUnavailableError: Unable to connect to external API (timeout after 30s)",
-            visual=VisualTreatment.ERROR,
             assets=[
                 {
                     "type": "network_diagnostic",
@@ -535,10 +481,8 @@ async def mock_failure_with_assets(fail_at_phase: str = "validation", **kwargs) 
         return
     
     yield ToolProgress.complete(
-        "processing",
-        "Processing completed successfully",
+        message="Processing completed successfully",
         execution_context=execution_context,
-        visual=VisualTreatment.SUCCESS,
         duration_ms=1500
     )
     

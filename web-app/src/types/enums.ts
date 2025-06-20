@@ -14,30 +14,44 @@ export enum MessageRole {
   TOOL = "tool"
 }
 
-// === UNIVERSAL STATUS SYSTEM ===
+// === THREE-FIELD STATUS SYSTEM (from TIMELINE_OVERVIEW.md) ===
 
-export enum ChunkStatus {
-  // Execution States
-  PENDING = "pending",          // Pending user approval
-  RUNNING = "running",          // Currently executing  
-  COMPLETED = "completed",      // Finished successfully
-  FAILED = "failed",           // Encountered error
-  CANCELLED = "cancelled",      // Cancelled before completion
-  TIMEOUT = "timeout",          // Timed out
-  QUEUED = "queued",            // Queued for execution
-  SKIPPED = "skipped"          // Conditionally skipped
+/**
+ * ChunkStage: "What phase of execution?"
+ * Always present on every chunk
+ */
+export enum ChunkStage {
+  START = "start",        // Beginning execution
+  INPUT = "input",        // Processing input parameters  
+  PROGRESS = "progress",  // Working on the task (with updates)
+  RESULT = "result",      // Producing output/response
+  CONTENT = "content",    // Content streaming (for tools that stream content)
+  END = "end",            // Wrapping up execution
+  ERROR = "error"         // Errors in any stage or system
 }
 
-// === UNIVERSAL STAGE SYSTEM ===
+/**
+ * ChunkState: "Is it still running?"
+ * Always present on every chunk
+ */
+export enum ChunkState {
+  PENDING = "pending",     // Waiting to start
+  ACTIVE = "active",       // Currently running
+  COMPLETE = "complete",   // Finished (success or failure)
+  CANCELLED = "cancelled", // Stopped early by user
+  TIMEOUT = "timeout"      // Ran too long and stopped
+}
 
-export enum ChunkStage {
-  START = "start",        // Begin any stage
-  INPUT = "input",        // Input from user
-  PROGRESS = "progress",  // Progress updates for any stage
-  RESULT = "result",      // Streaming content during stage  
-  CONTENT = "content",    // Content streaming (for tools that stream content)
-  END = "end",            // Complete stage
-  ERROR = "error"         // Errors in any stage or system
+/**
+ * ChunkStatus: "How did it go?"
+ * Only when there's something to assess
+ */
+export enum ChunkStatus {
+  SUCCESS = "success",     // Worked perfectly
+  WARNING = "warning",     // Worked but had issues
+  ERROR = "error",         // Failed to work
+  PARTIAL = "partial",     // Some parts worked, others didn't
+  NEUTRAL = "neutral"      // No quality assessment yet
 }
 
 // === CALL TRACKING ===
@@ -45,7 +59,8 @@ export enum ChunkStage {
 export enum ExecutionType {
   AGENT = "agent",        // Agent execution (master or regular)
   SUB_AGENT = "sub_agent",  // Sub-agent execution
-  TOOL = "tool"          // Tool execution
+  TOOL = "tool",          // Tool execution
+  SUB_TOOL = "sub_tool"   // Sub-tool execution (e.g., progress updates)
 }
 
 // === VISUAL & UI ENUMS ===

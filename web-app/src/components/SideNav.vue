@@ -9,7 +9,7 @@ import {
   PlusIcon
 } from '@heroicons/vue/24/outline'
 
-const props = defineProps<{
+defineProps<{
   isCollapsed: boolean
 }>()
 

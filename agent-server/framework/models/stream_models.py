@@ -9,14 +9,26 @@ import uuid
 from datetime import datetime
 from typing import Any, Dict, Optional, List
 import json
+import threading
 from pydantic import BaseModel, Field
 
-from .enums import ExecutionType, ChunkStage, ChunkStatus, VisualTreatment
+from .enums import ExecutionType, ChunkStage, ChunkState, ChunkStatus
 from fastapi.responses import StreamingResponse as FastAPIStreamingResponse, JSONResponse
 
 # Get logger for SSE error handling
 from framework.streaming.enhanced_logger import get_logger
 logger = get_logger()
+
+# Global sequence counter for reliable chunk ordering
+_sequence_counter = 0
+_sequence_lock = threading.Lock()
+
+def get_next_sequence_id() -> int:
+    """Get the next sequence ID for chunk ordering."""
+    global _sequence_counter
+    with _sequence_lock:
+        _sequence_counter += 1
+        return _sequence_counter
 
 class DateTimeEncoder(json.JSONEncoder):
     """Custom JSON encoder that handles datetime objects."""
@@ -83,30 +95,23 @@ class DisplayConfig(BaseModel):
     title: Optional[str] = None
     description: Optional[str] = None
     icon: Optional[str] = None
-    priority: Optional[str] = None
     accent_color: Optional[str] = None
-    expandable: bool = False
-    interactive: bool = False
-    collapsible: bool = True
-    treatment: VisualTreatment = VisualTreatment.NEUTRAL
-    expandable_sections: Optional[Dict[str, Dict[str, bool]]] = None
-    metadata: Dict[str, Any] = Field(default_factory=dict)
+    expandable: Optional[bool] = False
+    start_expanded: Optional[bool] = False
+    show_header: Optional[bool] = True
     show_in_timeline: Optional[bool] = True
+    # Keep interactive for potential future use
+    interactive: Optional[bool] = False
+    metadata: Dict[str, Any] = Field(default_factory=dict)
 
 
-class ToolProgress(BaseModel):
-    """Tool progress model as defined in chunk_definitions.md."""
-    icon: Optional[str] = None
-    message: str
-    assets: Optional[List[Dict[str, Any]]] = None
-    duration_ms: Optional[int] = None  # time in milliseconds
-    percent_complete: Optional[float] = None  # e.g., 0.33 for 33%
+
 
 
 class MessageChunk(BaseModel):
     """
     Universal message chunk for the consolidated chunk system.
-    Matches the specification in chunk_definitions.md exactly.
+    Uses the three-field status system: stage, state, status.
     """
     conversation_id: str
     message_id: str
@@ -114,17 +119,23 @@ class MessageChunk(BaseModel):
     parent_call_id: Optional[str] = None
     root_call_id: str
     execution: ExecutionRef
-    stage: ChunkStage
-    status: Optional[ChunkStatus] = None 
-    content: Optional[Any] = None  # ToolRequest, ToolProgress, ToolResponse, etc.
+    
+    # Three-field status system
+    stage: ChunkStage                     # FIELD 1: What phase of execution (always present)
+    state: ChunkState                     # FIELD 2: Is it still running (always present)  
+    status: Optional[ChunkStatus] = None  # FIELD 3: How did it go (only when assessed)
+    
+    content: Optional[Any] = None  # ToolRequest, progress objects, ToolResponse, etc.
     display_config: Optional[DisplayConfig] = None
     timestamp: datetime = Field(default_factory=datetime.utcnow)
+    sequence_id: Optional[int] = None  # Global sequence number for reliable ordering
 
     @classmethod
     def from_context(
         cls,
         context: ExecutionContext,
         stage: ChunkStage,
+        state: ChunkState,
         content: Optional[Any] = None,
         display_config: Optional[Dict[str, Any]] = None,
         status: Optional[ChunkStatus] = None
@@ -151,6 +162,7 @@ class MessageChunk(BaseModel):
             root_call_id=context.root_call_id,
             execution=execution_ref,
             stage=stage,
+            state=state,
             status=status,
             content=content,
             display_config=display
@@ -197,9 +209,10 @@ def create_execution_context(
 def create_message_chunk(
     context: ExecutionContext,
     stage: str,
-    status: str,
+    state: str,
     content: str,
     display_config: Optional[Dict[str, Any]] = None,
+    status: Optional[str] = None,
     parent_call_id: Optional[str] = None,
     root_call_id: Optional[str] = None
 ) -> MessageChunk:
@@ -221,17 +234,25 @@ def create_message_chunk(
     if root_call_id is None:
         root_call_id = context.root_call_id or context.call_id
     
-    # Convert string status to enum
-    try:
-        status_enum = ChunkStatus(status)
-    except ValueError:
-        status_enum = ChunkStatus.FAILED  # Default to failed for invalid status
-    
     # Convert string stage to enum
     try:
         stage_enum = ChunkStage(stage)
     except ValueError:
-        stage_enum = ChunkStage.ERROR  # Default to error for invalid stage
+        stage_enum = ChunkStage.START  # Default to start for invalid stage
+    
+    # Convert string state to enum
+    try:
+        state_enum = ChunkState(state)
+    except ValueError:
+        state_enum = ChunkState.ACTIVE  # Default to active for invalid state
+    
+    # Convert string status to enum (optional)
+    status_enum = None
+    if status is not None:
+        try:
+            status_enum = ChunkStatus(status)
+        except ValueError:
+            status_enum = ChunkStatus.NEUTRAL  # Default to neutral for invalid status
     
     return MessageChunk(
         conversation_id=context.conversation_id,
@@ -239,6 +260,7 @@ def create_message_chunk(
         call_id=context.call_id,
         execution=execution,
         stage=stage_enum,
+        state=state_enum,
         status=status_enum,
         content=content,
         display_config=display_config,
@@ -258,8 +280,9 @@ def create_error_chunk(
     
     return create_message_chunk(
         context=context,
-        stage="error",
-        status="error",
+        stage="result",  # Error is a type of result
+        state="complete",  # Error execution is complete
+        status="error",  # Result quality is error
         content=error_message,
         display_config={
             "component_type": "error",
@@ -278,7 +301,7 @@ def is_message_chunk(obj: Any) -> bool:
 
 def is_error_chunk(chunk: MessageChunk) -> bool:
     """Check if a chunk represents an error."""
-    return chunk.stage == ChunkStage.ERROR
+    return chunk.status == ChunkStatus.ERROR
 
 
 def is_tool_chunk(chunk: MessageChunk) -> bool:
@@ -293,7 +316,7 @@ def is_agent_chunk(chunk: MessageChunk) -> bool:
 
 def is_content_chunk(chunk: MessageChunk) -> bool:
     """Check if a chunk contains content/result data."""
-    return chunk.stage in [ChunkStage.RESULT, ChunkStage.INPUT, ChunkStage.PROGRESS, ChunkStage.CONTENT]
+    return chunk.stage in [ChunkStage.RESULT, ChunkStage.INPUT, ChunkStage.PROGRESS]
 
 
 # === SSE AND RESPONSE UTILITIES ===

@@ -1,4 +1,4 @@
-// import type { StatusContext } from './statusTypes';
+import { VisualTreatment } from './enums';
 
 /**
  * Backend-Driven Status Display
@@ -12,7 +12,7 @@ interface StatusConfig {
     badgeClasses: string;
     iconClasses: string;
     isAnimated: boolean;
-    visualTreatment: 'success' | 'warning' | 'error' | 'info' | 'neutral';
+    visualTreatment: VisualTreatment;
 }
 
 /**
@@ -26,7 +26,7 @@ export function getStatusDisplay(
     badgeClasses: string;
     iconClasses: string;
     isAnimated: boolean;
-    visualTreatment: 'success' | 'warning' | 'error' | 'info' | 'neutral';
+    visualTreatment: VisualTreatment;
 } {
     // FIRST PRIORITY: Use backend-provided display text
     if (displayConfig?.title) {
@@ -41,7 +41,7 @@ export function getStatusDisplay(
                 badgeClasses: 'bg-blue-100 text-blue-800 border border-blue-200',
                 iconClasses: 'text-blue-600',
                 isAnimated: true,
-                visualTreatment: 'info'
+                visualTreatment: VisualTreatment.INFO
             };
         } else if (isSuccess) {
             return {
@@ -49,7 +49,7 @@ export function getStatusDisplay(
                 badgeClasses: 'bg-green-100 text-green-800 border border-green-200',
                 iconClasses: 'text-green-600',
                 isAnimated: false,
-                visualTreatment: 'success'
+                visualTreatment: VisualTreatment.SUCCESS
             };
         } else if (isError) {
             return {
@@ -57,7 +57,7 @@ export function getStatusDisplay(
                 badgeClasses: 'bg-red-100 text-red-800 border border-red-200',
                 iconClasses: 'text-red-600',
                 isAnimated: false,
-                visualTreatment: 'error'
+                visualTreatment: VisualTreatment.ERROR
             };
         } else {
             // Default styling for any other status
@@ -66,7 +66,7 @@ export function getStatusDisplay(
                 badgeClasses: 'bg-gray-100 text-gray-800 border border-gray-200',
                 iconClasses: 'text-gray-600',
                 isAnimated: false,
-                visualTreatment: 'neutral'
+                visualTreatment: VisualTreatment.NEUTRAL
             };
         }
     }
@@ -78,35 +78,35 @@ export function getStatusDisplay(
             badgeClasses: 'bg-blue-100 text-blue-800 border border-blue-200',
             iconClasses: 'text-blue-600',
             isAnimated: true,
-            visualTreatment: 'info'
+            visualTreatment: VisualTreatment.INFO
         },
         'completed': {
             text: '',
             badgeClasses: 'bg-green-100 text-green-800 border border-green-200',
             iconClasses: 'text-green-600',
             isAnimated: false,
-            visualTreatment: 'success'
+            visualTreatment: VisualTreatment.SUCCESS
         },
         'success': {
             text: '',
             badgeClasses: 'bg-green-100 text-green-800 border border-green-200',
             iconClasses: 'text-green-600',
             isAnimated: false,
-            visualTreatment: 'success'
+            visualTreatment: VisualTreatment.SUCCESS
         },
         'failed': {
             text: '',
             badgeClasses: 'bg-red-100 text-red-800 border border-red-200',
             iconClasses: 'text-red-600',
             isAnimated: false,
-            visualTreatment: 'error'
+            visualTreatment: VisualTreatment.ERROR
         },
         'error': {
             text: '',
             badgeClasses: 'bg-red-100 text-red-800 border border-red-200',
             iconClasses: 'text-red-600',
             isAnimated: false,
-            visualTreatment: 'error'
+            visualTreatment: VisualTreatment.ERROR
         }
     };
 
@@ -115,6 +115,6 @@ export function getStatusDisplay(
         badgeClasses: 'bg-gray-100 text-gray-800 border border-gray-200',
         iconClasses: 'text-gray-600',
         isAnimated: false,
-        visualTreatment: 'neutral'
+        visualTreatment: VisualTreatment.NEUTRAL
     };
 } 

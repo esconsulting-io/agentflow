@@ -1,14 +1,13 @@
 """
 Knowledge search capability tool for agents.
 
-Uses @tool decorator and ToolProgress streaming for consistent progress tracking.
+Uses @tool decorator and new progress() helper for clean progress tracking.
 """
 from typing import Optional, List, Dict, Any, AsyncGenerator, Union
 import uuid
 
-from framework import tool
+from framework import tool, progress
 from framework.models.enums import ChunkStatus, VisualTreatment
-from framework.streaming.tool_streaming import ToolProgress
 from framework.agents.capabilities.knowledge.base import Document
 from framework.agents.capabilities.knowledge.registry import KnowledgeBaseRegistry
 
@@ -17,7 +16,7 @@ from framework.agents.capabilities.knowledge.registry import KnowledgeBaseRegist
     agent="MasterAgent",
     tags=["knowledge", "search"],
     group="Knowledge & Research",
-    icon="database",
+    icon="circle_stack",
     description="Search configured knowledge bases for relevant information"
 )
 async def knowledge_search(
@@ -42,32 +41,16 @@ async def knowledge_search(
     
     try:
         # Phase 1: Knowledge Base Discovery
-        yield ToolProgress.start(
-            tool_call_id=tool_call_id,
-            phase="kb_discovery",
-            phase_name="KB Discovery",
-            message="Discovering available knowledge bases..."
-        )
+        yield progress("Discovering available knowledge bases...", icon="database")
         
         # Get all knowledge managers
         managers = KnowledgeBaseRegistry.all_managers()
         if not managers:
-            yield ToolProgress.complete(
-                tool_call_id=tool_call_id,
-                phase="kb_discovery",
-                phase_name="KB Discovery",
-                message="No knowledge bases configured"
-            )
             yield {"documents": [], "total_found": 0, "knowledge_bases_searched": []}
             return
         
         # Phase 2: Multi-KB Search
-        yield ToolProgress.update(
-            tool_call_id=tool_call_id,
-            phase="multi_search",
-            phase_name="Multi-KB Search",
-            message=f"Searching {len(managers)} knowledge base(s)..."
-        )
+        yield progress(f"Searching {len(managers)} knowledge base(s)...", icon="magnifying-glass")
         
         # Search all knowledge bases
         all_documents = []
@@ -85,12 +68,7 @@ async def knowledge_search(
                 continue
         
         # Phase 3: Result Processing
-        yield ToolProgress.update(
-            tool_call_id=tool_call_id,
-            phase="result_processing",
-            phase_name="Result Processing",
-            message="Processing and ranking results..."
-        )
+        yield progress("Processing and ranking results...", icon="list")
         
         # Sort by relevance and limit results
         all_documents.sort(key=lambda doc: getattr(doc, 'score', 0), reverse=True)
@@ -116,28 +94,18 @@ async def knowledge_search(
         }
         
         # Phase 4: Search Complete
-        yield ToolProgress.complete(
-            tool_call_id=tool_call_id,
-            phase="search_complete",
-            phase_name="Search Complete",
-            message=f"Found {len(final_results)} relevant documents from {len(kb_names_searched)} knowledge base(s)",
-            metadata={
-                "documents_found": len(final_results),
-                "total_found": len(all_documents),
-                "kb_count": len(kb_names_searched)
-            }
-        )
+        yield progress(f"Found {len(final_results)} relevant documents from {len(kb_names_searched)} knowledge base(s)", 
+                      icon="check-circle",
+                      metadata={
+                          "documents_found": len(final_results),
+                          "total_found": len(all_documents),
+                          "kb_count": len(kb_names_searched)
+                      })
         
         yield result
         
     except Exception as e:
         # Error in search
-        yield ToolProgress.error(
-            tool_call_id=tool_call_id,
-            phase="search_error",
-            phase_name="Search Error",
-            message=f"Knowledge search failed: {str(e)}"
-        )
         yield {"documents": [], "total_found": 0, "knowledge_bases_searched": [], "error": str(e)}
 
 def register_global_knowledge_search_tool():

@@ -2,16 +2,16 @@
  * Unified Event System Types - Updated for New Event Structure
  * 
  * Updated to match the new backend event structure with:
- * - stream_id for timeline grouping
+ * - call_id for timeline grouping
  * - execution hierarchy for infinite nesting
  * - simplified content structure
- * - proper stage/content separation
+ * - three-field status system (stage, state, status)
  */
 
 // web-app/src/types/unifiedEvents.ts
-import { v4 as uuidv4 } from 'uuid'
+// REMOVED: uuidv4 - unused import
 import type { Component } from 'vue'
-import { ChunkStage, ChunkStatus, ExecutionType } from './enums'
+import { ChunkStage, ChunkState, ChunkStatus, ExecutionType } from './enums'
 
 export interface StageProcessor {
   type: string
@@ -42,7 +42,7 @@ export interface UnifiedMessage {
  * Unified Timeline Event - Exactly Matches Backend MessageChunk Structure
  * 
  * This interface exactly matches the MessageChunk from the backend
- * for seamless frontend-backend integration.
+ * for seamless frontend-backend integration using the three-field status system.
  */
 export interface UnifiedTimelineEvent {
   // Required core fields
@@ -59,9 +59,10 @@ export interface UnifiedTimelineEvent {
     id: string
   }
   
-  // Stage information - use backend enums
-  stage: ChunkStage      // Use backend enum instead of string
-  status?: ChunkStatus   // Use backend enum instead of string
+  // THREE-FIELD STATUS SYSTEM (from TIMELINE_OVERVIEW.md)
+  stage: ChunkStage      // "What phase of execution?" - always present
+  state: ChunkState      // "Is it still running?" - always present
+  status?: ChunkStatus   // "How did it go?" - only when there's something to assess
   
   // Content payload - direct from backend, no assumptions about structure
   content?: any
@@ -72,24 +73,18 @@ export interface UnifiedTimelineEvent {
     title?: string
     description?: string
     icon?: string
-    priority?: string
     accent_color?: string
     expandable?: boolean
+    start_expanded?: boolean
+    show_header?: boolean
     interactive?: boolean
-    collapsible?: boolean
-    treatment?: string
-    expandable_sections?: {
-      [sectionId: string]: {
-        expandable: boolean
-        default_expanded: boolean
-      }
-    }
     metadata?: Record<string, any>
-    show_in_timeline?: boolean  // Add this critical field
+    show_in_timeline?: boolean
   }
   
-  // Timestamp
+  // Timestamp and sequence for ordering
   timestamp: string
+  sequence_id?: number  // Global sequence number for reliable ordering
 }
 
 export function createUnifiedEvent(
@@ -121,9 +116,16 @@ export function groupEventsByCall(
     grouped.get(callId)!.push(event)
   }
   
-  // Sort events within each call by timestamp
-  for (const [callId, callEvents] of grouped) {
-    callEvents.sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime())
+  // Sort events within each call by sequence_id, fallback to timestamp
+  for (const [, callEvents] of grouped) {
+    callEvents.sort((a, b) => {
+      // Primary sort: sequence_id (if available)
+      if (a.sequence_id !== undefined && b.sequence_id !== undefined) {
+        return a.sequence_id - b.sequence_id
+      }
+      // Fallback sort: timestamp
+      return new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
+    })
   }
   
   return grouped
@@ -153,13 +155,27 @@ export function buildEventHierarchy(
     }
   }
   
-  return rootEvents.sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime())
+  return rootEvents.sort((a, b) => {
+    // Primary sort: sequence_id (if available)
+    if (a.sequence_id !== undefined && b.sequence_id !== undefined) {
+      return a.sequence_id - b.sequence_id
+    }
+    // Fallback sort: timestamp
+    return new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
+  })
 }
 
 export function sortEventsByTimestamp(
   events: UnifiedTimelineEvent[]
 ): UnifiedTimelineEvent[] {
-  return [...events].sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime())
+  return [...events].sort((a, b) => {
+    // Primary sort: sequence_id (if available)
+    if (a.sequence_id !== undefined && b.sequence_id !== undefined) {
+      return a.sequence_id - b.sequence_id
+    }
+    // Fallback sort: timestamp
+    return new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
+  })
 }
 
 // REMOVE: Legacy conversion function - no longer needed with proper types

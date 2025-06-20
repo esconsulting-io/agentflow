@@ -6,7 +6,8 @@ import {
     
     // Tool icons
     WrenchScrewdriverIcon, BeakerIcon, CalculatorIcon, CloudIcon, 
-    CommandLineIcon, CpuChipIcon, RectangleGroupIcon,
+    CommandLineIcon, CpuChipIcon, RectangleGroupIcon, CircleStackIcon,
+    CloudArrowUpIcon, // Weather icon
     
     // Navigation icons
     ChevronDownIcon, ChevronRightIcon, ShareIcon, EllipsisHorizontalIcon,
@@ -21,7 +22,8 @@ import {
     CloudIcon as CloudIconSolid,
     CpuChipIcon as CpuChipIconSolid,
     CheckCircleIcon as CheckCircleIconSolid,
-    XCircleIcon as XCircleIconSolid
+    XCircleIcon as XCircleIconSolid,
+    CircleStackIcon as CircleStackIconSolid
 } from '@heroicons/vue/24/solid';
 
 /**
@@ -51,6 +53,8 @@ export enum IconName {
     BEAKER = "beaker",
     CALCULATOR = "calculator", 
     COMMAND_LINE = "command_line",
+    CIRCLE_STACK = "circle_stack",
+    CLOUD_ARROW_UP = "cloud_arrow_up", // Weather icon
     
     // === AGENT & SYSTEM ICONS ===
     CPU_CHIP = "cpu_chip",
@@ -95,6 +99,8 @@ export const OUTLINE_ICONS = {
     [IconName.BEAKER]: BeakerIcon,
     [IconName.CALCULATOR]: CalculatorIcon,
     [IconName.COMMAND_LINE]: CommandLineIcon,
+    [IconName.CIRCLE_STACK]: CircleStackIcon,
+    [IconName.CLOUD_ARROW_UP]: CloudArrowUpIcon,
     [IconName.CPU_CHIP]: CpuChipIcon,
     [IconName.CLOUD]: CloudIcon,
     [IconName.RECTANGLE_GROUP]: RectangleGroupIcon,
@@ -110,6 +116,7 @@ export const OUTLINE_ICONS = {
 export const SOLID_ICONS = {
     [IconName.SPARKLES]: SparklesIconSolid,
     [IconName.LIGHT_BULB]: LightBulbIconSolid,
+    [IconName.CIRCLE_STACK]: CircleStackIconSolid,
     [IconName.CLOUD]: CloudIconSolid,
     [IconName.CPU_CHIP]: CpuChipIconSolid,
     [IconName.CHECK_CIRCLE]: CheckCircleIconSolid,

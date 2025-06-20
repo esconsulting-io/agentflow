@@ -10,9 +10,8 @@
 
 import type { StreamChunk } from '@/types/api/universal-types'
 import type { UnifiedMessage, UnifiedTimelineEvent } from '@/types/unifiedEvents'
-import { ChunkStage, ChunkStatus, ExecutionType } from '@/types/enums'
+import { ChunkStage, ChunkState, ChunkStatus, ExecutionType } from '@/types/enums'
 import { 
-  createUnifiedEvent,
   groupEventsByCall,
   sortEventsByTimestamp
 } from '@/types/unifiedEvents'
@@ -58,15 +57,9 @@ export function useUnifiedStream() {
   /**
    * THE UNIVERSAL CHUNK PROCESSOR - Updated for New Event Structure!
    * 
-   * Processes new backend event structure with stream_id and execution hierarchy
+   * Processes new backend event structure with call_id and execution hierarchy
    */
   const processChunk = (chunk: StreamChunk, message: UnifiedMessage): void => {
-    // Handle legacy chunks by converting them first
-    if (isLegacyChunk(chunk)) {
-      console.warn('[UnifiedStream] Legacy chunk format deprecated, skipping:', chunk)
-      return
-    }
-    
     // Process new event structure
     if (isNewEventStructure(chunk)) {
       const event = convertChunkToEvent(chunk)
@@ -78,7 +71,7 @@ export function useUnifiedStream() {
       }
       
       // Clear status indicator for completed phases
-      if (chunk.status === ChunkStatus.COMPLETED || chunk.stage === ChunkStage.END) {
+      if (chunk.status === ChunkStatus.SUCCESS || chunk.stage === ChunkStage.END) {
         clearStatusIndicator()
       }
       
@@ -93,6 +86,27 @@ export function useUnifiedStream() {
    * FIXED: Use backend content directly, no nested assumptions
    */
   const convertChunkToEvent = (chunk: StreamChunk): UnifiedTimelineEvent => {
+    // Map backend chunk to three-field status system
+    let state = ChunkState.ACTIVE // Default state
+    
+    // If backend provides state field, use it directly
+    if ((chunk as any).state) {
+      state = (chunk as any).state as ChunkState
+    } else {
+      // Default state based on stage
+      switch (chunk.stage) {
+        case ChunkStage.START:
+          state = ChunkState.ACTIVE
+          break
+        case ChunkStage.END:
+        case ChunkStage.RESULT:
+          state = ChunkState.COMPLETE
+          break
+        default:
+          state = ChunkState.ACTIVE
+      }
+    }
+    
     return {
       conversation_id: chunk.conversation_id,
       message_id: chunk.message_id,
@@ -105,61 +119,20 @@ export function useUnifiedStream() {
         id: chunk.execution.id
       },
       stage: chunk.stage as ChunkStage,           // Cast to enum
-      status: chunk.status as ChunkStatus,        // Cast to enum
+      state: state,                               // "Is it still running?" - always present
+      status: chunk.status as ChunkStatus,        // "How did it go?" - optional
       content: chunk.content,  // Use backend content directly
       display_config: chunk.display_config,
-      timestamp: chunk.timestamp
+      timestamp: chunk.timestamp,
+      sequence_id: (chunk as any).sequence_id     // Include sequence_id for ordering
     }
   }
   
-  /**
-   * Convert new content structure to legacy data format for backward compatibility
-   */
-  const convertContentToLegacyData = (chunk: StreamChunk): any => {
-    const legacyData: any = {}
-    
-    if (!chunk.content) return legacyData
-   
-    if (chunk.content.type === 'result') {
-      if (typeof chunk.content.data === 'string') {
-        legacyData.content = chunk.content.data
-      } else {
-        legacyData.result = chunk.content.data
-      }
-    } else if (chunk.content.type === 'arguments') {
-      legacyData.toolData = {
-        name: chunk.stage,
-        arguments: chunk.content.data
-      }
-    } else if (chunk.content.type === 'progress') {
-      legacyData.progressMessages = [{
-        message: chunk.content.data?.message || 'Progress update',
-        timestamp: chunk.timestamp
-      }]
-    }
-    
-    return legacyData
-  }
-  
-  /**
-   * Get status from phase for legacy compatibility
-   */
-  const getStatusFromPhase = (phase: string): 'streaming' | 'completed' | 'error' => {
-    switch (phase) {
-      case 'start':
-      case 'content':
-      case 'progress':
-        return 'streaming'
-      case 'end':
-        return 'completed'
-      default:
-        return 'streaming'
-    }
-  }
+  // REMOVED: convertContentToLegacyData and getStatusFromPhase - unused functions
   
   /**
    * Add event to message, handling call grouping and ordering
-   * FIXED: Simplified content accumulation using proper enum comparisons
+   * FIXED: Proper content accumulation that preserves assistant message content
    */
   const addEventToMessage = (event: UnifiedTimelineEvent, message: UnifiedMessage): void => {
     // Accumulate text content for agent responses only
@@ -167,36 +140,21 @@ export function useUnifiedStream() {
         event.stage === ChunkStage.RESULT && 
         event.display_config?.component_type === 'text') {
       
-      // Get all previous content for this call
-      const previousContent = message.events
-        .filter(e => 
-          e.execution.type === ExecutionType.AGENT && 
-          e.call_id === event.call_id && 
-          e.stage === ChunkStage.RESULT && 
-          e.display_config?.component_type === 'text'
-        )
-        .map(e => typeof e.content === 'string' ? e.content : '')
-        .join('');
+      // FIXED: Simply append new content to existing content
+      const newContent = typeof event.content === 'object' && event.content?.content 
+        ? event.content.content 
+        : (typeof event.content === 'string' ? event.content : '');
       
-      // Add new content
-      const newContent = typeof event.content === 'string' ? event.content : '';
+      // Append new content to existing message content
+      message.content = (message.content || '') + newContent;
       
-      // Set accumulated content
-      message.content = previousContent + newContent;
+      console.log(`[UnifiedStream] Appended content: "${newContent}" (total length: ${message.content.length})`);
     }
 
     // Add event to timeline
     message.events.push(event);
     
     console.log(`[UnifiedStream] Added timeline event: ${event.stage} (${event.status}) for call ${event.call_id}`)
-  }
-  
-  /**
-   * Check if chunk is using legacy format
-   */
-  const isLegacyChunk = (chunk: any): boolean => {
-    // Legacy chunks have phase/stage_type fields but not the new structure
-    return (chunk.phase || chunk.type) && chunk.stage_type && !chunk.call_id
   }
   
   /**

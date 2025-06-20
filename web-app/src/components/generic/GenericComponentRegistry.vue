@@ -37,18 +37,18 @@
  * // Backend sends:
  * {
  *   stage: "progress",
+ *   execution: { type: "sub_tool", name: "progress_tracker" },
  *   display_config: { component_type: "progress" },
- *   content: { phase: "processing", message: "Working..." }
+ *   content: { message: "Processing files...", metadata: {...} }
  * }
  * 
  * // Registry routes to:
- * <ToolProgressDisplay :event="event" />
+ * <StructuredContentComponent :event="event" />
  */
 
 <script setup lang="ts">
 import { computed, defineAsyncComponent } from 'vue';
 import type { UnifiedTimelineEvent } from '@/types/unifiedEvents';
-import { ChunkStage } from '@/types/enums';
 
 // --- Props ---
 const props = defineProps<{
@@ -59,7 +59,6 @@ const props = defineProps<{
 // Core display components
 const StructuredContentComponent = defineAsyncComponent(() => import('./StructuredContentComponent.vue'));
 const KnowledgeDisplay = defineAsyncComponent(() => import('../shared/content/KnowledgeDisplay.vue'));
-const ToolProgressDisplay = defineAsyncComponent(() => import('../chat/displays/ToolProgressDisplay.vue'));
 
 // --- Component Selection Logic ---
 const selectedComponent = computed(() => {
@@ -69,18 +68,12 @@ const selectedComponent = computed(() => {
                      props.event?.stage ||             // Fix: stage is string, not object
                      'default';
 
-  console.log(`[ComponentRegistry] Resolving component for type: ${contentType} (stream: ${props.event?.stream_id})`);
-  
-  // Handle progress chunks specifically
-  if (props.event?.stage === ChunkStage.PROGRESS) {
-    console.log(`[ComponentRegistry] Progress chunk detected - using ToolProgressDisplay`);
-    return ToolProgressDisplay;
-  }
+  console.log(`[ComponentRegistry] Resolving component for type: ${contentType} (call: ${props.event?.call_id})`);
   
   switch (contentType) {
-    // Progress display
+    // Progress display (individual progress events within containers)
     case 'progress':
-      return ToolProgressDisplay;
+      return StructuredContentComponent;
     
     // Knowledge content
     case 'knowledge':
@@ -123,7 +116,7 @@ const selectedComponent = computed(() => {
     <component
       :is="selectedComponent"
       :event="event"
-      :key="event.stream_id + '-' + event.stage + '-' + event.call_id"
+      :key="event.call_id + '-' + event.stage + '-' + event.timestamp"
     />
     
 

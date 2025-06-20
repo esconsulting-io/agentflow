@@ -36,7 +36,7 @@ async def get_weather(location: str, units: str = "celsius") -> dict:
         random.uniform(15, 30) if units == "celsius" else random.uniform(59, 86)
     )
     # Simulate API delay with a 5 second sleep
-    await asyncio.sleep(5)
+    await asyncio.sleep(3)
 
     return {
         "location": location,

@@ -26,7 +26,7 @@ Usage:
 
 Important Notes:
 - Tools can be sync or async functions
-- Tools can yield progress updates using ToolProgress
+- Tools can yield progress updates using progress() helper
 - Tools that return AsyncGenerator will be streamed by the ToolExecutor
 - Tools receive context (conversation_id, message_id) automatically
 - Tools are executed by ToolExecutor, not directly
@@ -248,18 +248,43 @@ class BaseTool:
 
             # Inject contextual parameters if the tool function expects them
             logger.info(f"Starting context injection for '{self.name}'")
-            if "conversation_id" in tool_params:
-                tool_kwargs["conversation_id"] = conversation_id
-            if "message_id" in tool_params:
-                tool_kwargs["message_id"] = message_id
-            if "invoking_agent_call_id" in tool_params:
-                tool_kwargs["invoking_agent_call_id"] = invoking_agent_call_id
-            if "llm_tool_call_id" in tool_params:
-                tool_kwargs["llm_tool_call_id"] = llm_tool_call_id
-            if "stream" in tool_params:
-                tool_kwargs["stream"] = stream
-            if "invoking_agent_name" in tool_params:
-                tool_kwargs["invoking_agent_name"] = invoking_agent_name
+            
+            # Check if function has **kwargs parameter to receive context
+            has_kwargs = any(param.kind == param.VAR_KEYWORD for param in tool_params.values())
+            
+            # Always inject framework context if the tool has **kwargs
+            if has_kwargs:
+                # Inject all framework context into kwargs
+                framework_context = {
+                    "conversation_id": conversation_id,
+                    "message_id": message_id,
+                    "invoking_agent_call_id": invoking_agent_call_id,
+                    "llm_tool_call_id": llm_tool_call_id,
+                    "stream": stream,
+                    "invoking_agent_name": invoking_agent_name,
+                    "root_call_id": root_call_id,
+                    "execution_type": execution_type,
+                    # Additional execution context for progress tracking
+                    "call_id": invoking_agent_call_id,
+                    "execution_name": self.name,
+                    "tool_name": self.name
+                }
+                tool_kwargs.update(framework_context)
+                logger.debug(f"Injected framework context into **kwargs for tool '{self.name}'")
+            else:
+                # Original explicit parameter injection for tools with explicit parameters
+                if "conversation_id" in tool_params:
+                    tool_kwargs["conversation_id"] = conversation_id
+                if "message_id" in tool_params:
+                    tool_kwargs["message_id"] = message_id
+                if "invoking_agent_call_id" in tool_params:
+                    tool_kwargs["invoking_agent_call_id"] = invoking_agent_call_id
+                if "llm_tool_call_id" in tool_params:
+                    tool_kwargs["llm_tool_call_id"] = llm_tool_call_id
+                if "stream" in tool_params:
+                    tool_kwargs["stream"] = stream
+                if "invoking_agent_name" in tool_params:
+                    tool_kwargs["invoking_agent_name"] = invoking_agent_name
             
             # Execute the actual tool function (sync or async)
             if inspect.isasyncgenfunction(self.func):

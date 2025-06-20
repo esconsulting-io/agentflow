@@ -33,6 +33,7 @@ import uuid
 from collections.abc import AsyncGenerator
 from typing import TYPE_CHECKING, Any, Dict, List
 import inspect
+from datetime import datetime, timedelta
 from pydantic import ValidationError
 
 from config.error_handling import (
@@ -45,15 +46,19 @@ from config.error_handling import (
 
 # Framework imports
 from framework.streaming.enhanced_logger import get_logger
-from framework.models.enums import ExecutionType, ChunkStage, ChunkStatus, VisualTreatment
+from framework.models.enums import ExecutionType, ChunkStage, ChunkState, ChunkStatus, VisualTreatment
 from framework.models.core_models import ToolResponse, ToolRequest, ErrorInfo, RetryStrategy
 from framework.models.stream_models import (
     MessageChunk, 
     ExecutionContext,
-    create_error_chunk
+    create_error_chunk,
+    get_next_sequence_id
 )
 from framework.utils.serialization import serialize_tool_result
 from framework.llm.retry_manager import RetryManager
+
+# Import progress context management
+from framework.streaming.progress import set_tool_execution_context, clear_tool_execution_context
 
 # Type checking imports
 if TYPE_CHECKING:
@@ -85,6 +90,14 @@ class ToolExecutor:
         self._cancellation_events: Dict[str, asyncio.Event] = {}
         self._running_tasks: Dict[str, asyncio.Task] = {}
         self._retry_manager = RetryManager()
+
+    async def _stream_chunk(self, chunk: MessageChunk) -> None:
+        """Stream a chunk with sequence ID assignment."""
+        if self.stream_handler:
+            # Assign sequence ID and timestamp when actually streaming
+            chunk.sequence_id = get_next_sequence_id()
+            chunk.timestamp = datetime.utcnow()
+            await self.stream_handler(chunk)
 
     async def cancel_tool(self, tool_execution_id: str) -> bool:
         """
@@ -267,6 +280,71 @@ class ToolExecutor:
             )
         )
 
+    async def _create_error_response(
+        self,
+        error: Exception,
+        tool_name: str,
+        llm_tool_call_id: str,
+        execution_context: ExecutionContext
+    ) -> ToolResponse:
+        """Create standardized error response with streaming."""
+        
+        # Determine error message and type based on exception
+        if isinstance(error, ToolRetryFailedError):
+            err_msg = f"Tool '{tool_name}' failed after {error.attempts} attempts. Last error: {error.last_exception}"
+            error_type = type(error.last_exception).__name__ if error.last_exception else "RetryFailed"
+            error_details = {
+                "message": err_msg,
+                "type": error_type,
+                "details": str(error.last_exception),
+                "attempts": error.attempts
+            }
+        elif isinstance(error, TimeoutError):
+            err_msg = str(error)
+            error_type = "TimeoutError"
+            error_details = {"message": err_msg, "type": error_type}
+        elif isinstance(error, asyncio.CancelledError):
+            err_msg = f"Tool '{tool_name}' was cancelled."
+            error_type = "CancelledError"
+            error_details = {"message": err_msg, "type": error_type, "details": str(error)}
+        else:
+            err_msg = f"Execution error in tool '{tool_name}': {str(error)}"
+            error_type = type(error).__name__
+            error_details = {"message": err_msg, "type": error_type, "details": str(error)}
+        
+        # Log appropriate level based on error type
+        if isinstance(error, asyncio.CancelledError):
+            self.logger.info(f"Tool '{tool_name}' (ID: {llm_tool_call_id}) was cancelled: {error}")
+        elif isinstance(error, TimeoutError):
+            self.logger.warning(f"Tool '{tool_name}' (ID: {llm_tool_call_id}) timed out: {error}")
+        elif isinstance(error, ToolRetryFailedError):
+            self.logger.error(f"Tool '{tool_name}' (ID: {llm_tool_call_id}) failed after all retries: {error.last_exception}", exc_info=False)
+        else:
+            self.logger.error(f"Error during execution of tool {tool_name}: {error}", exc_info=True)
+        
+        # Stream error chunk
+        if self.stream_handler:
+            error_chunk = create_error_chunk(
+                context=execution_context,
+                error_message=err_msg,
+                error_type=error_type,
+                details=error_details
+            )
+            try:
+                await self.stream_handler(error_chunk)
+            except Exception as e_stream:
+                self.logger.error(f"Error streaming error chunk for {tool_name}: {e_stream}")
+        
+        return ToolResponse(
+            name=tool_name,
+            call_id=llm_tool_call_id,
+            error=ErrorInfo(
+                message=err_msg,
+                type=error_type,
+                details=error_details
+            )
+        )
+
     async def _execute_tool_with_timeout(
         self,
         tool_instance: 'BaseTool',
@@ -382,16 +460,33 @@ class ToolExecutor:
     ) -> ToolResponse:
         self.logger.debug(f"Executing tool: {tool_name} (LLM ID: {llm_tool_call_id}) for agent_call_id: {agent_call_id} by agent: {invoking_agent_name}")
         
+        # Get tool instance once at the start to avoid multiple lookups
+        tool_instance = self.tool_manager.get_tool(tool_name)
+        if not tool_instance:
+            err_msg = f"Tool '{tool_name}' not found in agent's tool manager."
+            self.logger.error(err_msg, extra={"tool_name": tool_name, "llm_tool_call_id": llm_tool_call_id})
+            # Create minimal execution context for error response
+            execution_context = ExecutionContext.create(
+                conversation_id=conversation_id,
+                message_id=message_id,
+                execution_type=ExecutionType.TOOL,
+                execution_name=tool_name,
+                call_id=llm_tool_call_id,
+                root_call_id=agent_root_call_id,
+                parent_call_id=agent_call_id
+            )
+            return await self._create_error_response(
+                ToolNotFoundError(message=err_msg, tool_name=tool_name),
+                tool_name, llm_tool_call_id, execution_context
+            )
+        
         # Validate arguments
         validated_args, validation_error = self._validate_tool_arguments(
             tool_name=tool_name, llm_tool_call_id=llm_tool_call_id, args_str=args_str
         )
 
         # Determine actual execution type based on tool's callable_type
-        tool_instance = self.tool_manager.get_tool(tool_name)
-        execution_type = ExecutionType.TOOL  # Default fallback
-        if tool_instance and hasattr(tool_instance, 'callable_type'):
-            execution_type = tool_instance.callable_type
+        execution_type = tool_instance.callable_type if hasattr(tool_instance, 'callable_type') else ExecutionType.TOOL
         
         # Create execution context for reuse
         execution_context = ExecutionContext.create(
@@ -411,42 +506,58 @@ class ToolExecutor:
             )
 
         # Handle tool not found (shouldn't happen after validation)
-        if not validated_args:
+        if validated_args is None:
             err_msg = f"Tool '{tool_name}' not found after validation passed (unexpected)."
             self.logger.error(err_msg)
-            if self.stream_handler:
-                error_chunk = create_error_chunk(
-                    context=execution_context,
-                    error_message=err_msg,
-                    error_type="ToolNotFoundError"
-                )
-                try:
-                    await self.stream_handler(error_chunk)
-                except Exception as e_stream:
-                    self.logger.error(f"Error streaming tool not found error chunk for {tool_name}: {e_stream}")
-            return ToolResponse(
-                name=tool_name,
-                call_id=llm_tool_call_id,
-                error=ErrorInfo(
-                    message=err_msg,
-                    type="ToolNotFoundError"
-                )
+            return await self._create_error_response(
+                ToolNotFoundError(message=err_msg, tool_name=tool_name),
+                tool_name, llm_tool_call_id, execution_context
             )
 
         final_result_for_agent_history: Any = None
 
+        # Set execution context for progress tracking and tool composition
+        progress_context = {
+            "conversation_id": conversation_id,
+            "message_id": message_id,
+            "llm_tool_call_id": llm_tool_call_id,
+            "root_call_id": agent_root_call_id,
+            "parent_call_id": agent_call_id,
+            "tool_name": tool_name,
+            "invoking_agent_name": invoking_agent_name,
+            "tool_executor": self  # Enable tool composition via call_tool()
+        }
+        set_tool_execution_context(progress_context)
+
         try:
             if self.stream_handler:
-                # Send tool start chunk
+                # Send tool start chunk with tool icon for container header
+                # For sub-agents, we need to access the agent configuration
+                tool_container_icon = getattr(tool_instance, 'icon', None) or "beaker"  # Use tool's icon for container
+                
+                # Check if this is a sub-agent to customize the title and icon
+                is_sub_agent = tool_instance.callable_type == ExecutionType.SUB_AGENT
+                if is_sub_agent:
+                    # For sub-agents, check if they have agent configuration with icon
+                    if hasattr(tool_instance, 'func') and hasattr(tool_instance.func, '__self__'):
+                        agent_instance = tool_instance.func.__self__
+                        if hasattr(agent_instance, 'config') and hasattr(agent_instance.config, 'icon'):
+                            tool_container_icon = agent_instance.config.icon or tool_container_icon
+                    container_title = f"{tool_name.title()} Agent"
+                else:
+                    container_title = f"{tool_name.title()} Tool"
+                
                 start_chunk = MessageChunk.from_context(
                     context=execution_context,
                     stage=ChunkStage.START,
+                    state=ChunkState.ACTIVE,
                     display_config={
-                        "component_type": "system",
-                        "show_in_timeline": False
+                        "component_type": "tool_container",
+                        "title": container_title,
+                        "icon": tool_container_icon
                     }
                 )
-                await self.stream_handler(start_chunk)
+                await self._stream_chunk(start_chunk)
                 
                 # Send tool input (arguments) chunk using ToolRequest model
                 input_content = ToolRequest(
@@ -456,21 +567,28 @@ class ToolExecutor:
                     parent_call_id=execution_context.parent_call_id,
                     conversation_id=execution_context.conversation_id
                 )
+                # Use standardized input icon for all tools (for visual consistency)
+                tool_icon = "document_text"  # Standard input icon across all tools
+                tool_title = f"{tool_name.title()} Input"  # Dynamic title based on tool name
+                
                 input_chunk = MessageChunk.from_context(
                     context=execution_context,
                     stage=ChunkStage.INPUT,
+                    state=ChunkState.ACTIVE,
                     content=input_content.model_dump(),
                     display_config={
                         "component_type": "json",
-                        "title": "Input",
-                        "treatment": VisualTreatment.INFO,
-                        "expandable": True
+                        "title": tool_title,
+                        "icon": tool_icon,
+                        "expandable": True,
+                        "start_expanded": False,
+                        "show_header": True
                     }
                 )
-                await self.stream_handler(input_chunk)
+                await self._stream_chunk(input_chunk)
             
             result = await self._execute_tool_with_timeout(
-                tool_instance=self.tool_manager.get_tool(tool_name), 
+                tool_instance=tool_instance,  # Use the same instance we already retrieved
                 tool_name=tool_name, 
                 llm_tool_call_id=llm_tool_call_id, 
                 validated_args=validated_args, 
@@ -479,7 +597,7 @@ class ToolExecutor:
 
             if inspect.isasyncgen(result):
                 final_result_for_agent_history = await self._process_streaming_result(
-                    result, self.tool_manager.get_tool(tool_name), tool_name, llm_tool_call_id, execution_context
+                    result, tool_instance, tool_name, llm_tool_call_id, execution_context
                 )
             else:
                 final_result_for_agent_history = result
@@ -493,125 +611,44 @@ class ToolExecutor:
                     call_id=llm_tool_call_id,
                     result=tool_end_result_display
                 )
+                # Use standardized result icon for all tools (for visual consistency)
+                result_icon = "check_circle"  # Standard success icon across all tools
+                result_title = f"{tool_name.title()} Results"  # Dynamic title based on tool name
+                
                 result_chunk = MessageChunk.from_context(
                     context=execution_context,
                     stage=ChunkStage.RESULT,
-                    status=ChunkStatus.COMPLETED,
+                    state=ChunkState.COMPLETE,
+                    status=ChunkStatus.SUCCESS,
                     content=result_content.model_dump(),
                     display_config={
                         "component_type": "json",
-                        "title": "Results",
-                        "treatment": VisualTreatment.SUCCESS,
-                        "expandable": True
+                        "title": result_title,
+                        "icon": result_icon,
+                        "expandable": True,
+                        "start_expanded": False,
+                        "show_header": True
                     }
                 )
-                await self.stream_handler(result_chunk)
+                await self._stream_chunk(result_chunk)
                 
                 # Send tool end chunk
                 end_chunk = MessageChunk.from_context(
                     context=execution_context,
                     stage=ChunkStage.END,
+                    state=ChunkState.COMPLETE,
                     display_config={
-                        "component_type": "system",
-                        "show_in_timeline": False
+                        "component_type": "tool_container"
                     }
                 )
-                await self.stream_handler(end_chunk)
+                await self._stream_chunk(end_chunk)
 
-        except ToolRetryFailedError as e_retry:
-            self.logger.error(f"Tool '{tool_name}' (Exec ID: {llm_tool_call_id}) failed after all retries: {e_retry.last_exception}", exc_info=False)
-            err_msg = f"Tool '{tool_name}' failed after {e_retry.attempts} attempts. Last error: {e_retry.last_exception}"
-            error_details_dict = {"message": err_msg, "type": type(e_retry.last_exception).__name__ if e_retry.last_exception else "RetryFailed", "details": str(e_retry.last_exception), "attempts": e_retry.attempts}
-            if self.stream_handler:
-                error_chunk = create_error_chunk(
-                    context=execution_context,
-                    error_message=err_msg,
-                    error_type=type(e_retry.last_exception).__name__ if e_retry.last_exception else "RetryFailed",
-                    details=error_details_dict
-                )
-                try: await self.stream_handler(error_chunk)
-                except Exception as e_stream: self.logger.error(f"Error streaming retry-failed error chunk for {tool_name}: {e_stream}")
-            return ToolResponse(
-                name=tool_name,
-                call_id=llm_tool_call_id,
-                error=ErrorInfo(
-                    message=err_msg,
-                    type=type(e_retry.last_exception).__name__ if e_retry.last_exception else "RetryFailed",
-                    details=error_details_dict
-                )
-            )
+        except (ToolRetryFailedError, TimeoutError, asyncio.CancelledError, Exception) as e:
+            return await self._create_error_response(e, tool_name, llm_tool_call_id, execution_context)
 
-        except TimeoutError as e_timeout:
-            self.logger.warning(f"Tool '{tool_name}' (Exec ID: {llm_tool_call_id}) timed out: {e_timeout}")
-            err_msg = str(e_timeout)
-            error_details_dict = {"message": err_msg, "type": "TimeoutError"}
-            if self.stream_handler:
-                error_chunk = create_error_chunk(
-                    context=execution_context,
-                    error_message=err_msg,
-                    error_type="TimeoutError"
-                )
-                try: await self.stream_handler(error_chunk)
-                except Exception as e_stream: self.logger.error(f"Error streaming timeout error chunk for {tool_name}: {e_stream}")
-            return ToolResponse(
-                name=tool_name,
-                call_id=llm_tool_call_id,
-                error=ErrorInfo(
-                    message=err_msg,
-                    type="TimeoutError",
-                    details=error_details_dict
-                )
-            )
-
-        except asyncio.CancelledError as e_cancel:
-            self.logger.info(f"Tool '{tool_name}' (Exec ID: {llm_tool_call_id}) was cancelled: {e_cancel}")
-            err_msg = f"Tool '{tool_name}' was cancelled."
-            error_details_dict = {"message": err_msg, "type": "CancelledError", "details": str(e_cancel)}
-            if self.stream_handler:
-                error_chunk = create_error_chunk(
-                    context=execution_context,
-                    error_message=err_msg,
-                    error_type="CancelledError",
-                    details=error_details_dict
-                )
-                try: await self.stream_handler(error_chunk)
-                except Exception as e_stream: self.logger.error(f"Error streaming cancellation error chunk for {tool_name}: {e_stream}")
-            return ToolResponse(
-                name=tool_name,
-                call_id=llm_tool_call_id,
-                error=ErrorInfo(
-                    message=err_msg,
-                    type="CancelledError",
-                    details=error_details_dict
-                )
-            )
-        
-        except Exception as e:
-            self.logger.error(f"Error during execution of tool {tool_name}: {e}", exc_info=True)
-            err_msg = f"Execution error in tool '{tool_name}': {str(e)}"
-            error_details_dict = {"message": err_msg, "type": type(e).__name__, "details": str(e)}
-            if self.stream_handler:
-                error_chunk = create_error_chunk(
-                    context=execution_context,
-                    error_message=err_msg,
-                    error_type=type(e).__name__,
-                    details=error_details_dict
-                )
-                try:
-                    await self.stream_handler(error_chunk)
-                except Exception as e_stream:
-                    self.logger.error(f"Error streaming execution error chunk for {tool_name}: {e_stream}")
-            
-            return ToolResponse(
-                name=tool_name, 
-                call_id=llm_tool_call_id, 
-                error=ErrorInfo(
-                    message=err_msg,
-                    type=type(e).__name__,
-                    details=error_details_dict
-                )
-            )
         finally:
+            # Clear execution context after tool execution
+            clear_tool_execution_context()
             self._cancellation_events.pop(llm_tool_call_id, None)
             self._running_tasks.pop(llm_tool_call_id, None)
 
@@ -644,6 +681,9 @@ class ToolExecutor:
         
         self.logger.debug(f"Tool '{tool_name}': streams_content={streams_content}, is_sub_agent={is_sub_agent}, should_emit={should_emit_responses}")
         
+        # Progress container tracking - manage progress container lifecycle
+        progress_container_started = False
+        progress_container_id = None
         
         accumulated_content = []
         last_yielded_value = None
@@ -651,10 +691,36 @@ class ToolExecutor:
         
         async for yielded_item in result:
             if isinstance(yielded_item, MessageChunk):
-                # Handle message chunks (including progress)
-                if self.stream_handler:
-                    # Forward the chunk directly - it's already in the correct format
-                    await self.stream_handler(yielded_item)
+                # Handle progress container lifecycle
+                if yielded_item.stage == ChunkStage.PROGRESS and not progress_container_started:
+                    # First progress chunk - emit progress START chunk
+                    progress_container_id = f"progress_{uuid.uuid4().hex[:8]}"
+                    
+                    progress_start_chunk = MessageChunk.from_context(
+                        context=execution_context,
+                        stage=ChunkStage.START,
+                        state=ChunkState.ACTIVE,
+                        content={"container_type": "progress"},
+                        display_config={
+                            "component_type": "progress_container",
+                            "title": f"{tool_name.title()} Progress",
+                            "icon": "arrow_path"  # Better progress icon (spinning arrow)
+                        }
+                    )
+                    # Override call_id for progress container
+                    progress_start_chunk.call_id = progress_container_id
+                    progress_start_chunk.parent_call_id = execution_context.call_id
+                    
+                    await self._stream_chunk(progress_start_chunk)
+                    progress_container_started = True
+                
+                # Handle existing MessageChunk objects
+                # Ensure progress chunks use the progress container call_id
+                if yielded_item.stage == ChunkStage.PROGRESS and progress_container_id:
+                    yielded_item.call_id = progress_container_id
+                    yielded_item.parent_call_id = execution_context.call_id
+                
+                await self._stream_chunk(yielded_item)
                 
                 # Capture explicit results from result chunks
                 if yielded_item.stage == ChunkStage.RESULT and yielded_item.content is not None:
@@ -669,45 +735,67 @@ class ToolExecutor:
                     if result_data is not None:
                         final_result_for_agent_history = result_data
                         self.logger.debug(f"Tool '{tool_name}': Captured explicit result from result chunk")
+                    
+            elif isinstance(yielded_item, MessageChunk) and yielded_item.stage == ChunkStage.PROGRESS:
+                # Handle progress MessageChunks - they now come pre-contextualized from progress()
+                await self._stream_chunk(yielded_item)
                 
-                # Accumulate content from content chunks
-                elif yielded_item.stage == ChunkStage.CONTENT and yielded_item.content is not None:
-                    accumulated_content.append(str(yielded_item.content))
+                # Progress events don't contain final results - just continue
                 
             elif isinstance(yielded_item, dict):
                 # Store last yielded value
                 last_yielded_value = yielded_item
                 
                 # Only emit content chunks for tools that explicitly stream content
-                if should_emit_responses and self.stream_handler:
+                if should_emit_responses:
                     dict_content = json.dumps(yielded_item) if not isinstance(yielded_item.get("content"), str) else yielded_item.get("content")
                     if not isinstance(dict_content, str):
                         dict_content = json.dumps(dict_content)
                     
                     chunk = MessageChunk.from_context(
                         context=execution_context,
-                        stage=ChunkStage.CONTENT,
+                        stage=ChunkStage.RESULT,
+                        state=ChunkState.ACTIVE,
                         content=dict_content
                     )
-                    await self.stream_handler(chunk)
+                    await self._stream_chunk(chunk)
                     
             elif isinstance(yielded_item, str):
                 # Store last yielded value
                 last_yielded_value = yielded_item
                 
                 # Only emit content chunks for tools that explicitly stream content
-                if should_emit_responses and self.stream_handler:
+                if should_emit_responses:
                     chunk = MessageChunk.from_context(
                         context=execution_context,
-                        stage=ChunkStage.CONTENT,
+                        stage=ChunkStage.RESULT,
+                        state=ChunkState.ACTIVE,
                         content=yielded_item
                     )
-                    await self.stream_handler(chunk)
+                    await self._stream_chunk(chunk)
                     
             else:
                 # Handle any other yielded type (e.g., ResearchOutcome, custom result objects)
                 if yielded_item is not None:
                     last_yielded_value = yielded_item
+        
+        # Emit progress END chunk if we had progress
+        if progress_container_started and progress_container_id:
+            progress_end_chunk = MessageChunk.from_context(
+                context=execution_context,
+                stage=ChunkStage.END,
+                state=ChunkState.COMPLETE,
+                content={"container_type": "progress"},
+                display_config={
+                    "component_type": "progress_container",
+                    "icon": "arrow_path"  # Consistent progress icon
+                }
+            )
+            # Override call_id for progress container
+            progress_end_chunk.call_id = progress_container_id
+            progress_end_chunk.parent_call_id = execution_context.call_id
+            
+            await self._stream_chunk(progress_end_chunk)
         
         # Determine final result based on priority
         if final_result_for_agent_history is None:

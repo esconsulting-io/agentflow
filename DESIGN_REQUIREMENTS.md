@@ -196,10 +196,13 @@
 
 ### Universal Progress System
 - **Stage Progress**: Any stage type (planning, thinking, reflection, tools) can emit progress chunks
-- **Consistent Format**: Standardized progress chunk structure across all stage types
-- **Rich Feedback**: Progress messages provide detailed status during long-running operations
+- **Context-Aware Progress**: The `progress()` function automatically detects execution context using Python's `contextvars` module
+- **Simplified API**: Tools use `yield progress("message", icon="icon")` without needing to import multiple modules or manage context manually
+- **Automatic Contextualization**: ToolExecutor sets execution context before tool execution, ensuring progress chunks have proper IDs and hierarchy
+- **Consistent Format**: Standardized progress chunk structure across all stage types with automatic progress container management
+- **Rich Feedback**: Progress messages provide detailed status during long-running operations with support for icons, metadata, and step tracking
 - **Frontend Integration**: Automatic progress display via registry-driven UI components
-- **Backwards Compatible**: Legacy ToolProgress system should be unified into universal progress
+- **Zero Configuration**: Tools don't need to manage execution context - it's automatically injected by the framework
 
 ### Data Management
 - **Chunk Metadata**: Must include `timestamp`, `agent_name`, `execution_level`, and `call_id` at minimum

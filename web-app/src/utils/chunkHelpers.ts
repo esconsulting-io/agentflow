@@ -1,9 +1,7 @@
-// Lightweight helpers that keep the frontend universal-stream code
-// free from the legacy `utils/unifiedRegistry.ts`.
+// Lightweight helpers that keep the frontend universal-stream code clean
 
+export const isEndChunk = (t: string): boolean => t === 'stage_end' || t === 'result'
 export const isStartChunk = (t: string): boolean => t === 'stage_start' || t === 'error'
-export const isContentChunk = (t: string): boolean => t === 'stage_content' || t === 'stage_progress'
-export const isEndChunk = (t: string): boolean => t === 'stage_end'
 
 export function getDisplayNameForChunk(chunk: any): string {
   // PRIORITY: Backend-provided display title
@@ -16,15 +14,11 @@ export function getDisplayNameForChunk(chunk: any): string {
 }
 
 export const MANAGED_UNIVERSAL_TYPES = [
-  'stage_start',
-  'stage_content',
-  'stage_progress',
-  'stage_end',
-  'content',
-  'error'
+  'tool_call', 'planning', 'reasoning', 'reflection', 
+  'retrieval', 'research', 'response', 'sub_agent'
 ]
 
-// --- Legacy-compat shim (replaces utils/unifiedRegistry.ts) ---
+// --- Stage processor factory for dynamic components ---
 export const getStageProcessor = (
   chunkType: string,
   stageType?: string,
@@ -36,7 +30,7 @@ export const getStageProcessor = (
       streaming: '', // Backend should provide display text
       completed: '', // Backend should provide display text
     },
-    // no-op parser – backend should send structuredResult via DisplayConfig now
+    // Backend should send structured content via DisplayConfig
     parseContent: undefined,
   }
 }

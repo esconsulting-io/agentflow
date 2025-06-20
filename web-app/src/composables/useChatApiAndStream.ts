@@ -1,12 +1,9 @@
-import { ref, reactive, type Ref, type UnwrapNestedRefs } from 'vue';
+import { ref, reactive, type Ref } from 'vue';
 import { useToolStore } from '@/stores/tools'; 
-import type { Message, DisplayToolResponse, GroupedToolResponse, IndicatorState } from './useChatState';
-import type { UnifiedMessage, UnifiedTimelineEvent } from '@/types/unifiedEvents';
-import type { StreamChunk } from '@/types/api/universal-types';
-import type { ToolCall } from '@/types/api/request-response';
-import { isSubAgentCall } from '@/types/api/request-response';
+import type { Message, IndicatorState } from './useChatState';
+import type { UnifiedMessage } from '@/types/unifiedEvents';
 import { useUniversalDisplay } from '@/composables/useUniversalDisplay';
-import { useUnifiedStream } from '@/composables/useUnifiedStream';
+import { useUnifiedStream } from './useUnifiedStream';
 
 // Icons 
 import {
@@ -34,81 +31,9 @@ const getIconComponent = (iconName: string | null | undefined) => {
     return config.iconComponent;
 };
 
-// *** Helper function to compute grouped responses ***
-function computeGroupedTools(
-  toolResponses: DisplayToolResponse[] | undefined,
-  timelines: Record<string, {
-    events: Array<UnifiedTimelineEvent>;
-    status: 'in_progress' | 'completed' | 'error';
-  }>
-): GroupedToolResponse[] {
-  if (!toolResponses || toolResponses.length === 0) return [];
+// REMOVED: computeGroupedTools function - legacy system replaced by UnifiedTimeline
 
-  // Top-level calls are those that have no parent_tool_call_id.
-  // Include both master-agent standard tools and sub-agent invocations so that
-  // the UI can render a container for sub-agent timelines.
-  const topLevel = toolResponses.filter(tr => !tr.parent_tool_call_id);
-  if (topLevel.length === 0) return [];
-
-  // Build map keyed by batch id (or unique per call)
-  const byBatch: Record<string, DisplayToolResponse[]> = {};
-  for (const tr of topLevel) {
-    const key = tr.tool_request_batch_id ?? `single_${tr.tool_call_id}`;
-    (byBatch[key] ||= []).push(tr);
-  }
-
-  const groups: GroupedToolResponse[] = [];
-
-  Object.entries(byBatch).forEach(([batchKey, calls]) => {
-    const first = calls[0];
-    
-    // Determine if this is a sub-agent call
-    const isSubAgent = first.enrichedToolCall ? 
-      isSubAgentCall(first.enrichedToolCall) : 
-      first.execution_context?.execution_level === 'sub_agent';
-
-    if (isSubAgent) {
-      const nestedCount = first.tool_call_id && timelines[first.tool_call_id]?.events?.filter(e => e.execution.type === 'tool').length || 0;
-      groups.push({
-        id: first.tool_call_id || batchKey,
-        type: 'sub_agent',
-        name: first.name || 'Sub-Agent',
-        icon: first.icon || 'sub_agent_icon',
-        status: (first.status ?? 'processing') as GroupedToolResponse['status'],
-        count: 1,
-        calls: [],
-        subAgentCall: first,
-        nestedToolCallCount: nestedCount,
-        enrichedToolCalls: first.enrichedToolCall ? [first.enrichedToolCall] : undefined
-      });
-    } else {
-      // Determine group status
-      const statuses = new Set(calls.map(c => (c.status ?? 'processing') === 'pending' ? 'processing' : (c.status ?? 'processing')));
-      let status: GroupedToolResponse['status'] = 'processing';
-      if (statuses.has('error')) status = statuses.size > 1 ? 'mixed' : 'error';
-      else if (statuses.has('processing')) status = statuses.has('completed') ? 'mixed' : 'processing';
-      else status = 'completed';
-
-      groups.push({
-        id: batchKey,
-        type: 'tool',
-        name: first.name || 'Tool',
-        icon: first.icon || null,
-        status,
-        count: calls.length,
-        calls,
-        enrichedToolCalls: calls.map(c => c.enrichedToolCall).filter(Boolean) as ToolCall[]
-      } as GroupedToolResponse);
-    }
-  });
-
-  return groups;
-}
-
-// Export for unit tests
-export { computeGroupedTools };
-
-// --- UNIFIED Stream Processing Logic (legacy conversion removed) ---
+// --- UNIFIED Stream Processing Logic ---
 
 export function useChatApiAndStream({
   messages,
@@ -244,13 +169,27 @@ export function useChatApiAndStream({
       hasFinalContentStarted.value = false;
       
       const currentMessagesCount = messages.value.length;
-      // History should be messages up to the new user message and its assistant placeholder.
-      // Since ChatInterface adds [User, AssistantPlaceholder], history is up to currentMessagesCount - 2.
-      const historyForBackend = messages.value.slice(0, currentMessagesCount > 1 ? currentMessagesCount - 2 : 0).map(msg => ({ 
+      // History should be all completed message pairs (user + assistant) BEFORE the current request
+      // The current request is: [...historical_pairs, current_user_message, current_assistant_placeholder]
+      // So we want to exclude the last 2 messages (current user + placeholder)
+      const historyForBackend = messages.value.slice(0, Math.max(0, currentMessagesCount - 2)).map(msg => ({ 
           role: msg.role, 
           content: msg.content,
           tool_calls: msg.tool_calls || undefined 
       }));
+      
+      console.log('[DEBUG] Building conversation history:', {
+        totalMessages: currentMessagesCount,
+        historyLength: historyForBackend.length,
+        history: historyForBackend
+      });
+      
+      // Additional debug: Check for empty assistant messages
+      const emptyAssistantMessages = historyForBackend.filter(msg => msg.role === 'assistant' && !msg.content);
+      if (emptyAssistantMessages.length > 0) {
+        console.error(`🚨 FOUND ${emptyAssistantMessages.length} EMPTY ASSISTANT MESSAGES IN HISTORY!`);
+        console.error('Empty messages:', emptyAssistantMessages);
+      }
       
       retryCount.value = 0; // Reset retry count for new message
 
@@ -359,15 +298,7 @@ export function useChatApiAndStream({
                   const chunks: any[] = await response.json(); // Now expects array of chunks
                   console.log('[DEBUG] Non-streaming response chunks:', chunks);
 
-                  // Process each chunk through the unified system - same as streaming
-                  const unifiedMessage: UnifiedMessage = {
-                    id: assistantMessageReactive.id,
-                    role: assistantMessageReactive.role,
-                    content: assistantMessageReactive.content,
-                    timestamp: assistantMessageReactive.timestamp,
-                    events: assistantMessageReactive.unifiedEvents || [],
-                    isStreaming: false // Non-streaming response is complete
-                  };
+                  // REMOVED: unifiedMessage - unused variable
                   
                   // Process all chunks at once - same logic as streaming
                   for (const chunk of chunks) {

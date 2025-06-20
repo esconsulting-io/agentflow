@@ -16,10 +16,7 @@ const props = defineProps<{
   prettyPrintFn: (data: any) => string;
 }>();
 
-// --- Emits ---
-const emit = defineEmits<{
-  (e: 'retry', messageId: string): void;
-}>();
+// REMOVED: emit - unused variable
 
 // Show status indicator only for last assistant message
 const showStatusIndicator = computed(() => {

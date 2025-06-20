@@ -14,13 +14,9 @@ from .stream_models import (
     create_message_chunk,
     create_error_chunk,
     create_execution_context,
-    ToolProgress,
+
     ExecutionRef,
-    DisplayConfig,
-    ExecutionType,
-    ChunkStage,
-    ChunkStatus,
-    VisualTreatment
+    DisplayConfig
 )
 from .agent_models import *
 from .enums import *
@@ -40,7 +36,7 @@ __all__ = [
     'create_message_chunk',
     'create_error_chunk',
     'create_execution_context',
-    'ToolProgress',
+
     'ExecutionRef',
     'DisplayConfig',
     
@@ -55,6 +51,7 @@ __all__ = [
     'MessageRole',
     'ExecutionType', 
     'ChunkStage',
+    'ChunkState',
     'ChunkStatus',
     'VisualTreatment',
     'IconVariant',

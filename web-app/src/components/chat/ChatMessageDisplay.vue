@@ -28,18 +28,7 @@ const scrollToBottom = async () => {
   }
 };
 
-// Status context for loading indicator - Backend-driven approach
-const lastMessageStatusContext = computed(() => {
-  if (props.activeToolCallInfo?.name) {
-    const indicatorName = props.activeToolCallInfo.name;
-    // Use backend-provided text as-is, no hardcoded fallbacks
-    return { text: indicatorName, type: 'backend_provided' };
-  }
-  
-  // Default loading state
-  if (props.isLoading) return { text: "", type: 'processing' };
-  return { text: "", type: 'empty' };
-});
+// REMOVED: lastMessageStatusContext - unused variable
 
 // Check if there are any assistant messages
 const hasAssistantMessages = computed(() => {

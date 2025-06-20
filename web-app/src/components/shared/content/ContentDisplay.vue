@@ -14,13 +14,12 @@ const props = defineProps<{
 
 // --- Computed Properties ---
 const isStreaming = computed(() => 
-  props.event?.status === ChunkStatus.RUNNING || 
   props.event?.stage === ChunkStage.PROGRESS ||
   false
 );
 
 const isError = computed(() => 
-  props.event?.status === ChunkStatus.FAILED || 
+  props.event?.status === ChunkStatus.ERROR || 
   props.event?.stage === ChunkStage.ERROR ||
   false
 );

@@ -2,12 +2,12 @@
 import { SparklesIcon as SparklesIconSolid } from '@heroicons/vue/24/solid';
 
 // --- Props ---
-const props = defineProps<{
+defineProps<{
   suggestions: string[];
 }>();
 
 // --- Emits ---
-const emit = defineEmits<{
+defineEmits<{
   (e: 'suggestion-click', suggestion: string): void;
 }>();
 </script>

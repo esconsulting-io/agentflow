@@ -2,9 +2,13 @@ import asyncio
 import logging
 import time
 import uuid
+import sys
+import os
 from contextlib import asynccontextmanager
 from typing import List, Union, Dict, Any
-import os
+
+# Add parent directory to Python path for relative imports
+sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 # Import core components
 from core.config import MASTER_AGENT_NAME, GLOBAL_KNOWLEDGE_BASES

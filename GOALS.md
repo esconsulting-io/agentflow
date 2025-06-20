@@ -5,9 +5,6 @@ Everything flows through universal chunks - whether it's an agent, sub-agent, to
 Add a new tool? ✅ Frontend automatically shows progress, results, errors
 Create a new capability? ✅ Frontend automatically displays it with proper UI
 Build a 10-level deep sub-agent chain? ✅ Frontend handles the nested execution context seamlessly
-Capability System: Mix-and-Match Building Blocks
-The BaseCapabilityMixin pattern you've established is brilliant:
-9 simple abstract methods define any capability
 Automatic progress tracking (prompt prep → LLM call → parsing)
 Unified error handling and timeouts
 Streaming by default with non-streaming fallback
@@ -52,7 +49,6 @@ The magic is that when a developer adds something new, they don't need to:
 They just implement the interface, and everything else is automatic.
 Future-Proof Extensibility
 Want to add:
-New capability types? Just extend BaseCapabilityMixin
 New tool categories? Just extend BaseTool
 New agent behaviors? Just compose existing capabilities differently
 New UI elements? Backend sends new chunk types, frontend renders them

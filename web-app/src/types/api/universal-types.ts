@@ -20,27 +20,17 @@ export interface DisplayConfig {
   // Content Metadata
   title?: string;
   description?: string;
+  icon?: string;
   
   // Visual Hints (semantic, not specific styling)
   icon_hint?: 'text' | 'document' | 'chart' | 'progress' | 'table' | 'form' | 'image' | 'link' | 'tool' | 'check' | 'error';
-  priority?: 'low' | 'medium' | 'high';
   accent_color?: 'blue' | 'green' | 'red' | 'yellow' | 'purple' | 'gray';
   
   // Behavioral Configuration
-  expandable?: boolean;     // Can user expand/collapse this component
-  interactive?: boolean;    // Does this component accept user interaction
-  collapsible?: boolean;    // Can this component be collapsed by default
-  
-  // Treatment for different states
-  treatment?: 'default' | 'success' | 'error' | 'warning' | 'info';
-  
-  // Expandable Section Configuration
-  expandable_sections?: {
-    [sectionId: string]: {
-      expandable: boolean;
-      default_expanded: boolean;
-    };
-  };
+  expandable?: boolean;       // Can user expand/collapse this component
+  start_expanded?: boolean;   // Should component start expanded
+  show_header?: boolean;      // Should component show header
+  interactive?: boolean;      // Does this component accept user interaction
   
   // Timeline Control
   show_in_timeline?: boolean;
@@ -88,6 +78,12 @@ export interface StreamChunk {
 }
 
 /**
- * Legacy compatibility type alias
+ * Backend Icon Configuration
+ * New backend-driven icon system that allows backend to specify exact icons
  */
-export type LegacyStreamChunk = StreamChunk; 
+export interface BackendIconSpec {
+  name: string; // Icon name (e.g., "brain", "search", "document")
+  variant?: 'outline' | 'solid'; // Visual style
+  color?: string; // Color class or hex
+  size?: string; // Size class or pixel value
+} 

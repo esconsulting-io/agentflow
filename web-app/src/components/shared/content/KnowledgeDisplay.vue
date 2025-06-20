@@ -5,7 +5,7 @@ import { getMarkedContent } from '@/utils/markdown';
 import { DocumentTextIcon } from '@heroicons/vue/24/outline';
 
 // --- Props ---
-const props = defineProps<{
+defineProps<{
   event: UnifiedTimelineEvent;
 }>();
 
@@ -19,9 +19,7 @@ interface KnowledgeDocument {
   };
 }
 
-interface KnowledgeResult {
-  documents?: KnowledgeDocument[];
-}
+// REMOVED: KnowledgeResult interface - unused
 
 const getKnowledgeContent = (data: any, isStreaming: boolean) => {
   if (isStreaming) {

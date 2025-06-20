@@ -2,8 +2,9 @@
 import { computed, ref } from 'vue';
 import type { UnifiedTimelineEvent } from '@/types/unifiedEvents';
 import type { DisplayConfig } from '@/types/api/universal-types';
-import { ChunkStage, ExecutionType } from '@/types/enums';
+import { ChunkStage, ExecutionType, ChunkStatus, ChunkState } from '@/types/enums';
 import { getMarkedContent } from '@/utils/markdown';
+import { useIconSystem } from '@/composables/useIconSystem';
 import { 
   CheckCircleIcon,
   CodeBracketIcon,
@@ -14,6 +15,9 @@ import {
   ChevronDownIcon,
   ChevronRightIcon
 } from '@heroicons/vue/24/outline';
+
+// --- Composables ---
+const { resolveIcon } = useIconSystem();
 
 // --- Props ---
 const props = defineProps<{
@@ -26,9 +30,7 @@ const displayConfig = computed((): DisplayConfig | null => {
   return {
     ...props.event.display_config,
     component_type: props.event.display_config.component_type as DisplayConfig['component_type'],
-    priority: props.event.display_config.priority as DisplayConfig['priority'],
     accent_color: props.event.display_config.accent_color as DisplayConfig['accent_color'],
-    treatment: props.event.display_config.treatment as DisplayConfig['treatment'],
   };
 });
 
@@ -52,11 +54,7 @@ const displayContent = computed(() => {
   return '';
 });
 
-// Check for specific content types
-const isToolProgress = computed(() => {
-  return props.event?.stage === ChunkStage.PROGRESS && isObjectContent.value;
-});
-
+// Check for specific content types based on stage
 const isToolRequest = computed(() => {
   return props.event?.stage === ChunkStage.INPUT && isObjectContent.value;
 });
@@ -66,13 +64,17 @@ const isToolResponse = computed(() => {
          isObjectContent.value;
 });
 
+const isProgressContent = computed(() => {
+  return props.event?.stage === ChunkStage.PROGRESS;
+});
+
 const isErrorContent = computed(() => {
   return props.event?.stage === ChunkStage.ERROR;
 });
 
 // --- Content Type Detection ---
 const contentType = computed(() => {
-  if (isToolProgress.value) return 'progress';
+  if (isProgressContent.value) return 'progress';
   if (isToolRequest.value) return 'request';
   if (isToolResponse.value) return 'response';
   if (isErrorContent.value) return 'error';
@@ -81,10 +83,14 @@ const contentType = computed(() => {
   return 'empty';
 });
 
-// --- Display Properties ---
-const title = computed(() => {
-  return displayConfig.value?.title || 
-         getDefaultTitle(contentType.value, props.event?.execution.type);
+// --- Backend-Driven Display Properties ---
+const backendTitle = computed(() => {
+  return displayConfig.value?.title;
+});
+
+const shouldShowHeader = computed(() => {
+  // Show header if backend hasn't explicitly disabled it AND we have content that needs a header
+  return displayConfig.value?.show_header !== false && (isObjectContent.value || isErrorContent.value);
 });
 
 const shouldShowExpandable = computed(() => {
@@ -92,59 +98,61 @@ const shouldShowExpandable = computed(() => {
          (isObjectContent.value || displayContent.value.length > 200);
 });
 
-const isExpanded = ref(displayConfig.value?.expandable === true);
+// Simple expansion logic - follow backend instructions
+const isExpanded = ref(displayConfig.value?.start_expanded === true);
 
-// --- Helper Functions ---
-function getDefaultTitle(type: string, executionType: ExecutionType): string {
-  switch (type) {
-    case 'progress':
-      return 'Progress';
-    case 'request':
-      return 'Input';
-    case 'response':
-      return 'Result';
-    case 'error':
-      return 'Error';
-    case 'text':
-      return executionType === ExecutionType.AGENT ? 'Response' : 'Output';
-    case 'json':
-      return 'Data';
-    default:
-      return 'Content';
+// --- Status-Based Styling for JSON Headers ---
+const getStatusBasedStyling = computed(() => {
+  const status = props.event?.status;
+  const state = props.event?.state;
+  
+  if (status === ChunkStatus.ERROR || isErrorContent.value) {
+    return {
+      headerBg: 'bg-gradient-to-r from-red-50 to-pink-50',
+      headerBorder: 'border-red-200',
+      textColor: 'text-red-700',
+      iconColor: 'text-red-500'
+    };
+  } else if (status === ChunkStatus.SUCCESS || isToolResponse.value) {
+    return {
+      headerBg: 'bg-gradient-to-r from-green-50 to-emerald-50', 
+      headerBorder: 'border-green-200',
+      textColor: 'text-green-700',
+      iconColor: 'text-green-500'
+    };
+  } else if (state === ChunkState.ACTIVE || state === ChunkState.PENDING) {
+    return {
+      headerBg: 'bg-gradient-to-r from-blue-50 to-indigo-50',
+      headerBorder: 'border-blue-200', 
+      textColor: 'text-blue-700',
+      iconColor: 'text-blue-500'
+    };
+  } else {
+    // Default neutral styling (for inputs, etc.)
+    return {
+      headerBg: 'bg-gradient-to-r from-gray-50 to-slate-50',
+      headerBorder: 'border-gray-200',
+      textColor: 'text-gray-700', 
+      iconColor: 'text-gray-500'
+    };
   }
-}
+});
 
-function getIcon(type: string) {
-  switch (type) {
-    case 'progress':
-      return ClockIcon;
-    case 'request':
-      return DocumentTextIcon;
-    case 'response':
-      return CheckCircleIcon;
-    case 'error':
-      return XCircleIcon;
-    case 'json':
-      return CodeBracketIcon;
-    default:
-      return DocumentTextIcon;
+// --- Icon Selection ---
+const getHeaderIcon = computed(() => {
+  // First priority: Use backend-provided icon
+  if (displayConfig.value?.icon) {
+    const resolvedIcon = resolveIcon(displayConfig.value.icon, 'tool');
+    return resolvedIcon.component;
   }
-}
-
-function getColorClass(type: string): string {
-  switch (type) {
-    case 'progress':
-      return 'text-blue-500';
-    case 'response':
-      return 'text-green-500';
-    case 'error':
-      return 'text-red-500';
-    case 'json':
-      return 'text-purple-500';
-    default:
-      return 'text-gray-500';
-  }
-}
+  
+  // Fallback to content-type based icons
+  if (isErrorContent.value) return XCircleIcon;
+  if (isToolResponse.value) return CheckCircleIcon;
+  if (isToolRequest.value) return DocumentTextIcon;
+  if (isProgressContent.value) return ClockIcon;
+  return CodeBracketIcon; // Default for JSON content
+});
 
 const toggleExpanded = () => {
   isExpanded.value = !isExpanded.value;
@@ -153,32 +161,8 @@ const toggleExpanded = () => {
 
 <template>
   <div class="structured-content">
-    <!-- Content Header (if title exists or expandable) -->
-    <div v-if="title || shouldShowExpandable" class="content-header">
-      <div class="flex items-center gap-2 flex-1">
-        <component 
-          :is="getIcon(contentType)"
-          class="w-4 h-4 flex-shrink-0"
-          :class="getColorClass(contentType)"
-        />
-        <span v-if="title" class="font-medium text-gray-900">{{ title }}</span>
-      </div>
-      
-      <button 
-        v-if="shouldShowExpandable"
-        @click="toggleExpanded"
-        class="flex items-center gap-1 text-sm text-gray-500 hover:text-gray-700 transition-colors"
-      >
-        <component 
-          :is="isExpanded ? ChevronDownIcon : ChevronRightIcon"
-          class="w-4 h-4"
-        />
-        {{ isExpanded ? 'Collapse' : 'Expand' }}
-      </button>
-    </div>
-
     <!-- Content Display -->
-    <div class="content-body" :class="{ 'collapsed': shouldShowExpandable && !isExpanded }">
+    <div class="content-body">
       <!-- Text Content -->
       <div 
         v-if="contentType === 'text'"
@@ -187,15 +171,51 @@ const toggleExpanded = () => {
       >
       </div>
 
-      <!-- JSON/Object Content -->
+      <!-- JSON/Object Content with Unified Backend-Driven Header -->
       <div v-else-if="contentType === 'json' || isObjectContent" class="json-display">
         <div class="bg-white rounded-xl border border-gray-200 overflow-hidden">
-          <div class="bg-gradient-to-r from-purple-50 to-indigo-50 px-4 py-2 border-b border-purple-200">
-            <div class="flex items-center space-x-2">
-              <span class="text-xs font-semibold text-purple-700 uppercase tracking-wide">Data</span>
+          <!-- Single Unified Header (Backend Title + Icon + Expand) -->
+          <div 
+            v-if="shouldShowHeader"
+            class="px-4 py-2 border-b"
+            :class="[getStatusBasedStyling.headerBg, getStatusBasedStyling.headerBorder]"
+          >
+            <div class="flex items-center justify-between">
+              <div class="flex items-center space-x-2">
+                <component 
+                  :is="getHeaderIcon"
+                  class="w-4 h-4 flex-shrink-0"
+                  :class="getStatusBasedStyling.iconColor"
+                />
+                <span 
+                  class="text-xs font-semibold uppercase tracking-wide"
+                  :class="getStatusBasedStyling.textColor"
+                >
+                  {{ backendTitle || 'Data' }}
+                </span>
+              </div>
+              
+              <!-- Expand/Collapse Button -->
+              <button 
+                v-if="shouldShowExpandable"
+                @click="toggleExpanded"
+                class="flex items-center gap-1 text-xs hover:opacity-70 transition-opacity"
+                :class="getStatusBasedStyling.textColor"
+              >
+                <component 
+                  :is="isExpanded ? ChevronDownIcon : ChevronRightIcon"
+                  class="w-4 h-4"
+                />
+                {{ isExpanded ? 'Collapse' : 'Expand' }}
+              </button>
             </div>
           </div>
-          <div class="p-4">
+          
+          <!-- JSON Content -->
+          <div 
+            v-if="!shouldShowExpandable || isExpanded"
+            class="p-4"
+          >
             <div class="bg-gray-50 border border-gray-200 rounded-lg p-3 max-h-96 overflow-y-auto">
               <pre class="text-sm text-gray-800 whitespace-pre-wrap break-words font-mono"><code>{{ displayContent }}</code></pre>
             </div>
@@ -203,13 +223,19 @@ const toggleExpanded = () => {
         </div>
       </div>
 
-      <!-- Error Content -->
+      <!-- Error Content with Status Styling -->
       <div v-else-if="contentType === 'error'" class="error-display">
         <div class="bg-white rounded-xl border border-red-200 overflow-hidden">
-          <div class="bg-gradient-to-r from-red-50 to-pink-50 px-4 py-2 border-b border-red-200">
+          <div 
+            v-if="shouldShowHeader"
+            class="px-4 py-2 border-b"
+            :class="[getStatusBasedStyling.headerBg, getStatusBasedStyling.headerBorder]"
+          >
             <div class="flex items-center space-x-2">
-              <XCircleIcon class="w-4 h-4 text-red-500 flex-shrink-0" />
-              <span class="text-xs font-semibold text-red-900 uppercase tracking-wide">Error</span>
+              <XCircleIcon class="w-4 h-4 flex-shrink-0 text-red-500" />
+              <span class="text-xs font-semibold text-red-700 uppercase tracking-wide">
+                {{ backendTitle || 'Error' }}
+              </span>
             </div>
           </div>
           <div class="p-4">
@@ -238,17 +264,8 @@ const toggleExpanded = () => {
   @apply w-full;
 }
 
-.content-header {
-  @apply flex items-center justify-between gap-3 mb-3;
-}
-
 .content-body {
   @apply transition-all duration-200 ease-in-out;
-}
-
-.content-body.collapsed {
-  @apply max-h-20 overflow-hidden;
-  mask-image: linear-gradient(to bottom, black 70%, transparent 100%);
 }
 
 .prose {

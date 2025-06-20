@@ -36,7 +36,7 @@ from typing import Any, Dict, List, Optional, AsyncGenerator, Union, TypedDict
 from functools import cached_property
 
 from framework.streaming.enhanced_logger import get_logger, LogEventType
-from framework.models.enums import ExecutionType, MessageRole, ChunkStage, ChunkStatus, VisualTreatment
+from framework.models.enums import ExecutionType, MessageRole, ChunkStage, ChunkState, ChunkStatus
 from framework.models.stream_models import MessageChunk, create_message_chunk, create_error_chunk, ExecutionContext
 from framework.models.agent_models import AgentConfig
 from framework.models.core_models import ToolResponse
@@ -692,8 +692,8 @@ class BaseAgent:
         # Emit stream start
         yield create_message_chunk(
             context=context,
-            stage=ChunkStage.START,
-            status=ChunkStatus.RUNNING,
+            stage=ChunkStage.START.value,
+            state=ChunkState.ACTIVE.value,
             content=None,
             display_config={
                 "component_type": "system",
@@ -888,14 +888,14 @@ class BaseAgent:
                 
                 yield create_message_chunk(
                     context=context,
-                    stage=ChunkStage.RESULT,
-                    status=ChunkStatus.RUNNING,
+                    stage=ChunkStage.RESULT.value,
+                    state=ChunkState.ACTIVE.value,
+                    status=ChunkStatus.NEUTRAL.value,
                     content={
                         "content": "Response was deemed inadequate. Generating improved response..."
                     },
                     display_config={
-                        "component_type": "text",
-                        "treatment": VisualTreatment.INFO
+                        "component_type": "text"
                     }
                 )
             
@@ -911,8 +911,9 @@ class BaseAgent:
             # Emit stream end
             yield create_message_chunk(
                 context=context,
-                stage=ChunkStage.END,
-                status=ChunkStatus.COMPLETED,
+                stage=ChunkStage.END.value,
+                state=ChunkState.COMPLETE.value,
+                status=ChunkStatus.SUCCESS.value,
                 content=None,
                 display_config={
                     "component_type": "system",
@@ -996,8 +997,8 @@ class BaseAgent:
             # Emit stage_start for response stage before streaming content
             response_start_chunk = create_message_chunk(
                 context=context,
-                stage=ChunkStage.START,
-                status=ChunkStatus.RUNNING,
+                stage=ChunkStage.START.value,
+                state=ChunkState.ACTIVE.value,
                 content=None,
                 display_config={
                     "component_type": "system",
@@ -1036,14 +1037,13 @@ class BaseAgent:
                     # Create streaming content chunk with timestamp at creation
                     content_chunk = create_message_chunk(
                         context=context,
-                        stage=ChunkStage.RESULT,
-                        status=ChunkStatus.RUNNING,
+                        stage=ChunkStage.RESULT.value,
+                        state=ChunkState.ACTIVE.value,
                         content={
                             "content": delta.content  # Stream individual tokens
                         },
                         display_config={
                             "component_type": "text",
-                            "treatment": VisualTreatment.SUCCESS,
                             "show_in_timeline": True
                         }
                     )
@@ -1066,12 +1066,12 @@ class BaseAgent:
             if content_buffer or tool_calls:
                 response_end_chunk = create_message_chunk(
                     context=context,
-                    stage=ChunkStage.END,
-                    status=ChunkStatus.COMPLETED,
+                    stage=ChunkStage.END.value,
+                    state=ChunkState.COMPLETE.value,
+                    status=ChunkStatus.SUCCESS.value,
                     content=None,
                     display_config={
                         "component_type": "text",
-                        "treatment": VisualTreatment.SUCCESS,
                         "show_in_timeline": False
                     }
                 )

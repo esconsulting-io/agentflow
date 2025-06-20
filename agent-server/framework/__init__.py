@@ -8,6 +8,23 @@ from .tools.tool_manager import ToolManager
 # Import decorators
 from .tools.decorators import agent, register_agent, tool
 
+# Import progress helper, tool composition, and context access
+from .streaming.progress import (
+    progress, 
+    call_tool, 
+    get_context, 
+    get_tool_manager, 
+    get_llm_service, 
+    get_agent_config
+)
+
+# Import stream progress decorator and utilities
+from .streaming.stream_progress import (
+    stream_progress,
+    send_progress,
+    stream_context
+)
+
 # Import LLM service classes/protocols
 from .llm.llm_service import LLMService, OpenAICompletionService
 
@@ -29,6 +46,15 @@ __all__ = [
     "tool",
     "agent",
     "register_agent",
+    "progress",
+    "call_tool",
+    "get_context",
+    "get_tool_manager", 
+    "get_llm_service",
+    "get_agent_config",
+    "stream_progress",
+    "send_progress",
+    "stream_context",
     "LLMService",
     "OpenAICompletionService",
     "agent_registry",

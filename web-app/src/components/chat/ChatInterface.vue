@@ -64,7 +64,6 @@ const handleActualSubmit = async () => {
     id: generateMsgId(),
     role: 'assistant',
     content: '',
-    toolResponses: [],
     timestamp: Date.now(),
   };
 
