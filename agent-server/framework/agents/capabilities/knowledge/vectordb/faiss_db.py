@@ -142,12 +142,19 @@ class FaissVectorDB(BaseVectorDB):
             else:
                 final_doc_ids.add(doc_id)
 
-        # Step 5: Reconstruct and sort final list
-        final_docs = [self.doc_map[id] for id in final_doc_ids if id in self.doc_map]
-        final_docs.sort(key=lambda d: (d.metadata.get("source_file", ""), d.metadata.get("chunk_number", 0)))
+        # Step 5: Build final results with proper score mapping
+        final_results = []
+        for doc_id in final_doc_ids:
+            if doc_id in self.doc_map:
+                doc = self.doc_map[doc_id]
+                score = semantic_results.get(doc_id, 0.0)
+                final_results.append((doc, score))
         
-        print(f"[DEBUG] Returning {len(final_docs)} total documents after context expansion.")
-        return [(doc, semantic_results.get(id, 0.0)) for doc in final_docs for id in self.doc_map if self.doc_map[id].id == doc.id]
+        # Sort by score (descending) then by source file and chunk number
+        final_results.sort(key=lambda x: (-x[1], x[0].metadata.get("source_file", ""), x[0].metadata.get("chunk_number", 0)))
+        
+        print(f"[DEBUG] Returning {len(final_results)} total documents after context expansion.")
+        return final_results
 
     async def save(self, path: str):
         if self.index is None:

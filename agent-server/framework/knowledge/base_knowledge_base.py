@@ -67,7 +67,7 @@ class BaseKnowledgeBase:
     # Clean configuration - no "supports_" or "default_" prefixes
     search_type: SearchType = SearchType.SEMANTIC
     top_k: int = 5
-    similarity_threshold: float = 0.7
+    similarity_threshold: float = 0.3
     
     # Advanced query processing features
     enable_query_rewrite: bool = False

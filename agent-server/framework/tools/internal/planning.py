@@ -119,15 +119,15 @@ async def planning(
         
         result = {
             "requires_plan": plan_data.get("requires_plan", True),
-            "thoughts": plan_data.get("thoughts", ""),
-            "plan_steps": plan_data.get("plan", [])
+            "plan_steps": plan_data.get("plan_steps", []),
+            "answer": plan_data.get("answer", "")
         }
     except json.JSONDecodeError as e:
         logger.error(f"Failed to parse planning JSON: {e}")
         result = {
             "requires_plan": False,
-            "thoughts": f"Failed to parse planning response: {e}",
             "plan_steps": [],
+            "answer": f"Failed to parse planning response: {e}",
             "error": str(e)
         }
     

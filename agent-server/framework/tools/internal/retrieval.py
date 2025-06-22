@@ -110,7 +110,8 @@ async def retrieval(
         sources = set()
         
         for doc in final_documents:
-            source = getattr(doc, 'source', 'unknown')
+            # Prioritize metadata.source_file over doc.source for better source attribution
+            source = doc.metadata.get('source_file') or getattr(doc, 'source', 'unknown')
             sources.add(source)
             doc_data.append({
                 "content": doc.content,

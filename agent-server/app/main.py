@@ -254,8 +254,7 @@ async def _cleanup_knowledge_bases():
                 await manager.vector_db.cleanup()
         
         # Clear the registry
-        KnowledgeBaseRegistry._managers.clear()
-        KnowledgeBaseRegistry._initialized = False
+        KnowledgeBaseRegistry.clear()
         
         logger.debug("Knowledge base cleanup completed")
     except Exception as e:

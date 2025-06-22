@@ -10,47 +10,49 @@
     />
     
     <!-- Block-Based Content Rendering -->
-    <div v-for="block in blocks" :key="block.stage" class="content-block">
-      <div v-if="block.chunks.length > 0" class="block-section">
-        <div v-if="block.stage === 'input'" class="input-block">
-          <div v-if="shouldShowBlockHeader(block)" class="block-header">
-            <DocumentTextIcon class="block-icon" />
-            <span class="block-title">Input</span>
-          </div>
-          <div class="block-content" :class="{ 'no-header': !shouldShowBlockHeader(block) }">
-            <pre class="json-content">{{ formatBlockContent(block) }}</pre>
-          </div>
-        </div>
-        
-        <div v-else-if="block.stage === 'progress'" class="progress-block">
-          <div v-if="shouldShowBlockHeader(block)" class="block-header">
-            <ClockIcon class="block-icon" />
-            <span class="block-title">Progress</span>
-          </div>
-          <div class="block-content" :class="{ 'no-header': !shouldShowBlockHeader(block) }">
-            <div v-for="chunk in block.chunks" :key="chunk.timestamp" class="progress-item">
-              {{ formatChunkContent(chunk) }}
+    <template v-for="block in blocks" :key="block.stage">
+      <div v-if="block.chunks.length > 0" class="content-block">
+        <div class="block-section">
+          <div v-if="block.stage === 'input'" class="input-block">
+            <div v-if="shouldShowBlockHeader(block)" class="block-header">
+              <DocumentTextIcon class="block-icon" />
+              <span class="block-title">Input</span>
+            </div>
+            <div class="block-content" :class="{ 'no-header': !shouldShowBlockHeader(block) }">
+              <pre class="json-content">{{ formatBlockContent(block) }}</pre>
             </div>
           </div>
-        </div>
-        
-        <div v-else-if="block.stage === 'result'" class="result-block">
-          <div v-if="shouldShowBlockHeader(block)" class="block-header">
-            <CheckCircleIcon class="block-icon" />
-            <span class="block-title">Results</span>
+          
+          <div v-else-if="block.stage === 'progress'" class="progress-block">
+            <div v-if="shouldShowBlockHeader(block)" class="block-header">
+              <ClockIcon class="block-icon" />
+              <span class="block-title">Progress</span>
+            </div>
+            <div class="block-content" :class="{ 'no-header': !shouldShowBlockHeader(block) }">
+              <div v-for="chunk in block.chunks" :key="chunk.timestamp" class="progress-item">
+                {{ formatChunkContent(chunk) }}
+              </div>
+            </div>
           </div>
-          <div class="block-content" :class="{ 'no-header': !shouldShowBlockHeader(block) }">
-            <div v-if="block.isTextContent" class="text-result">{{ block.aggregatedContent }}</div>
-            <div v-else class="structured-results">
-              <div v-for="chunk in block.chunks" :key="chunk.timestamp" class="result-item">
-                <pre v-if="chunk.display_config?.type === 'json'" class="json-content">{{ formatChunkContent(chunk) }}</pre>
-                <div v-else class="text-content">{{ formatChunkContent(chunk) }}</div>
+          
+          <div v-else-if="block.stage === 'result'" class="result-block">
+            <div v-if="shouldShowBlockHeader(block)" class="block-header">
+              <CheckCircleIcon class="block-icon" />
+              <span class="block-title">Results</span>
+            </div>
+            <div class="block-content" :class="{ 'no-header': !shouldShowBlockHeader(block) }">
+              <div v-if="block.isTextContent" class="text-result">{{ block.aggregatedContent }}</div>
+              <div v-else class="structured-results">
+                <div v-for="chunk in block.chunks" :key="chunk.timestamp" class="result-item">
+                  <pre v-if="chunk.display_config?.type === 'json'" class="json-content">{{ formatChunkContent(chunk) }}</pre>
+                  <div v-else class="text-content">{{ formatChunkContent(chunk) }}</div>
+                </div>
               </div>
             </div>
           </div>
         </div>
       </div>
-    </div>
+    </template>
   </div>
 
   <!-- Regular Containers: Show with wrapper -->
@@ -90,48 +92,50 @@
         class="nested-container"
       />
       
-      <!-- Block-Based Content Rendering -->
-      <div v-for="block in blocks" :key="block.stage" class="content-block">
-        <div v-if="block.chunks.length > 0" class="block-section">
-                     <div v-if="block.stage === 'input'" class="input-block">
-             <div v-if="shouldShowBlockHeader(block)" class="block-header">
-               <DocumentTextIcon class="block-icon" />
-               <span class="block-title">Input</span>
-             </div>
-             <div class="block-content" :class="{ 'no-header': !shouldShowBlockHeader(block) }">
-               <pre class="json-content">{{ formatBlockContent(block) }}</pre>
-             </div>
-           </div>
-           
-           <div v-else-if="block.stage === 'progress'" class="progress-block">
-             <div v-if="shouldShowBlockHeader(block)" class="block-header">
-               <ClockIcon class="block-icon" />
-               <span class="block-title">Progress</span>
-             </div>
-             <div class="block-content" :class="{ 'no-header': !shouldShowBlockHeader(block) }">
-               <div v-for="chunk in block.chunks" :key="chunk.timestamp" class="progress-item">
-                 {{ formatChunkContent(chunk) }}
-               </div>
-             </div>
-           </div>
-           
-           <div v-else-if="block.stage === 'result'" class="result-block">
-             <div v-if="shouldShowBlockHeader(block)" class="block-header">
-               <CheckCircleIcon class="block-icon" />
-               <span class="block-title">Results</span>
-             </div>
-                         <div class="block-content" :class="{ 'no-header': !shouldShowBlockHeader(block) }">
-               <div v-if="block.isTextContent" class="text-result">{{ block.aggregatedContent }}</div>
-               <div v-else class="structured-results">
-                 <div v-for="chunk in block.chunks" :key="chunk.timestamp" class="result-item">
-                   <pre v-if="chunk.display_config?.type === 'json'" class="json-content">{{ formatChunkContent(chunk) }}</pre>
-                   <div v-else class="text-content">{{ formatChunkContent(chunk) }}</div>
-                 </div>
-               </div>
-             </div>
+      <!-- Block-Based Content Rendering (Same as Master Agent) -->
+      <template v-for="block in blocks" :key="block.stage">
+        <div v-if="block.chunks.length > 0" class="content-block">
+          <div class="block-section">
+            <div v-if="block.stage === 'input'" class="input-block">
+              <div v-if="shouldShowBlockHeader(block)" class="block-header">
+                <DocumentTextIcon class="block-icon" />
+                <span class="block-title">Input</span>
+              </div>
+              <div class="block-content" :class="{ 'no-header': !shouldShowBlockHeader(block) }">
+                <pre class="json-content">{{ formatBlockContent(block) }}</pre>
+              </div>
+            </div>
+            
+            <div v-else-if="block.stage === 'progress'" class="progress-block">
+              <div v-if="shouldShowBlockHeader(block)" class="block-header">
+                <ClockIcon class="block-icon" />
+                <span class="block-title">Progress</span>
+              </div>
+              <div class="block-content" :class="{ 'no-header': !shouldShowBlockHeader(block) }">
+                <div v-for="chunk in block.chunks" :key="chunk.timestamp" class="progress-item">
+                  {{ formatChunkContent(chunk) }}
+                </div>
+              </div>
+            </div>
+            
+            <div v-else-if="block.stage === 'result'" class="result-block">
+              <div v-if="shouldShowBlockHeader(block)" class="block-header">
+                <CheckCircleIcon class="block-icon" />
+                <span class="block-title">Results</span>
+              </div>
+              <div class="block-content" :class="{ 'no-header': !shouldShowBlockHeader(block) }">
+                <div v-if="block.isTextContent" class="text-result">{{ block.aggregatedContent }}</div>
+                <div v-else class="structured-results">
+                  <div v-for="chunk in block.chunks" :key="chunk.timestamp" class="result-item">
+                    <pre v-if="chunk.display_config?.type === 'json'" class="json-content">{{ formatChunkContent(chunk) }}</pre>
+                    <div v-else class="text-content">{{ formatChunkContent(chunk) }}</div>
+                  </div>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
-      </div>
+      </template>
     </div>
   </div>
 </template>
@@ -246,8 +250,6 @@ const shouldShowBlockHeader = (block: any): boolean => {
 
 // Reactive state for expansion - use local ref that syncs with container
 const isExpanded = ref(props.container.expanded)
-
-
 
 // Should show content (always show if not expandable, or when expanded)
 const shouldShowContent = computed(() => {

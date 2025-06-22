@@ -769,57 +769,145 @@ class BaseAgent:
         )
         
         try:
-            # 1. RETRIEVAL PHASE (if enabled)
+            # Define internal capability tools to prevent infinite reasoning loops
+            INTERNAL_CAPABILITY_TOOLS = {"retrieval", "planning", "reasoning", "reflection"}
+            
+            # 1. CAPABILITY TOOLS PHASE (if enabled) - Run as standard tool calls
+            capability_tool_calls = []
+            
+            # Add retrieval tool call if enabled and knowledge bases available
             available_kbs = self.list_knowledge_bases()
             if enable_retrieval and available_kbs:
-                logger.info(f"Starting retrieval phase for agent '{self.name}' with {len(available_kbs)} knowledge bases")
-                retrieval_result = None
-                async for chunk in self.retrieve(
-                    query=message,
-                    conversation_history=conversation_history
-                ):
-                    if isinstance(chunk, ToolResponse):
-                        # Capture the final retrieval result
-                        retrieval_result = chunk.result
-                    else:
-                        # Stream progress chunks to client
-                        yield chunk
-                
-                if retrieval_result and retrieval_result.get('documents'):
-                    # Add retrieval results to conversation context
-                    context_message = self._format_retrieval_results(retrieval_result['documents'])
-                    if context_message:
-                        conversation_history.append({
-                            "role": MessageRole.SYSTEM,
-                            "content": f"Relevant context from knowledge base:\n{context_message}"
+                capability_tool_calls.append({
+                    "id": f"call_{uuid.uuid4().hex[:8]}",
+                    "type": "function",
+                    "function": {
+                        "name": "retrieval",
+                        "arguments": json.dumps({
+                            "query": message,
+                            "conversation_history": conversation_history[-10:],  # Last 10 messages
+                            "agent_name": self.name
                         })
+                    }
+                })
             
-            # 2. PLANNING PHASE (if enabled)
+            # Add planning tool call if enabled
             if enable_planning:
-                logger.info(f"Starting planning phase for agent '{self.name}'")
-                planning_result = None
-                async for chunk in self.plan(
-                    query=message,
-                    conversation_history=conversation_history
-                ):
-                    if isinstance(chunk, ToolResponse):
-                        # Capture the final planning result
-                        planning_result = chunk.result
-                    else:
-                        # Stream progress chunks to client
-                        yield chunk
-                
-                if planning_result and not planning_result.get('error'):
-                    # Add plan to conversation if it exists
-                    if planning_result.get('requires_plan') and planning_result.get('plan_steps'):
-                        plan_message = self._format_plan_message(planning_result)
-                        if plan_message:
-                            conversation_history.append({
-                                "role": MessageRole.ASSISTANT,
-                                "content": plan_message
-                            })
+                capability_tool_calls.append({
+                    "id": f"call_{uuid.uuid4().hex[:8]}",
+                    "type": "function",
+                    "function": {
+                        "name": "planning",
+                        "arguments": json.dumps({
+                            "query": message,
+                            "conversation_history": conversation_history[-10:],  # Last 10 messages
+                            "agent_name": self.name
+                        })
+                    }
+                })
             
-            # 3. MAIN CONVERSATION LOOP
+            # Execute capability tools if any
+            planning_result = None
+            if capability_tool_calls:
+                # Add assistant message with tool calls to conversation history
+                conversation_history.append({
+                    "role": MessageRole.ASSISTANT,
+                    "content": "",
+                    "tool_calls": capability_tool_calls
+                })
+                
+                # Execute capability tools
+                async for tool_chunk in self.execute_tools(
+                    tool_calls=capability_tool_calls,
+                    conversation_history=conversation_history,
+                    context=context,
+                    llm_config_override={
+                        "model": model_override,
+                        "temperature": temperature_override
+                    } if model_override or temperature_override else None
+                ):
+                    yield tool_chunk
+                
+                # Check if planning returned a direct answer
+                if enable_planning:
+                    # Extract planning result from conversation history
+                    for message_item in reversed(conversation_history):
+                        if (message_item.get("role") == "tool" and 
+                            message_item.get("name") == "planning"):
+                            try:
+                                planning_content = message_item.get("content", "")
+                                if isinstance(planning_content, str):
+                                    planning_result = json.loads(planning_content)
+                                else:
+                                    planning_result = planning_content
+                                break
+                            except (json.JSONDecodeError, TypeError):
+                                continue
+                
+                # Check if planning provides direct answer - skip LLM turn
+                if (planning_result and 
+                    planning_result.get("requires_plan") is False and 
+                    planning_result.get("answer")):
+                    
+                    logger.info("Planning provided direct answer, streaming response")
+                    
+                    # Stream the planning answer character by character
+                    answer = planning_result["answer"]
+                    for char in answer:
+                        yield create_message_chunk(
+                            context=context,
+                            stage=ChunkStage.RESULT,
+                            state=ChunkState.ACTIVE,
+                            content={"content": char},
+                            display_config={
+                                "type": "text",
+                                "show_in_timeline": True,
+                                "show_header": False
+                            }
+                        )
+                    
+                    # Add planning answer to conversation history
+                    conversation_history.append({
+                        "role": MessageRole.ASSISTANT,
+                        "content": answer
+                    })
+                    
+                    # Run reflection on planning answer if enabled
+                    if enable_reflection:
+                        logger.info("Starting reflection phase on planning answer")
+                        reflection_tool_calls = [{
+                            "id": f"call_{uuid.uuid4().hex[:8]}",
+                            "type": "function",
+                            "function": {
+                                "name": "reflection",
+                                "arguments": json.dumps({
+                                    "response": answer,
+                                    "original_query": message,
+                                    "conversation_history": conversation_history[-10:],
+                                    "agent_name": self.name
+                                })
+                            }
+                        }]
+                        
+                        # Add assistant message with reflection tool call
+                        conversation_history.append({
+                            "role": MessageRole.ASSISTANT,
+                            "content": "",
+                            "tool_calls": reflection_tool_calls
+                        })
+                        
+                        # Execute reflection tool
+                        async for tool_chunk in self.execute_tools(
+                            tool_calls=reflection_tool_calls,
+                            conversation_history=conversation_history,
+                            context=context
+                        ):
+                            yield tool_chunk
+                    
+                    # Skip LLM turn entirely
+                    return
+            
+            # 2. MAIN CONVERSATION LOOP
             llm_turn = 1
             max_turns = kwargs.get('max_turns', DEFAULT_MAX_TURNS)
             max_reflection_attempts = kwargs.get('max_reflection_attempts', DEFAULT_MAX_REFLECTION_ATTEMPTS)
@@ -875,30 +963,37 @@ class BaseAgent:
                     ):
                         yield tool_chunk
                     
-                    # Post-tool reasoning (if enabled)
-                    if enable_reasoning:
-                        logger.info(f"Starting reasoning phase after tools")
-                        reasoning_result = None
-                        async for chunk in self.reason(
-                            query=message,
-                            conversation_history=conversation_history
-                        ):
-                            if isinstance(chunk, ToolResponse):
-                                # Capture the final reasoning result
-                                reasoning_result = chunk.result
-                            else:
-                                # Stream progress chunks to client
-                                yield chunk
-                        
-                        if reasoning_result:
-                            # Format reasoning output from steps, insights, and conclusions
-                            reasoning_content = self._format_reasoning_result(reasoning_result)
-                            if reasoning_content:
-                                # Add reasoning to conversation
-                                conversation_history.append({
-                                    "role": MessageRole.ASSISTANT,
-                                    "content": f"[Reasoning]: {reasoning_content}"
+                    # Post-tool reasoning (if enabled) - Only run after external tools
+                    external_tools = [tc for tc in tool_calls if tc["function"]["name"] not in INTERNAL_CAPABILITY_TOOLS]
+                    if enable_reasoning and external_tools:
+                        logger.info(f"Starting reasoning phase after external tools")
+                        reasoning_tool_calls = [{
+                            "id": f"call_{uuid.uuid4().hex[:8]}",
+                            "type": "function",
+                            "function": {
+                                "name": "reasoning",
+                                "arguments": json.dumps({
+                                    "query": message,
+                                    "conversation_history": conversation_history[-10:],  # Last 10 messages
+                                    "agent_name": self.name
                                 })
+                            }
+                        }]
+                        
+                        # Add assistant message with reasoning tool call
+                        conversation_history.append({
+                            "role": MessageRole.ASSISTANT,
+                            "content": "",
+                            "tool_calls": reasoning_tool_calls
+                        })
+                        
+                        # Execute reasoning tool
+                        async for tool_chunk in self.execute_tools(
+                            tool_calls=reasoning_tool_calls,
+                            conversation_history=conversation_history,
+                            context=context
+                        ):
+                            yield tool_chunk
                     
                     # Continue to next turn
                     llm_turn += 1
@@ -918,18 +1013,49 @@ class BaseAgent:
                 reflection_passed = True
                 if enable_reflection and assistant_content:
                     logger.info(f"Starting reflection phase")
+                    reflection_tool_calls = [{
+                        "id": f"call_{uuid.uuid4().hex[:8]}",
+                        "type": "function",
+                        "function": {
+                            "name": "reflection",
+                            "arguments": json.dumps({
+                                "response": assistant_content,
+                                "original_query": message,
+                                "conversation_history": conversation_history[-10:],  # Last 10 messages
+                                "agent_name": self.name
+                            })
+                        }
+                    }]
+                    
+                    # Add assistant message with reflection tool call
+                    conversation_history.append({
+                        "role": MessageRole.ASSISTANT,
+                        "content": "",
+                        "tool_calls": reflection_tool_calls
+                    })
+                    
+                    # Execute reflection tool
                     reflection_result = None
-                    async for chunk in self.reflect(
-                        response=assistant_content,
-                        original_query=message,
-                        conversation_history=conversation_history
+                    async for tool_chunk in self.execute_tools(
+                        tool_calls=reflection_tool_calls,
+                        conversation_history=conversation_history,
+                        context=context
                     ):
-                        if isinstance(chunk, ToolResponse):
-                            # Capture the final reflection result
-                            reflection_result = chunk.result
-                        else:
-                            # Stream progress chunks to client
-                            yield chunk
+                        yield tool_chunk
+                    
+                    # Extract reflection result from conversation history
+                    for message_item in reversed(conversation_history):
+                        if (message_item.get("role") == "tool" and 
+                            message_item.get("name") == "reflection"):
+                            try:
+                                reflection_content = message_item.get("content", "")
+                                if isinstance(reflection_content, str):
+                                    reflection_result = json.loads(reflection_content)
+                                else:
+                                    reflection_result = reflection_content
+                                break
+                            except (json.JSONDecodeError, TypeError):
+                                continue
                     
                     if reflection_result:
                         reflection_passed = reflection_result.get('adequate', True)

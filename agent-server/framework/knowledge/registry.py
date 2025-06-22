@@ -200,7 +200,7 @@ class KnowledgeBaseRegistry:
                                 description=f"Knowledge base for {config['name']}",
                                 search_type=search_type_enum,
                                 top_k=config.get('top_k', 10),
-                                similarity_threshold=config.get('similarity_threshold', 0.4),
+                                similarity_threshold=config.get('similarity_threshold', 0.3),
                                 group=config.get('group', 'Default'),
                                 tags=config.get('tags', [])
                             )

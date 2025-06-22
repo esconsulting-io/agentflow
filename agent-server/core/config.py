@@ -36,7 +36,7 @@ DEFAULT_REFLECTION_MAX_ATTEMPTS = 1
 
 # Retrieval defaults
 DEFAULT_RETRIEVAL_TOP_K = 5
-DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD = 0.5
+DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD = 0.3
 DEFAULT_RETRIEVAL_SEARCH_TYPE = "semantic"
 DEFAULT_RETRIEVAL_CONTEXT_WINDOW = 0
 
@@ -52,7 +52,7 @@ GLOBAL_KNOWLEDGE_BASES: List[Dict[str, Any]] = [
         "vector_db_type": "faiss",
         "collection_name": "playbook_collection",  # Optional, defaults to name if not provided
         "search_type": "hybrid",  # semantic, bm25, hybrid
-        "similarity_threshold": 0.50,
+        "similarity_threshold": 0.30,
         "context_window": 2,  # Number of surrounding chunks to include
         
         # Document processing parameters

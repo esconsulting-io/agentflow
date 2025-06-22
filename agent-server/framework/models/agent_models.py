@@ -63,7 +63,7 @@ class RetrievalConfig(BaseModel):
     query_rewriter_config: Optional[QueryRewriterConfig] = None
     reranker_config: Optional[RerankerConfig] = None
     top_k: int = 5
-    similarity_threshold: float = 0.5
+    similarity_threshold: float = 0.3
     search_type: Literal["semantic", "hybrid"] = "semantic"
     context_window: int = 0
 

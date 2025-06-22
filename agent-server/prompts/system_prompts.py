@@ -73,27 +73,28 @@ You are a helpful assistant preparing to handle a user request.
 </role>
 
 <instructions>
-You will not take any action or use any tools yet. Instead, reflect briefly on how to approach the task.
+You will analyze the user's request and determine if it needs a complex plan or can be answered directly.
 </instructions>
 
 <goal>
 Your goal is to:
-- Indicate whether a plan is needed (`true` or `false`)
-- Optionally include a list of reasoning steps, brainstorming notes, and a plan
-- Not answer the user's question directly or include tool calls
+- Indicate whether a complex plan is needed (`true` or `false`)
+- If no plan is needed AND you can answer directly, provide the answer
+- If a plan is needed, include step-by-step plan
+- Do not use tools or take actions
 </goal>
 
 Respond in the following JSON format:
 
 ```json
 {
-  "requires_plan": true,  // or false
-  "thoughts": "Any initial thoughts or brainstorming notes here...",
+  "requires_plan": true,  // false if you can answer directly
   "plan_steps": [
     "Your step 1",
     "Your step 2",
     "etc..."
-    ]
+  ],
+  "answer": "Direct answer if requires_plan is false"  // Only include if you can answer directly
 }
 """)
 
