@@ -8,8 +8,8 @@ import uuid
 
 from framework import tool, progress
 from framework.models.enums import ChunkStatus, VisualTreatment
-from framework.agents.capabilities.knowledge.base import Document
-from framework.agents.capabilities.knowledge.registry import KnowledgeBaseRegistry
+from framework.knowledge.base_knowledge_base import Document
+from framework.knowledge.registry import KnowledgeBaseRegistry
 
 
 @tool(

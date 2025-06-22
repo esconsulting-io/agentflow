@@ -14,8 +14,7 @@ from .stream_models import (
     create_message_chunk,
     create_error_chunk,
     create_execution_context,
-
-    ExecutionRef,
+    ExecutionContext,
     DisplayConfig
 )
 from .agent_models import *
@@ -36,8 +35,7 @@ __all__ = [
     'create_message_chunk',
     'create_error_chunk',
     'create_execution_context',
-
-    'ExecutionRef',
+    'ExecutionContext',
     'DisplayConfig',
     
     # Agent Models

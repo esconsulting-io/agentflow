@@ -1,16 +1,15 @@
 /**
- * Unified Event System Types - Updated for New Event Structure
+ * Unified Event System Types - Simplified Container Architecture
  * 
- * Updated to match the new backend event structure with:
- * - call_id for timeline grouping
- * - execution hierarchy for infinite nesting
- * - simplified content structure
- * - three-field status system (stage, state, status)
+ * Matches the flattened backend MessageChunk structure exactly.
+ * Uses simple container logic: START = Container, Everything else = Content.
+ * Visibility is handled separately after container building.
  */
 
 // web-app/src/types/unifiedEvents.ts
 // REMOVED: uuidv4 - unused import
 import type { Component } from 'vue'
+import { reactive } from 'vue'
 import { ChunkStage, ChunkState, ChunkStatus, ExecutionType } from './enums'
 
 export interface StageProcessor {
@@ -28,48 +27,34 @@ export interface StageProcessor {
   parseContent: (content: string) => any
 }
 
-export interface UnifiedMessage {
-  id: string
-  role: 'user' | 'assistant' | 'system' | 'error'
-  content: string
-  events: UnifiedTimelineEvent[]
-  timestamp: number
-  isStreaming: boolean
-  subAgentTimelines?: any
-}
-
 /**
- * Unified Timeline Event - Exactly Matches Backend MessageChunk Structure
+ * Timeline Event - Exactly matches backend MessageChunk structure
  * 
- * This interface exactly matches the MessageChunk from the backend
- * for seamless frontend-backend integration using the three-field status system.
+ * CRITICAL: This must stay in sync with agent-server/framework/models/stream_models.py
  */
 export interface UnifiedTimelineEvent {
-  // Required core fields
+  // === CONVERSATION CONTEXT ===
   conversation_id: string
   message_id: string
-  call_id: string
-  parent_call_id?: string
+  
+  // === CALL HIERARCHY (Container Logic) ===
+  call_id: string                    // Container ID
+  parent_call_id?: string           // Parent container for nesting
   root_call_id: string
   
-  // Execution context - matches ExecutionRef from backend
-  execution: {
-    type: ExecutionType   // Use backend enum
-    name: string
-    id: string
-  }
+  // === EXECUTION METADATA (Flattened) ===
+  call_type: ExecutionType          // agent, sub_agent, tool
+  call_name: string                 // "MasterAgent", "run_soql_query"
   
-  // THREE-FIELD STATUS SYSTEM (from TIMELINE_OVERVIEW.md)
-  stage: ChunkStage      // "What phase of execution?" - always present
-  state: ChunkState      // "Is it still running?" - always present
-  status?: ChunkStatus   // "How did it go?" - only when there's something to assess
+  // === THREE-FIELD STATUS SYSTEM ===
+  stage: ChunkStage                 // start, input, progress, result, end
+  state: ChunkState                 // active, complete, error
+  status?: ChunkStatus              // success, error, warning (optional)
   
-  // Content payload - direct from backend, no assumptions about structure
+  // === CONTENT & DISPLAY ===
   content?: any
-  
-  // Display configuration - matches backend DisplayConfig
   display_config?: {
-    component_type: string
+    type: string                    // Component type (matches backend)
     title?: string
     description?: string
     icon?: string
@@ -77,14 +62,172 @@ export interface UnifiedTimelineEvent {
     expandable?: boolean
     start_expanded?: boolean
     show_header?: boolean
-    interactive?: boolean
-    metadata?: Record<string, any>
     show_in_timeline?: boolean
+    duration?: number
+    metadata?: Record<string, any>
   }
   
-  // Timestamp and sequence for ordering
-  timestamp: string
-  sequence_id?: number  // Global sequence number for reliable ordering
+  // === ORDERING ===
+  timestamp: string                 // ISO string from backend datetime
+  sequence_id?: number
+}
+
+/**
+ * Container for organizing timeline events
+ * Simple structure for the universal container logic
+ */
+export interface TimelineContainer {
+  id: string                        // call_id
+  parentId?: string                 // parent_call_id
+  chunks: UnifiedTimelineEvent[]    // All chunks for this container
+  children: TimelineContainer[]     // Nested containers
+  
+  // Display properties (from first START chunk)
+  title?: string
+  icon?: string
+  visible: boolean                  // Will be set by visibility rules
+  expandable: boolean
+  expanded: boolean
+  
+  // State tracking
+  isComplete: boolean
+  hasError: boolean
+}
+
+/**
+ * Message structure used by streaming processor
+ * Compatible with existing Message interface
+ */
+export interface UnifiedMessage {
+  id: string
+  role: 'user' | 'assistant' | 'system' | 'error'
+  content: string
+  events: UnifiedTimelineEvent[]
+  timestamp: number
+  isStreaming: boolean
+}
+
+// === UTILITY FUNCTIONS (Essential Only) ===
+
+/**
+ * Sort events reliably with fallback handling
+ * Hardened: No assumptions about data quality
+ */
+export function sortEventsSafely(events: UnifiedTimelineEvent[]): UnifiedTimelineEvent[] {
+  return [...events].sort((a, b) => {
+    // Primary: sequence_id (if both have it)
+    if (typeof a.sequence_id === 'number' && typeof b.sequence_id === 'number') {
+      return a.sequence_id - b.sequence_id
+    }
+    
+    // Fallback: timestamp (with error handling)
+    try {
+      const timeA = new Date(a.timestamp).getTime()
+      const timeB = new Date(b.timestamp).getTime()
+      
+      // Check for invalid dates
+      if (isNaN(timeA) || isNaN(timeB)) {
+        return 0 // Keep original order if timestamps are invalid
+      }
+      
+      return timeA - timeB
+    } catch {
+      return 0 // Keep original order on any error
+    }
+  })
+}
+
+/**
+ * Check if event is a container start
+ * Simple rule: START stage creates containers
+ */
+export function isContainerStart(event: UnifiedTimelineEvent): boolean {
+  return event.stage === ChunkStage.START
+}
+
+/**
+ * Get container title safely
+ * Hardened: Multiple fallback options
+ */
+export function getContainerTitle(event: UnifiedTimelineEvent): string {
+  return event.display_config?.title || 
+         event.call_name || 
+         `${event.call_type} ${event.call_id.slice(-4)}`
+}
+
+/**
+ * Get container icon safely
+ * Hardened: Default icons for each type
+ */
+export function getContainerIcon(event: UnifiedTimelineEvent): string {
+  if (event.display_config?.icon) {
+    return event.display_config.icon
+  }
+  
+  // Default icons by execution type
+  switch (event.call_type) {
+    case ExecutionType.AGENT: return 'user-circle'
+    case ExecutionType.SUB_AGENT: return 'robot'
+    case ExecutionType.TOOL: return 'wrench'
+    default: return 'circle'
+  }
+}
+
+/**
+ * Build container hierarchy from ALL events
+ * No visibility filtering - that's handled separately
+ */
+export function buildContainerHierarchy(events: UnifiedTimelineEvent[]): TimelineContainer[] {
+  const containers = new Map<string, TimelineContainer>()
+  const rootContainers: TimelineContainer[] = []
+  
+  // Sort events first for predictable processing
+  const sortedEvents = sortEventsSafely(events)
+  
+  for (const event of sortedEvents) {
+    if (isContainerStart(event)) {
+      // Create new container (visibility will be determined later)
+      const container: TimelineContainer = reactive({
+        id: event.call_id,
+        parentId: event.parent_call_id,
+        chunks: [event],
+        children: [],
+        title: getContainerTitle(event),
+        icon: getContainerIcon(event),
+        visible: true,  // Default to visible, will be filtered later
+        expandable: event.display_config?.expandable || false,
+        expanded: event.display_config?.start_expanded || false,
+        isComplete: false,
+        hasError: false
+      })
+      
+      containers.set(event.call_id, container)
+      
+      // Add to parent or root
+      if (event.parent_call_id && containers.has(event.parent_call_id)) {
+        containers.get(event.parent_call_id)!.children.push(container)
+      } else {
+        rootContainers.push(container)
+      }
+    } else {
+      // Add to existing container
+      const container = containers.get(event.call_id)
+      if (container) {
+        container.chunks.push(event)
+        
+        // Update container state
+        if (event.stage === ChunkStage.END) {
+          container.isComplete = true
+        }
+        if (event.status === ChunkStatus.ERROR) {
+          container.hasError = true
+        }
+      }
+      // Note: Silently ignore orphaned chunks (defensive programming)
+    }
+  }
+  
+  return rootContainers
 }
 
 export function createUnifiedEvent(

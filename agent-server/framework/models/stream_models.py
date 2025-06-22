@@ -44,11 +44,10 @@ class ExecutionContext(BaseModel):
     conversation_id: str
     message_id: str
     call_id: str
-    root_call_id: str
     parent_call_id: Optional[str] = None
-    execution_type: ExecutionType
-    execution_name: str
-    execution_id: str
+    root_call_id: str
+    call_type: ExecutionType
+    call_name: str
     metadata: Dict[str, Any] = Field(default_factory=dict)
 
     @classmethod
@@ -56,8 +55,8 @@ class ExecutionContext(BaseModel):
         cls,
         conversation_id: str,
         message_id: str,
-        execution_type: ExecutionType,
-        execution_name: str,
+        call_type: ExecutionType,
+        call_name: str,
         call_id: Optional[str] = None,
         root_call_id: Optional[str] = None,
         parent_call_id: Optional[str] = None,
@@ -66,32 +65,23 @@ class ExecutionContext(BaseModel):
         """Create a new execution context with generated IDs if not provided."""
         call_id = call_id or f"call_{uuid.uuid4().hex[:8]}"
         root_call_id = root_call_id or call_id
-        execution_id = f"{execution_name}_{call_id[:8]}"
         
         return cls(
             conversation_id=conversation_id,
             message_id=message_id,
             call_id=call_id,
-            root_call_id=root_call_id,
             parent_call_id=parent_call_id,
-            execution_type=execution_type,
-            execution_name=execution_name,
-            execution_id=execution_id,
+            root_call_id=root_call_id,
+            call_type=call_type,
+            call_name=call_name,
             metadata=metadata or {}
         )
 
-# === MESSAGE CHUNK MODELS ===
-
-class ExecutionRef(BaseModel):
-    """Reference to the executing entity."""
-    type: ExecutionType
-    name: str
-    id: str
-
+# === DISPLAY CONFIG ===
 
 class DisplayConfig(BaseModel):
     """Display configuration for frontend rendering."""
-    component_type: str  # e.g., "text", "json", "progress", "chart", "table", etc.
+    type: str = "text"  # Default to "text" - e.g., "text", "json", "progress", "chart", "table", etc.
     title: Optional[str] = None
     description: Optional[str] = None
     icon: Optional[str] = None
@@ -100,35 +90,45 @@ class DisplayConfig(BaseModel):
     start_expanded: Optional[bool] = False
     show_header: Optional[bool] = True
     show_in_timeline: Optional[bool] = True
-    # Keep interactive for potential future use
-    interactive: Optional[bool] = False
+    duration: Optional[float] = None
     metadata: Dict[str, Any] = Field(default_factory=dict)
 
-
-
-
+# === MESSAGE CHUNK MODELS ===
 
 class MessageChunk(BaseModel):
     """
     Universal message chunk for the consolidated chunk system.
-    Uses the three-field status system: stage, state, status.
+    
+    Simplified structure with consistent naming:
+    - All call-related fields use call_* prefix
+    - Enum-only parameters, no string conversion
+    - Fail-fast validation, no defensive defaults
     """
+    # === CONVERSATION CONTEXT ===
     conversation_id: str
     message_id: str
+    
+    # === CALL HIERARCHY ===
     call_id: str
     parent_call_id: Optional[str] = None
     root_call_id: str
-    execution: ExecutionRef
     
-    # Three-field status system
-    stage: ChunkStage                     # FIELD 1: What phase of execution (always present)
-    state: ChunkState                     # FIELD 2: Is it still running (always present)  
-    status: Optional[ChunkStatus] = None  # FIELD 3: How did it go (only when assessed)
+    # === CALL METADATA ===
+    call_type: ExecutionType        # What type: agent, sub_agent, tool
+    call_name: str                  # Name: "MasterAgent", "web_search"
     
-    content: Optional[Any] = None  # ToolRequest, progress objects, ToolResponse, etc.
+    # === STATUS SYSTEM ===
+    stage: ChunkStage               # What phase: start, input, progress, result, end
+    state: ChunkState               # Is running: active, complete, error
+    status: Optional[ChunkStatus] = None  # How did it go: success, error, warning
+    
+    # === CONTENT & DISPLAY ===
+    content: Optional[Any] = None
     display_config: Optional[DisplayConfig] = None
+    
+    # === ORDERING ===
     timestamp: datetime = Field(default_factory=datetime.utcnow)
-    sequence_id: Optional[int] = None  # Global sequence number for reliable ordering
+    sequence_id: Optional[int] = None
 
     @classmethod
     def from_context(
@@ -140,18 +140,12 @@ class MessageChunk(BaseModel):
         display_config: Optional[Dict[str, Any]] = None,
         status: Optional[ChunkStatus] = None
     ) -> "MessageChunk":
-        """Create a MessageChunk from an ExecutionContext."""
-        execution_ref = ExecutionRef(
-            type=context.execution_type,
-            name=context.execution_name,
-            id=context.execution_id
-        )
-        
+        """Create MessageChunk from ExecutionContext - enums only, no string conversion."""
         display = None
         if display_config:
             # Ensure display_config has required fields
-            if "component_type" not in display_config:
-                display_config["component_type"] = "text"  # Default to text component
+            if "type" not in display_config:
+                display_config["type"] = "text"  # Default to text component
             display = DisplayConfig(**display_config)
         
         return cls(
@@ -160,7 +154,8 @@ class MessageChunk(BaseModel):
             call_id=context.call_id,
             parent_call_id=context.parent_call_id,
             root_call_id=context.root_call_id,
-            execution=execution_ref,
+            call_type=context.call_type,
+            call_name=context.call_name,
             stage=stage,
             state=state,
             status=status,
@@ -168,14 +163,13 @@ class MessageChunk(BaseModel):
             display_config=display
         )
 
-
 # === MESSAGE CHUNK UTILITIES ===
 
 def create_execution_context(
     conversation_id: str,
     message_id: str,
     agent_name: str,
-    execution_type: ExecutionType,
+    call_type: ExecutionType,
     call_id: str,
     root_call_id: Optional[str] = None,
     parent_call_id: Optional[str] = None
@@ -187,7 +181,7 @@ def create_execution_context(
         conversation_id: ID of the conversation
         message_id: ID of the message
         agent_name: Name of the executing agent
-        execution_type: Type of execution (agent, sub_agent, tool)
+        call_type: Type of execution (agent, sub_agent, tool)
         call_id: Unique call identifier
         root_call_id: Root call identifier (defaults to call_id if not provided)
         parent_call_id: Call ID of the entity that invoked this executor (null for master)
@@ -199,75 +193,29 @@ def create_execution_context(
         "conversation_id": conversation_id,
         "message_id": message_id,
         "agent_name": agent_name,
-        "execution_type": execution_type,
+        "call_type": call_type,
         "call_id": call_id,
         "parent_call_id": parent_call_id,
         "root_call_id": root_call_id or call_id
     }
 
-
 def create_message_chunk(
     context: ExecutionContext,
-    stage: str,
-    state: str,
-    content: str,
+    stage: ChunkStage,
+    state: ChunkState,
+    content: Optional[Any] = None,
     display_config: Optional[Dict[str, Any]] = None,
-    status: Optional[str] = None,
-    parent_call_id: Optional[str] = None,
-    root_call_id: Optional[str] = None
+    status: Optional[ChunkStatus] = None
 ) -> MessageChunk:
-    """Create a message chunk from an execution context."""
-    # Ensure display_config has required fields
-    if display_config is None:
-        display_config = {}
-    if "component_type" not in display_config:
-        display_config["component_type"] = "text"  # Default to text component
-    
-    # Create execution reference
-    execution = ExecutionRef(
-        type=context.execution_type,
-        name=context.execution_name,
-        id=context.execution_id
-    )
-    
-    # Ensure root_call_id is set
-    if root_call_id is None:
-        root_call_id = context.root_call_id or context.call_id
-    
-    # Convert string stage to enum
-    try:
-        stage_enum = ChunkStage(stage)
-    except ValueError:
-        stage_enum = ChunkStage.START  # Default to start for invalid stage
-    
-    # Convert string state to enum
-    try:
-        state_enum = ChunkState(state)
-    except ValueError:
-        state_enum = ChunkState.ACTIVE  # Default to active for invalid state
-    
-    # Convert string status to enum (optional)
-    status_enum = None
-    if status is not None:
-        try:
-            status_enum = ChunkStatus(status)
-        except ValueError:
-            status_enum = ChunkStatus.NEUTRAL  # Default to neutral for invalid status
-    
-    return MessageChunk(
-        conversation_id=context.conversation_id,
-        message_id=context.message_id,
-        call_id=context.call_id,
-        execution=execution,
-        stage=stage_enum,
-        state=state_enum,
-        status=status_enum,
+    """Create message chunk - ENUMS ONLY, no string conversion."""
+    return MessageChunk.from_context(
+        context=context,
+        stage=stage,
+        state=state,
         content=content,
         display_config=display_config,
-        parent_call_id=parent_call_id,
-        root_call_id=root_call_id
+        status=status
     )
-
 
 def create_error_chunk(
     context: ExecutionContext,
@@ -280,17 +228,16 @@ def create_error_chunk(
     
     return create_message_chunk(
         context=context,
-        stage="result",  # Error is a type of result
-        state="complete",  # Error execution is complete
-        status="error",  # Result quality is error
+        stage=ChunkStage.RESULT,  # Error is a result stage
+        state=ChunkState.COMPLETE,  # Error execution is complete
+        status=ChunkStatus.ERROR,  # Result quality is error
         content=error_message,
         display_config={
-            "component_type": "error",
+            "type": "error",
             "title": error_type,
             "metadata": details or {}
         }
     )
-
 
 # === UTILITY FUNCTIONS ===
 
@@ -298,28 +245,27 @@ def is_message_chunk(obj: Any) -> bool:
     """Check if an object is a MessageChunk."""
     return isinstance(obj, MessageChunk)
 
-
 def is_error_chunk(chunk: MessageChunk) -> bool:
     """Check if a chunk represents an error."""
     return chunk.status == ChunkStatus.ERROR
 
-
 def is_tool_chunk(chunk: MessageChunk) -> bool:
     """Check if a chunk is from a tool execution."""
-    return chunk.execution.type == ExecutionType.TOOL
-
+    return chunk.call_type == ExecutionType.TOOL
 
 def is_agent_chunk(chunk: MessageChunk) -> bool:
-    """Check if a chunk is from an agent response."""
-    return chunk.execution.type in [ExecutionType.AGENT, ExecutionType.SUB_AGENT]
+    """Check if a chunk is from an agent execution."""
+    return chunk.call_type in [ExecutionType.AGENT, ExecutionType.SUB_AGENT]
 
+def is_sub_agent_chunk(chunk: MessageChunk) -> bool:
+    """Check if a chunk is from a sub-agent execution."""
+    return chunk.call_type == ExecutionType.SUB_AGENT
 
 def is_content_chunk(chunk: MessageChunk) -> bool:
-    """Check if a chunk contains content/result data."""
-    return chunk.stage in [ChunkStage.RESULT, ChunkStage.INPUT, ChunkStage.PROGRESS]
+    """Check if a chunk contains content/results."""
+    return chunk.content is not None
 
-
-# === SSE AND RESPONSE UTILITIES ===
+# === SSE RESPONSE UTILITIES ===
 
 def create_sse_response(generator) -> FastAPIStreamingResponse:
     """Create an SSE response from a generator of MessageChunk objects."""
@@ -348,8 +294,8 @@ def create_sse_response(generator) -> FastAPIStreamingResponse:
             error_context = ExecutionContext.create(
                 conversation_id="system",
                 message_id="system",
-                execution_type=ExecutionType.AGENT,
-                execution_name="system",
+                call_type=ExecutionType.AGENT,
+                call_name="system",
                 call_id="system"
             )
             error_chunk = create_error_chunk(
@@ -368,7 +314,6 @@ def create_sse_response(generator) -> FastAPIStreamingResponse:
             "Connection": "keep-alive",
         }
     )
-
 
 def create_json_response(chunks: List[MessageChunk]) -> JSONResponse:
     """Create a JSON response from a list of MessageChunk objects."""

@@ -32,7 +32,7 @@ from typing import Any, Dict, List, Optional, Union, Callable, Literal, AsyncGen
 from functools import wraps
 from datetime import datetime
 
-from framework.models.stream_models import MessageChunk, ExecutionRef
+from framework.models.stream_models import MessageChunk
 from framework.models.enums import ChunkStage, ChunkState, ExecutionType
 from framework.streaming.progress import (
     _tool_execution_context, 
@@ -361,11 +361,8 @@ def _create_result_chunk(data: Any, context: Dict[str, Any], func_name: str) -> 
         call_id=f"stream_{func_name}_{uuid.uuid4().hex[:8]}",
         parent_call_id=context["llm_tool_call_id"],
         root_call_id=context["root_call_id"],
-        execution=ExecutionRef(
-            type=ExecutionType.SUB_TOOL,
-            name=func_name,
-            id="stream_progress"
-        ),
+        call_type=ExecutionType.SUB_TOOL,
+        call_name=func_name,
         stage=ChunkStage.RESULT,
         state=ChunkState.ACTIVE,
         content=data if isinstance(data, dict) else {"result": data},
@@ -386,11 +383,8 @@ def _create_error_chunk(error: Exception, context: Dict[str, Any], func_name: st
         call_id=f"stream_{func_name}_{uuid.uuid4().hex[:8]}",
         parent_call_id=context["llm_tool_call_id"],
         root_call_id=context["root_call_id"],
-        execution=ExecutionRef(
-            type=ExecutionType.SUB_TOOL,
-            name=func_name,
-            id="stream_progress"
-        ),
+        call_type=ExecutionType.SUB_TOOL,
+        call_name=func_name,
         stage=ChunkStage.PROGRESS,
         state=ChunkState.ERROR,
         content={"message": f"Error in {func_name}: {str(error)}", "error_type": type(error).__name__},

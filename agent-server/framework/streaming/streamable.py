@@ -40,7 +40,7 @@ from datetime import datetime
 from typing import Any, Dict, Optional, AsyncGenerator, Union
 from contextvars import ContextVar
 
-from framework.models.stream_models import MessageChunk, ExecutionRef, DisplayConfig, ExecutionContext
+from framework.models.stream_models import MessageChunk, DisplayConfig, ExecutionContext
 from framework.models.enums import ExecutionType, ChunkStage, ChunkState, ChunkStatus
 from framework.streaming.enhanced_logger import get_logger
 

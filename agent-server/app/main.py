@@ -28,10 +28,12 @@ from framework.streaming.enhanced_logger import (
 from framework.models.core_models import AgentRequest, BaseAgentInfo, ToolInfoResponse
 from framework.models.stream_models import create_error_chunk, ExecutionContext
 from framework.registry import agent_registry
-from framework.agents.capabilities.knowledge.registry import KnowledgeBaseRegistry
+from framework.knowledge.registry import KnowledgeBaseRegistry
 from framework.models.agent_models import KnowledgeConfig
-from framework.agents.capabilities.knowledge.knowledge_tools import register_global_knowledge_search_tool
 from framework.services import ServiceRegistry
+
+# Import knowledge base endpoints
+from app.endpoints.knowledge_bases import router as kb_router
 
 # Get the enhanced logger
 logger = get_logger()
@@ -212,7 +214,6 @@ async def lifespan(app: FastAPI):
         # Convert dictionaries to KnowledgeConfig objects
         kb_configs = [KnowledgeConfig(**kb_config) for kb_config in GLOBAL_KNOWLEDGE_BASES]
         await KnowledgeBaseRegistry.initialize(kb_configs)
-        register_global_knowledge_search_tool()
     else:
         logger.info("No knowledge bases configured - knowledge search capabilities will be disabled")
     
@@ -321,6 +322,9 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Include API routers
+app.include_router(kb_router)
 
 
 # =============================================================================

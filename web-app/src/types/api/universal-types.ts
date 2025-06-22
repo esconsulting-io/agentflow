@@ -15,7 +15,7 @@
  */
 export interface DisplayConfig {
   // Component Selection
-  component_type: 'text' | 'json' | 'chart' | 'progress' | 'expandable' | 'table' | 'form' | 'image' | 'hyperlink';
+  type: 'text' | 'json' | 'chart' | 'progress' | 'expandable' | 'table' | 'form' | 'image' | 'hyperlink';
   
   // Content Metadata
   title?: string;

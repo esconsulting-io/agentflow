@@ -4,6 +4,7 @@ import { useRoute } from 'vue-router'
 import {
   ChatBubbleLeftRightIcon,
   WrenchScrewdriverIcon,
+  BookOpenIcon,
   ClockIcon,
   Cog6ToothIcon,
   PlusIcon
@@ -22,6 +23,7 @@ const route = useRoute()
 const navItems = [
   { icon: ChatBubbleLeftRightIcon, label: 'Chats', path: '/' },
   { icon: WrenchScrewdriverIcon, label: 'Tools', path: '/tools' },
+  { icon: BookOpenIcon, label: 'Knowledge', path: '/knowledge-bases' },
   { icon: ClockIcon, label: 'History', path: '/history' },
   { icon: Cog6ToothIcon, label: 'Settings', path: '/settings' }
 ]

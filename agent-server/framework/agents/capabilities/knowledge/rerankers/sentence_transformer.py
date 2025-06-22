@@ -1,14 +1,26 @@
 import asyncio
+import os
 from typing import List
-from flashrank import Ranker
+from flashrank import Ranker, RerankRequest
 from ..base import BaseReranker, Document
 
 class SentenceTransformerReranker(BaseReranker):
     """
     A reranker that uses a FlashRank cross-encoder model to re-score documents.
     """
-    def __init__(self, model_name: str = "ms-marco-MiniLM-L-6-v2"):
-        self.ranker = Ranker(model_name=model_name)
+    def __init__(self, model_name: str = "ms-marco-TinyBERT-L-2-v2", max_length: int = 512):
+        """Initialize the reranker with the specified model."""
+        # Use existing cache directory structure  
+        cache_dir = os.path.join("agent-server", "agent-server", ".cache", "flashrank")
+        os.makedirs(cache_dir, exist_ok=True)
+        
+        print(f"Initializing FlashRank reranker with model: {model_name}")
+        print(f"Models will be cached in: {cache_dir}")
+        
+        # Initialize with cache directory to ensure models are downloaded properly
+        self.ranker = Ranker(model_name=model_name, max_length=max_length, cache_dir=cache_dir)
+        
+        print(f"FlashRank reranker initialized successfully!")
 
     async def _run_in_executor(self, func, *args):
         """Helper to run a synchronous function in a thread pool."""
@@ -23,17 +35,18 @@ class SentenceTransformerReranker(BaseReranker):
             return []
             
         # FlashRank expects a list of dictionaries with id and text
-        passages = [{"id": doc.id, "text": doc.content} for doc in documents]
+        passages = [{"id": i, "text": doc.content} for i, doc in enumerate(documents)]
+        
+        # Create rerank request
+        rerank_request = RerankRequest(query=query, passages=passages)
         
         # Rerank using the synchronous flashrank library in an executor
-        reranked_passages = await self._run_in_executor(
-            self.ranker.rerank, query=query, passages=passages
+        reranked_results = await self._run_in_executor(
+            self.ranker.rerank, rerank_request
         )
 
-        # Create a map of original documents by their ID for easy lookup
-        doc_map = {doc.id: doc for doc in documents}
-        
         # Reconstruct the list of Document objects in the new, reranked order
-        reranked_docs = [doc_map[p["id"]] for p in reranked_passages]
+        # reranked_results is a list of dictionaries with 'id' field
+        reranked_docs = [documents[result["id"]] for result in reranked_results]
         
         return reranked_docs 

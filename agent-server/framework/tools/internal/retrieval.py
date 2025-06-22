@@ -42,18 +42,19 @@ async def retrieval(
     yield progress("Discovering available knowledge bases...", icon="database")
     
     # Get knowledge bases for this agent
-    from framework.agents.capabilities.knowledge.registry import KnowledgeBaseRegistry
-    registry = KnowledgeBaseRegistry()
-    
-    # Get configured knowledge bases for this agent
-    agent_kb_names = agent.config.knowledge_bases if agent.config.knowledge_bases else []
-    available_kbs = []
-    
-    if agent_kb_names:
-        for kb_name in agent_kb_names:
-            kb = registry.get_knowledge_base(kb_name)
+    if hasattr(agent, 'get_available_knowledge_managers'):
+        # Convert managers to BaseKnowledgeBase instances via registry
+        from framework.knowledge.registry import KnowledgeBaseRegistry
+        available_managers = agent.get_available_knowledge_managers()
+        available_kbs = []
+        for manager in available_managers:
+            kb = KnowledgeBaseRegistry.get(manager.config.name)
             if kb:
                 available_kbs.append(kb)
+    else:
+        # Fallback to global registry
+        from framework.knowledge.registry import KnowledgeBaseRegistry
+        available_kbs = KnowledgeBaseRegistry.list_all()
     
     if not available_kbs:
         yield {"error": "No knowledge bases configured for this agent", "documents": []}
@@ -70,7 +71,7 @@ async def retrieval(
     
     for kb in available_kbs:
         try:
-            # Search this knowledge base
+            # Search this knowledge base using BaseKnowledgeBase interface
             search_results = await kb.search(query, top_k=top_k)
             if search_results:
                 all_documents.extend(search_results)
@@ -100,7 +101,8 @@ async def retrieval(
             "doc_count": 0,
             "source_count": 0,
             "sources": [],
-            "total_found": 0
+            "total_found": 0,
+            "knowledge_bases_searched": kb_names_searched
         }
     else:
         # Extract document data and sources
@@ -121,7 +123,8 @@ async def retrieval(
             "doc_count": len(final_documents),
             "source_count": len(sources),
             "sources": list(sources),
-            "total_found": len(all_documents)
+            "total_found": len(all_documents),
+            "knowledge_bases_searched": kb_names_searched
         }
     
     # Complete progress

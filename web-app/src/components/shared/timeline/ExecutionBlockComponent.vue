@@ -92,9 +92,22 @@ import {
   ChevronRightIcon
 } from '@heroicons/vue/24/outline'
 import { useIconSystem } from '@/composables/useIconSystem'
-import type { ExecutionContainer } from '@/utils/timelineProcessor'
 import { ExecutionType } from '@/types/enums'
 import GenericComponentRegistry from '@/components/generic/GenericComponentRegistry.vue'
+
+// Legacy type definition for this component
+interface ExecutionContainer {
+  status: { type: string; text: string; color: string }
+  executionType: string
+  executionName: string
+  duration?: number
+  visibleEvents: any[]
+  childContainers: any[]
+  allEvents: any[]
+  callId: string
+  defaultExpanded: boolean
+  icon?: string
+}
 
 interface Props {
   container: ExecutionContainer
@@ -159,7 +172,7 @@ const getStatusBadgeClass = (statusType: string) => {
 const getExecutionTitle = () => {
   return props.container.executionName
     .split('_')
-    .map(word => word.charAt(0).toUpperCase() + word.slice(1))
+    .map((word: string) => word.charAt(0).toUpperCase() + word.slice(1))
     .join(' ')
 }
 

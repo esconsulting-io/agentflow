@@ -9,7 +9,7 @@ import uuid
 import json
 from typing import Any, Optional, Dict
 from contextvars import ContextVar
-from framework.models.stream_models import MessageChunk, ExecutionRef
+from framework.models.stream_models import MessageChunk
 from framework.models.enums import ChunkStage, ChunkState, ExecutionType
 from datetime import datetime
 
@@ -209,11 +209,8 @@ def progress(message: str, **kwargs) -> MessageChunk:
         call_id=call_id_for_chunk,
         parent_call_id=parent_call_id,
         root_call_id=root_call_id,
-        execution=ExecutionRef(
-            type=ExecutionType.SUB_TOOL,
-            name="progress_tracker", 
-            id="temp"
-        ),
+        call_type=ExecutionType.SUB_TOOL,
+        call_name="progress_tracker",
         stage=ChunkStage.PROGRESS,
         state=ChunkState.ACTIVE,
         content={"message": message, **kwargs},

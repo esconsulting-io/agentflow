@@ -73,7 +73,8 @@ import {
   ClockIcon
 } from '@heroicons/vue/24/outline'
 import type { UnifiedTimelineEvent } from '@/types/unifiedEvents'
-import { resolveExecutionStatus } from '@/utils/timelineProcessor'
+import { ChunkState, ChunkStatus } from '@/types/enums'
+// import { resolveExecutionStatus } from '@/utils/timelineProcessor' // Legacy function - component not used
 
 interface Props {
   event: UnifiedTimelineEvent
@@ -122,7 +123,15 @@ const isCompleted = computed(() => {
 
 // Get progress status using the same resolution logic
 const progressStatus = computed(() => {
-  return resolveExecutionStatus([props.event])
+  // Legacy function call - simplified inline logic for now
+  const state = props.event.state
+  const status = props.event.status
+  
+  return {
+    type: state === ChunkState.COMPLETE ? 'completed' : status === ChunkStatus.ERROR ? 'error' : 'running',
+    color: state === ChunkState.COMPLETE ? 'text-green-600' : status === ChunkStatus.ERROR ? 'text-red-600' : 'text-blue-600',
+    text: state === ChunkState.COMPLETE ? 'Complete' : status === ChunkStatus.ERROR ? 'Error' : 'Running'
+  }
 })
 
 // Get progress icon based on content or status

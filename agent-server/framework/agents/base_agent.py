@@ -49,13 +49,10 @@ from framework.tools.tool_manager import ToolManager
 from framework.streaming.call_tracker import CallTracker
 from framework.services import ServiceRegistry
 from config.error_handling import ToolNotFoundError, ToolExecutionError
+from framework.llm.tool_context import enrich_tool_calls
 
 # Get the enhanced logger
 logger = get_logger()
-
-class OpenAIToolDefinition(TypedDict, total=False):
-    type: str
-    function: Dict[str, Any]
 
 class BaseAgent:
     """
@@ -95,7 +92,12 @@ class BaseAgent:
         self.current_call_id: Optional[str] = None
         self.current_parent_call_id: Optional[str] = None
         self.current_root_call_id: Optional[str] = None
-        self.current_execution_type: Optional[ExecutionType] = None
+        self.current_call_type: Optional[ExecutionType] = None
+        self.current_conversation_id: Optional[str] = None
+        self.current_message_id: Optional[str] = None
+        
+        # Knowledge base management
+        self._registered_knowledge_bases: List[str] = []
         
         # Log initialization (minimal - services not loaded yet)
         logger.debug(f"BaseAgent instance created (pre-init): {self.name}")
@@ -377,6 +379,63 @@ class BaseAgent:
         """List available sub-agents in the specified format."""
         return self.tool_manager.list_agents(format=format)
 
+    # --- Knowledge Base Management ---
+    async def register_knowledge_base(
+        self, 
+        knowledge_base: Union[str]
+    ) -> None:
+        """
+        Register a knowledge base with this agent.
+        
+        Args:
+            knowledge_base: Name of KB in global registry
+        """
+        # Import here to avoid circular dependency
+        from framework.knowledge.registry import KnowledgeBaseRegistry
+        
+        # Register by name - KB must exist in global registry
+        kb = KnowledgeBaseRegistry.get(knowledge_base)
+        if not kb:
+            raise ValueError(f"Knowledge base '{knowledge_base}' not found in global registry")
+        
+        if knowledge_base not in self._registered_knowledge_bases:
+            self._registered_knowledge_bases.append(knowledge_base)
+            logger.info(f"Registered knowledge base '{knowledge_base}' with agent '{self.name}'")
+    
+    def list_knowledge_bases(self) -> List[str]:
+        """
+        List knowledge bases available to this agent.
+        
+        Returns:
+            List of KB names
+        """
+        from framework.knowledge.registry import KnowledgeBaseRegistry
+        
+        # If agent has specific KBs registered, return those
+        if self._registered_knowledge_bases:
+            return self._registered_knowledge_bases
+        
+        # Otherwise return all global KBs
+        all_kbs = KnowledgeBaseRegistry.list_all()
+        return [kb.name for kb in all_kbs]
+    
+    def get_available_knowledge_managers(self) -> List:
+        """
+        Get available knowledge managers for this agent.
+        
+        Returns:
+            List of KnowledgeManager instances
+        """
+        from framework.knowledge.registry import KnowledgeBaseRegistry
+        
+        kb_names = self.list_knowledge_bases()
+        managers = []
+        for name in kb_names:
+            kb = KnowledgeBaseRegistry.get(name)
+            if kb and hasattr(kb, 'manager'):
+                managers.append(kb.manager)
+        return managers
+
     async def execute_tools(
         self,
         tool_calls: List[Dict[str, Any]],
@@ -391,9 +450,20 @@ class BaseAgent:
         if not tool_calls:
             return
         
-        # Add LLM config override to tool call context if provided
+        # Enrich tool calls with execution context
+        enriched_tool_calls = enrich_tool_calls(
+            tool_calls=tool_calls,
+            conversation_id=context.conversation_id,
+            message_id=context.message_id,
+            agent_call_id=context.call_id,
+            parent_call_id=context.parent_call_id,
+            execution_level="sub_agent" if context.parent_call_id else "master_agent",
+            agent_instance=self
+        )
+        
+        # Add LLM config override to enriched tool calls if provided
         if llm_config_override:
-            for tool_call in tool_calls:
+            for tool_call in enriched_tool_calls:
                 if "_context" not in tool_call:
                     tool_call["_context"] = {}
                 tool_call["_context"]["llm_config_override"] = llm_config_override
@@ -414,7 +484,7 @@ class BaseAgent:
             try:
                 # Execute tools concurrently
                 final_tool_results = await tool_executor.execute_tools_concurrently(
-                    tool_calls=tool_calls,
+                    tool_calls=enriched_tool_calls,
                     conversation_id=context.conversation_id,
                     message_id=context.message_id,
                     agent_call_id=context.call_id,
@@ -426,7 +496,7 @@ class BaseAgent:
             except Exception as e:
                 logger.error(f"Tool execution failed: {e}", exc_info=True)
                 # Create error responses for all tool calls to prevent OpenAI API errors
-                for tool_call in tool_calls:
+                for tool_call in enriched_tool_calls:
                     llm_tc_id = tool_call["id"]
                     final_tool_results[llm_tc_id] = {
                         "error": f"Tool execution system error: {str(e)}",
@@ -444,7 +514,7 @@ class BaseAgent:
                         content_for_history = json.dumps(actual_result) if not isinstance(actual_result, str) else actual_result
                     
                     conversation_history.append({
-                        "role": MessageRole.TOOL.value,
+                        "role": MessageRole.TOOL,
                         "tool_call_id": llm_tc_id,
                         "content": content_for_history
                     })
@@ -520,14 +590,10 @@ class BaseAgent:
             # Create a unique tool call ID
             tool_call_id = f"direct_{tool_name}_{uuid.uuid4().hex[:8]}"
             
-            # For sub-agents, we need to pass the message parameter specially
+            # For sub-agents, ensure message parameter is provided
             is_sub_agent = tool.callable_type == ExecutionType.SUB_AGENT
             if is_sub_agent and 'message' not in kwargs:
-                # If no message provided, try to construct from other params
-                if 'query' in kwargs:
-                    kwargs['message'] = kwargs.pop('query')
-                else:
-                    raise ValueError(f"Sub-agent '{tool_name}' requires a 'message' parameter")
+                raise ValueError(f"Sub-agent '{tool_name}' requires a 'message' parameter")
             
             # Create OpenAI-format tool call
             from framework.utils.serialization import json_serialize_fallback
@@ -547,14 +613,14 @@ class BaseAgent:
             
             # Create execution context
             context = ExecutionContext(
-                conversation_id=getattr(self, 'current_conversation_id'),
-                message_id=getattr(self, 'current_message_id'),
+                conversation_id=self.current_conversation_id,
+                message_id=self.current_message_id,
                 call_id=self.current_call_id,
                 root_call_id=self.current_root_call_id,
-                parent_call_id=getattr(self, 'current_parent_call_id'),
-                execution_type=self.current_execution_type,
-                execution_name=self.name,
-                execution_id=f"{self.name}_{self.current_call_id[:8]}"
+                parent_call_id=self.current_parent_call_id,
+                call_type=self.current_call_type,
+                call_name=self.name,
+                metadata={}
             )
             
             # Use execute_tools - same pattern as run() method
@@ -578,7 +644,6 @@ class BaseAgent:
             if cleanup_context:
                 self.current_call_id = None
                 self.current_root_call_id = None
-                self.current_execution_type = None
 
     # --- Capability Methods ---
     async def plan(self, query: str, conversation_history: Optional[List[Dict]] = None) -> AsyncGenerator[Union[MessageChunk, ToolResponse], None]:
@@ -661,7 +726,7 @@ class BaseAgent:
         self.current_call_id = call_id
         self.current_parent_call_id = parent_call_id
         self.current_root_call_id = parent_call_id or call_id
-        self.current_execution_type = ExecutionType.SUB_AGENT if parent_call_id else ExecutionType.AGENT
+        self.current_call_type = ExecutionType.SUB_AGENT if parent_call_id else ExecutionType.AGENT
         self.current_conversation_id = conversation_id
         self.current_message_id = message_id
         
@@ -672,9 +737,9 @@ class BaseAgent:
             call_id=call_id,
             root_call_id=self.current_root_call_id,
             parent_call_id=parent_call_id,
-            execution_type=self.current_execution_type,
-            execution_name=self.name,
-            execution_id=f"{self.name}_{call_id[:8]}"
+            call_type=self.current_call_type,
+            call_name=self.name,
+            metadata={}
         )
         
         # Extract configuration from kwargs - fail fast on missing required config
@@ -687,17 +752,19 @@ class BaseAgent:
         
         # Initialize conversation history
         conversation_history = history.copy() if history else []
-        conversation_history.append({"role": MessageRole.USER.value, "content": message})
+        conversation_history.append({"role": MessageRole.USER, "content": message})
         
         # Emit stream start
         yield create_message_chunk(
             context=context,
-            stage=ChunkStage.START.value,
-            state=ChunkState.ACTIVE.value,
+            stage=ChunkStage.START,
+            state=ChunkState.ACTIVE,
             content=None,
             display_config={
-                "component_type": "system",
-                "show_in_timeline": False
+                "type": "agent",
+                "title": self.name,
+                "icon": self.icon,
+                "show_in_timeline": True
             }
         )
         
@@ -722,7 +789,7 @@ class BaseAgent:
                     context_message = self._format_retrieval_results(retrieval_result['documents'])
                     if context_message:
                         conversation_history.append({
-                            "role": MessageRole.SYSTEM.value,
+                            "role": MessageRole.SYSTEM,
                             "content": f"Relevant context from knowledge base:\n{context_message}"
                         })
             
@@ -747,7 +814,7 @@ class BaseAgent:
                         plan_message = self._format_plan_message(planning_result)
                         if plan_message:
                             conversation_history.append({
-                                "role": MessageRole.ASSISTANT.value,
+                                "role": MessageRole.ASSISTANT,
                                 "content": plan_message
                             })
             
@@ -789,7 +856,7 @@ class BaseAgent:
                     
                     # Add assistant message with tool calls to history
                     assistant_message = {
-                        "role": MessageRole.ASSISTANT.value,
+                        "role": MessageRole.ASSISTANT,
                         "content": assistant_content,
                         "tool_calls": tool_calls
                     }
@@ -828,7 +895,7 @@ class BaseAgent:
                             if reasoning_content:
                                 # Add reasoning to conversation
                                 conversation_history.append({
-                                    "role": MessageRole.ASSISTANT.value,
+                                    "role": MessageRole.ASSISTANT,
                                     "content": f"[Reasoning]: {reasoning_content}"
                                 })
                     
@@ -842,7 +909,7 @@ class BaseAgent:
                 # Add assistant response to history
                 if assistant_content:
                     conversation_history.append({
-                        "role": MessageRole.ASSISTANT.value,
+                        "role": MessageRole.ASSISTANT,
                         "content": assistant_content
                     })
                 
@@ -869,7 +936,7 @@ class BaseAgent:
                         # Add critique to conversation if reflection failed
                         if not reflection_passed and reflection_result.get('critique'):
                             conversation_history.append({
-                                "role": MessageRole.SYSTEM.value,
+                                "role": MessageRole.SYSTEM,
                                 "content": f"[Reflection]: {reflection_result['critique']}"
                             })
                 
@@ -888,14 +955,14 @@ class BaseAgent:
                 
                 yield create_message_chunk(
                     context=context,
-                    stage=ChunkStage.RESULT.value,
-                    state=ChunkState.ACTIVE.value,
-                    status=ChunkStatus.NEUTRAL.value,
+                    stage=ChunkStage.RESULT,
+                    state=ChunkState.ACTIVE,
+                    status=ChunkStatus.NEUTRAL,
                     content={
                         "content": "Response was deemed inadequate. Generating improved response..."
                     },
                     display_config={
-                        "component_type": "text"
+                        "type": "text"
                     }
                 )
             
@@ -911,12 +978,12 @@ class BaseAgent:
             # Emit stream end
             yield create_message_chunk(
                 context=context,
-                stage=ChunkStage.END.value,
-                state=ChunkState.COMPLETE.value,
-                status=ChunkStatus.SUCCESS.value,
+                stage=ChunkStage.END,
+                state=ChunkState.COMPLETE,
+                status=ChunkStatus.SUCCESS,
                 content=None,
                 display_config={
-                    "component_type": "system",
+                    "type": "system",
                     "show_in_timeline": False
                 }
             )
@@ -994,19 +1061,6 @@ class BaseAgent:
             # Always use streaming internally for consistent behavior
             logger.debug(f"Using streaming LLM call for turn {llm_turn}")
             
-            # Emit stage_start for response stage before streaming content
-            response_start_chunk = create_message_chunk(
-                context=context,
-                stage=ChunkStage.START.value,
-                state=ChunkState.ACTIVE.value,
-                content=None,
-                display_config={
-                    "component_type": "system",
-                    "show_in_timeline": False
-                }
-            )
-            yield response_start_chunk
-            
             # Use create_chat_completion with streaming for real-time token streaming
             stream_generator = await self.llm_service.create_chat_completion(
                 messages=openai_messages,
@@ -1037,14 +1091,15 @@ class BaseAgent:
                     # Create streaming content chunk with timestamp at creation
                     content_chunk = create_message_chunk(
                         context=context,
-                        stage=ChunkStage.RESULT.value,
-                        state=ChunkState.ACTIVE.value,
+                        stage=ChunkStage.RESULT,
+                        state=ChunkState.ACTIVE,
                         content={
                             "content": delta.content  # Stream individual tokens
                         },
                         display_config={
-                            "component_type": "text",
-                            "show_in_timeline": True
+                            "type": "text",
+                            "show_in_timeline": True,
+                            "show_header": False  # Hide headers for master agent final response
                         }
                     )
                     
@@ -1061,21 +1116,6 @@ class BaseAgent:
             
             # Convert tool calls buffer to list
             tool_calls = list(tool_calls_buffer.values()) if tool_calls_buffer else []
-            
-            # Emit stage_end for response stage after streaming is complete
-            if content_buffer or tool_calls:
-                response_end_chunk = create_message_chunk(
-                    context=context,
-                    stage=ChunkStage.END.value,
-                    state=ChunkState.COMPLETE.value,
-                    status=ChunkStatus.SUCCESS.value,
-                    content=None,
-                    display_config={
-                        "component_type": "text",
-                        "show_in_timeline": False
-                    }
-                )
-                yield response_end_chunk
             
             if tool_calls:
                 tool_details = [f"{tc['function']['name']}({tc['function']['arguments'][:100]}{'...' if len(tc['function']['arguments']) > 100 else ''})" for tc in tool_calls]

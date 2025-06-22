@@ -62,9 +62,9 @@ GLOBAL_KNOWLEDGE_BASES: List[Dict[str, Any]] = [
         
         # Optional advanced configs
         "reranker_config": {
-            "enabled": True,
+            "enabled": True,  # Now enabled - FlashRank model is working
             "model_name": "ms-marco-TinyBERT-L-2-v2",  # Default FlashRank model
-            "top_n": 1  # Keep top 5 results after reranking
+            "top_n": 5  # Keep top 5 results after reranking
         },
         "query_rewriter_config": {
             "enabled": False,

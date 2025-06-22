@@ -18,7 +18,7 @@ Usage:
         return await web_search(query)
 
     # Sub-agent tool
-    @tool(name="research", description="Research a topic", callable_type=CallType.SUB_AGENT)
+    @tool(name="research", description="Research a topic", callable_type=ExecutionType.SUB_AGENT)
     async def research(topic: str) -> AsyncGenerator[Dict, None]:
         agent = ResearchAgent()
         async for chunk in agent.run(topic):
@@ -56,6 +56,8 @@ from framework.models.enums import ExecutionType
 
 logger = get_logger()
 
+# Default timeout for tool execution (in seconds)
+DEFAULT_TOOL_TIMEOUT = 300  # 5 minutes
 
 class BaseTool:
     """
@@ -69,52 +71,52 @@ class BaseTool:
     """
     
     def __init__(
-        self, 
-        func: Callable[..., Coroutine[Any, Any, Any] | Any],
-        name: str, 
+        self,
+        name: str,
         description: str,
+        func: Callable[..., Any],
         args_schema: Optional[Type[BaseModel]] = None,
         tags: Optional[List[str]] = None,
         group: Optional[str] = None,
         icon: Optional[str] = None,
         callable_type: ExecutionType = ExecutionType.TOOL,
         streams_content: bool = False,
-        param_descriptions: Optional[Dict[str, str]] = None,
         max_retries: Optional[int] = None,
         retry_strategy: Optional[RetryStrategy] = None,
-        retry_delay: Optional[float] = None, 
+        retry_delay: Optional[float] = None,
         backoff_factor: Optional[float] = None,
         retry_on_exceptions: Optional[List[Type[Exception]]] = None,
         max_retry_time: Optional[float] = None,
-        examples: Optional[List] = None,
+        examples: Optional[List[Dict[str, Any]]] = None,
+        param_descriptions: Optional[Dict[str, str]] = None,
         inject_context_on_error: bool = False,
+        timeout: Optional[float] = None,
     ):
-        if not callable(func):
-            raise TypeError(f"Function {func} is not callable.")
-
-        self.func = func
-        self.name = name or func.__name__
+        self.name = name
         self.description = description
+        self.func = func
+        self.args_schema = args_schema
         self.tags = tags or []
         self.group = group
         self.icon = icon
         self.callable_type = callable_type
         self.streams_content = streams_content
-        self.param_descriptions = param_descriptions or {}
-
-        # Store retry configuration
+        
+        # Retry configuration
         self.max_retries = max_retries
         self.retry_strategy = retry_strategy
         self.retry_delay = retry_delay
         self.backoff_factor = backoff_factor
-        self.retry_on_exceptions = retry_on_exceptions
+        self.retry_on_exceptions = retry_on_exceptions or []
         self.max_retry_time = max_retry_time
-
-        # Store examples (already validated if coming from decorator)
+        
+        # Enhanced metadata
         self.examples = examples or []
-
-        # Store context injection flag
+        self.param_descriptions = param_descriptions or {}
         self.inject_context_on_error = inject_context_on_error
+        
+        # Execution configuration
+        self.timeout = timeout or DEFAULT_TOOL_TIMEOUT
 
         # Store the argument schema
         if args_schema and not issubclass(args_schema, BaseModel):
@@ -217,7 +219,7 @@ class BaseTool:
         stream: bool,
         invoking_agent_name: str,
         root_call_id: str,
-        execution_type: ExecutionType
+        call_type: ExecutionType
     ) -> Union[Any, AsyncGenerator[Union[Dict, MessageChunk], None]]:
         """
         Executes the tool. If the tool has chained steps, executes them in sequence.
@@ -232,7 +234,7 @@ class BaseTool:
             stream: Boolean indicating if a streaming response is preferred
             invoking_agent_name: Name of the invoking agent.
             root_call_id: The root call ID of the entire execution trace.
-            execution_level: The execution level of the tool.
+            call_type: The execution type of the tool.
 
         Returns:
             The direct result of the tool if stream=False and the tool returns a single item,
@@ -263,7 +265,7 @@ class BaseTool:
                     "stream": stream,
                     "invoking_agent_name": invoking_agent_name,
                     "root_call_id": root_call_id,
-                    "execution_type": execution_type,
+                    "call_type": call_type,
                     # Additional execution context for progress tracking
                     "call_id": invoking_agent_call_id,
                     "execution_name": self.name,

@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue';
 import type { UnifiedTimelineEvent } from '@/types/unifiedEvents';
 import type { DisplayConfig } from '@/types/api/universal-types';
-import { ChunkStage, ExecutionType, ChunkStatus, ChunkState } from '@/types/enums';
+import { ChunkStage, ChunkStatus, ChunkState } from '@/types/enums';
 import { getMarkedContent } from '@/utils/markdown';
 import { useIconSystem } from '@/composables/useIconSystem';
 import { 
@@ -29,7 +29,7 @@ const displayConfig = computed((): DisplayConfig | null => {
   if (!props.event?.display_config) return null;
   return {
     ...props.event.display_config,
-    component_type: props.event.display_config.component_type as DisplayConfig['component_type'],
+    type: props.event.display_config.type as DisplayConfig['type'],
     accent_color: props.event.display_config.accent_color as DisplayConfig['accent_color'],
   };
 });

@@ -64,7 +64,7 @@ const KnowledgeDisplay = defineAsyncComponent(() => import('../shared/content/Kn
 const selectedComponent = computed(() => {
   // FIXED: Use correct field paths from backend MessageChunk
   const displayConfig = props.event?.display_config;  // Fix: was props.event?.display
-  const contentType = displayConfig?.component_type || 
+  const contentType = displayConfig?.type || 
                      props.event?.stage ||             // Fix: stage is string, not object
                      'default';
 

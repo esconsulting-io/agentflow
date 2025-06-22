@@ -1,20 +1,14 @@
 /**
- * Unified Stream Processing System - Updated for Call Hierarchy
+ * Unified Stream Processing System - Fixed for Flattened Backend Structure
  * 
- * Processes the new backend event structure with:
- * - call_id for timeline grouping
- * - execution hierarchy for infinite nesting
- * - simplified content structure
- * - stage/content separation
+ * Processes the flattened backend MessageChunk structure with:
+ * - call_id, call_type, call_name (no nested execution object)
+ * - Three-field status system (stage, state, status)
+ * - Simplified content structure
  */
 
-import type { StreamChunk } from '@/types/api/universal-types'
 import type { UnifiedMessage, UnifiedTimelineEvent } from '@/types/unifiedEvents'
 import { ChunkStage, ChunkState, ChunkStatus, ExecutionType } from '@/types/enums'
-import { 
-  groupEventsByCall,
-  sortEventsByTimestamp
-} from '@/types/unifiedEvents'
 
 export function useUnifiedStream() {
   
@@ -31,17 +25,17 @@ export function useUnifiedStream() {
   /**
    * Update status indicator
    */
-  const updateStatusIndicator = (stageName: string, executionType: ExecutionType) => {
+  const updateStatusIndicator = (callName: string, callType: ExecutionType) => {
     if (statusIndicatorCallback) {
-      // Format display name based on execution type and stage name
-      let displayName = stageName
-      if (executionType === ExecutionType.TOOL) {
-        displayName = `🔧 ${stageName}`
-      } else if (executionType === ExecutionType.SUB_AGENT) {
-        displayName = `🤖 ${stageName}`
+      // Format display name based on execution type and call name
+      let displayName = callName
+      if (callType === ExecutionType.TOOL) {
+        displayName = `🔧 ${callName}`
+      } else if (callType === ExecutionType.SUB_AGENT) {
+        displayName = `🤖 ${callName}`
       }
       
-      statusIndicatorCallback(displayName, stageName)
+      statusIndicatorCallback(displayName, callName)
     }
   }
   
@@ -55,139 +49,98 @@ export function useUnifiedStream() {
   }
   
   /**
-   * THE UNIVERSAL CHUNK PROCESSOR - Updated for New Event Structure!
+   * THE UNIVERSAL CHUNK PROCESSOR - Fixed for Flattened Structure!
    * 
-   * Processes new backend event structure with call_id and execution hierarchy
+   * Processes flattened backend MessageChunk structure directly
    */
-  const processChunk = (chunk: StreamChunk, message: UnifiedMessage): void => {
-    // Process new event structure
-    if (isNewEventStructure(chunk)) {
-      const event = convertChunkToEvent(chunk)
-      addEventToMessage(event, message)
-      
-      // Update status indicator for start phases using proper enums
-      if (chunk.stage === ChunkStage.START) {
-        updateStatusIndicator(chunk.execution.name, chunk.execution.type as ExecutionType)
-      }
-      
-      // Clear status indicator for completed phases
-      if (chunk.status === ChunkStatus.SUCCESS || chunk.stage === ChunkStage.END) {
-        clearStatusIndicator()
-      }
-      
+  const processChunk = (chunk: any, message: UnifiedMessage): void => {
+    // Validate chunk has required fields
+    if (!isValidChunk(chunk)) {
+      console.warn('[UnifiedStream] Invalid chunk format:', chunk)
       return
     }
     
-    console.warn('[UnifiedStream] Unknown chunk format:', chunk)
+    const event = convertChunkToEvent(chunk)
+    addEventToMessage(event, message)
+    
+    // Update status indicator for start phases
+    if (chunk.stage === ChunkStage.START) {
+      updateStatusIndicator(chunk.call_name, chunk.call_type as ExecutionType)
+    }
+    
+    // Clear status indicator for completed phases
+    if (chunk.status === ChunkStatus.SUCCESS || chunk.stage === ChunkStage.END) {
+      clearStatusIndicator()
+    }
   }
   
   /**
-   * Convert new backend chunk to UnifiedTimelineEvent
-   * FIXED: Use backend content directly, no nested assumptions
+   * Convert backend chunk to UnifiedTimelineEvent
+   * Fixed: Handle flattened structure directly
    */
-  const convertChunkToEvent = (chunk: StreamChunk): UnifiedTimelineEvent => {
-    // Map backend chunk to three-field status system
-    let state = ChunkState.ACTIVE // Default state
-    
-    // If backend provides state field, use it directly
-    if ((chunk as any).state) {
-      state = (chunk as any).state as ChunkState
-    } else {
-      // Default state based on stage
-      switch (chunk.stage) {
-        case ChunkStage.START:
-          state = ChunkState.ACTIVE
-          break
-        case ChunkStage.END:
-        case ChunkStage.RESULT:
-          state = ChunkState.COMPLETE
-          break
-        default:
-          state = ChunkState.ACTIVE
-      }
-    }
-    
+  const convertChunkToEvent = (chunk: any): UnifiedTimelineEvent => {
+    // Map backend chunk to frontend event (1:1 mapping now)
     return {
       conversation_id: chunk.conversation_id,
       message_id: chunk.message_id,
       call_id: chunk.call_id,
       parent_call_id: chunk.parent_call_id,
       root_call_id: chunk.root_call_id,
-      execution: {
-        type: chunk.execution.type as ExecutionType,  // Cast to enum
-        name: chunk.execution.name,
-        id: chunk.execution.id
-      },
-      stage: chunk.stage as ChunkStage,           // Cast to enum
-      state: state,                               // "Is it still running?" - always present
-      status: chunk.status as ChunkStatus,        // "How did it go?" - optional
-      content: chunk.content,  // Use backend content directly
+      call_type: chunk.call_type as ExecutionType,
+      call_name: chunk.call_name,
+      stage: chunk.stage as ChunkStage,
+      state: chunk.state as ChunkState,
+      status: chunk.status as ChunkStatus,
+      content: chunk.content,
       display_config: chunk.display_config,
       timestamp: chunk.timestamp,
-      sequence_id: (chunk as any).sequence_id     // Include sequence_id for ordering
+      sequence_id: chunk.sequence_id
     }
   }
   
-  // REMOVED: convertContentToLegacyData and getStatusFromPhase - unused functions
-  
   /**
-   * Add event to message, handling call grouping and ordering
-   * FIXED: Proper content accumulation that preserves assistant message content
+   * Add event to message, handling content accumulation
+   * Fixed: Proper content accumulation for agent responses
    */
   const addEventToMessage = (event: UnifiedTimelineEvent, message: UnifiedMessage): void => {
     // Accumulate text content for agent responses only
-    if (event.execution.type === ExecutionType.AGENT && 
+    if (event.call_type === ExecutionType.AGENT && 
         event.stage === ChunkStage.RESULT && 
-        event.display_config?.component_type === 'text') {
+        event.display_config?.type === 'text') {
       
-      // FIXED: Simply append new content to existing content
+      // Extract content safely
       const newContent = typeof event.content === 'object' && event.content?.content 
         ? event.content.content 
-        : (typeof event.content === 'string' ? event.content : '');
+        : (typeof event.content === 'string' ? event.content : '')
       
       // Append new content to existing message content
-      message.content = (message.content || '') + newContent;
+      message.content = (message.content || '') + newContent
       
-      console.log(`[UnifiedStream] Appended content: "${newContent}" (total length: ${message.content.length})`);
+      console.log(`[UnifiedStream] Appended content: "${newContent}" (total length: ${message.content.length})`)
     }
 
     // Add event to timeline
-    message.events.push(event);
+    message.events.push(event)
     
     console.log(`[UnifiedStream] Added timeline event: ${event.stage} (${event.status}) for call ${event.call_id}`)
   }
   
   /**
-   * Check if chunk is using new event structure
+   * Check if chunk has all required fields
    */
-  const isNewEventStructure = (chunk: any): boolean => {
-    return chunk.execution && 
-           chunk.stage && 
-           chunk.conversation_id && 
+  const isValidChunk = (chunk: any): boolean => {
+    return chunk.conversation_id && 
            chunk.message_id && 
            chunk.call_id && 
-           chunk.root_call_id
-  }
-  
-  /**
-   * Get events grouped by call for timeline rendering
-   */
-  const getGroupedEvents = (message: UnifiedMessage): Map<string, UnifiedTimelineEvent[]> => {
-    return groupEventsByCall(message.events)
-  }
-  
-  /**
-   * Get sorted events for timeline display
-   */
-  const getSortedEvents = (message: UnifiedMessage): UnifiedTimelineEvent[] => {
-    return sortEventsByTimestamp(message.events)
+           chunk.root_call_id &&
+           chunk.call_type &&
+           chunk.call_name &&
+           chunk.stage
   }
   
   return {
     processChunk,
     setStatusCallback,
-    getGroupedEvents,
-    getSortedEvents,
     clearStatusIndicator
   }
 } 

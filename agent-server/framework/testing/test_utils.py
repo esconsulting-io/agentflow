@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from typing import Dict, List, Any, Optional, Union, Callable, Awaitable
 from framework.agents.base_agent import BaseAgent
 from framework.services import ServiceRegistry
+from framework.models.enums import ExecutionType
 
 
 class MockLLMService:
@@ -427,10 +428,8 @@ class TestServiceFactory:
     def _register_capability_tools(agent, tools):
         """Register mock capability tools with the agent."""
         from framework.tools.base_tool import BaseTool
-        from framework.models.enums import CallType
         from framework.models.stream_models import MessageChunk, create_message_chunk, create_execution_context
         from framework.models.core_models import ToolResponse
-        from framework.models.enums import ExecutionType
         import uuid
         
         for tool_name in tools:
@@ -513,7 +512,7 @@ class TestServiceFactory:
                 func=make_mock_capability_tool(tool_name),
                 name=tool_name,
                 description=f"Mock {tool_name} capability tool for testing",
-                callable_type=CallType.TOOL
+                callable_type=ExecutionType.TOOL
             )
             
             try:
@@ -526,7 +525,7 @@ class TestServiceFactory:
     def create_test_agent_with_mock_tools(tool_specs=None, **agent_kwargs):
         """Create an agent with mock tools for testing tool execution."""
         from framework.tools.base_tool import BaseTool
-        from framework.models.enums import CallType
+
         
         agent = TestServiceFactory.create_test_agent(**agent_kwargs)
         
@@ -548,7 +547,7 @@ class TestServiceFactory:
                 func=mock_tool_func,
                 name=spec["name"],
                 description=spec["description"],
-                callable_type=CallType.TOOL
+                callable_type=ExecutionType.TOOL
             )
             agent.register_tool(tool)
         

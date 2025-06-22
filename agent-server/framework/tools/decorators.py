@@ -55,7 +55,7 @@ if TYPE_CHECKING:
     from ..agents.base_agent import BaseAgent
 
 from ..registry import deferred_agent_registrations, deferred_tool_registrations
-from framework.models.enums import RetryStrategy
+from framework.models.enums import RetryStrategy, ExecutionType
 from core.config import DEFAULT_AGENT_LLM_CONFIG
 from framework.streaming.enhanced_logger import get_logger
 
@@ -108,10 +108,10 @@ class ToolMetadata:
     tags: Optional[List[str]] = None
     group: Optional[str] = None
     icon: Optional[str] = None
-    icon_variant: Optional[str] = "outline"  # outline or solid
-    icon_color: Optional[str] = None         # blue, green, red, etc.
-    callable_type: str = "tool"
-    streams_content: bool = False  # Explicitly declare if tool streams content
+    
+    # Auto-detected fields (set by framework)
+    execution_type: ExecutionType = ExecutionType.TOOL  # Auto-detected: TOOL or SUB_AGENT
+    streams_content: bool = False                       # Auto-detected from function signature
     
     # Retry configuration
     max_retries: Optional[int] = 3
@@ -579,7 +579,7 @@ class ToolRegistrationBuilder:
             "tags": self.metadata.tags,
             "group": self.metadata.group,
             "icon": self.metadata.icon,
-            "callable_type": self.metadata.callable_type,
+            "callable_type": self.metadata.execution_type,
             "streams_content": self.metadata.streams_content,
             "max_retries": self.metadata.max_retries,
             "retry_strategy": self.metadata.retry_strategy,
@@ -618,10 +618,6 @@ def tool(
     tags: Optional[List[str]] = None,
     group: Optional[str] = None,
     icon: Optional[str] = None,
-    icon_variant: Optional[str] = "outline",  # "outline" or "solid"
-    icon_color: Optional[str] = None,         # "blue", "green", "red", etc.
-    callable_type: str = "tool",
-    streams_content: bool = False,  # Explicitly declare if tool streams content
     retry_config: Optional[RetryConfig] = None,
     examples: Optional[List[ToolExample]] = None,
     inject_context_on_error: bool = False,
@@ -651,15 +647,16 @@ def tool(
                 .with_target_agent(agent)
             )
             
-            # Set additional fields directly on metadata via builder if methods not specific
+            # Set additional fields directly on metadata
             if tags: builder.metadata.tags = tags
             if group: builder.metadata.group = group
             if icon: builder.metadata.icon = icon
-            if icon_variant: builder.metadata.icon_variant = icon_variant
-            if icon_color: builder.metadata.icon_color = icon_color
-            builder.metadata.callable_type = callable_type
-            builder.metadata.inject_context_on_error = inject_context_on_error
-            builder.metadata.streams_content = streams_content
+            
+            # Auto-detect streaming
+            builder.metadata.streams_content = _detect_streaming_from_signature(func)
+            
+            # Auto-detect execution type (tool vs sub_agent)
+            builder.metadata.execution_type = ExecutionType.TOOL  # Default, will be overridden for sub-agents
             
             registration = builder.build()
             deferred_tool_registrations.append(registration)
@@ -820,8 +817,6 @@ def agent(
     llm_config: Optional[Dict[str, Any]] = None,
     examples: Optional[List[Dict[str, Any]]] = None,
     icon: Optional[str] = None,
-    icon_variant: Optional[str] = "outline",  # "outline" or "solid"
-    icon_color: Optional[str] = None,         # "blue", "green", "red", etc.
     enable_planning: bool = False,
     planning_llm_config: Optional[Dict[str, Any]] = None,
     planning_prompt_template: Optional[str] = None,
@@ -884,8 +879,6 @@ def agent(
             "system_prompt": system_prompt,
             "examples": examples,
             "icon": icon,
-            "icon_variant": icon_variant,
-            "icon_color": icon_color,
             "agent_class": cls, 
             "enable_planning": enable_planning,
             "planning_llm_config": planning_llm_config,
@@ -1023,45 +1016,34 @@ def _create_sub_agent_wrapper_factory() -> Callable:
             enable_planning: Optional[bool] = None,
             enable_reasoning: Optional[bool] = None,
             enable_reflection: Optional[bool] = None,
-            invoking_agent_call_id: Optional[str] = None,  # Now explicitly accept this parameter
-            stream: bool = True,  # Explicitly accept stream parameter
+            parent_call_id: Optional[str] = None,  # FIXED: Consistent naming
             **kwargs 
-        ) -> AsyncGenerator[Dict[str, Any], None]:
+        ) -> AsyncGenerator:  # FIXED: Correct return type
             
-            should_stream_sub_agent = stream  # Use the explicit stream parameter
-            parent_call_id = invoking_agent_call_id  # Use the explicit invoking_agent_call_id parameter
-            # Get the original message_id from the kwargs - message_id is still passed via kwargs
-            original_message_id = kwargs.get('message_id')
-
-            logger.info(
-                f"Invoking sub-agent '{sub_agent_instance.name}' (stream={should_stream_sub_agent})"
-            )
-            logger.info(f"Sub-agent kwargs: invoking_agent_call_id={parent_call_id}, message_id={original_message_id}")
+            logger.info(f"Invoking sub-agent '{sub_agent_instance.name}'")
+            logger.info(f"Sub-agent kwargs: parent_call_id={parent_call_id}, message_id={kwargs.get('message_id')}")
             logger.debug(f"Message for sub-agent '{sub_agent_instance.name}': {message[:100]}...")
-            if additional_context: logger.debug(f"Additional context for sub-agent '{sub_agent_instance.name}': {additional_context[:100]}...")
+            if additional_context: 
+                logger.debug(f"Additional context for sub-agent '{sub_agent_instance.name}': {additional_context[:100]}...")
             
             # Prepare the message for the sub-agent
-            # The primary message goes to the 'message' parameter of BaseAgent.run()
-            # Additional context can be included in the message or handled separately
+            # Include additional context in a structured way that's clear to the LLM
             message_for_sub_agent = message
             if additional_context:
-                # Include additional context in the message itself since BaseAgent.run() doesn't have 
-                # a separate additional_context parameter
-                message_for_sub_agent = (
-                    f"{message}\n\n"
-                    f"Additional Context:\n"
-                    f"{additional_context}"
-                )
+                message_for_sub_agent = f"""Task: {message}
+
+Additional Context:
+{additional_context}
+
+Please complete the task above, taking into account the additional context provided."""
             
-            # sub_agent_instance.run() will return an AsyncGenerator
-            # Always streams internally - stream parameter removed
+            # Call sub-agent with proper context propagation
             sub_agent_run_output = sub_agent_instance.run(
                 message=message_for_sub_agent,
                 conversation_id=conversation_id,
-                message_id=original_message_id,  # Use the original message_id, not a generated one
+                message_id=kwargs.get('message_id'),
                 history=[], 
                 parent_call_id=parent_call_id,
-                # === Pass Overrides to Sub-Agent Run ===
                 model_override=model,
                 temperature_override=temperature,
                 enable_planning_override=enable_planning,
@@ -1069,8 +1051,7 @@ def _create_sub_agent_wrapper_factory() -> Callable:
                 enable_reflection_override=enable_reflection
             )
 
-            # Sub-agents always return AsyncGenerator now
-            # The calling agent will handle whether to stream or collect results
+            # Return the AsyncGenerator directly - no need to wrap
             return sub_agent_run_output
 
         return sub_agent_tool_wrapper
@@ -1287,3 +1268,40 @@ def end_call_tracking(success_message: str = "Operation completed"):
         
         return wrapper
     return decorator
+
+def _detect_streaming_from_signature(func: Callable) -> bool:
+    """
+    Automatically detect if a function streams content based on its return type.
+    
+    Returns True if the function returns AsyncGenerator, False otherwise.
+    """
+    try:
+        type_hints = get_type_hints(func)
+        return_type = type_hints.get('return', None)
+        
+        if return_type is None:
+            # Check signature annotation directly
+            sig = inspect.signature(func)
+            return_type = sig.return_annotation
+            
+        if return_type is inspect.Signature.empty:
+            return False
+            
+        # Check if it's AsyncGenerator
+        origin = get_origin(return_type)
+        if origin is not None:
+            # Handle AsyncGenerator[T, None] or similar
+            return origin is AsyncGenerator or (
+                hasattr(origin, '__name__') and 
+                'AsyncGenerator' in str(origin)
+            )
+            
+        # Check string annotations
+        if isinstance(return_type, str):
+            return 'AsyncGenerator' in return_type
+            
+        return False
+        
+    except Exception as e:
+        logger.debug(f"Could not detect streaming for {func.__name__}: {e}")
+        return False

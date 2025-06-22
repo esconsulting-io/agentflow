@@ -7,6 +7,7 @@ OpenAI API safely ignores extra fields like `_context`, so no cleaning needed.
 
 from typing import Dict, List, Any, Optional, TYPE_CHECKING
 from framework.streaming.enhanced_logger import get_logger
+from framework.models.enums import ExecutionType
 
 # Avoid circular imports
 if TYPE_CHECKING:
@@ -31,8 +32,7 @@ def _detect_tool_type(tool_name: str, agent_instance: Optional[Any] = None) -> s
         if agent_instance and hasattr(agent_instance, 'tool_manager'):
             tool_instance = agent_instance.tool_manager.get_tool(tool_name)
             if tool_instance:
-                from framework.models.enums import CallType
-                return "sub_agent" if tool_instance.callable_type == CallType.SUB_AGENT else "regular"
+                return "sub_agent" if tool_instance.callable_type == ExecutionType.SUB_AGENT else "regular"
         
         # Fallback: check global agent registry for MasterAgent
         try:
@@ -41,8 +41,7 @@ def _detect_tool_type(tool_name: str, agent_instance: Optional[Any] = None) -> s
             if master_agent and hasattr(master_agent, 'tool_manager'):
                 tool_instance = master_agent.tool_manager.get_tool(tool_name)
                 if tool_instance:
-                    from framework.models.enums import CallType
-                    return "sub_agent" if tool_instance.callable_type == CallType.SUB_AGENT else "regular"
+                    return "sub_agent" if tool_instance.callable_type == ExecutionType.SUB_AGENT else "regular"
         except ImportError:
             # Registry not available (e.g., during testing)
             pass

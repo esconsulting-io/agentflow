@@ -11,6 +11,7 @@ from framework.registry import agent_registry, deferred_agent_registrations, def
 from framework.llm.llm_service import OpenAICompletionService
 from framework.streaming.call_tracker import CallTracker
 from framework.services import ServiceRegistry
+from framework.models.enums import ExecutionType
 
 from agents.master_agent import MasterAgent
 
@@ -111,6 +112,10 @@ def process_deferred_registrations(services: Dict[str, Any]) -> None:
                 logger.info(f"Sub-agent '{agent_name}' not in registry, instantiating now.")
                 instance = sub_agent_class(name=agent_name)
                 agent_registry[agent_name] = instance
+                
+                # Register the sub-agent as a tool with the master agent
+                logger.info(f"Registering sub-agent '{agent_name}' as a tool with master agent '{master_agent_name}'")
+                master_agent.register_agent(instance)
     
     # --- PASS 2: TOOL REGISTRATION ---
     if not deferred_tool_registrations:
@@ -134,7 +139,7 @@ def process_deferred_registrations(services: Dict[str, Any]) -> None:
                 tags=reg_info.get("tags"),
                 group=reg_info.get("group"), 
                 icon=reg_info.get("icon"),
-                callable_type=reg_info.get("callable_type", "tool"),
+                callable_type=reg_info.get("callable_type", ExecutionType.TOOL),
                 param_descriptions=reg_info.get("param_descriptions"),
                 max_retries=reg_info.get("max_retries"), 
                 retry_strategy=reg_info.get("retry_strategy"),
@@ -148,28 +153,11 @@ def process_deferred_registrations(services: Dict[str, Any]) -> None:
             target_agent.register_tool(tool_instance)
             logger.debug(f"Registered tool '{tool_name}' with agent '{target_agent_name}'.")
 
-    # --- PASS 3: TOOL INHERITANCE ---
-    logger.info("Starting tool inheritance process...")
-    master_agent = agent_registry.get(MASTER_AGENT_NAME)
-    if not master_agent:
-        logger.error("MasterAgent not found in registry. Cannot perform tool inheritance.")
-        return
-
+    # Log final tool counts for each agent
+    logger.info("Final tool registration summary:")
     for agent_name, agent_instance in agent_registry.items():
-        if agent_name == MASTER_AGENT_NAME:
-            continue # Skip the master agent itself
-
-        logger.debug(f"Inheriting tools from sub-agent '{agent_name}' to '{MASTER_AGENT_NAME}'.")
-        for tool_name, tool_instance in agent_instance.tool_manager.tools.items():
-            if master_agent.tool_manager.get_tool(tool_name):
-                logger.warning(f"Tool '{tool_name}' from sub-agent '{agent_name}' already exists in MasterAgent. Skipping.")
-            else:
-                master_agent.register_tool(tool_instance)
-                logger.debug(f"Inherited tool '{tool_name}' from '{agent_name}' to MasterAgent.")
-    
-    # Log final tool count again after inheritance
-    final_tool_count = len(master_agent.tool_manager.list_tools())
-    logger.info(f"Master agent '{MASTER_AGENT_NAME}' has {final_tool_count} tools after inheritance.")
+        tool_count = len(agent_instance.tool_manager.list_tools())
+        logger.info(f"Agent '{agent_name}' has {tool_count} tools.")
 
     deferred_agent_registrations.clear()
     deferred_tool_registrations.clear()
