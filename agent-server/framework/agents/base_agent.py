@@ -770,8 +770,9 @@ class BaseAgent:
         
         try:
             # 1. RETRIEVAL PHASE (if enabled)
-            if enable_retrieval and self.config.knowledge_bases:
-                logger.info(f"Starting retrieval phase for agent '{self.name}'")
+            available_kbs = self.list_knowledge_bases()
+            if enable_retrieval and available_kbs:
+                logger.info(f"Starting retrieval phase for agent '{self.name}' with {len(available_kbs)} knowledge bases")
                 retrieval_result = None
                 async for chunk in self.retrieve(
                     query=message,

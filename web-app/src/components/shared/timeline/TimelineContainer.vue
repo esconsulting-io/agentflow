@@ -71,7 +71,7 @@
         <span class="container-title">{{ container.title }}</span>
         
         <!-- Duration Badge -->
-        <span v-if="duration" class="duration-badge">{{ duration }}</span>
+        <span v-if="serverDuration" class="duration-badge">{{ serverDuration }}</span>
       </div>
       
       <!-- Expand/Collapse Arrow -->
@@ -358,7 +358,28 @@ const statusIconClasses = computed(() => {
   }
 })
 
-// Duration formatting
+// Completion detection based on END chunk
+const isCompleted = computed(() => {
+  const endChunk = props.container.chunks.find(chunk => chunk.stage === 'end')
+  return endChunk && endChunk.state === 'complete'
+})
+
+// Server-provided duration from END chunk
+const serverDuration = computed(() => {
+  if (!isCompleted.value) return null
+  
+  const endChunk = props.container.chunks.find(chunk => chunk.stage === 'end')
+  const durationMs = endChunk?.display_config?.duration_ms
+  
+  if (!durationMs) return null
+  
+  // Format duration consistently
+  if (durationMs < 1000) return `${durationMs}ms`
+  if (durationMs < 60000) return `${(durationMs / 1000).toFixed(1)}s`
+  return `${(durationMs / 60000).toFixed(1)}m`
+})
+
+// Legacy duration calculation (kept for fallback)
 const duration = computed(() => {
   const chunks = props.container.chunks
   if (chunks.length < 2) return null

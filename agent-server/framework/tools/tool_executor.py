@@ -31,7 +31,7 @@ import asyncio
 import json
 import uuid
 from collections.abc import AsyncGenerator
-from typing import TYPE_CHECKING, Any, Dict, List
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 import inspect
 from datetime import datetime, timedelta
 from pydantic import ValidationError
@@ -90,6 +90,9 @@ class ToolExecutor:
         self._cancellation_events: Dict[str, asyncio.Event] = {}
         self._running_tasks: Dict[str, asyncio.Task] = {}
         self._retry_manager = RetryManager()
+        
+        # Track tool start times for duration calculation
+        self._tool_start_times: Dict[str, datetime] = {}
 
     async def _stream_chunk(self, chunk: MessageChunk) -> None:
         """Stream a chunk with sequence ID assignment."""
@@ -113,6 +116,24 @@ class ToolExecutor:
                 cancelled = True
         
         return cancelled
+
+    def _record_tool_start(self, tool_call_id: str) -> None:
+        """Record tool start time for duration calculation."""
+        self._tool_start_times[tool_call_id] = datetime.utcnow()
+
+    def _get_call_duration(self, tool_call_id: str) -> Optional[int]:
+        """Get call duration in milliseconds, or None if no start time recorded."""
+        start_time = self._tool_start_times.get(tool_call_id)
+        if not start_time:
+            return None
+        
+        end_time = datetime.utcnow()
+        duration_ms = int((end_time - start_time).total_seconds() * 1000)
+        
+        # Clean up start time record
+        self._tool_start_times.pop(tool_call_id, None)
+        
+        return duration_ms
 
     def _validate_tool_arguments(
         self, tool_name: str, args_str: str
@@ -368,6 +389,9 @@ class ToolExecutor:
         set_tool_execution_context(progress_context)
 
         try:
+            # Record start time for duration calculation
+            self._record_tool_start(llm_tool_call_id)
+            
             if self.stream_handler:
                 # Send tool start chunk with tool icon for container header
                 # For sub-agents, we need to access the agent configuration
@@ -484,18 +508,36 @@ class ToolExecutor:
                 )
                 await self._stream_chunk(result_chunk)
                 
-                # Send tool end chunk
+                # Send tool end chunk with duration
                 end_chunk = MessageChunk.from_context(
                     context=execution_context,
                     stage=ChunkStage.END,
                     state=ChunkState.COMPLETE,
                     display_config={
-                        "type": "tool_container"
+                        "type": "tool_container",
+                        "duration_ms": self._get_call_duration(llm_tool_call_id)
                     }
                 )
                 await self._stream_chunk(end_chunk)
 
         except (ToolRetryFailedError, TimeoutError, asyncio.CancelledError, Exception) as e:
+            # Calculate duration even for failed tools for analytics
+            duration_ms = self._get_call_duration(llm_tool_call_id)
+            
+            # Stream error end chunk with duration
+            if self.stream_handler:
+                error_end_chunk = MessageChunk.from_context(
+                    context=execution_context,
+                    stage=ChunkStage.END,
+                    state=ChunkState.COMPLETE,
+                    status=ChunkStatus.ERROR,
+                    display_config={
+                        "type": "tool_container",
+                        "duration_ms": duration_ms
+                    }
+                )
+                await self._stream_chunk(error_end_chunk)
+            
             return await self._create_error_response(e, tool_name, llm_tool_call_id, execution_context)
 
         finally:
@@ -522,21 +564,31 @@ class ToolExecutor:
         final_result = None
         last_yielded_value = None
         
-        async for yielded_item in result:
-            if isinstance(yielded_item, MessageChunk):
-                await self._stream_chunk(yielded_item)
-                
-                # Capture explicit results from result chunks
-                if yielded_item.stage == ChunkStage.RESULT and yielded_item.content is not None:
-                    if hasattr(yielded_item.content, 'result'):
-                        final_result = yielded_item.content.result
-                    elif isinstance(yielded_item.content, dict) and 'result' in yielded_item.content:
-                        final_result = yielded_item.content["result"]
-                    else:
-                        final_result = yielded_item.content
-            else:
-                # Store last yielded value for non-chunk items
-                last_yielded_value = yielded_item
+        try:
+            async for yielded_item in result:
+                if isinstance(yielded_item, MessageChunk):
+                    await self._stream_chunk(yielded_item)
+                    
+                    # Capture explicit results from result chunks
+                    if yielded_item.stage == ChunkStage.RESULT and yielded_item.content is not None:
+                        if hasattr(yielded_item.content, 'result'):
+                            final_result = yielded_item.content.result
+                        elif isinstance(yielded_item.content, dict) and 'result' in yielded_item.content:
+                            final_result = yielded_item.content["result"]
+                        else:
+                            final_result = yielded_item.content
+                else:
+                    # Store last yielded value for non-chunk items
+                    last_yielded_value = yielded_item
+        except Exception as e:
+            # Tool raised an exception during streaming - handle gracefully and return error result
+            self.logger.error(f"Tool '{tool_name}' raised exception during streaming: {e}")
+            # Return an error result instead of re-raising to allow agent to continue
+            return {
+                "error": str(e),
+                "error_type": type(e).__name__,
+                "message": f"Tool '{tool_name}' failed during execution"
+            }
         
         # Use explicit result or fall back to last yielded value
         if final_result is None and last_yielded_value is not None:
@@ -558,22 +610,32 @@ class ToolExecutor:
         final_result = None
         last_yielded_value = None
         
-        async for chunk in result:
-            if isinstance(chunk, MessageChunk):
-                # Pass through sub-agent chunks as-is
-                await self._stream_chunk(chunk)
-                
-                # Capture final result from RESULT chunks
-                if chunk.stage == ChunkStage.RESULT and chunk.content is not None:
-                    if hasattr(chunk.content, 'result'):
-                        final_result = chunk.content.result
-                    elif isinstance(chunk.content, dict) and 'result' in chunk.content:
-                        final_result = chunk.content["result"]
-                    else:
-                        final_result = chunk.content
-            else:
-                # Capture any non-chunk final values
-                last_yielded_value = chunk
+        try:
+            async for chunk in result:
+                if isinstance(chunk, MessageChunk):
+                    # Pass through sub-agent chunks as-is
+                    await self._stream_chunk(chunk)
+                    
+                    # Capture final result from RESULT chunks
+                    if chunk.stage == ChunkStage.RESULT and chunk.content is not None:
+                        if hasattr(chunk.content, 'result'):
+                            final_result = chunk.content.result
+                        elif isinstance(chunk.content, dict) and 'result' in chunk.content:
+                            final_result = chunk.content["result"]
+                        else:
+                            final_result = chunk.content
+                else:
+                    # Capture any non-chunk final values
+                    last_yielded_value = chunk
+        except Exception as e:
+            # Sub-agent raised an exception during streaming - handle gracefully and return error result
+            self.logger.error(f"Sub-agent '{tool_name}' raised exception during streaming: {e}")
+            # Return an error result instead of re-raising to allow agent to continue
+            return {
+                "error": str(e),
+                "error_type": type(e).__name__,
+                "message": f"Sub-agent '{tool_name}' failed during execution"
+            }
         
         # Use explicit result or fall back to last yielded value
         if final_result is None and last_yielded_value is not None:

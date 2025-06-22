@@ -90,7 +90,8 @@ class DisplayConfig(BaseModel):
     start_expanded: Optional[bool] = False
     show_header: Optional[bool] = True
     show_in_timeline: Optional[bool] = True
-    duration: Optional[float] = None
+    duration: Optional[float] = None  # Legacy field - use duration_ms instead
+    duration_ms: Optional[int] = None  # Precise duration in milliseconds from backend
     metadata: Dict[str, Any] = Field(default_factory=dict)
 
 # === MESSAGE CHUNK MODELS ===

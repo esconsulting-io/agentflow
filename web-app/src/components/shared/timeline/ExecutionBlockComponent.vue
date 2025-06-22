@@ -26,9 +26,9 @@
           
           <div class="flex items-center gap-1 flex-shrink-0">
             <!-- Duration badge -->
-            <span v-if="container.duration && container.status.type === 'completed'" 
+            <span v-if="serverDuration" 
                   class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-gray-100 text-gray-600 border border-gray-200">
-              {{ formatDuration(container.duration) }}
+              {{ serverDuration }}
             </span>
             
             <!-- Event count badge -->
@@ -176,7 +176,19 @@ const getExecutionTitle = () => {
     .join(' ')
 }
 
-// Format duration
+// Server-provided duration from container data
+const serverDuration = computed(() => {
+  // Check if container has server-calculated duration
+  const durationMs = props.container.duration
+  if (!durationMs) return null
+  
+  // Format duration consistently with TimelineContainer
+  if (durationMs < 1000) return `${durationMs}ms`
+  if (durationMs < 60000) return `${(durationMs / 1000).toFixed(1)}s`
+  return `${Math.round(durationMs / 60000)}m ${Math.round((durationMs % 60000) / 1000)}s`
+})
+
+// Format duration (legacy function)
 const formatDuration = (ms: number) => {
   if (ms < 1000) return `${ms}ms`
   if (ms < 60000) return `${(ms / 1000).toFixed(1)}s`

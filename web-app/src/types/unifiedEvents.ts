@@ -63,7 +63,8 @@ export interface UnifiedTimelineEvent {
     start_expanded?: boolean
     show_header?: boolean
     show_in_timeline?: boolean
-    duration?: number
+    duration?: number               // Legacy field - use duration_ms instead
+    duration_ms?: number            // Precise duration in milliseconds from backend
     metadata?: Record<string, any>
   }
   
