@@ -27,6 +27,7 @@ from framework.streaming.enhanced_logger import (
 )
 from framework.models.core_models import AgentRequest, BaseAgentInfo, ToolInfoResponse
 from framework.models.stream_models import create_error_chunk, ExecutionContext
+from framework.models.enums import ExecutionType
 from framework.registry import agent_registry
 from framework.knowledge.registry import KnowledgeBaseRegistry
 from framework.models.agent_models import KnowledgeConfig
@@ -98,8 +99,8 @@ async def streaming_request(
             context = ExecutionContext.create(
                 conversation_id=conversation_id,
                 message_id=message_id,
-                execution_type="agent",
-                execution_name="master_agent"
+                call_type=ExecutionType.AGENT,
+                call_name="master_agent"
             )
             error_chunk = create_error_chunk(
                 context=context,
@@ -143,8 +144,8 @@ async def request(
             context = ExecutionContext.create(
                 conversation_id=conversation_id,
                 message_id=message_id,
-                execution_type="agent",
-                execution_name="master_agent"
+                call_type=ExecutionType.AGENT,
+                call_name="master_agent"
             )
             error_chunk = create_error_chunk(
                 context=context,
@@ -173,8 +174,8 @@ def error(e: Exception, conversation_id: str, message_id: str) -> List[Dict[str,
     context = ExecutionContext.create(
         conversation_id=conversation_id,
         message_id=message_id,
-        execution_type="agent",
-        execution_name="system"
+        call_type=ExecutionType.AGENT,
+        call_name="system"
     )
     error_chunk = create_error_chunk(
         context=context,

@@ -915,11 +915,12 @@ def _create_sub_agent_schema(
     """Create Pydantic schema for sub-agent tool."""
     custom_context_desc = sub_agent_config.get("sub_agent_tool_context_description")
     default_context_desc = (
-        "Optional. Relevant background or situational awareness from the broader "
+        "REQUIRED. Relevant background or situational awareness from the broader "
         "user conversation that could help this specialized agent perform its task "
         "more effectively. This agent has no memory of prior turns beyond what's "
-        "provided here and in the message. Use this for supplementary "
-        "information only."
+        "provided here and in the message. If no additional context is needed, "
+        "provide an empty string (\"\"). Consider including: conversation history, "
+        "user preferences, previous results, or any other relevant background."
     )
     final_context_description = custom_context_desc or default_context_desc
         
@@ -942,9 +943,9 @@ def _create_sub_agent_schema(
                 )
             ),
             "additional_context": (
-                Optional[str],
+                str,
                 Field(
-                    default=None,
+                    ...,
                     description=final_context_description
                 )
             ),
@@ -957,7 +958,7 @@ def _create_sub_agent_schema(
                 Optional[VALID_MODELS],
                 Field(
                     default=None,
-                    description="ADVANCED: Override the default LLM model for this sub-agent call. Must be one of the allowed values."
+                    description="Override the default LLM model for this sub-agent call. Must be one of the allowed values."
                 )
             ),
             "temperature": (
@@ -966,28 +967,28 @@ def _create_sub_agent_schema(
                     default=None,
                     ge=0.0,
                     le=2.0,
-                    description="ADVANCED: Override the default temperature for this sub-agent call (value between 0.0 and 2.0)."
+                    description="Override the default temperature for this sub-agent call (value between 0.0 and 2.0)."
                 )
             ),
             "enable_planning": (
                 Optional[bool],
                 Field(
                     default=None,
-                    description="ADVANCED: Enable a pre-execution planning phase for complex tasks. The agent will formulate a step-by-step plan before acting. Set to True to enable, False to disable."
+                    description="Enable a pre-execution planning phase for complex tasks. The agent will formulate a step-by-step plan before acting. Set to True to enable, False to disable."
                 )
             ),
             "enable_reasoning": (
                 Optional[bool],
                 Field(
                     default=None,
-                    description="ADVANCED: Enable a post-tool execution thinking phase. The agent will analyze tool results and reflect on its progress before deciding on the next action. Set to True to enable, False to disable."
+                    description="Enable a post-tool execution thinking phase. The agent will analyze tool results and reflect on its progress before deciding on the next action. Set to True to enable, False to disable."
                 )
             ),
             "enable_reflection": (
                 Optional[bool],
                 Field(
                     default=None,
-                    description="ADVANCED: Enable a post-response self-critique phase. The agent will evaluate its own answer for quality and accuracy, and attempt to refine it if necessary. Set to True to enable, False to disable."
+                    description="Enable a post-response self-critique phase. The agent will evaluate its own answer for quality and accuracy, and attempt to refine it if necessary. Set to True to enable, False to disable."
                 )
             )
         }
@@ -1009,7 +1010,7 @@ def _create_sub_agent_wrapper_factory() -> Callable:
         
         async def sub_agent_tool_wrapper(
             message: str,
-            additional_context: Optional[str] = None,
+            additional_context: str,
             conversation_id: Optional[str] = None,
             model: Optional[str] = None,
             temperature: Optional[float] = None,
@@ -1025,11 +1026,13 @@ def _create_sub_agent_wrapper_factory() -> Callable:
             logger.debug(f"Message for sub-agent '{sub_agent_instance.name}': {message[:100]}...")
             if additional_context: 
                 logger.debug(f"Additional context for sub-agent '{sub_agent_instance.name}': {additional_context[:100]}...")
+            else:
+                logger.debug(f"No additional context provided for sub-agent '{sub_agent_instance.name}'")
             
             # Prepare the message for the sub-agent
             # Include additional context in a structured way that's clear to the LLM
             message_for_sub_agent = message
-            if additional_context:
+            if additional_context.strip():  # Check for non-empty string
                 message_for_sub_agent = f"""Task: {message}
 
 Additional Context:

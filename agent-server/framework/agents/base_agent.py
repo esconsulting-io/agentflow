@@ -443,12 +443,9 @@ class BaseAgent:
         context: ExecutionContext,
         llm_config_override: Optional[Dict] = None
     ) -> AsyncGenerator[MessageChunk, None]:
-        """Execute tools concurrently and stream results."""
+        """Execute tools concurrently and stream results in real-time."""
         tool_names = [tc["function"]["name"] for tc in tool_calls]
         logger.info(f"Executing tools: {tool_names}")
-        
-        if not tool_calls:
-            return
         
         # Enrich tool calls with execution context
         enriched_tool_calls = enrich_tool_calls(
@@ -468,73 +465,77 @@ class BaseAgent:
                     tool_call["_context"] = {}
                 tool_call["_context"]["llm_config_override"] = llm_config_override
         
-        # Collect chunks for yielding
+        # Real-time streaming setup
         chunk_queue = asyncio.Queue()
+        final_results = {}
         
         async def stream_handler(chunk):
-            """Capture chunks from ToolExecutor for yielding"""
+            """Stream chunks in real-time"""
             await chunk_queue.put(chunk)
         
         # Create ToolExecutor with our stream handler
         tool_executor = ToolExecutor(tool_manager=self.tool_manager, stream_handler=stream_handler)
         
-        async def execute_and_collect():
-            """Execute tools and signal completion"""
-            final_tool_results = {}
+        # Execute each tool and collect results
+        async def execute_tool(tool_call):
+            """Execute single tool and store result"""
+            tc_id = tool_call["id"]
             try:
-                # Execute tools concurrently
-                final_tool_results = await tool_executor.execute_tools_concurrently(
-                    tool_calls=enriched_tool_calls,
+                result = await tool_executor.execute_tool(
+                    tool_name=tool_call["function"]["name"],
+                    llm_tool_call_id=tc_id,
+                    args_str=tool_call["function"]["arguments"],
                     conversation_id=context.conversation_id,
                     message_id=context.message_id,
                     agent_call_id=context.call_id,
-                    agent_parent_call_id=context.parent_call_id,
                     agent_root_call_id=context.root_call_id,
                     invoking_agent_name=self.name
                 )
-                    
+                final_results[tc_id] = {"error": result.error.message, "error_type": result.error.type} if result.error else result.result
             except Exception as e:
-                logger.error(f"Tool execution failed: {e}", exc_info=True)
-                # Create error responses for all tool calls to prevent OpenAI API errors
-                for tool_call in enriched_tool_calls:
-                    llm_tc_id = tool_call["id"]
-                    final_tool_results[llm_tc_id] = {
-                        "error": f"Tool execution system error: {str(e)}",
-                        "error_type": type(e).__name__
-                    }
-            finally:
-                # Always add tool results to conversation history (success or error)
-                for llm_tc_id, result_data in final_tool_results.items():
-                    if isinstance(result_data, dict) and "error" in result_data:
-                        # Handle error results
-                        content_for_history = json.dumps(result_data)
-                    else:
-                        # Handle success results
-                        actual_result = result_data.result if hasattr(result_data, 'result') else result_data
-                        content_for_history = json.dumps(actual_result) if not isinstance(actual_result, str) else actual_result
-                    
-                    conversation_history.append({
-                        "role": MessageRole.TOOL,
-                        "tool_call_id": llm_tc_id,
-                        "content": content_for_history
-                    })
-                
-                # Signal completion
-                await chunk_queue.put(None)
+                logger.error(f"Tool '{tool_call['function']['name']}' failed: {e}", exc_info=True)
+                final_results[tc_id] = {"error": f"Tool execution error: {str(e)}", "error_type": type(e).__name__}
         
-        # Start execution in background
-        exec_task = asyncio.create_task(execute_and_collect())
+        # Execute all tools concurrently
+        tool_tasks = [asyncio.create_task(execute_tool(tc)) for tc in enriched_tool_calls]
+        
+        # Monitor for completion
+        async def monitor_completion():
+            """Wait for all tools to complete and signal done"""
+            try:
+                await asyncio.gather(*tool_tasks)
+            except Exception as e:
+                logger.error(f"Error in tool execution monitoring: {e}")
+            finally:
+                await chunk_queue.put(None)  # Signal completion
+        
+        completion_task = asyncio.create_task(monitor_completion())
         
         try:
-            # Yield chunks as they arrive
+            # Stream chunks in real-time as they arrive
             while True:
                 chunk = await chunk_queue.get()
                 if chunk is None:
                     break
                 yield chunk
+                
         finally:
-            # Ensure task completes
-            await exec_task
+            # Ensure all tasks complete
+            await completion_task
+            
+            # Add tool results to conversation history
+            for tc_id, result_data in final_results.items():
+                if isinstance(result_data, dict) and "error" in result_data:
+                    content_for_history = json.dumps(result_data)
+                else:
+                    actual_result = result_data.result if hasattr(result_data, 'result') else result_data
+                    content_for_history = json.dumps(actual_result) if not isinstance(actual_result, str) else actual_result
+                
+                conversation_history.append({
+                    "role": MessageRole.TOOL,
+                    "tool_call_id": tc_id,
+                    "content": content_for_history
+                })
 
     def _normalize_history(self, history: List[Union[dict, Any]]) -> List[Dict[str, Any]]:
         """Normalize history to list of dicts, filtering out invalid items."""
@@ -772,6 +773,11 @@ class BaseAgent:
             # Define internal capability tools to prevent infinite reasoning loops
             INTERNAL_CAPABILITY_TOOLS = {"retrieval", "planning", "reasoning", "reflection"}
             
+            # Initialize reflection counter for the entire message (not per-turn!)
+            total_reflection_attempts = 0
+            max_reflection_attempts = kwargs.get('max_reflection_attempts', DEFAULT_MAX_REFLECTION_ATTEMPTS)
+            last_final_response = ""
+            
             # 1. CAPABILITY TOOLS PHASE (if enabled) - Run as standard tool calls
             capability_tool_calls = []
             
@@ -785,7 +791,7 @@ class BaseAgent:
                         "name": "retrieval",
                         "arguments": json.dumps({
                             "query": message,
-                            "conversation_history": conversation_history[-10:],  # Last 10 messages
+                            "conversation_history": self._normalize_history(conversation_history[-10:]),  # Last 10 messages
                             "agent_name": self.name
                         })
                     }
@@ -800,7 +806,7 @@ class BaseAgent:
                         "name": "planning",
                         "arguments": json.dumps({
                             "query": message,
-                            "conversation_history": conversation_history[-10:],  # Last 10 messages
+                            "conversation_history": self._normalize_history(conversation_history[-10:]),  # Last 10 messages
                             "agent_name": self.name
                         })
                     }
@@ -831,7 +837,8 @@ class BaseAgent:
                 # Check if planning returned a direct answer
                 if enable_planning:
                     # Extract planning result from conversation history
-                    for message_item in reversed(conversation_history):
+                    normalized_history = self._normalize_history(conversation_history)
+                    for message_item in reversed(normalized_history):
                         if (message_item.get("role") == "tool" and 
                             message_item.get("name") == "planning"):
                             try:
@@ -883,7 +890,7 @@ class BaseAgent:
                                 "arguments": json.dumps({
                                     "response": answer,
                                     "original_query": message,
-                                    "conversation_history": conversation_history[-10:],
+                                    "conversation_history": self._normalize_history(conversation_history[-10:]),
                                     "agent_name": self.name
                                 })
                             }
@@ -910,8 +917,6 @@ class BaseAgent:
             # 2. MAIN CONVERSATION LOOP
             llm_turn = 1
             max_turns = kwargs.get('max_turns', DEFAULT_MAX_TURNS)
-            max_reflection_attempts = kwargs.get('max_reflection_attempts', DEFAULT_MAX_REFLECTION_ATTEMPTS)
-            reflection_attempt = 0
             
             while llm_turn <= max_turns:
                 logger.info(f"LLM Turn {llm_turn}/{max_turns} for agent '{self.name}'")
@@ -974,7 +979,7 @@ class BaseAgent:
                                 "name": "reasoning",
                                 "arguments": json.dumps({
                                     "query": message,
-                                    "conversation_history": conversation_history[-10:],  # Last 10 messages
+                                    "conversation_history": self._normalize_history(conversation_history[-10:]),  # Last 10 messages
                                     "agent_name": self.name
                                 })
                             }
@@ -999,8 +1004,12 @@ class BaseAgent:
                     llm_turn += 1
                     continue
                 
-                # Scenario 2: Direct response (no tool calls)
-                logger.info(f"LLM provided direct response")
+                # Scenario 2: Direct response (no tool calls) - this is an _is_final_response
+                logger.info(f"LLM provided direct response (is_final_response)")
+                
+                # Store as potential final response
+                if assistant_content:
+                    last_final_response = assistant_content
                 
                 # Add assistant response to history
                 if assistant_content:
@@ -1009,10 +1018,15 @@ class BaseAgent:
                         "content": assistant_content
                     })
                 
-                # Reflection phase (if enabled)
+                # Reflection phase (if enabled) - only on _is_final_response
                 reflection_passed = True
                 if enable_reflection and assistant_content:
-                    logger.info(f"Starting reflection phase")
+                    # Check if we've already hit max reflection attempts across the entire message
+                    if total_reflection_attempts >= max_reflection_attempts:
+                        logger.warning(f"Max reflection attempts ({max_reflection_attempts}) already reached for this message, skipping reflection")
+                        break
+                    
+                    logger.info(f"Starting reflection phase on final response (total attempts so far: {total_reflection_attempts}/{max_reflection_attempts})")
                     reflection_tool_calls = [{
                         "id": f"call_{uuid.uuid4().hex[:8]}",
                         "type": "function",
@@ -1021,7 +1035,7 @@ class BaseAgent:
                             "arguments": json.dumps({
                                 "response": assistant_content,
                                 "original_query": message,
-                                "conversation_history": conversation_history[-10:],  # Last 10 messages
+                                "conversation_history": self._normalize_history(conversation_history[-10:]),  # Last 10 messages
                                 "agent_name": self.name
                             })
                         }
@@ -1044,7 +1058,8 @@ class BaseAgent:
                         yield tool_chunk
                     
                     # Extract reflection result from conversation history
-                    for message_item in reversed(conversation_history):
+                    normalized_history = self._normalize_history(conversation_history)
+                    for message_item in reversed(normalized_history):
                         if (message_item.get("role") == "tool" and 
                             message_item.get("name") == "reflection"):
                             try:
@@ -1060,25 +1075,29 @@ class BaseAgent:
                     if reflection_result:
                         reflection_passed = reflection_result.get('adequate', True)
                         
-                        # Add critique to conversation if reflection failed
-                        if not reflection_passed and reflection_result.get('critique'):
-                            conversation_history.append({
-                                "role": MessageRole.SYSTEM,
-                                "content": f"[Reflection]: {reflection_result['critique']}"
-                            })
+                        if not reflection_passed:
+                            # Increment total attempts counter
+                            total_reflection_attempts += 1
+                            
+                            # Add critique to conversation if reflection failed
+                            if reflection_result.get('critique'):
+                                conversation_history.append({
+                                    "role": MessageRole.SYSTEM,
+                                    "content": f"[Reflection]: {reflection_result['critique']}"
+                                })
                 
                 # If reflection passed or was disabled, we're done
                 if reflection_passed:
                     break
                 
                 # Check if we've exceeded max reflection attempts
-                if reflection_attempt >= max_reflection_attempts:
+                if total_reflection_attempts >= max_reflection_attempts:
                     logger.warning(f"Max reflection attempts ({max_reflection_attempts}) reached, proceeding with current response")
                     break
                 
                 # Otherwise continue for another attempt
                 llm_turn += 1
-                reflection_attempt += 1
+                total_reflection_attempts += 1
                 
                 yield create_message_chunk(
                     context=context,
@@ -1102,13 +1121,26 @@ class BaseAgent:
             )
         
         finally:
-            # Emit stream end
+            # Emit stream end with final response metadata
+            final_response = last_final_response or ""
+            
+            # Fallback: extract from conversation history if no tracked response
+            if not final_response and conversation_history:
+                normalized_history = self._normalize_history(conversation_history)
+                for msg in reversed(normalized_history):
+                    if msg.get("role") == "assistant" and msg.get("content"):
+                        final_response = msg["content"]
+                        break
+            
             yield create_message_chunk(
                 context=context,
                 stage=ChunkStage.END,
                 state=ChunkState.COMPLETE,
                 status=ChunkStatus.SUCCESS,
-                content=None,
+                content={
+                    "_is_final_response": True,
+                    "final_response": final_response
+                },
                 display_config={
                     "type": "system",
                     "show_in_timeline": False
@@ -1263,7 +1295,7 @@ class BaseAgent:
             # Yield error result
             yield {
                 "content": "",
-                "tool_calls": {},
+                "tool_calls": [],  # Should be empty list, not empty dict
                 "finish_reason": "error",
                 "_is_final_result": True,
                 "error": str(e)
