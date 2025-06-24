@@ -220,7 +220,9 @@ class ToolExecutor:
             self._record_tool_start(llm_tool_call_id)
             
             # Emit appropriate start chunks based on execution type
-            await self._emit_start_chunks(tool_instance, tool_name, execution_context, validated_args)
+            # Skip for sub-agents - they handle their own container emission via wrapper
+            if tool_instance.callable_type != ExecutionType.SUB_AGENT:
+                await self._emit_start_chunks(tool_instance, tool_name, execution_context, validated_args)
             
             # Execute the tool - direct for sub-agents, proper interface for regular tools
             if tool_instance.callable_type == ExecutionType.SUB_AGENT:
@@ -235,8 +237,8 @@ class ToolExecutor:
                     "conversation_id": execution_context.conversation_id,
                 })
                 
-                # Call the sub-agent wrapper function directly
-                result = await tool_instance.func(**sub_agent_args)
+                # Call the sub-agent wrapper function and get AsyncGenerator
+                result = tool_instance.func(**sub_agent_args)
             else:
                 # Regular tools: Use proper BaseTool.execute interface
                 self.logger.info(f"Executing regular tool '{tool_name}' with simple retry support")
@@ -276,7 +278,9 @@ class ToolExecutor:
             await self._emit_result_chunks(tool_instance, tool_name, execution_context, final_result_for_agent_history)
             
             # Emit appropriate end chunks based on execution type
-            await self._emit_end_chunks(tool_instance, execution_context, llm_tool_call_id)
+            # Skip for sub-agents - they handle their own container emission via wrapper
+            if tool_instance.callable_type != ExecutionType.SUB_AGENT:
+                await self._emit_end_chunks(tool_instance, execution_context, llm_tool_call_id)
 
         except Exception as e:
             # Calculate duration even for failed tools for analytics

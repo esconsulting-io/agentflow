@@ -1017,9 +1017,14 @@ def _create_sub_agent_wrapper_factory() -> Callable:
             enable_planning: Optional[bool] = None,
             enable_reasoning: Optional[bool] = None,
             enable_reflection: Optional[bool] = None,
-            parent_call_id: Optional[str] = None,  # FIXED: Consistent naming
+            parent_call_id: Optional[str] = None,
             **kwargs 
         ) -> AsyncGenerator:  # FIXED: Correct return type
+            import uuid
+            from datetime import datetime
+            from framework.models.stream_models import MessageChunk, ExecutionContext
+            from framework.models.enums import ChunkStage, ChunkState, ChunkStatus, ExecutionType
+            from framework.models.core_models import ToolRequest
             
             logger.info(f"Invoking sub-agent '{sub_agent_instance.name}'")
             logger.info(f"Sub-agent kwargs: parent_call_id={parent_call_id}, message_id={kwargs.get('message_id')}")
@@ -1028,6 +1033,71 @@ def _create_sub_agent_wrapper_factory() -> Callable:
                 logger.debug(f"Additional context for sub-agent '{sub_agent_instance.name}': {additional_context[:100]}...")
             else:
                 logger.debug(f"No additional context provided for sub-agent '{sub_agent_instance.name}'")
+            
+            # Create execution context for this sub-agent call
+            call_id = f"sub_agent_{uuid.uuid4().hex[:8]}"
+            execution_context = ExecutionContext.create(
+                conversation_id=conversation_id or "temp",
+                message_id=kwargs.get('message_id') or "temp",
+                call_type=ExecutionType.SUB_AGENT,
+                call_name=sub_agent_instance.name,
+                call_id=call_id,
+                root_call_id=kwargs.get('root_call_id') or call_id,
+                parent_call_id=parent_call_id
+            )
+            
+            # Get sub-agent configuration for container display
+            tool_container_icon = getattr(sub_agent_instance, 'icon', None) or "robot"
+            if hasattr(sub_agent_instance, 'config') and hasattr(sub_agent_instance.config, 'icon'):
+                tool_container_icon = sub_agent_instance.config.icon or tool_container_icon
+            
+            # 1. Emit START chunk
+            start_chunk = MessageChunk.from_context(
+                context=execution_context,
+                stage=ChunkStage.START,
+                state=ChunkState.ACTIVE,
+                display_config={
+                    "type": "sub_agent_container",
+                    "title": f"{sub_agent_instance.name} Agent",
+                    "icon": tool_container_icon,
+                    "expandable": True,
+                    "start_expanded": False
+                }
+            )
+            yield start_chunk
+            
+            # 2. Emit INPUT chunk
+            input_content = ToolRequest(
+                name=sub_agent_instance.name,
+                arguments={
+                    "message": message,
+                    "additional_context": additional_context,
+                    "model": model,
+                    "temperature": temperature,
+                    "enable_planning": enable_planning,
+                    "enable_reasoning": enable_reasoning,
+                    "enable_reflection": enable_reflection
+                },
+                call_id=execution_context.call_id,
+                parent_call_id=execution_context.parent_call_id,
+                conversation_id=execution_context.conversation_id
+            )
+            
+            input_chunk = MessageChunk.from_context(
+                context=execution_context,
+                stage=ChunkStage.INPUT,
+                state=ChunkState.ACTIVE,
+                content=input_content.model_dump(),
+                display_config={
+                    "type": "json",
+                    "title": f"{sub_agent_instance.name} Input",
+                    "icon": "document_text",
+                    "expandable": True,
+                    "start_expanded": False,
+                    "show_header": True
+                }
+            )
+            yield input_chunk
             
             # Prepare the message for the sub-agent
             # Include additional context in a structured way that's clear to the LLM
@@ -1040,22 +1110,48 @@ Additional Context:
 
 Please complete the task above, taking into account the additional context provided."""
             
-            # Call sub-agent with proper context propagation
-            sub_agent_run_output = sub_agent_instance.run(
-                message=message_for_sub_agent,
-                conversation_id=conversation_id,
-                message_id=kwargs.get('message_id'),
-                history=[], 
-                parent_call_id=parent_call_id,
-                model_override=model,
-                temperature_override=temperature,
-                enable_planning_override=enable_planning,
-                enable_reasoning_override=enable_reasoning,
-                enable_reflection_override=enable_reflection
+            # 3. Run sub-agent and yield all its chunks
+            final_response = "Sub-agent completed successfully"
+            try:
+                sub_agent_run_output = sub_agent_instance.run(
+                    message=message_for_sub_agent,
+                    conversation_id=conversation_id,
+                    message_id=kwargs.get('message_id'),
+                    history=[], 
+                    parent_call_id=execution_context.call_id,  # Sub-agent is child of this wrapper call
+                    model_override=model,
+                    temperature_override=temperature,
+                    enable_planning_override=enable_planning,
+                    enable_reasoning_override=enable_reasoning,
+                    enable_reflection_override=enable_reflection
+                )
+                
+                async for chunk in sub_agent_run_output:
+                    yield chunk
+                    
+                    # Look for the final response chunk with metadata flag
+                    if (chunk.content and 
+                        isinstance(chunk.content, dict) and 
+                        chunk.content.get("_is_final_response")):
+                        extracted_response = chunk.content.get("final_response")
+                        if extracted_response:
+                            final_response = extracted_response
+                            
+            except Exception as e:
+                logger.error(f"Sub-agent '{sub_agent_instance.name}' raised exception: {e}")
+                final_response = f"Sub-agent failed: {str(e)}"
+            
+            # 4. Emit END chunk with duration
+            end_chunk = MessageChunk.from_context(
+                context=execution_context,
+                stage=ChunkStage.END,
+                state=ChunkState.COMPLETE,
+                status=ChunkStatus.SUCCESS,
+                display_config={
+                    "type": "sub_agent_container"
+                }
             )
-
-            # Return the AsyncGenerator directly - no need to wrap
-            return sub_agent_run_output
+            yield end_chunk
 
         return sub_agent_tool_wrapper
     return wrapper_factory
