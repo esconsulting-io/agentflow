@@ -1,98 +1,167 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import { useUniversalDisplay } from '@/composables/useUniversalDisplay';
+import { useIconSystem } from '@/composables/useIconSystem';
+import type { UnifiedTimelineEvent } from '@/types/unifiedEvents';
+import { ChunkStage, ChunkState } from '@/types/enums';
 
 // --- Props ---
 const props = defineProps<{
-  activeToolCallInfo: { name: string; iconComponent?: any } | null;
-  isVisible: boolean;
-  // New props for unified loading/status display
-  isLoading?: boolean;
-  hasAssistantMessages?: boolean;
+  events: UnifiedTimelineEvent[];
+  isMessageComplete: boolean;
+  isInitialLoading?: boolean;
 }>();
 
-// UNIFIED STATUS ICON SYSTEM - Registry-driven
-const { getStageDisplayConfig } = useUniversalDisplay();
+// --- Composables ---
+const { resolveIcon } = useIconSystem();
 
-const getStatusIcon = (iconType: string) => {
-  // If backend provided an icon component via tool call info, prefer that
-  if (props.activeToolCallInfo?.iconComponent) return props.activeToolCallInfo.iconComponent
-  // Fallback: use simple heuristic icons from universal display helper
-  const config = getStageDisplayConfig({ stageType: iconType, status: 'running' })
-  return config.iconComponent
+// --- Core Status Logic ---
+const statusInfo = computed(() => {
+  // 1. Handle initial loading (before any chunks arrive)
+  if (props.isInitialLoading || (!props.events.length && !props.isMessageComplete)) {
+    return {
+      text: "Thinking",
+      shouldAnimate: true,
+      icon: 'brain'
+    };
+  }
+
+  // 2. Find active operations (START chunks without corresponding END chunks)
+  const activeOperations = getActiveOperations();
+  
+  // 3. Find latest progress update
+  const latestProgress = getLatestProgress();
+  
+  // 4. Determine status text based on priority
+  if (latestProgress) {
+    // Progress updates take priority - show the operation that's actively progressing
+    return {
+      text: latestProgress.call_name,
+      shouldAnimate: true,
+      icon: latestProgress.icon || 'clock'
+    };
+  } else if (activeOperations.length > 0) {
+    // Show active operations
+    const operationText = activeOperations.length === 1 
+      ? activeOperations[0]
+      : activeOperations.slice(0, 2).join(' and ') + (activeOperations.length > 2 ? '...' : '');
+    
+    return {
+      text: operationText,
+      shouldAnimate: true,
+      icon: 'gear'
+    };
+  } else if (props.isMessageComplete) {
+    // All complete - static final message
+    return {
+      text: "Thought for a few seconds",
+      shouldAnimate: false,
+      icon: 'check_circle'
+    };
+  } else {
+    // Fallback
+    return {
+      text: "Processing",
+      shouldAnimate: true,
+      icon: 'clock'
+    };
+  }
+});
+
+const getActiveOperations = (): string[] => {
+  const startedCallIds = new Set(
+    props.events
+      .filter(event => event.stage === ChunkStage.START)
+      .map(event => event.call_id)
+  );
+  
+  const endedCallIds = new Set(
+    props.events
+      .filter(event => event.stage === ChunkStage.END)
+      .map(event => event.call_id)
+  );
+  
+  // Active operations are those that started but haven't ended
+  const activeCallIds = Array.from(startedCallIds).filter(callId => !endedCallIds.has(callId));
+  
+  // Get call names for active operations
+  return props.events
+    .filter(event => event.stage === ChunkStage.START && activeCallIds.includes(event.call_id))
+    .map(event => event.call_name)
+    .filter(name => name && name !== 'unknown');
 };
 
-// UNIFIED status context (combining both LoadingIndicator and StatusIndicator logic)
-const statusContext = computed(() => {
-  // Handle initial loading state (before first assistant message)
-  if (props.isLoading && !props.hasAssistantMessages) {
-    return { text: "Starting...", type: 'processing' };
-  }
+const getLatestProgress = (): { call_name: string; icon?: string } | null => {
+  // Get the most recent progress chunk
+  const progressChunks = props.events
+    .filter(event => event.stage === ChunkStage.PROGRESS)
+    .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
   
-  // Handle active tool call info (ongoing operations)
-  if (props.activeToolCallInfo?.name) {
-    const indicatorName = props.activeToolCallInfo.name;
-    
-    // REGISTRY-DRIVEN: Determine type based on managed stage types
-    let type = 'tool'; // default
-    
-    // Check if the indicator name matches any managed stage
-    if (indicatorName.includes('Thinking')) type = 'thinking';
-    else if (indicatorName.includes('Planning')) type = 'planning';
-    else if (indicatorName.includes('Reflecting')) type = 'reflection';
-    else if (indicatorName.includes('Thought for a few seconds')) type = 'default';
-    
-    return { text: indicatorName.endsWith('...') ? indicatorName : `${indicatorName}...`, type };
-  }
+  if (progressChunks.length === 0) return null;
   
-  // Default empty state
-  return { text: "", type: 'empty' };
-});
+  const latest = progressChunks[0];
+  
+  // Only show progress if it's from a currently active operation
+  const activeOperations = getActiveOperations();
+  const isFromActiveOperation = activeOperations.length > 0; // If we have any active operations, show progress
+  
+  if (!isFromActiveOperation) return null;
+  
+  return {
+    call_name: latest.call_name,
+    icon: latest.display_config?.icon || 'clock'
+  };
+};
 
-// REGISTRY-DRIVEN animation check
-const shouldAnimate = computed(() => {
-  const stageTypes = ['thinking', 'planning', 'reflection'];
-  return stageTypes.includes(statusContext.value.type) ||
-         statusContext.value.type === 'tool' ||
-         statusContext.value.type === 'processing';
-});
-
-// Display text processing
+// --- Display Properties ---
 const displayText = computed(() => {
-  const text = statusContext.value.text || '';
+  const text = statusInfo.value.text;
+  // Remove trailing ellipsis since we add it in template
   return text.endsWith('...') ? text.slice(0, -3) : text;
 });
 
-// Unified visibility logic
+const iconComponent = computed(() => {
+  return resolveIcon(statusInfo.value.icon, 'status').component;
+});
+
 const shouldShow = computed(() => {
-  return props.isVisible && statusContext.value.text !== '';
+  // Always show when there's meaningful status
+  return statusInfo.value.text && statusInfo.value.text !== '';
 });
 </script>
 
 <template>
-  <!-- Unified Status/Loading Indicator -->
-  <div v-if="shouldShow" class="h-8 mb-3">
-    <div class="flex items-center h-full">
-      <div class="flex items-center space-x-2">
-        <component 
-          :is="getStatusIcon(statusContext.type)" 
-          v-if="getStatusIcon(statusContext.type)" 
-          class="h-4 w-4 text-gray-500 flex-shrink-0" 
-          aria-hidden="true" 
-        />
-        <div 
-          :class="{ 'status-text-animated': shouldAnimate }"
-          :data-text="statusContext.text"
-        >
-          {{ displayText }}
-        </div>
+  <div v-if="shouldShow" class="status-indicator">
+    <div class="flex items-center space-x-2">
+      <!-- Status Icon -->
+      <component 
+        :is="iconComponent" 
+        class="h-4 w-4 text-gray-500 flex-shrink-0" 
+        aria-hidden="true" 
+      />
+      
+      <!-- Status Text with ChatGPT Animation -->
+      <div 
+        class="status-text"
+        :class="{ 'status-text-animated': statusInfo.shouldAnimate }"
+        :data-text="statusInfo.text"
+      >
+        {{ displayText }}<span v-if="statusInfo.shouldAnimate" class="ellipsis">…</span>
       </div>
     </div>
   </div>
 </template>
 
 <style scoped>
-/* EXACT status text animation from ChatMessageDisplay.vue */
+.status-indicator {
+  @apply h-8 mb-3 flex items-center;
+}
+
+.status-text {
+  @apply text-sm text-gray-600 font-medium;
+  position: relative;
+}
+
+/* ChatGPT-style shimmer animation */
 .status-text-animated {
   position: relative;
 }
@@ -129,8 +198,8 @@ const shouldShow = computed(() => {
   }
 }
 
-/* Height container styling */
-.h-8 {
-  height: 2rem;
+/* Ellipsis for proper typography */
+.ellipsis {
+  @apply text-gray-400;
 }
 </style> 

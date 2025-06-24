@@ -1,17 +1,5 @@
 <template>
   <div class="unified-timeline">
-    <!-- 🔄 Global Status Indicator - Always visible, animated when active -->
-    <div class="global-status-indicator">
-      <div class="status-content">
-        <div v-if="globalStatus.hasActiveOperations" class="status-dots">
-          <div class="dot"></div>
-          <div class="dot"></div>
-          <div class="dot"></div>
-        </div>
-        <span class="status-text">Thought for a few seconds</span>
-      </div>
-    </div>
-    
     <!-- 📦 Container-Based Rendering (Simplified) -->
     <TimelineContainer
       v-for="container in processedTimeline.containers" 
@@ -114,45 +102,5 @@ const globalStatus = computed(() => {
 
 .unified-timeline :deep(.agent-response) {
   @apply mt-6 mb-0;
-}
-
-/* 🔄 Global Status Indicator - Subtle, always visible */
-.global-status-indicator {
-  @apply flex items-center justify-start py-2 mb-4;
-  @apply text-gray-500;
-}
-
-.status-content {
-  @apply flex items-center gap-2;
-}
-
-.status-dots {
-  @apply flex gap-1;
-}
-
-.dot {
-  @apply w-1.5 h-1.5 bg-gray-400 rounded-full;
-  animation: pulse-dot 1.4s ease-in-out infinite both;
-}
-
-.dot:nth-child(1) { animation-delay: -0.32s; }
-.dot:nth-child(2) { animation-delay: -0.16s; }
-.dot:nth-child(3) { animation-delay: 0s; }
-
-@keyframes pulse-dot {
-  0%, 80%, 100% {
-    transform: scale(0.6);
-    opacity: 0.3;
-  }
-  40% {
-    transform: scale(1);
-    opacity: 0.8;
-  }
-}
-
-
-
-.status-text {
-  @apply text-xs text-gray-500;
 }
 </style> 

@@ -161,25 +161,44 @@ def get_agent_config():
         return {"llm_config": {"model": "gpt-4o-mini", "temperature": 0.7}}
 
 
-def progress(message: str, **kwargs) -> MessageChunk:
+def progress(message: str, call_name: Optional[str] = None, **kwargs) -> MessageChunk:
     """
     Create a progress MessageChunk with automatic execution context detection.
     
     Args:
         message (str): Human-readable progress message
+        call_name (str, optional): Custom call name for status indicator. 
+                                 If not provided, uses parent tool name or message.
         **kwargs: Any additional data (metadata, assets, step counts, etc.)
         
     Returns:
         MessageChunk: Progress chunk with PROGRESS stage and proper context
         
     Example:
-        yield progress("Analyzing data...", step=1, total=5, metadata={"files": 3})
-        yield progress("Processing results...", icon="database", metadata={"websites": ["site1.com"]})
+        yield progress("Analyzing data...")  # Uses parent tool name
+        yield progress("Processing files...", call_name="file_processor")  # Custom name
     """
     # Get current execution context
     context = _tool_execution_context.get()
     
     if context:
+        # Determine call_name with priority order:
+        # 1. Explicit call_name parameter (highest priority)
+        # 2. Parent tool name from context
+        # 3. Tool name from context
+        # 4. Truncated progress message
+        # 5. Fallback to "progress_tracker"
+        
+        if call_name:
+            final_call_name = call_name
+        elif context.get("parent_tool_name"):
+            final_call_name = context["parent_tool_name"]
+        elif context.get("tool_name"):
+            final_call_name = context["tool_name"]
+        else:
+            # Use truncated message as call name
+            final_call_name = message[:30] + "..." if len(message) > 30 else message
+        
         # Use real execution context
         conversation_id = context["conversation_id"]
         message_id = context["message_id"]
@@ -197,6 +216,7 @@ def progress(message: str, **kwargs) -> MessageChunk:
         parent_call_id = context["llm_tool_call_id"]  # Tool call is parent of progress
     else:
         # Fallback for tools not executed through ToolExecutor
+        final_call_name = call_name or "progress_tracker"
         conversation_id = "temp"
         message_id = "temp"
         call_id_for_chunk = "temp"
@@ -210,7 +230,7 @@ def progress(message: str, **kwargs) -> MessageChunk:
         parent_call_id=parent_call_id,
         root_call_id=root_call_id,
         call_type=ExecutionType.SUB_TOOL,
-        call_name="progress_tracker",
+        call_name=final_call_name,
         stage=ChunkStage.PROGRESS,
         state=ChunkState.ACTIVE,
         content={"message": message, **kwargs},

@@ -4,23 +4,28 @@ import type { Message } from '@/composables/useChatState';
 import { XCircleIcon } from '@heroicons/vue/24/outline';
 import { SparklesIcon as SparklesIconSolid } from '@heroicons/vue/24/solid';
 import { getMarkedContent } from '@/utils/markdown';
-import StatusIndicator from './StatusIndicator.vue';
 import MessageTimeline from './MessageTimeline.vue';
+import StatusIndicator from './StatusIndicator.vue';
 
 // --- Props ---
 const props = defineProps<{
   message: Message;
   messageIndex: number;
   isLastMessage: boolean;
-  activeToolCallInfo: { name: string; iconComponent?: any } | null;
   prettyPrintFn: (data: any) => string;
+  events: any[];
+  isInitialLoading: boolean;
 }>();
 
 // REMOVED: emit - unused variable
 
 // Show status indicator only for last assistant message
-const showStatusIndicator = computed(() => {
-  return props.isLastMessage && props.message.role === 'assistant';
+const showStatusIndicator = computed(() => props.isLastMessage && props.message.role === 'assistant');
+
+const isMessageComplete = computed(() => {
+  if (!props.events || props.events.length === 0) return false;
+  // Message is complete if it has an END chunk
+  return props.events.some(e => e.stage === 'end');
 });
 </script>
 
@@ -44,12 +49,12 @@ const showStatusIndicator = computed(() => {
       </div>
       
       <div class="flex-1 space-y-4">
-        <!-- Status Indicator - Only for last message -->
+        <!-- Status Indicator -->
         <StatusIndicator 
-          :activeToolCallInfo="activeToolCallInfo"
-          :isVisible="showStatusIndicator"
-          :isLoading="false"
-          :hasAssistantMessages="true"
+          v-if="showStatusIndicator"
+          :events="events"
+          :isMessageComplete="isMessageComplete"
+          :isInitialLoading="isInitialLoading"
         />
         
         <!-- Message Timeline - Timeline events or content -->

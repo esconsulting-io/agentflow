@@ -3,14 +3,13 @@ import { ref, watch, nextTick, computed } from 'vue';
 import type { Message } from '@/composables/useChatState';
 import WelcomeScreen from './WelcomeScreen.vue';
 import MessageContainer from './MessageContainer.vue';
-import { SparklesIcon as SparklesIconSolid } from '@heroicons/vue/24/solid';
-import StatusIndicator from './StatusIndicator.vue';
+// import { SparklesIcon as SparklesIconSolid } from '@heroicons/vue/24/solid';
+// import StatusIndicator from './StatusIndicator.vue';
 
 // --- Props ---
 const props = defineProps<{
   messages: Message[];
   isLoading: boolean;
-  activeToolCallInfo: { name: string; } | null;
   prettyPrintFn: (data: any) => string;
   suggestions: string[];
 }>();
@@ -28,11 +27,24 @@ const scrollToBottom = async () => {
   }
 };
 
-// REMOVED: lastMessageStatusContext - unused variable
-
 // Check if there are any assistant messages
 const hasAssistantMessages = computed(() => {
   return props.messages.some(m => m.role === 'assistant');
+});
+
+// Get current streaming message for status indicator
+const currentStreamingMessage = computed(() => {
+  // Find the last assistant message that might still be streaming
+  const assistantMessages = props.messages.filter(m => m.role === 'assistant');
+  return assistantMessages[assistantMessages.length - 1] || null;
+});
+
+// Determine if message is complete
+const isMessageComplete = computed(() => {
+  if (!currentStreamingMessage.value) return false;
+  
+  // A message is complete if it has content and the conversation is not loading
+  return !props.isLoading && currentStreamingMessage.value.content !== '';
 });
 
 // --- Watchers ---
@@ -57,26 +69,10 @@ watch(() => props.messages[props.messages.length - 1]?.content, () => scrollToBo
         :message="message"
         :messageIndex="messageIndex"
         :isLastMessage="messageIndex === messages.length - 1"
-        :activeToolCallInfo="activeToolCallInfo"
         :prettyPrintFn="prettyPrintFn"
+        :events="message.unifiedEvents || []"
+        :isInitialLoading="isLoading && !hasAssistantMessages && messageIndex === messages.length - 1"
       />
-    </div>
-    
-    <!-- Initial Loading Status (only when actually loading before first assistant message) -->
-    <div v-if="isLoading && !hasAssistantMessages" class="px-6 mb-6">
-      <div class="flex items-start space-x-4">
-        <div class="w-8 h-8 bg-black rounded-full flex items-center justify-center flex-shrink-0">
-          <SparklesIconSolid class="h-4 w-4 text-white" />
-        </div>
-        <div class="flex-1">
-          <StatusIndicator 
-            :activeToolCallInfo="activeToolCallInfo"
-            :isVisible="true"
-            :isLoading="isLoading"
-            :hasAssistantMessages="hasAssistantMessages"
-          />
-        </div>
-      </div>
     </div>
   </div>
 </template>
