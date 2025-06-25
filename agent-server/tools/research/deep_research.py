@@ -11,11 +11,10 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional, AsyncGenerator
 from dataclasses import dataclass
 
-from framework import tool
+from framework import tool, progress
 from framework.models.agent_models import ResearchOutcome
-from framework.models.tool_models import RetryConfig, RetryStrategy
-from framework.models.enums import UniversalStatus as PhaseStatus, VisualTreatment
-from framework.streaming.tool_streaming import ToolProgress
+from framework.models.core_models import RetryConfig
+from framework.models.enums import RetryStrategy
 from framework.streaming.enhanced_logger import get_logger
 from core.config import (
     DEFAULT_RESEARCH_MAX_ITERATIONS,
@@ -30,6 +29,8 @@ from framework.services import ServiceRegistry
 from .search_web import search_web
 
 logger = get_logger()
+
+
 
 # Content processing constants
 SUMMARY_LIMIT = 200
@@ -291,18 +292,24 @@ async def deep_research(
         # Phase 1: Strategic Planning (Optional)
         if use_planning:
             logger.info(f"Starting planning phase...")
-            yield ToolProgress.start("planning", "Analyzing research question and generating search strategies...", visual=VisualTreatment.ACTIVE)
+            for chunk in progress("Analyzing research question and generating search strategies...", container="planning", icon="lightbulb"):
+                yield chunk
             
             try:
                 state.research_plan = await _planning_phase(llm_service, query)
                 strategies_count = len(state.research_plan.get("search_strategies", []))
-                yield ToolProgress.complete("planning", f"Research strategy developed ({strategies_count} search approaches)", metadata={"strategies_generated": strategies_count,
-                                           "planning_approach": "ai_strategic",
-                                           "ui_hint": "expandable_strategy_list"}, duration_ms=2100, visual=VisualTreatment.SUCCESS)
+                for chunk in progress(f"Research strategy developed ({strategies_count} search approaches)", 
+                                    container="planning", 
+                                    metadata={"strategies_generated": strategies_count,
+                                             "planning_approach": "ai_strategic",
+                                             "ui_hint": "expandable_strategy_list"}, 
+                                    icon="check-circle"):
+                    yield chunk
             except Exception as e:
                 logger.warning(f"Planning phase failed: {e}. Using fallback strategy.")
                 state.research_plan = None
-                yield ToolProgress.fail("planning", f"Planning failed, using fallback strategy", error=str(e), visual=VisualTreatment.ERROR)
+                for chunk in progress(f"Planning failed, using fallback strategy", container="planning", error=str(e), icon="exclamation-triangle"):
+                    yield chunk
         
         # Phase 2: Iterative Research with Gap Analysis
         logger.info(f"Starting main research loop (max_iterations={max_iterations})")
@@ -312,10 +319,9 @@ async def deep_research(
             
             logger.info(f"DEEP_RESEARCH: Starting iteration {state.iterations_completed}/{max_iterations}")
             
-            research_progress = ToolProgress.iteration("research", state.iterations_completed, max_iterations, 
-                                       f"Research in progress", PhaseStatus.RUNNING, visual=VisualTreatment.ACTIVE)
-            research_progress.phase_name = "Research in progress"  # Override auto-generated name
-            yield research_progress
+            for chunk in progress(f"Research in progress ({state.iterations_completed}/{max_iterations})", 
+                                container="research_iteration", icon="magnifying-glass"):
+                yield chunk
             
             # Generate intelligent search queries based on planning and previous findings
             logger.info(f"Generating search queries for iteration {state.iterations_completed}")
@@ -337,10 +343,8 @@ async def deep_research(
             for i, search_query in enumerate(search_queries[:sources_per_iteration]):
                 search_phase_id = f"search_{state.iterations_completed}_{i+1}"
                 search_display_name = f"Search: {search_query[:50]}..."
-                # Create custom progress chunk with overridden phase_name
-                search_progress = ToolProgress.start(search_phase_id, search_display_name, visual=VisualTreatment.INFO)
-                search_progress.phase_name = search_display_name  # Override the auto-generated phase_name
-                yield search_progress
+                for chunk in progress(search_display_name, container="web_search", icon="magnifying-glass"):
+                    yield chunk
                 
                 # Use Perplexity-powered search_web (AI handles quality and relevance automatically)
                 logger.info(f"Calling search_web for: {search_query}")
@@ -421,13 +425,13 @@ async def deep_research(
                 }
                 
                 # Report search completion with rich details
-                search_complete = ToolProgress.complete(search_phase_id, completion_message, metadata=progress_metadata, duration_ms=4200, visual=VisualTreatment.SUCCESS)
-                search_complete.phase_name = search_display_name  # Keep consistent phase name
-                yield search_complete
+                for chunk in progress(completion_message, container="web_search", metadata=progress_metadata, icon="check-circle"):
+                    yield chunk
             
             # Phase 3: Gap Analysis - Analyze findings and identify gaps
             if use_reasoning:
-                yield ToolProgress.start("gap_analysis", "Analyzing findings and identifying knowledge gaps...", visual=VisualTreatment.ACTIVE)
+                for chunk in progress("Analyzing findings and identifying knowledge gaps...", container="gap_analysis", icon="puzzle-piece"):
+                    yield chunk
                 
                 try:
                     gap_analysis = await _gap_analysis_phase(llm_service, state, query)
@@ -455,19 +459,22 @@ async def deep_research(
                             gap_message += f" (+{len(state.knowledge_gaps) - 2} more)"
                         gap_status = "list"
                     
-                    yield ToolProgress.complete("gap_analysis", gap_message, metadata=
-                                              {"knowledge_gaps_count": len(state.knowledge_gaps),
-                                               "knowledge_gaps": state.knowledge_gaps,
-                                               "quality_score": state.current_quality_score,
-                                               "iteration": state.iterations_completed,
-                                               "total_findings_so_far": len(state.all_findings),
-                                               "gap_severity": "low" if len(state.knowledge_gaps) <= 1 else "medium" if len(state.knowledge_gaps) <= 3 else "high",
-                                               "ui_hint": "expandable_gap_list",
-                                               "icon_status": gap_status,
-                                               "analysis_type": "ai_cognitive"}, duration_ms=3800, visual=VisualTreatment.SUCCESS)
+                    for chunk in progress(gap_message, container="gap_analysis", 
+                                        metadata={"knowledge_gaps_count": len(state.knowledge_gaps),
+                                                 "knowledge_gaps": state.knowledge_gaps,
+                                                 "quality_score": state.current_quality_score,
+                                                 "iteration": state.iterations_completed,
+                                                 "total_findings_so_far": len(state.all_findings),
+                                                 "gap_severity": "low" if len(state.knowledge_gaps) <= 1 else "medium" if len(state.knowledge_gaps) <= 3 else "high",
+                                                 "ui_hint": "expandable_gap_list",
+                                                 "icon_status": gap_status,
+                                                 "analysis_type": "ai_cognitive"}, 
+                                        icon="check-circle"):
+                        yield chunk
                 except Exception as e:
                     logger.warning(f"Gap analysis failed: {e}")
-                    yield ToolProgress.fail("gap_analysis", f"Gap analysis failed, using fallback assessment", error=str(e), visual=VisualTreatment.ERROR)
+                    for chunk in progress(f"Gap analysis failed, using fallback assessment", container="gap_analysis", error=str(e), icon="exclamation-triangle"):
+                        yield chunk
                     # Fallback quality calculation
                     state.current_quality_score = min(1.0, len(state.all_findings) / DEFAULT_RESEARCH_SOURCES_PER_ITERATION * 0.3)
             else:
@@ -476,7 +483,8 @@ async def deep_research(
             
             # Phase 4: Quality Assessment - Evaluate research completeness
             if use_reflection:
-                yield ToolProgress.start("quality_assessment", "Evaluating research completeness and quality...", visual=VisualTreatment.ACTIVE)
+                for chunk in progress("Evaluating research completeness and quality...", container="quality_assessment", icon="chart-bar"):
+                    yield chunk
                 
                 try:
                     completion_assessment = await _quality_assessment_phase(
@@ -498,23 +506,26 @@ async def deep_research(
                         quality_message += f" (Target: {quality_threshold:.0%}, need {remaining_quality:.0%} more)"
                         quality_status = "continue"
                     
-                    yield ToolProgress.complete("quality_assessment", quality_message, metadata=
-                                              {"quality_score": state.current_quality_score,
-                                               "is_complete": is_complete,
-                                               "threshold_met": state.current_quality_score >= quality_threshold,
-                                               "quality_threshold": quality_threshold,
-                                               "iteration": state.iterations_completed,
-                                               "total_findings": len(state.all_findings),
-                                               "coverage_score": completion_assessment.get("coverage_score"),
-                                               "depth_score": completion_assessment.get("depth_score"),
-                                               "reliability_score": completion_assessment.get("reliability_score"),
-                                               "quality_tier": "excellent" if state.current_quality_score >= 0.8 else "good" if state.current_quality_score >= 0.6 else "fair",
-                                               "status_indicator": quality_status,
-                                               "ui_hint": "quality_breakdown",
-                                               "icon_status": "assessment"}, duration_ms=2400, visual=VisualTreatment.SUCCESS)
+                    for chunk in progress(quality_message, container="quality_assessment",
+                                        metadata={"quality_score": state.current_quality_score,
+                                                 "is_complete": is_complete,
+                                                 "threshold_met": state.current_quality_score >= quality_threshold,
+                                                 "quality_threshold": quality_threshold,
+                                                 "iteration": state.iterations_completed,
+                                                 "total_findings": len(state.all_findings),
+                                                 "coverage_score": completion_assessment.get("coverage_score"),
+                                                 "depth_score": completion_assessment.get("depth_score"),
+                                                 "reliability_score": completion_assessment.get("reliability_score"),
+                                                 "quality_tier": "excellent" if state.current_quality_score >= 0.8 else "good" if state.current_quality_score >= 0.6 else "fair",
+                                                 "status_indicator": quality_status,
+                                                 "ui_hint": "quality_breakdown",
+                                                 "icon_status": "assessment"}, 
+                                        icon="check-circle"):
+                        yield chunk
                 except Exception as e:
                     logger.warning(f"Quality assessment failed: {e}")
-                    yield ToolProgress.fail("quality_assessment", f"Quality assessment failed, using basic metrics", error=str(e), visual=VisualTreatment.ERROR)
+                    for chunk in progress(f"Quality assessment failed, using basic metrics", container="quality_assessment", error=str(e), icon="exclamation-triangle"):
+                        yield chunk
                     # Fallback completion check
                     is_complete = state.current_quality_score >= quality_threshold
             else:
@@ -522,18 +533,18 @@ async def deep_research(
                 is_complete = state.current_quality_score >= quality_threshold
             
             # Complete iteration
-            iteration_status = PhaseStatus.COMPLETED if is_complete else PhaseStatus.RUNNING
-            research_complete = ToolProgress.iteration("research", state.iterations_completed, max_iterations, 
-                                       f"Research completed", 
-                                       iteration_status, metadata={"quality_score": state.current_quality_score,
-                                                        "is_threshold_met": is_complete,
-                                                        "sources_found": len([f for f in state.all_findings if f.get("iteration") == state.iterations_completed]),
-                                                        "total_sources": len(state.all_findings),
-                                                        "iteration_status": iteration_status.value,
-                                                        "next_action": "complete" if is_complete else "continue",
-                                                        "ui_hint": "iteration_summary"}, visual=VisualTreatment.SUCCESS)
-            research_complete.phase_name = "Research completed"  # Override auto-generated name
-            yield research_complete
+            iteration_status = "completed" if is_complete else "running"
+            for chunk in progress(f"Research iteration {state.iterations_completed} completed", 
+                                container="research_iteration", 
+                                metadata={"quality_score": state.current_quality_score,
+                                         "is_threshold_met": is_complete,
+                                         "sources_found": len([f for f in state.all_findings if f.get("iteration") == state.iterations_completed]),
+                                         "total_sources": len(state.all_findings),
+                                         "iteration_status": iteration_status,
+                                         "next_action": "complete" if is_complete else "continue",
+                                         "ui_hint": "iteration_summary"}, 
+                                icon="check-circle"):
+                yield chunk
             
             # Break if quality threshold met (use reflection result if available)
             if is_complete:
@@ -541,8 +552,9 @@ async def deep_research(
         
         # Phase 5: Synthesis
         logger.info(f"DEEP_RESEARCH: Starting synthesis phase with {len(state.all_findings)} findings...")
-        yield ToolProgress.start("synthesis", 
-                               f"Synthesizing {len(state.all_findings)} findings from {state.iterations_completed} iterations...", visual=VisualTreatment.ACTIVE)
+        for chunk in progress(f"Synthesizing {len(state.all_findings)} findings from {state.iterations_completed} iterations...", 
+                            container="synthesis", icon="cog"):
+            yield chunk
         
         try:
             logger.info(f"DEEP_RESEARCH: About to call _synthesize_final_response...")
@@ -576,10 +588,12 @@ async def deep_research(
                 "completion_status": "success"
             }
             
-            yield ToolProgress.complete("synthesis", synthesis_message, metadata=synthesis_metadata, duration_ms=3800, visual=VisualTreatment.SUCCESS)
+            for chunk in progress(synthesis_message, container="synthesis", metadata=synthesis_metadata, icon="check-circle"):
+                yield chunk
         except Exception as e:
             logger.warning(f"Synthesis failed: {e}")
-            yield ToolProgress.fail("synthesis", f"Synthesis failed, providing basic summary", error=str(e), visual=VisualTreatment.ERROR)
+            for chunk in progress(f"Synthesis failed, providing basic summary", container="synthesis", error=str(e), icon="exclamation-triangle"):
+                yield chunk
             # Fallback synthesis
             summary = f"Research on '{query}' completed with {len(state.all_findings)} findings across {state.iterations_completed} iterations. Quality score: {state.current_quality_score:.1%}. Manual analysis required due to synthesis error."
         
@@ -633,7 +647,8 @@ async def deep_research(
         
     except Exception as e:
         logger.error(f"Deep research failed: {str(e)}", exc_info=True)
-        yield ToolProgress.fail("research_execution", f"Research failed: {str(e)}", error=str(e), visual=VisualTreatment.ERROR)
+        for chunk in progress(f"Research failed: {str(e)}", container="research_execution", error=str(e), icon="exclamation-triangle"):
+            yield chunk
         
         # Even if there's an error, try to yield any results we found
         if 'state' in locals() and state.all_findings:

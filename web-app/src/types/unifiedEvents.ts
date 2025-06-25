@@ -176,59 +176,63 @@ export function getContainerIcon(event: UnifiedTimelineEvent): string {
 
 /**
  * Build container hierarchy from ALL events
- * No visibility filtering - that's handled separately
+ * Final response chunks are now excluded at the source
  */
 export function buildContainerHierarchy(events: UnifiedTimelineEvent[]): TimelineContainer[] {
-  const containers = new Map<string, TimelineContainer>()
-  const rootContainers: TimelineContainer[] = []
-  
-  // Sort events first for predictable processing
-  const sortedEvents = sortEventsSafely(events)
-  
-  for (const event of sortedEvents) {
+  const containers = new Map<string, TimelineContainer>();
+  const allEvents = sortEventsSafely(events);
+
+  // First pass: Create all containers from START events, ensuring no duplicates.
+  for (const event of allEvents) {
     if (isContainerStart(event)) {
-      // Create new container (visibility will be determined later)
-      const container: TimelineContainer = reactive({
-        id: event.call_id,
-        parentId: event.parent_call_id,
-        chunks: [event],
-        children: [],
-        title: getContainerTitle(event),
-        icon: getContainerIcon(event),
-        visible: true,  // Default to visible, will be filtered later
-        expandable: event.display_config?.expandable || false,
-        expanded: event.display_config?.start_expanded || false,
-        isComplete: false,
-        hasError: false
-      })
-      
-      containers.set(event.call_id, container)
-      
-      // Add to parent or root
-      if (event.parent_call_id && containers.has(event.parent_call_id)) {
-        containers.get(event.parent_call_id)!.children.push(container)
-      } else {
-        rootContainers.push(container)
+      if (!containers.has(event.call_id)) {
+        const container: TimelineContainer = reactive({
+          id: event.call_id,
+          parentId: event.parent_call_id,
+          chunks: [], // Chunks will be added in the third pass
+          children: [],
+          title: getContainerTitle(event),
+          icon: getContainerIcon(event),
+          visible: true,
+          expandable: event.display_config?.expandable || false,
+          expanded: event.display_config?.start_expanded || false,
+          isComplete: false,
+          hasError: false
+        });
+        containers.set(event.call_id, container);
       }
+    }
+  }
+
+  // Second pass: Link children to parents and identify the true root containers.
+  const rootContainers: TimelineContainer[] = [];
+  for (const container of containers.values()) {
+    if (container.parentId && containers.has(container.parentId)) {
+      // This is a child, add it to its parent.
+      containers.get(container.parentId)!.children.push(container);
     } else {
-      // Add to existing container
-      const container = containers.get(event.call_id)
-      if (container) {
-        container.chunks.push(event)
-        
-        // Update container state
-        if (event.stage === ChunkStage.END) {
-          container.isComplete = true
-        }
-        if (event.status === ChunkStatus.ERROR) {
-          container.hasError = true
-        }
+      // This is a true root container.
+      rootContainers.push(container);
+    }
+  }
+
+  // Third pass: Populate all containers with their corresponding chunks.
+  for (const event of allEvents) {
+    if (containers.has(event.call_id)) {
+      const container = containers.get(event.call_id)!;
+      container.chunks.push(event);
+
+      // Update container state as chunks are added.
+      if (event.stage === ChunkStage.END) {
+        container.isComplete = true;
       }
-      // Note: Silently ignore orphaned chunks (defensive programming)
+      if (event.status === ChunkStatus.ERROR) {
+        container.hasError = true;
+      }
     }
   }
   
-  return rootContainers
+  return rootContainers;
 }
 
 export function createUnifiedEvent(

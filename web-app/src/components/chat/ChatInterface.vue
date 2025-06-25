@@ -143,9 +143,10 @@ onUnmounted(() => {
 }
 
 .prose code {
-  background-color: #f3f4f6;
+  background-color: var(--code-bg-inline);
+  color: var(--code-text);
   padding: 0.2rem 0.4rem;
-  border-radius: 0.25rem;
+  border-radius: var(--code-radius);
   white-space: pre-wrap;
   word-wrap: break-word;
 }

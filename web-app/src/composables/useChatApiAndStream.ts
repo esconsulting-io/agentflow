@@ -5,13 +5,7 @@ import type { UnifiedMessage } from '@/types/unifiedEvents';
 import { useUniversalDisplay } from '@/composables/useUniversalDisplay';
 import { useUnifiedStream } from './useUnifiedStream';
 
-// Icons 
-import {
-  BeakerIcon,
-  SparklesIcon,
-  CpuChipIcon,
-  MagnifyingGlassIcon
-} from '@heroicons/vue/24/outline';
+// Legacy icon imports removed - StatusIndicator now uses backend-driven icons
 
 interface UseChatApiAndStreamOptions {
   messages: Ref<Message[]>;
@@ -56,53 +50,10 @@ export function useChatApiAndStream({
   const MAX_BUFFER_SIZE = 10 * 1024 * 1024; // Increased to 10MB for very long conversations
   const BUFFER_WARNING_SIZE = 5 * 1024 * 1024; // Warn at 5MB
 
-  // --- Simplified Indicator Logic - Backend-Driven ---
-  const setIndicator = (activityName: string | null, icon: string | null = null) => {
-    if (!activityName) { // Clearing the indicator
-      indicatorState.activity = null;
-      indicatorState.name = null;
-      indicatorState.iconComponent = null;
-      console.log('→ Cleared indicator');
-      return;
-    }
-
-    // Determine the icon component
-    let iconComponent = null;
-    if (icon) {
-      iconComponent = getIconComponent(icon);
-    } else {
-      // Simple icon mapping based on activity name
-      if (activityName.includes('Thinking') || activityName.includes('thinking')) {
-        iconComponent = SparklesIcon;
-      } else if (activityName.includes('Planning') || activityName.includes('planning')) {
-        iconComponent = SparklesIcon;
-      } else if (activityName.includes('Reflection') || activityName.includes('reflection')) {
-        iconComponent = SparklesIcon;
-      } else if (activityName.toLowerCase().includes('agent')) {
-        iconComponent = CpuChipIcon;
-      } else if (activityName.toLowerCase().includes('knowledge') || activityName.toLowerCase().includes('search')) {
-        iconComponent = MagnifyingGlassIcon;
-      } else {
-        iconComponent = BeakerIcon;
-      }
-    }
-
-    indicatorState.activity = activityName;
-    indicatorState.name = activityName;
-    indicatorState.iconComponent = iconComponent;
-    
-    console.log('→ Set indicator:', { name: activityName, icon, iconComponent: iconComponent?.name });
-  };
-
-  // Backend controls all status updates - no hardcoded freeze needed
-
-  // Initialize unified stream processor
-  const { processChunk, setStatusCallback } = useUnifiedStream();
+  // --- Legacy indicator logic removed - StatusIndicator now works directly with message chunks ---
   
-  // Connect status indicator to unified processor
-  setStatusCallback((name: string | null, icon?: string) => {
-    setIndicator(name, icon)
-  });
+  // Initialize unified stream processor
+  const { processChunk } = useUnifiedStream();
 
   // --- UNIFIED Stream Processing Logic - Updated for New Event Structure ---
   const handleStreamChunk = (data: any, targetMessage: Message) => {
@@ -263,9 +214,7 @@ export function useChatApiAndStream({
                                   const lastBoundary = buffer.lastIndexOf('\n\n');
                                   buffer = processBuffer(buffer.substring(0, lastBoundary >= 0 ? lastBoundary : undefined), assistantMessageReactive);
                               }
-                              if (!hasFinalContentStarted.value && indicatorState.name !== null && activePrimaryToolCalls.size === 0) { // If a tool was active but no content came after
-                                  setIndicator(null, null); 
-                              }
+                                  // Legacy indicator clearing removed - StatusIndicator manages its own state
                               break; // Exit stream reading loop
                           }
                           // Dynamic buffer management for very long conversations
@@ -348,6 +297,5 @@ export function useChatApiAndStream({
     sendMessage,
     prettyPrint,
     clearPendingIndicator,
-    setIndicator,
   };
 }

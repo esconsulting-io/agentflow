@@ -11,8 +11,7 @@ Perfect for testing frontend flexible server-side rendering capabilities.
 import asyncio
 from typing import AsyncGenerator, Any
 
-# DISABLED: This mock tool needs updating to new progress system
-# from framework import tool, progress
+from framework import tool, progress
 
 
 @tool(

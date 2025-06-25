@@ -134,12 +134,6 @@ class ToolExecutor:
         except (json.JSONDecodeError, ValidationError) as e:
             return None, ToolValidationError(f"Invalid arguments for '{tool_name}': {e}", tool_name)
 
-
-
-
-
-
-
     async def execute_tool(
         self,
         tool_name: str,
@@ -280,7 +274,7 @@ class ToolExecutor:
             # Emit appropriate end chunks based on execution type
             # Skip for sub-agents - they handle their own container emission via wrapper
             if tool_instance.callable_type != ExecutionType.SUB_AGENT:
-                await self._emit_end_chunks(tool_instance, execution_context, llm_tool_call_id)
+                await self._emit_end_chunks(tool_instance, execution_context, llm_tool_call_id, final_result_for_agent_history)
 
         except Exception as e:
             # Calculate duration even for failed tools for analytics
@@ -334,9 +328,9 @@ class ToolExecutor:
                 agent_instance = tool_instance.func.__self__
                 if hasattr(agent_instance, 'config') and hasattr(agent_instance.config, 'icon'):
                     tool_container_icon = agent_instance.config.icon or tool_container_icon
-            container_title = f"{tool_name.title()} Agent"
+            container_title = tool_name.title()
         else:
-            container_title = f"{tool_name.title()} Tool"
+            container_title = tool_name.title()
         
         # Emit start chunk - minimal for sub-agents, full for tools
         start_chunk = MessageChunk.from_context(
@@ -444,21 +438,73 @@ class ToolExecutor:
         self,
         tool_instance: 'BaseTool',
         execution_context: ExecutionContext,
-        llm_tool_call_id: str
+        llm_tool_call_id: str,
+        final_result: Any = None
     ) -> None:
         """Emit appropriate end chunks based on tool type."""
         if not self.stream_handler:
             return
             
+        # Import progress helper for container cleanup
+        from framework.streaming.progress import _emit_progress_container_end_chunks
+        
+        # Emit END chunks for any active progress containers first
+        progress_end_chunks = _emit_progress_container_end_chunks()
+        for chunk in progress_end_chunks:
+            await self._stream_chunk(chunk)
+            
         duration_ms = self._get_call_duration(llm_tool_call_id)
+        
+        # Determine status based on final result
+        status = self._determine_completion_status(final_result)
         
         end_chunk = MessageChunk.from_context(
             context=execution_context,
             stage=ChunkStage.END,
             state=ChunkState.COMPLETE,
+            status=status,
             display_config=self._get_end_chunk_config(tool_instance, duration_ms)
         )
         await self._stream_chunk(end_chunk)
+
+    def _determine_completion_status(self, final_result: Any) -> ChunkStatus:
+        """Determine the appropriate completion status based on the final result."""
+        if final_result is None:
+            return ChunkStatus.SUCCESS
+        
+        # Check if result is a dictionary with status information
+        if isinstance(final_result, dict):
+            # Check for explicit status field
+            status_field = final_result.get('status', '').lower()
+            if status_field:
+                if 'error' in status_field or 'fail' in status_field:
+                    return ChunkStatus.ERROR
+                elif 'warning' in status_field or 'warn' in status_field:
+                    return ChunkStatus.WARNING
+                elif 'partial' in status_field:
+                    return ChunkStatus.PARTIAL
+                elif 'success' in status_field or 'complete' in status_field:
+                    return ChunkStatus.SUCCESS
+            
+            # Check for error indicators
+            if final_result.get('error') or final_result.get('error_type'):
+                return ChunkStatus.ERROR
+            
+            # Check for warning indicators
+            if (final_result.get('warnings') or 
+                final_result.get('warning_count') or
+                final_result.get('issues')):
+                return ChunkStatus.WARNING
+            
+            # Check for partial result indicators
+            if (final_result.get('partial') or 
+                final_result.get('incomplete') or
+                final_result.get('partial_results')):
+                return ChunkStatus.PARTIAL
+        
+        # Default to success for all other cases
+        return ChunkStatus.SUCCESS
+
     def _get_end_chunk_config(self, tool_instance: 'BaseTool', duration_ms: Optional[int]) -> Dict[str, Any]:
         """Get end chunk configuration based on tool type."""
         is_sub_agent = tool_instance.callable_type == ExecutionType.SUB_AGENT
@@ -498,14 +544,34 @@ class ToolExecutor:
                     # Store last yielded value for non-chunk items
                     last_yielded_value = yielded_item
         except Exception as e:
-            # Tool raised an exception during streaming - handle gracefully and return error result
+            # Tool raised an exception during streaming - handle gracefully but mark as error
             self.logger.error(f"Tool '{tool_name}' raised exception during streaming: {e}")
-            # Return an error result instead of re-raising to allow agent to continue
-            return {
-                "error": str(e),
-                "error_type": type(e).__name__,
-                "message": f"Tool '{tool_name}' failed during execution"
-            }
+            
+            # Stream an error chunk to show the failure visually
+            if self.stream_handler:
+                error_chunk = MessageChunk.from_context(
+                    context=execution_context,
+                    stage=ChunkStage.RESULT,
+                    state=ChunkState.COMPLETE,
+                    status=ChunkStatus.ERROR,
+                    content={
+                        "error": str(e),
+                        "error_type": type(e).__name__,
+                        "message": f"Tool '{tool_name}' failed during execution"
+                    },
+                    display_config={
+                        "type": "error",
+                        "title": f"{tool_name.title()} Error",
+                        "icon": "x_circle",
+                        "expandable": True,
+                        "start_expanded": True,
+                        "show_header": True
+                    }
+                )
+                await self._stream_chunk(error_chunk)
+            
+            # Re-raise to be handled by main exception handler for agent communication
+            raise e
         
         # Use explicit result or fall back to last yielded value
         if final_result is None and last_yielded_value is not None:
@@ -542,13 +608,10 @@ class ToolExecutor:
                         final_response = extracted_response
                         
         except Exception as e:
-            # Sub-agent raised an exception during streaming - handle gracefully
+            # Sub-agent raised an exception during streaming - re-raise to be handled by main exception handler
             self.logger.error(f"Sub-agent '{tool_name}' raised exception during streaming: {e}")
-            return {
-                "error": str(e),
-                "error_type": type(e).__name__,
-                "message": f"Sub-agent '{tool_name}' failed during execution"
-            }
+            # Sub-agents handle their own error display, so just re-raise
+            raise e
         
         self.logger.info(f"Sub-agent '{tool_name}' completed with final response: {final_response[:100]}{'...' if len(final_response) > 100 else ''}")
         return final_response

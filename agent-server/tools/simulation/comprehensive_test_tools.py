@@ -33,17 +33,36 @@ async def mock_success_tool(duration: float = 2.0, progress_steps: int = 3) -> A
         duration: How long the tool should run (seconds)
         progress_steps: Number of progress updates to emit
     """
-    step_duration = duration / progress_steps
+    step_duration = duration / (progress_steps + 2)  # +2 for setup and cleanup phases
     
+    # Phase 1: Setup (using container grouping)
+    for chunk in progress("Initializing system...", container="setup"):
+        yield chunk
+    await asyncio.sleep(step_duration)
+    for chunk in progress("Loading configuration...", container="setup"):
+        yield chunk
+    await asyncio.sleep(step_duration / 2)
+    
+    # Phase 2: Main processing (using container grouping)
     for i in range(progress_steps):
-        yield progress(f"Processing step {i+1} of {progress_steps}...", icon="clock")
+        for chunk in progress(f"Processing step {i+1} of {progress_steps}...", container="processing"):
+            yield chunk
         await asyncio.sleep(step_duration)
+    
+    # Phase 3: Cleanup (using container grouping)
+    for chunk in progress("Finalizing results...", container="cleanup"):
+        yield chunk
+    await asyncio.sleep(step_duration / 2)
+    for chunk in progress("Cleaning up resources...", container="cleanup"):
+        yield chunk
+    await asyncio.sleep(step_duration / 2)
     
     yield {
         "status": "success",
-        "message": "Tool completed successfully",
+        "message": "Tool completed successfully with container grouping",
         "processed_steps": progress_steps,
         "total_duration": duration,
+        "containers_used": ["setup", "processing", "cleanup"],
         "timestamp": datetime.now().isoformat()
     }
 

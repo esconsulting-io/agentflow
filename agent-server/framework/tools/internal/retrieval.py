@@ -39,7 +39,8 @@ async def retrieval(
         return
     
     # Phase 1: Knowledge Base Discovery
-    yield progress("Discovering available knowledge bases...", icon="database")
+    for chunk in progress("Discovering available knowledge bases...", container="retrieval", icon="database"):
+        yield chunk
     
     # Get knowledge bases for this agent
     if hasattr(agent, 'get_available_knowledge_managers'):
@@ -61,10 +62,12 @@ async def retrieval(
         return
     
     # Phase 2: Query Processing
-    yield progress(f"Processing query for {len(available_kbs)} knowledge bases...", icon="cog")
+    for chunk in progress(f"Processing query for {len(available_kbs)} knowledge bases...", container="retrieval", icon="cog"):
+        yield chunk
     
     # Phase 3: Knowledge Base Search
-    yield progress("Searching knowledge bases...", icon="magnifying-glass")
+    for chunk in progress("Searching knowledge bases...", container="retrieval", icon="magnifying-glass"):
+        yield chunk
     
     all_documents = []
     kb_names_searched = []
@@ -82,7 +85,8 @@ async def retrieval(
             continue
     
     # Phase 4: Result Processing
-    yield progress("Processing and ranking results...", icon="list")
+    for chunk in progress("Processing and ranking results...", container="retrieval", icon="list"):
+        yield chunk
     
     # Sort by relevance score if available
     if all_documents and hasattr(all_documents[0], 'score'):
@@ -92,7 +96,8 @@ async def retrieval(
     final_documents = all_documents[:top_k]
     
     # Phase 5: Context Integration
-    yield progress("Integrating results with conversation context...", icon="puzzle-piece")
+    for chunk in progress("Integrating results with conversation context...", container="retrieval", icon="puzzle-piece"):
+        yield chunk
     
     # Prepare rich JSON result instead of formatted string
     if not final_documents:
@@ -129,7 +134,8 @@ async def retrieval(
         }
     
     # Complete progress
-    yield progress(f"Retrieval completed - Found {len(final_documents)} relevant documents", icon="check-circle")
+    for chunk in progress(f"Retrieval completed - Found {len(final_documents)} relevant documents", container="retrieval", icon="check-circle"):
+        yield chunk
     
     # Return natural result format - ToolExecutor will handle wrapping
     yield result 

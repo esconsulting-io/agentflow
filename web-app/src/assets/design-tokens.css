@@ -11,6 +11,7 @@
   /* PRIMARY GRAYS (most used) */
   --gray-50: #f9fafb;     /* Backgrounds, subtle fills */
   --gray-100: #f3f4f6;    /* Code blocks, disabled states */
+  --gray-150: #eeeff1;    /* Inline code backgrounds - between 100 and 200 */
   --gray-200: #e5e7eb;    /* Borders, dividers */
   --gray-300: #d1d5db;    /* Inactive borders */
   --gray-400: #9ca3af;    /* Secondary icons */
@@ -55,10 +56,9 @@
   --text-inverse: #ffffff;              /* Text on dark backgrounds */
 
   /* BACKGROUND COLORS */
-  --bg-primary: #ffffff;                /* Main surfaces */
-  --bg-secondary: var(--gray-50);       /* Secondary surfaces */
-  --bg-tertiary: var(--gray-100);       /* Code blocks */
-  --bg-stage: rgba(249, 250, 251, 0.7); /* Stage blocks - bg-gray-50/70 */
+--bg-primary: #ffffff;                /* Main surfaces */
+--bg-secondary: var(--gray-50);       /* Secondary surfaces */
+--bg-stage: rgba(249, 250, 251, 0.7); /* Stage blocks - bg-gray-50/70 */
 
   /* BORDER COLORS */
   --border-primary: var(--gray-200);    /* Main borders */
@@ -275,6 +275,16 @@
   --nested-margin-left: var(--space-4);
   --nested-border-left: 2px solid var(--border-primary);
   --nested-padding-left: var(--space-3);
+
+  /* CODE AND JSON STYLING TOKENS */
+--code-bg: var(--gray-100);           /* Background for code blocks and JSON content - slightly darker */
+--code-bg-inline: var(--gray-150);    /* Background for inline code elements */
+--code-text: var(--text-secondary);   /* Text color for code content - slightly muted */
+--code-border: var(--gray-200);       /* Border color for code blocks - subtle border */
+--code-padding: var(--space-2);       /* Padding inside code blocks - tighter padding */
+--code-radius: var(--radius-md);      /* Border radius for code blocks */
+--code-font-size: var(--text-sm);     /* 14px - good balance of compact and readable */
+--code-line-height: var(--leading-tight); /* Line height for code content - tighter for readability */
 }
 
 /* ============================================================================
@@ -384,4 +394,6 @@
   .animate-pulse {
     animation: none;
   }
-} 
+}
+
+ 

@@ -214,10 +214,10 @@ const toggleExpanded = () => {
           <!-- JSON Content -->
           <div 
             v-if="!shouldShowExpandable || isExpanded"
-            class="p-4"
+            class="json-container"
           >
-            <div class="bg-gray-50 border border-gray-200 rounded-lg p-3 max-h-96 overflow-y-auto">
-              <pre class="text-sm text-gray-800 whitespace-pre-wrap break-words font-mono"><code>{{ displayContent }}</code></pre>
+            <div class="json-code-block">
+              <pre class="json-pre"><code class="json-code">{{ displayContent }}</code></pre>
             </div>
           </div>
         </div>
@@ -297,23 +297,79 @@ const toggleExpanded = () => {
 }
 
 .prose :deep(code:not(.hljs)) { 
-  @apply bg-gray-100 text-gray-800 px-1 py-0.5 rounded text-xs font-mono;
+  background-color: var(--code-bg-inline);
+  color: var(--code-text);
+  padding: 0.25rem 0.125rem;
+  border-radius: var(--code-radius);
+  font-size: var(--text-xs);
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Consolas, "Liberation Mono", Menlo, monospace;
 }
 
 .prose :deep(pre.hljs) {
-  @apply bg-gray-50 border border-gray-200 rounded-lg p-3 text-xs font-mono overflow-x-auto;
+  background-color: var(--bg-tertiary);
+  border: 1px solid var(--border-primary);
+  border-radius: var(--radius-lg);
+  padding: var(--space-3);
+  font-size: var(--text-xs);
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Consolas, "Liberation Mono", Menlo, monospace;
+  overflow-x: auto;
 }
 
 .json-display {
   @apply w-full;
 }
 
-.json-display pre {
-  @apply font-mono text-xs leading-relaxed;
+/* JSON Container with Design Tokens */
+.json-container {
+  padding: var(--padding-card);
 }
 
-.json-display code {
-  @apply text-gray-800;
+.json-code-block {
+  background-color: var(--code-bg);
+  border: 1px solid var(--code-border);
+  border-radius: var(--code-radius);
+  padding: var(--code-padding);
+  max-height: 24rem; /* 384px - preserve max-height */
+  overflow-y: auto;
+  
+  /* Custom scrollbar using design tokens */
+  scrollbar-width: thin;
+  scrollbar-color: var(--text-muted) var(--bg-secondary);
+}
+
+.json-code-block::-webkit-scrollbar {
+  width: 6px;
+}
+
+.json-code-block::-webkit-scrollbar-track {
+  background: var(--bg-secondary);
+  border-radius: var(--radius-sm);
+}
+
+.json-code-block::-webkit-scrollbar-thumb {
+  background: var(--text-muted);
+  border-radius: var(--radius-sm);
+}
+
+.json-code-block::-webkit-scrollbar-thumb:hover {
+  background: var(--text-tertiary);
+}
+
+.json-pre {
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Consolas, "Liberation Mono", Menlo, monospace;
+  font-size: var(--text-sm);
+  line-height: var(--leading-relaxed);
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-words;
+  overflow-wrap: break-word;
+}
+
+.json-code {
+  color: var(--text-primary);
+  background: transparent;
+  font-family: inherit;
+  font-size: inherit;
 }
 
 .error-display {

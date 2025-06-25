@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, watchEffect } from 'vue';
 import type { Message } from '@/composables/useChatState';
 import { XCircleIcon } from '@heroicons/vue/24/outline';
 import { SparklesIcon as SparklesIconSolid } from '@heroicons/vue/24/solid';
@@ -17,15 +17,27 @@ const props = defineProps<{
   isInitialLoading: boolean;
 }>();
 
-// REMOVED: emit - unused variable
+// Check if we have timeline events (for showing in expandable StatusIndicator)
+const hasTimelineEvents = computed(() => {
+  return props.events && props.events.length > 0;
+});
 
-// Show status indicator only for last assistant message
-const showStatusIndicator = computed(() => props.isLastMessage && props.message.role === 'assistant');
+// Show status indicator for all assistant messages that have timeline events
+const showStatusIndicator = computed(() => 
+  props.message.role === 'assistant' && hasTimelineEvents.value
+);
 
 const isMessageComplete = computed(() => {
   if (!props.events || props.events.length === 0) return false;
   // Message is complete if it has an END chunk
   return props.events.some(e => e.stage === 'end');
+});
+
+// Extract final response content for display
+const finalResponseContent = computed(() => {
+  // Final response is now accumulated directly in message.content
+  // (final response chunks are excluded from timeline events)
+  return props.message.content || '';
 });
 </script>
 
@@ -49,24 +61,29 @@ const isMessageComplete = computed(() => {
       </div>
       
       <div class="flex-1 space-y-4">
-        <!-- Status Indicator -->
+        <!-- Status Indicator with Timeline Content -->
         <StatusIndicator 
           v-if="showStatusIndicator"
           :events="events"
           :isMessageComplete="isMessageComplete"
           :isInitialLoading="isInitialLoading"
-        />
+        >
+          <template #timeline-content>
+            <!-- Timeline content goes inside the expandable StatusIndicator -->
+            <MessageTimeline
+              v-if="hasTimelineEvents"
+              :events="events"
+              :prettyPrintFn="prettyPrintFn"
+            />
+          </template>
+        </StatusIndicator>
         
-        <!-- Message Timeline - Timeline events or content -->
-        <MessageTimeline
-          :message="message"
-          :prettyPrintFn="prettyPrintFn"
-        />
-        
-        <!-- Fallback content display if no timeline events -->
-        <div v-if="!message.unifiedEvents?.length && message.content" 
-             class="prose prose-gray max-w-none" 
-             v-html="getMarkedContent(message.content || '')">
+        <!-- Final Response Content -->
+        <div 
+          v-if="finalResponseContent" 
+          class="prose prose-gray max-w-none final-response" 
+          v-html="getMarkedContent(finalResponseContent)"
+        >
         </div>
       </div>
     </div>
@@ -89,6 +106,21 @@ const isMessageComplete = computed(() => {
   color: #374151;
   line-height: 1.625;
   max-width: none !important;
+}
+
+/* Enhanced styling for final response text */
+.final-response {
+  margin-top: var(--space-6); /* Add spacing above final response */
+}
+
+/* Override all paragraph styling to match user messages */
+.final-response :deep(p),
+.prose.final-response :deep(p) {
+  font-size: 1rem !important; /* Match user message font size */
+  line-height: 1.5 !important; /* Match user message line height */
+  color: #111827 !important; /* Match user message color (text-gray-900) */
+  font-weight: 400 !important; /* Match user message font weight */
+  margin-bottom: 0.75rem !important;
 }
 
 .prose :deep(h1) { 
@@ -115,10 +147,13 @@ const isMessageComplete = computed(() => {
   margin-top: 0.75rem;
 }
 
+/* Base prose paragraph styling - fallback */
 .prose :deep(p) { 
   margin-bottom: 0.75rem;
-  line-height: 1.625;
-  color: #374151;
+  line-height: 1.5 !important; /* Updated to match user message */
+  color: #111827 !important; /* Updated to match user message (text-gray-900) */
+  font-size: 1rem !important; /* Updated to match user message */
+  font-weight: 400 !important; /* Updated to match user message */
 }
 
 .prose :deep(ul), .prose :deep(ol) { 
@@ -140,23 +175,24 @@ const isMessageComplete = computed(() => {
 }
 
 .prose :deep(code:not(.hljs)) { 
-  background-color: #f3f4f6;
-  color: #374151;
+  background-color: var(--code-bg-inline);
+  color: var(--code-text);
   padding: 0.125rem 0.375rem;
-  border-radius: 0.25rem;
-  font-size: 0.875rem;
+  border-radius: var(--code-radius);
+  font-size: var(--code-font-size);
   font-family: ui-monospace, SFMono-Regular, "SF Mono", Consolas, "Liberation Mono", Menlo, monospace;
 }
 
 .prose :deep(pre.hljs) {
-  background-color: #f9fafb;
-  border: 1px solid #e5e7eb;
-  color: #374151;
-  padding: 1rem;
-  border-radius: 0.75rem;
+  background-color: var(--code-bg);
+  border: 1px solid var(--code-border);
+  color: var(--code-text);
+  padding: var(--code-padding);
+  border-radius: var(--code-radius);
   margin: 1rem 0;
-  font-size: 0.875rem;
+  font-size: var(--code-font-size);
   font-family: ui-monospace, SFMono-Regular, "SF Mono", Consolas, "Liberation Mono", Menlo, monospace;
+  line-height: var(--code-line-height);
   overflow-x: auto;
   box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.1), 0 1px 2px 0 rgba(0, 0, 0, 0.06);
 }
@@ -189,6 +225,6 @@ const isMessageComplete = computed(() => {
 
 /* User message styling preservation */
 .bg-gray-100 {
-  background-color: #f3f4f6;
+  background-color: var(--bg-secondary);
 }
 </style> 

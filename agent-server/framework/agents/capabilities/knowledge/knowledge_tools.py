@@ -41,7 +41,8 @@ async def knowledge_search(
     
     try:
         # Phase 1: Knowledge Base Discovery
-        yield progress("Discovering available knowledge bases...", icon="database")
+        for chunk in progress("Discovering available knowledge bases...", icon="database"):
+            yield chunk
         
         # Get all knowledge managers
         managers = KnowledgeBaseRegistry.all_managers()
@@ -50,7 +51,8 @@ async def knowledge_search(
             return
         
         # Phase 2: Multi-KB Search
-        yield progress(f"Searching {len(managers)} knowledge base(s)...", icon="magnifying-glass")
+        for chunk in progress(f"Searching {len(managers)} knowledge base(s)...", icon="magnifying-glass"):
+            yield chunk
         
         # Search all knowledge bases
         all_documents = []
@@ -68,7 +70,8 @@ async def knowledge_search(
                 continue
         
         # Phase 3: Result Processing
-        yield progress("Processing and ranking results...", icon="list")
+        for chunk in progress("Processing and ranking results...", icon="list"):
+            yield chunk
         
         # Sort by relevance and limit results
         all_documents.sort(key=lambda doc: getattr(doc, 'score', 0), reverse=True)
@@ -94,13 +97,14 @@ async def knowledge_search(
         }
         
         # Phase 4: Search Complete
-        yield progress(f"Found {len(final_results)} relevant documents from {len(kb_names_searched)} knowledge base(s)", 
+        for chunk in progress(f"Found {len(final_results)} relevant documents from {len(kb_names_searched)} knowledge base(s)", 
                       icon="check-circle",
                       metadata={
                           "documents_found": len(final_results),
                           "total_found": len(all_documents),
                           "kb_count": len(kb_names_searched)
-                      })
+                      }):
+            yield chunk
         
         yield result
         

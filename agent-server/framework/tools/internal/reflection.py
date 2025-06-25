@@ -51,7 +51,8 @@ async def reflection(
         return
     
     # Single phase: Assessment with optional critique
-    yield progress("Assessing response adequacy and generating critique if needed...", icon="mirror")
+    for chunk in progress("Assessing response adequacy and generating critique if needed...", container="reflection", icon="mirror"):
+        yield chunk
     
     # Prepare conversation context
     conversation_text = ""
@@ -133,7 +134,8 @@ async def reflection(
     }
     
     # Complete progress
-    yield progress("Assessment completed", icon="check-circle")
+    for chunk in progress("Assessment completed", container="reflection", icon="check-circle"):
+        yield chunk
     
     # Return natural result format - ToolExecutor will handle wrapping
     yield result

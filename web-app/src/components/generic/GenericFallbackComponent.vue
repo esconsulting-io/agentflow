@@ -67,7 +67,7 @@ const accentColorClass = computed(() => {
       
       <!-- Object Content -->
       <div v-else-if="structuredResult" class="json-display">
-        <pre class="bg-gray-50 border border-gray-200 rounded-lg p-3 text-xs overflow-x-auto"><code>{{ JSON.stringify(structuredResult, null, 2) }}</code></pre>
+        <pre class="json-fallback-content"><code>{{ JSON.stringify(structuredResult, null, 2) }}</code></pre>
       </div>
       
       <!-- Empty Content -->
@@ -98,5 +98,15 @@ const accentColorClass = computed(() => {
 
 .json-display code {
   @apply text-gray-800;
+}
+
+.json-fallback-content {
+  background-color: var(--bg-tertiary);
+  border: 1px solid var(--border-primary);
+  border-radius: var(--radius-lg);
+  padding: var(--space-3);
+  font-size: var(--text-xs);
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Consolas, "Liberation Mono", Menlo, monospace;
+  overflow-x: auto;
 }
 </style> 

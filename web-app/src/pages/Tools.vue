@@ -247,7 +247,7 @@ onMounted(() => {
                   <div v-if="tool.input_schema_openai?.properties">
                     <h4 class="text-sm font-medium text-gray-700 mb-2">Parameters</h4>
                     <div class="bg-gray-50 rounded-lg p-3 border border-gray-200">
-                      <pre class="text-xs text-gray-700 overflow-x-auto">{{ JSON.stringify(tool.input_schema_openai.properties, null, 2) }}</pre>
+                      <pre style="font-size: var(--code-font-size); color: var(--code-text);" class="overflow-x-auto">{{ JSON.stringify(tool.input_schema_openai.properties, null, 2) }}</pre>
                     </div>
                   </div>
                   

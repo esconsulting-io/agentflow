@@ -83,7 +83,9 @@ export const useIconSystem = () => {
             'queue_list': IconName.QUEUE_LIST,
             'play': IconName.PLAY,
             'beaker': IconName.BEAKER,
-            'tool': IconName.BEAKER,
+            'tool': IconName.WRENCH_SCREWDRIVER,
+            'wrench_screwdriver': IconName.WRENCH_SCREWDRIVER,
+            'wrench': IconName.WRENCH_SCREWDRIVER,
             'calculator': IconName.CALCULATOR,
             'cloud': IconName.CLOUD,
             'cpu_chip': IconName.CPU_CHIP,
@@ -97,8 +99,6 @@ export const useIconSystem = () => {
             'cloud_arrow_up': IconName.CLOUD_ARROW_UP,
             'weather': IconName.CLOUD_ARROW_UP,
             'forecast': IconName.CLOUD_ARROW_UP,
-            'wrench_screwdriver': IconName.WRENCH_SCREWDRIVER,
-            'wrench': IconName.WRENCH_SCREWDRIVER,
             'rectangle_group': IconName.RECTANGLE_GROUP,
             'chevron_down': IconName.CHEVRON_DOWN,
             'chevron_right': IconName.CHEVRON_RIGHT,
@@ -108,7 +108,7 @@ export const useIconSystem = () => {
         };
         
         const normalized = mapping[backendName.toLowerCase()];
-        return normalized || IconName.BEAKER; // Fallback to generic tool icon
+        return normalized || IconName.WRENCH_SCREWDRIVER; // Fallback to generic tool icon
     };
     
     /**

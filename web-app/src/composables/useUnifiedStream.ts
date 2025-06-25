@@ -12,42 +12,6 @@ import { ChunkStage, ChunkState, ChunkStatus, ExecutionType } from '@/types/enum
 
 export function useUnifiedStream() {
   
-  // Status indicator callback - will be set by the calling component
-  let statusIndicatorCallback: ((name: string | null, icon?: string) => void) | null = null
-  
-  /**
-   * Set status indicator callback
-   */
-  const setStatusCallback = (callback: (name: string | null, icon?: string) => void) => {
-    statusIndicatorCallback = callback
-  }
-  
-  /**
-   * Update status indicator
-   */
-  const updateStatusIndicator = (callName: string, callType: ExecutionType) => {
-    if (statusIndicatorCallback) {
-      // Format display name based on execution type and call name
-      let displayName = callName
-      if (callType === ExecutionType.TOOL) {
-        displayName = `🔧 ${callName}`
-      } else if (callType === ExecutionType.SUB_AGENT) {
-        displayName = `🤖 ${callName}`
-      }
-      
-      statusIndicatorCallback(displayName, callName)
-    }
-  }
-  
-  /**
-   * Clear status indicator  
-   */
-  const clearStatusIndicator = () => {
-    if (statusIndicatorCallback) {
-      statusIndicatorCallback(null)
-    }
-  }
-  
   /**
    * THE UNIVERSAL CHUNK PROCESSOR - Fixed for Flattened Structure!
    * 
@@ -62,16 +26,6 @@ export function useUnifiedStream() {
     
     const event = convertChunkToEvent(chunk)
     addEventToMessage(event, message)
-    
-    // Update status indicator for start phases
-    if (chunk.stage === ChunkStage.START) {
-      updateStatusIndicator(chunk.call_name, chunk.call_type as ExecutionType)
-    }
-    
-    // Clear status indicator for completed phases
-    if (chunk.status === ChunkStatus.SUCCESS || chunk.stage === ChunkStage.END) {
-      clearStatusIndicator()
-    }
   }
   
   /**
@@ -100,10 +54,26 @@ export function useUnifiedStream() {
   
   /**
    * Add event to message, handling content accumulation
-   * Fixed: Proper content accumulation for agent responses
+   * Fixed: Exclude final response chunks from timeline events entirely
    */
   const addEventToMessage = (event: UnifiedTimelineEvent, message: UnifiedMessage): void => {
-    // Accumulate text content for agent responses only
+    // Check if this is a final response chunk
+    const isFinalResponse = 
+      event.display_config?.show_in_timeline === false ||
+      (typeof event.content === 'object' && event.content?._is_final_response === true)
+    
+    // Process final response chunks for content accumulation but DON'T add to timeline
+    if (isFinalResponse && event.call_type === ExecutionType.AGENT && event.stage === ChunkStage.RESULT) {
+      // Extract final response content
+      if (typeof event.content === 'object' && event.content?.final_response) {
+        message.content = event.content.final_response
+        console.log(`[UnifiedStream] Set final response content: "${message.content.substring(0, 100)}..."`)
+      }
+      // Don't add final response chunks to timeline events
+      return
+    }
+    
+    // For non-final response chunks, accumulate streaming content as before
     if (event.call_type === ExecutionType.AGENT && 
         event.stage === ChunkStage.RESULT && 
         event.display_config?.type === 'text') {
@@ -116,10 +86,13 @@ export function useUnifiedStream() {
       // Append new content to existing message content
       message.content = (message.content || '') + newContent
       
-      console.log(`[UnifiedStream] Appended content: "${newContent}" (total length: ${message.content.length})`)
+      console.log(`[UnifiedStream] Appended streaming content: "${newContent}" (total length: ${message.content.length})`)
     }
 
-    // Add event to timeline
+    // Add all non-final-response events to timeline
+    if (!message.events) {
+      message.events = []
+    }
     message.events.push(event)
     
     console.log(`[UnifiedStream] Added timeline event: ${event.stage} (${event.status}) for call ${event.call_id}`)
@@ -139,8 +112,6 @@ export function useUnifiedStream() {
   }
   
   return {
-    processChunk,
-    setStatusCallback,
-    clearStatusIndicator
+    processChunk
   }
 } 

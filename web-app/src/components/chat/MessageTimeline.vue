@@ -6,14 +6,14 @@ import UnifiedTimeline from '@/components/shared/timeline/UnifiedTimeline.vue';
 
 // --- Props ---
 const props = defineProps<{
-  message: Message;
+  events: any[];
   prettyPrintFn: (data: any) => string;
 }>();
 
 // Use UnifiedTimeline for all timeline events - no more displayableEvents!
 const unifiedEvents = computed(() => {
   // Get events from the unified timeline system instead of legacy displayableEvents
-  return props.message.unifiedEvents || [];
+  return props.events || [];
 });
 </script>
 
@@ -23,12 +23,6 @@ const unifiedEvents = computed(() => {
     v-if="unifiedEvents.length > 0"
     :events="unifiedEvents"
   />
-  
-  <!-- Fallback content display if no timeline events -->
-  <div v-else-if="message.content" 
-       class="prose prose-gray max-w-none" 
-       v-html="getMarkedContent(message.content)">
-  </div>
 </template>
 
 <style scoped>
@@ -88,23 +82,24 @@ const unifiedEvents = computed(() => {
 }
 
 .prose :deep(code:not(.hljs)) { 
-  background-color: #f3f4f6;
-  color: #374151;
+  background-color: var(--code-bg-inline);
+  color: var(--code-text);
   padding: 0.125rem 0.375rem;
-  border-radius: 0.25rem;
-  font-size: 0.875rem;
+  border-radius: var(--code-radius);
+  font-size: var(--code-font-size);
   font-family: ui-monospace, SFMono-Regular, "SF Mono", Consolas, "Liberation Mono", Menlo, monospace;
 }
 
 .prose :deep(pre.hljs) {
-  background-color: #f9fafb;
-  border: 1px solid #e5e7eb;
-  color: #374151;
-  padding: 1rem;
-  border-radius: 0.75rem;
+  background-color: var(--code-bg);
+  border: 1px solid var(--code-border);
+  color: var(--code-text);
+  padding: var(--code-padding);
+  border-radius: var(--code-radius);
   margin: 1rem 0;
-  font-size: 0.875rem;
+  font-size: var(--code-font-size);
   font-family: ui-monospace, SFMono-Regular, "SF Mono", Consolas, "Liberation Mono", Menlo, monospace;
+  line-height: var(--code-line-height);
   overflow-x: auto;
   box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.1), 0 1px 2px 0 rgba(0, 0, 0, 0.06);
 }
@@ -133,5 +128,16 @@ const unifiedEvents = computed(() => {
 .prose :deep(em) { 
   font-style: italic;
   color: #374151;
+}
+
+/* Enhanced styling for final response text */
+.final-response-text {
+  margin-top: var(--space-6); /* Add spacing above final response */
+}
+
+.final-response-text :deep(p) {
+  font-size: var(--text-base); /* Increased from default to 16px */
+  line-height: var(--leading-relaxed);
+  color: var(--text-primary);
 }
 </style> 

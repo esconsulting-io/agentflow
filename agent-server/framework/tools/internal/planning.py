@@ -42,7 +42,8 @@ async def planning(
         return
     
     # Phase 1: Context Analysis
-    yield progress("Analyzing user query and conversation context...", icon="magnifying-glass")
+    for chunk in progress("Analyzing user query and conversation context...", container="planning", icon="magnifying-glass"):
+        yield chunk
     
     # Prepare conversation context
     conversation_text = ""
@@ -51,7 +52,8 @@ async def planning(
         conversation_text = format_conversation_history(normalized_history[-5:])  # Last 5 messages
     
     # Phase 2: Strategy Formulation
-    yield progress("Formulating planning strategy...", icon="lightbulb")
+    for chunk in progress("Formulating planning strategy...", container="planning", icon="lightbulb"):
+        yield chunk
     
     # Get planning configuration
     planning_config = agent.config.planning_config
@@ -73,7 +75,8 @@ async def planning(
                       else DEFAULT_PLANNING_PROMPT)
     
     # Phase 3: LLM Planning
-    yield progress("Generating plan using LLM...", icon="robot")
+    for chunk in progress("Generating plan using LLM...", container="planning", icon="robot"):
+        yield chunk
     
     # Prepare LLM messages
     system_prompt = agent.system_prompt
@@ -108,7 +111,8 @@ async def planning(
             response_content += chunk.choices[0].delta.content
     
     # Phase 4: Plan Validation
-    yield progress("Validating and structuring plan...", icon="check-circle")
+    for chunk in progress("Validating and structuring plan...", container="planning", icon="check-circle"):
+        yield chunk
     
     # Parse and validate response
     try:
@@ -132,7 +136,8 @@ async def planning(
         }
     
     # Phase 5: Plan Optimization
-    yield progress("Optimizing plan structure...", icon="cog")
+    for chunk in progress("Optimizing plan structure...", container="planning", icon="cog"):
+        yield chunk
     
     # Optimize plan steps (ensure they're properly formatted)
     if result["plan_steps"]:
@@ -142,7 +147,8 @@ async def planning(
         ]
     
     # Complete progress
-    yield progress(f"Planning completed - {'Generated plan' if result['requires_plan'] and result['plan_steps'] else 'No plan needed'}", icon="check-circle")
+    for chunk in progress(f"Planning completed - {'Generated plan' if result['requires_plan'] and result['plan_steps'] else 'No plan needed'}", container="planning", icon="check-circle"):
+        yield chunk
     
     # Return natural result format - ToolExecutor will handle wrapping
     yield result 

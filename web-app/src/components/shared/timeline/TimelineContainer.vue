@@ -1,17 +1,18 @@
 <template>
   <!-- Master Agent: Show content directly without container wrapper -->
   <div v-if="isMasterAgent" class="master-agent-content">
-    <!-- Nested Containers (Tools, Sub-agents) -->
-    <TimelineContainer 
+    <!-- Nested Containers -->
+    <div 
       v-for="child in container.children" 
       :key="child.id"
-      :container="child"
       class="nested-container"
-    />
-    
+    >
+      <TimelineContainer :container="child" />
+    </div>
+
     <!-- Block-Based Content Rendering -->
     <template v-for="block in blocks" :key="block.stage">
-      <div v-if="block.chunks.length > 0" class="content-block">
+      <div class="content-block">
         <div class="block-section">
           <div v-if="block.stage === 'input'" class="input-block">
             <div v-if="shouldShowBlockHeader(block)" class="block-header">
@@ -35,7 +36,7 @@
             </div>
           </div>
           
-          <div v-else-if="block.stage === 'result'" class="result-block">
+          <div v-else-if="block.stage === 'result' && !isMasterAgent" class="result-block">
             <div v-if="shouldShowBlockHeader(block)" class="block-header">
               <CheckCircleIcon class="block-icon" />
               <span class="block-title">Results</span>
@@ -56,45 +57,41 @@
   </div>
 
   <!-- Regular Containers: Show with wrapper -->
-  <div v-else class="timeline-container" :class="containerClasses">
+      <div v-else :class="containerClasses" class="timeline-container">
     <!-- Container Header -->
     <div 
       class="container-header"
-      :class="headerClasses"
-      @click="toggleExpanded"
+      :class="{ 'clickable': container.expandable }"
+      @click="toggleExpansion"
     >
       <div class="header-left">
-        <!-- Status Icon -->
-        <div class="status-icon" :class="statusIconClasses">
-          <component :is="statusIconComponent" class="w-4 h-4" />
+        <!-- Status Icon (hidden for completed static states) -->
+        <div v-if="shouldShowStatusIcon" class="status-icon" :class="headerIconClasses">
+          <component :is="containerIcon" class="w-4 h-4" />
         </div>
         
         <!-- Title -->
         <span class="container-title">{{ container.title }}</span>
-        
-        <!-- Duration Badge -->
-        <span v-if="serverDuration" class="duration-badge">{{ serverDuration }}</span>
       </div>
       
-      <!-- Expand/Collapse Arrow -->
-      <div v-if="container.expandable" class="expand-arrow" :class="{ 'rotated': isExpanded }">
-        <component :is="expandIconComponent" class="w-3.5 h-3.5" />
+      <div class="header-right">
+        <!-- Status Pill -->
+        <span v-if="statusPill.show" :style="statusPill.style" class="status-pill">
+          {{ statusPill.text }}
+        </span>
+        
+        <!-- Expand/Collapse Arrow -->
+        <div v-if="container.expandable" class="expand-arrow">
+          <component :is="expandIcon" class="w-3.5 h-3.5" />
+        </div>
       </div>
     </div>
-    
-    <!-- Container Content (Expandable) -->
+
+    <!-- Container Content -->
     <div v-if="shouldShowContent" class="container-content">
-      <!-- Nested Containers -->
-      <TimelineContainer 
-        v-for="child in container.children" 
-        :key="child.id"
-        :container="child"
-        class="nested-container"
-      />
-      
-      <!-- Block-Based Content Rendering (Same as Master Agent) -->
+      <!-- Block-Based Content Rendering with Nested Containers Interleaved -->
       <template v-for="block in blocks" :key="block.stage">
-        <div v-if="block.chunks.length > 0" class="content-block">
+        <div class="content-block">
           <div class="block-section">
             <div v-if="block.stage === 'input'" class="input-block">
               <div v-if="shouldShowBlockHeader(block)" class="block-header">
@@ -118,7 +115,7 @@
               </div>
             </div>
             
-            <div v-else-if="block.stage === 'result'" class="result-block">
+            <div v-else-if="block.stage === 'result' && !isMasterAgent" class="result-block">
               <div v-if="shouldShowBlockHeader(block)" class="block-header">
                 <CheckCircleIcon class="block-icon" />
                 <span class="block-title">Results</span>
@@ -135,6 +132,17 @@
             </div>
           </div>
         </div>
+        
+        <!-- Render Nested Containers after INPUT block -->
+        <template v-if="block.stage === 'input'">
+          <div 
+            v-for="child in container.children" 
+            :key="child.id"
+            class="nested-container"
+          >
+            <TimelineContainer :container="child" />
+          </div>
+        </template>
       </template>
     </div>
   </div>
@@ -146,7 +154,7 @@ import type { TimelineContainer } from '@/types/unifiedEvents'
 import { ChunkState, ChunkStatus } from '@/types/enums'
 
 import { useIconSystem } from '@/composables/useIconSystem'
-import { DocumentTextIcon, ClockIcon, CheckCircleIcon } from '@heroicons/vue/24/outline'
+import { DocumentTextIcon, ClockIcon, CheckCircleIcon, ChevronDownIcon, ChevronRightIcon } from '@heroicons/vue/24/outline'
 
 interface Props {
   container: TimelineContainer
@@ -209,38 +217,47 @@ const blocks = computed(() => {
   return Array.from(blockMap.values())
 })
 
-// Format block content (for input blocks)
-const formatBlockContent = (block: any): string => {
-  if (block.chunks.length === 0) return ''
-  const chunk = block.chunks[0]
-  return formatChunkContent(chunk)
-}
-
-// Format individual chunk content
+// Content display logic
 const formatChunkContent = (chunk: any): string => {
-  if (!chunk.content) return ''
+  const content = chunk.content
   
-  if (chunk.display_config?.type === 'json') {
-    try {
-      const content: any = typeof chunk.content === 'string' ? JSON.parse(chunk.content) : chunk.content
-      return JSON.stringify(content, null, 2)
-    } catch {
-      return JSON.stringify(chunk.content, null, 2)
-    }
+  if (!content) return ''
+  
+  // Handle nested content structure like {"content": "actual content"}
+  if (typeof content === 'object' && content.content) {
+    return String(content.content)
   }
   
-  return typeof chunk.content === 'string' ? chunk.content : JSON.stringify(chunk.content, null, 2)
+  // Handle direct content
+  if (typeof content === 'string') {
+    return content
+  }
+  
+  // Handle other object types
+  if (typeof content === 'object') {
+    return JSON.stringify(content, null, 2)
+  }
+  
+  return String(content)
 }
 
-// Check if block header should be shown based on display_config
+const formatBlockContent = (block: any): string => {
+  if (block.chunks.length === 1) {
+    return formatChunkContent(block.chunks[0])
+  }
+  
+  // Multiple chunks - combine them
+  return block.chunks.map((chunk: any) => formatChunkContent(chunk)).join('\n')
+}
+
 const shouldShowBlockHeader = (block: any): boolean => {
   // Check if any chunk in the block has show_header set to false
   const hasShowHeaderFalse = block.chunks.some((chunk: any) => 
     chunk.display_config?.show_header === false
   )
   
-  // For master agent result blocks, hide header if show_header is false
-  if (isMasterAgent.value && block.stage === 'result' && hasShowHeaderFalse) {
+  // Hide header if show_header is false
+  if (hasShowHeaderFalse) {
     return false
   }
   
@@ -256,6 +273,15 @@ const shouldShowContent = computed(() => {
   return !props.container.expandable || isExpanded.value;
 })
 
+// Should show status icon (hide for completed static states)
+const shouldShowStatusIcon = computed(() => {
+  const latestChunk = props.container.chunks[props.container.chunks.length - 1]
+  const currentState = latestChunk?.state
+  
+  // Hide icon for completed static states (success, error, warning)
+  return currentState === ChunkState.ACTIVE || !currentState
+})
+
 // Container styling classes - Backend-driven status styling
 const containerClasses = computed(() => {
   // Get the latest chunk to determine current state
@@ -264,9 +290,7 @@ const containerClasses = computed(() => {
   const currentStatus = latestChunk?.status
   
   return {
-    // Legacy classes for compatibility
-    'has-error': props.container.hasError,
-    'is-complete': props.container.isComplete,
+    // Container state classes
     'is-expandable': props.container.expandable,
     'is-expanded': isExpanded.value,
     
@@ -284,143 +308,142 @@ const containerClasses = computed(() => {
 })
 
 // Header styling classes
-const headerClasses = computed(() => ({
-  'clickable': props.container.expandable,
-  'has-error': props.container.hasError
-}))
+const headerIconClasses = computed(() => {
+  const latestChunk = props.container.chunks[props.container.chunks.length - 1]
+  return {
+    'icon-active': latestChunk?.state === ChunkState.ACTIVE,
+    'icon-complete': latestChunk?.state === ChunkState.COMPLETE,
+    'icon-error': latestChunk?.status === ChunkStatus.ERROR
+  }
+})
+
+// Dynamic container icon - resolves the icon name from the container prop
+const containerIcon = computed(() => {
+  return getIconComponent(props.container.icon);
+})
+
+// Dynamic expand icon based on expansion state
+const expandIcon = computed(() => {
+  return isExpanded.value ? ChevronDownIcon : ChevronRightIcon
+})
+
+// Status pill configuration based on actual backend data structure
+const statusPill = computed(() => {
+  const latestChunk = props.container.chunks[props.container.chunks.length - 1]
+  const currentStatus = latestChunk?.status
+  const currentState = latestChunk?.state
+  
+  if (!currentState) {
+    return { show: false, text: '', style: {} }
+  }
+  
+  // Helper to generate style object from tokens
+  const getPillStyle = (type: 'success' | 'error' | 'warning' | 'processing' | 'neutral') => {
+    switch (type) {
+      case 'success':
+        return {
+          backgroundColor: 'var(--status-success-bg)',
+          color: 'var(--status-success-text)',
+          border: '1px solid var(--status-success-border)'
+        }
+      case 'error':
+        return {
+          backgroundColor: 'var(--status-error-bg)',
+          color: 'var(--status-error-text)',
+          border: '1px solid var(--status-error-border)'
+        }
+      case 'warning':
+        return {
+          backgroundColor: 'var(--status-warning-bg)',
+          color: 'var(--status-warning-text)',
+          border: '1px solid var(--status-warning-border)'
+        }
+      case 'processing':
+         return {
+          backgroundColor: 'var(--status-processing-bg)',
+          color: 'var(--status-processing-text)',
+          border: '1px solid var(--status-processing-border)'
+        }
+      default: // Neutral / Complete
+        return {
+          backgroundColor: 'var(--gray-100)',
+          color: 'var(--gray-800)',
+          border: '1px solid var(--gray-200)'
+        }
+    }
+  }
+
+  // Priority 1: Show status-specific pills
+  if (currentStatus) {
+    switch (currentStatus) {
+      case ChunkStatus.SUCCESS:
+        return { show: true, text: 'Complete', style: getPillStyle('success') }
+      case ChunkStatus.ERROR:
+        return { show: true, text: 'Error', style: getPillStyle('error') }
+      case ChunkStatus.WARNING:
+        return { show: true, text: 'Warning', style: getPillStyle('warning') }
+      case ChunkStatus.PARTIAL: // Treat partial as a warning for now
+        return { show: true, text: 'Partial', style: getPillStyle('warning') }
+    }
+  }
+  
+  // Priority 2: Show state-based pills
+  switch (currentState) {
+    case ChunkState.ACTIVE:
+      return { show: true, text: 'Running', style: getPillStyle('processing') }
+    case ChunkState.COMPLETE:
+      return { show: true, text: 'Complete', style: getPillStyle('neutral') }
+    case ChunkState.CANCELLED:
+      return { show: true, text: 'Cancelled', style: getPillStyle('neutral') }
+    case ChunkState.TIMEOUT:
+      return { show: true, text: 'Timeout', style: getPillStyle('warning') }
+  }
+
+  return { show: false, text: '', style: {} }
+})
 
 // Toggle expansion
-function toggleExpanded() {
+const toggleExpansion = () => {
   if (props.container.expandable) {
-    isExpanded.value = !isExpanded.value;
-    props.container.expanded = isExpanded.value;
+    isExpanded.value = !isExpanded.value
   }
 }
 
-// Status icon component - Backend-driven with state/status awareness
-const statusIconComponent = computed(() => {
-  // Get the latest chunk to determine current state/status
-  const latestChunk = props.container.chunks[props.container.chunks.length - 1]
-  const currentState = latestChunk?.state
-  const currentStatus = latestChunk?.status
-  
-  // Priority 1: Use backend-provided icon from latest chunk
-  if (latestChunk?.display_config?.icon) {
-    return getIconComponent(latestChunk.display_config.icon)
+// Duration formatting
+const formatDuration = (durationMs: number): string => {
+  if (durationMs < 1000) {
+    return `${durationMs}ms`
+  } else if (durationMs < 60000) {
+    return `${(durationMs / 1000).toFixed(1)}s`
+  } else {
+    const minutes = Math.floor(durationMs / 60000)
+    const seconds = Math.floor((durationMs % 60000) / 1000)
+    return `${minutes}m ${seconds}s`
   }
-  
-  // Priority 2: Status-based icons
-  if (currentStatus === ChunkStatus.SUCCESS) return getIconComponent('check_circle')
-  if (currentStatus === ChunkStatus.ERROR) return getIconComponent('x_circle')
-  if (currentStatus === ChunkStatus.WARNING) return getIconComponent('exclamation_triangle')
-  
-  // Priority 3: State-based icons  
-  if (currentState === ChunkState.ACTIVE) return getIconComponent('clock')
-  if (currentState === ChunkState.COMPLETE) return getIconComponent('check_circle')
-  if (currentState === ChunkState.CANCELLED) return getIconComponent('x_mark')
-  if (currentState === ChunkState.TIMEOUT) return getIconComponent('clock')
-  
-  // Priority 4: Container icon from START chunk
-  const startChunk = props.container.chunks.find(c => c.stage === 'start')
-  if (startChunk?.display_config?.icon) {
-    return getIconComponent(startChunk.display_config.icon)
-  }
-  
-  // Priority 5: Legacy fallback
-  if (props.container.hasError) return getIconComponent('x_circle')
-  if (props.container.isComplete) return getIconComponent('check_circle')
-  return getIconComponent(props.container.icon || 'circle')
-})
-
-// Expand arrow icon component
-const expandIconComponent = computed(() => getIconComponent('chevron_right'))
-
-const statusIconClasses = computed(() => {
-  // Get the latest chunk to determine current state/status
-  const latestChunk = props.container.chunks[props.container.chunks.length - 1]
-  const currentState = latestChunk?.state
-  const currentStatus = latestChunk?.status
-  
-  // Determine color based on priority: status > state > legacy
-  let colorClass = 'text-gray-500' // default
-  if (currentStatus === ChunkStatus.SUCCESS) colorClass = 'text-emerald-500'
-  else if (currentStatus === ChunkStatus.ERROR) colorClass = 'text-red-500'
-  else if (currentStatus === ChunkStatus.WARNING) colorClass = 'text-yellow-500'
-  else if (currentState === ChunkState.ACTIVE) colorClass = 'text-blue-500'
-  else if (currentState === ChunkState.COMPLETE) colorClass = 'text-emerald-500'
-  else if (currentState === ChunkState.CANCELLED) colorClass = 'text-gray-400'
-  else if (currentState === ChunkState.TIMEOUT) colorClass = 'text-orange-500'
-  else if (props.container.hasError) colorClass = 'text-red-500'
-  else if (props.container.isComplete) colorClass = 'text-emerald-500'
-  else if (!props.container.isComplete) colorClass = 'text-blue-500'
-  
-  return {
-    [colorClass]: true,
-    'animate-pulse': currentState === ChunkState.ACTIVE || (!currentState && !props.container.isComplete)
-  }
-})
-
-// Completion detection based on END chunk
-const isCompleted = computed(() => {
-  const endChunk = props.container.chunks.find(chunk => chunk.stage === 'end')
-  return endChunk && endChunk.state === 'complete'
-})
-
-// Server-provided duration from END chunk
-const serverDuration = computed(() => {
-  if (!isCompleted.value) return null
-  
-  const endChunk = props.container.chunks.find(chunk => chunk.stage === 'end')
-  const durationMs = endChunk?.display_config?.duration_ms
-  
-  if (!durationMs) return null
-  
-  // Format duration consistently
-  if (durationMs < 1000) return `${durationMs}ms`
-  if (durationMs < 60000) return `${(durationMs / 1000).toFixed(1)}s`
-  return `${(durationMs / 60000).toFixed(1)}m`
-})
-
-// Legacy duration calculation (kept for fallback)
-const duration = computed(() => {
-  const chunks = props.container.chunks
-  if (chunks.length < 2) return null
-  
-  const start = new Date(chunks[0].timestamp)
-  const end = new Date(chunks[chunks.length - 1].timestamp)
-  const ms = end.getTime() - start.getTime()
-  
-  if (ms < 1000) return `${ms}ms`
-  if (ms < 60000) return `${(ms / 1000).toFixed(1)}s`
-  return `${(ms / 60000).toFixed(1)}m`
-})
+}
 </script>
 
 <style scoped>
-/* Clean, professional styling that matches ChatGPT design principles */
+/* Clean, professional styling that matches ChatGPT design principles - Design Token Enhanced */
 .timeline-container {
-  @apply bg-white rounded-lg shadow-sm border border-gray-200;
-  @apply transition-all duration-200;
-  @apply max-w-full overflow-hidden;
-  @apply mb-4;
+  border: 1px solid var(--border-primary);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-card);
+  transition: var(--transition-all);
+  overflow: hidden;
+  margin-bottom: var(--space-4);
 }
 
 .timeline-container:hover {
-  @apply shadow-md;
+  box-shadow: var(--shadow-card-hover);
 }
 
-/* Legacy error styling for compatibility */
-.timeline-container.has-error {
-  @apply border-red-200 bg-red-50;
-}
-
-.timeline-container.is-complete {
-  /* Remove legacy green border - let backend state/status handle styling */
-}
+/* Legacy classes removed - using new status system */
 
 /* Backend-driven state styling (ChatGPT-inspired) */
 .timeline-container.state-active {
-  @apply border-blue-200 bg-blue-50/30;
+  border-color: rgb(191 219 254);
+  background-color: rgb(219 234 254 / 0.3);
   animation: subtle-pulse 2s ease-in-out infinite;
 }
 
@@ -429,11 +452,13 @@ const duration = computed(() => {
 }
 
 .timeline-container.state-cancelled {
-  @apply border-gray-300 bg-gray-50/50;
+  border-color: rgb(209 213 219);
+  background-color: rgb(249 250 251 / 0.5);
 }
 
 .timeline-container.state-timeout {
-  @apply border-orange-200 bg-orange-50/30;
+  border-color: rgb(254 215 170);
+  background-color: rgb(255 237 213 / 0.3);
 }
 
 /* Backend-driven status styling */
@@ -442,11 +467,13 @@ const duration = computed(() => {
 }
 
 .timeline-container.status-error {
-  @apply border-red-300 bg-red-50/30;
+  border-color: rgb(252 165 165);
+  background-color: rgb(254 226 226 / 0.3);
 }
 
 .timeline-container.status-warning {
-  @apply border-yellow-300 bg-yellow-50/30;
+  border-color: rgb(253 224 71);
+  background-color: rgb(254 249 195 / 0.3);
 }
 
 /* Subtle pulse animation for active states */
@@ -459,159 +486,249 @@ const duration = computed(() => {
   }
 }
 
-/* Container Header */
+/* Container Header - Design Token Enhanced */
 .container-header {
-  @apply flex items-center justify-between p-4;
-  @apply bg-gray-50 rounded-t-lg;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--padding-card);
+  background-color: var(--bg-secondary);
+  border-bottom: 1px solid var(--border-primary);
+}
+
+.timeline-container.is-expanded .container-header {
+  border-bottom: 1px solid var(--border-primary);
+}
+
+.timeline-container:not(.is-expanded) .container-header {
+  border-bottom: 0;
 }
 
 .container-header.clickable {
-  @apply cursor-pointer;
-  @apply hover:bg-gray-50 transition-colors;
+  cursor: pointer;
+  transition: var(--transition-colors);
 }
 
-.container-header.has-error {
-  @apply border-red-100;
+.container-header.clickable:hover {
+  background-color: var(--interactive-hover);
 }
+
+/* Legacy header error styling removed */
 
 .header-left {
-  @apply flex items-center gap-3;
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.header-right {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
 }
 
 /* Status Icon */
 .status-icon {
-  @apply flex items-center justify-center;
-  @apply w-5 h-5 rounded-full;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.25rem;
+  height: 1.25rem;
+  border-radius: 9999px;
 }
 
 /* Title */
 .container-title {
-  @apply font-medium text-gray-900;
-  @apply text-sm;
+  font-weight: 500;
+  color: rgb(17 24 39);
+  font-size: 0.875rem;
+}
+
+/* Status Pill - Matches knowledge base search type pill styling */
+.status-pill {
+  padding: 0.25rem 0.5rem;
+  font-size: 0.75rem;
+  border-radius: 9999px;
+  font-weight: 500;
 }
 
 /* Duration Badge */
 .duration-badge {
-  @apply px-2 py-1 text-xs font-medium;
-  @apply bg-gray-100 text-gray-600 rounded-md;
+  padding: 0.25rem 0.5rem;
+  font-size: 0.75rem;
+  font-weight: 500;
+  background-color: rgb(243 244 246);
+  color: rgb(75 85 99);
+  border-radius: 0.375rem;
 }
 
 /* Expand Arrow */
 .expand-arrow {
-  @apply text-gray-400 transition-transform duration-200;
-}
-
-.expand-arrow.rotated {
-  @apply rotate-90;
+  color: rgb(156 163 175);
 }
 
 /* Container Content */
 .container-content {
-  @apply p-4;
-  @apply space-y-4;
+  padding: var(--padding-card);
+  background-color: var(--bg-primary);
+  space-y: var(--space-4);
 }
 
 /* Block Sections */
-.content-block {
-  @apply space-y-4;
+.content-block > * + * {
+  margin-top: 1rem;
 }
 
-.block-section {
-  @apply space-y-3;
+.block-section > * + * {
+  margin-top: 0.75rem;
 }
 
 /* Block Headers */
 .block-header {
-  @apply flex items-center gap-2 mb-2;
-  @apply text-sm font-medium text-gray-700;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+  font-size: 0.875rem;
+  font-weight: 500;
+  color: rgb(55 65 81);
 }
 
 .block-icon {
-  @apply w-4 h-4 text-gray-500;
+  width: 1rem;
+  height: 1rem;
+  color: rgb(107 114 128);
 }
 
 .block-title {
-  @apply text-gray-700;
+  color: rgb(55 65 81);
 }
 
 /* Block Content */
 .block-content {
-  @apply pl-6;
+  padding-left: 1.5rem;
 }
 
 .block-content.no-header {
-  @apply pl-0;
+  padding-left: 0;
 }
 
-/* Input Blocks */
+/* Input Blocks - Design Token Enhanced */
 .input-block .json-content {
-  @apply bg-gray-50 text-gray-800 p-3 rounded text-xs;
-  @apply font-mono border;
-  @apply whitespace-pre-wrap break-words;
-  @apply max-w-full overflow-hidden;
+  background-color: var(--code-bg);
+  color: var(--code-text);
+  padding: var(--code-padding);
+  border-radius: var(--code-radius);
+  font-size: var(--code-font-size);
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Consolas, "Liberation Mono", Menlo, monospace;
+  border: 1px solid var(--code-border);
+  line-height: var(--code-line-height);
+  white-space: pre-wrap;
   word-break: break-word;
   overflow-wrap: break-word;
+  max-width: 100%;
+  overflow: hidden;
 }
 
 /* Progress Blocks */
 .progress-item {
-  @apply text-sm text-gray-600 mb-1;
+  font-size: 0.875rem;
+  color: rgb(156 163 175); /* Changed from gray-600 to gray-400 for fainter text */
+  margin-bottom: 0.25rem;
 }
 
 /* Result Blocks */
 .text-result {
-  @apply text-sm text-gray-900 leading-relaxed;
-  @apply whitespace-pre-wrap break-words;
+  font-size: var(--text-base); /* Increased from text-sm (14px) to text-base (16px) */
+  color: var(--text-primary);
+  line-height: var(--leading-relaxed);
+  white-space: pre-wrap;
+  word-break: break-word;
+  margin-top: var(--space-6); /* Added spacing above final response */
 }
 
-.structured-results {
-  @apply space-y-2;
+.structured-results > * + * {
+  margin-top: 0.5rem;
 }
 
 .result-item .json-content {
-  @apply bg-gray-50 text-gray-800 p-3 rounded text-xs;
-  @apply font-mono border;
-  @apply whitespace-pre-wrap break-words;
-  @apply max-w-full overflow-hidden;
+  background-color: var(--code-bg);
+  color: var(--code-text);
+  padding: var(--code-padding);
+  border-radius: var(--code-radius);
+  font-size: var(--code-font-size);
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Consolas, "Liberation Mono", Menlo, monospace;
+  border: 1px solid var(--code-border);
+  line-height: var(--code-line-height);
+  white-space: pre-wrap;
   word-break: break-word;
   overflow-wrap: break-word;
+  max-width: 100%;
+  overflow: hidden;
 }
 
 .result-item .text-content {
-  @apply text-sm text-gray-700;
-  @apply whitespace-pre-wrap break-words;
+  font-size: 0.875rem;
+  color: rgb(55 65 81);
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 /* Master Agent Content (no container wrapper) */
-.master-agent-content {
-  @apply space-y-4;
+.master-agent-content > * + * {
+  margin-top: 1rem;
 }
 
 .master-agent-content .nested-container {
-  @apply ml-0 border-l-0 pl-0;
+  margin-left: 0;
+  border-left: 0;
+  padding-left: 0;
 }
 
-/* Nested Containers */
+/* Nested Containers - Now properly wrapped */
 .nested-container {
-  @apply ml-4 border-l-2 border-gray-200 pl-4;
+  margin-left: 1rem;
+  padding-left: 1rem;
+  border-left: 2px solid var(--border-primary);
+  position: relative;
+  margin-top: 1rem; /* Add spacing between nested containers and surrounding blocks */
+  margin-bottom: 1rem;
 }
 
-/* Responsive adjustments */
+/* Mobile-First Touch Targets - 44px minimum as per design requirements */
 @media (max-width: 640px) {
   .container-header {
-    @apply p-3;
+    padding: var(--space-3);
+    min-height: 44px; /* iOS touch target minimum */
+  }
+  
+  .container-header.clickable {
+    min-height: 44px;
+    display: flex;
+    align-items: center;
   }
   
   .container-content {
-    @apply p-3 pt-0;
+    padding: var(--space-3);
+    padding-top: 0;
   }
   
   .container-title {
-    @apply text-xs;
+    font-size: var(--text-xs);
   }
   
   .duration-badge {
-    @apply text-xs px-1.5 py-0.5;
+    font-size: var(--text-xs);
+    padding: calc(var(--space-1) * 0.5) var(--space-2);
+  }
+  
+  /* Expand arrow touch target */
+  .expand-arrow {
+    min-width: 44px;
+    min-height: 44px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
   }
 }
 </style> 

@@ -3,14 +3,15 @@ Simple Progress Helper for Tools
 
 Provides a clean API for tools to emit progress updates as proper MessageChunks.
 Automatically detects execution context from the current tool execution for proper contextualization.
+Supports container grouping for related progress updates.
 """
 
 import uuid
 import json
-from typing import Any, Optional, Dict
+from typing import Any, Optional, Dict, List
 from contextvars import ContextVar
 from framework.models.stream_models import MessageChunk
-from framework.models.enums import ChunkStage, ChunkState, ExecutionType
+from framework.models.enums import ChunkStage, ChunkState, ExecutionType, ChunkStatus
 from datetime import datetime
 
 # Context variable to store current tool execution context
@@ -161,36 +162,49 @@ def get_agent_config():
         return {"llm_config": {"model": "gpt-4o-mini", "temperature": 0.7}}
 
 
-def progress(message: str, call_name: Optional[str] = None, **kwargs) -> MessageChunk:
+def progress(message: str, call_name: Optional[str] = None, container: Optional[str] = None, **kwargs) -> List[MessageChunk]:
     """
-    Create a progress MessageChunk with automatic execution context detection.
+    Create progress MessageChunk(s) with automatic execution context detection and optional container grouping.
     
     Args:
         message (str): Human-readable progress message
         call_name (str, optional): Custom call name for status indicator. 
                                  If not provided, uses parent tool name or message.
+        container (str, optional): Container name for grouping related progress updates.
+                                 If provided, progress updates with the same container name 
+                                 will be grouped together in the UI.
         **kwargs: Any additional data (metadata, assets, step counts, etc.)
         
     Returns:
-        MessageChunk: Progress chunk with PROGRESS stage and proper context
+        List[MessageChunk]: List of chunks (may include START chunk for new containers + PROGRESS chunk)
         
     Example:
-        yield progress("Analyzing data...")  # Uses parent tool name
-        yield progress("Processing files...", call_name="file_processor")  # Custom name
+        # Individual progress updates (current behavior)
+        yield progress("Analyzing data...")  
+        
+        # Grouped progress updates (new behavior)
+        yield from progress("Step 1...", container="data_processing")
+        yield from progress("Step 2...", container="data_processing") 
+        yield from progress("Report...", container="report_generation")
     """
+    chunks: List[MessageChunk] = []
+    
     # Get current execution context
     context = _tool_execution_context.get()
     
     if context:
         # Determine call_name with priority order:
         # 1. Explicit call_name parameter (highest priority)
-        # 2. Parent tool name from context
-        # 3. Tool name from context
-        # 4. Truncated progress message
-        # 5. Fallback to "progress_tracker"
+        # 2. Container name (if provided)
+        # 3. Parent tool name from context
+        # 4. Tool name from context
+        # 5. Truncated progress message
+        # 6. Fallback to "progress_tracker"
         
         if call_name:
             final_call_name = call_name
+        elif container:
+            final_call_name = container.replace("_", " ").title()
         elif context.get("parent_tool_name"):
             final_call_name = context["parent_tool_name"]
         elif context.get("tool_name"):
@@ -202,18 +216,62 @@ def progress(message: str, call_name: Optional[str] = None, **kwargs) -> Message
         # Use real execution context
         conversation_id = context["conversation_id"]
         message_id = context["message_id"]
-        call_id = context["llm_tool_call_id"]
+        parent_tool_call_id = context["llm_tool_call_id"]
         root_call_id = context["root_call_id"]
         
-        # Generate a unique progress container ID if not already set
-        progress_container_id = context.get("progress_container_id")
-        if not progress_container_id:
-            progress_container_id = f"progress_{uuid.uuid4().hex[:8]}"
-            context["progress_container_id"] = progress_container_id
+        # Handle container grouping
+        if container:
+            # Track active progress containers
+            active_containers = context.setdefault("active_progress_containers", {})
             
-        # Use progress container as call_id for grouping
-        call_id_for_chunk = progress_container_id
-        parent_call_id = context["llm_tool_call_id"]  # Tool call is parent of progress
+            # Generate deterministic container call_id
+            container_call_id = f"progress_{container}_{parent_tool_call_id}"
+            
+            # Check if this is a new container
+            if container not in active_containers:
+                # Mark container as active
+                active_containers[container] = {
+                    "call_id": container_call_id,
+                    "name": final_call_name,
+                    "started_at": datetime.utcnow()
+                }
+                
+                # Emit START chunk for new container
+                start_chunk = MessageChunk(
+                    conversation_id=conversation_id,
+                    message_id=message_id,
+                    call_id=container_call_id,
+                    parent_call_id=parent_tool_call_id,
+                    root_call_id=root_call_id,
+                    call_type=ExecutionType.SUB_TOOL,
+                    call_name=final_call_name,
+                    stage=ChunkStage.START,
+                    state=ChunkState.ACTIVE,
+                    content=None,
+                    display_config={
+                        "type": "progress_container",
+                        "title": final_call_name,
+                        "icon": "clock",
+                        "expandable": True,
+                        "start_expanded": True,
+                        "show_in_timeline": True
+                    },
+                    timestamp=datetime.utcnow()
+                )
+                chunks.append(start_chunk)
+            
+            # Use container call_id for the progress chunk
+            call_id_for_chunk = container_call_id
+            parent_call_id = parent_tool_call_id
+        else:
+            # Individual progress (legacy behavior) - generate unique call_id
+            progress_container_id = context.get("progress_container_id")
+            if not progress_container_id:
+                progress_container_id = f"progress_{uuid.uuid4().hex[:8]}"
+                context["progress_container_id"] = progress_container_id
+                
+            call_id_for_chunk = progress_container_id
+            parent_call_id = parent_tool_call_id
     else:
         # Fallback for tools not executed through ToolExecutor
         final_call_name = call_name or "progress_tracker"
@@ -223,7 +281,8 @@ def progress(message: str, call_name: Optional[str] = None, **kwargs) -> Message
         root_call_id = "temp"
         parent_call_id = "temp"
     
-    return MessageChunk(
+    # Create progress chunk
+    progress_chunk = MessageChunk(
         conversation_id=conversation_id,
         message_id=message_id,
         call_id=call_id_for_chunk,
@@ -235,11 +294,57 @@ def progress(message: str, call_name: Optional[str] = None, **kwargs) -> Message
         state=ChunkState.ACTIVE,
         content={"message": message, **kwargs},
         display_config={
-            "component_type": "tool_progress",
+            "type": "tool_progress",
             "show_in_timeline": True
         },
         timestamp=datetime.utcnow()
     )
+    chunks.append(progress_chunk)
+    
+    return chunks
+
+
+def _emit_progress_container_end_chunks() -> List[MessageChunk]:
+    """
+    Generate END chunks for all active progress containers.
+    Called by ToolExecutor when tool execution completes.
+    
+    Returns:
+        List[MessageChunk]: END chunks for active containers
+    """
+    chunks: List[MessageChunk] = []
+    context = _tool_execution_context.get()
+    
+    if not context:
+        return chunks
+        
+    active_containers = context.get("active_progress_containers", {})
+    
+    for container_name, container_info in active_containers.items():
+        end_chunk = MessageChunk(
+            conversation_id=context["conversation_id"],
+            message_id=context["message_id"],
+            call_id=container_info["call_id"],
+            parent_call_id=context["llm_tool_call_id"],
+            root_call_id=context["root_call_id"],
+            call_type=ExecutionType.SUB_TOOL,
+            call_name=container_info["name"],
+            stage=ChunkStage.END,
+            state=ChunkState.COMPLETE,
+            status=ChunkStatus.SUCCESS,
+            content=None,
+            display_config={
+                "type": "progress_container",
+                "duration_ms": int((datetime.utcnow() - container_info["started_at"]).total_seconds() * 1000)
+            },
+            timestamp=datetime.utcnow()
+        )
+        chunks.append(end_chunk)
+    
+    # Clear active containers
+    context["active_progress_containers"] = {}
+    
+    return chunks
 
 
 async def call_tool(tool_name: str, **kwargs) -> Any:

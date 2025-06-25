@@ -43,7 +43,8 @@ async def reasoning(
         return
     
     # Phase 1: Problem Analysis
-    yield progress("Analyzing the problem and context...", icon="magnifying-glass")
+    for chunk in progress("Analyzing the problem and context...", container="reasoning", icon="magnifying-glass"):
+        yield chunk
     
     # Prepare conversation context
     conversation_text = ""
@@ -52,7 +53,8 @@ async def reasoning(
         conversation_text = format_conversation_history(normalized_history[-5:])
     
     # Phase 2: Context Integration
-    yield progress("Integrating plan steps and conversation context...", icon="puzzle-piece")
+    for chunk in progress("Integrating plan steps and conversation context...", container="reasoning", icon="puzzle-piece"):
+        yield chunk
     
     # Get reasoning configuration
     reasoning_config = agent.config.reasoning_config
@@ -74,7 +76,8 @@ async def reasoning(
                       else DEFAULT_REASONING_PROMPT)
     
     # Phase 3: Step-by-Step Reasoning
-    yield progress("Performing step-by-step reasoning...", icon="brain")
+    for chunk in progress("Performing step-by-step reasoning...", container="reasoning", icon="brain"):
+        yield chunk
     
     # Prepare LLM messages
     system_prompt = agent.system_prompt
@@ -113,7 +116,8 @@ async def reasoning(
             response_content += chunk.choices[0].delta.content
     
     # Phase 4: Solution Synthesis
-    yield progress("Synthesizing reasoning results...", icon="beaker")
+    for chunk in progress("Synthesizing reasoning results...", container="reasoning", icon="beaker"):
+        yield chunk
     
     # Parse and validate response
     try:
@@ -137,7 +141,8 @@ async def reasoning(
         }
     
     # Complete progress
-    yield progress(f"Reasoning completed - {'Generated analysis' if result['reasoning_steps'] else 'No reasoning needed'}", icon="check-circle")
+    for chunk in progress(f"Reasoning completed - {'Generated analysis' if result['reasoning_steps'] else 'No reasoning needed'}", container="reasoning", icon="check-circle"):
+        yield chunk
     
     # Return natural result format - ToolExecutor will handle wrapping
     yield result 
