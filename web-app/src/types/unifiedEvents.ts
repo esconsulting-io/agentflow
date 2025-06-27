@@ -7,7 +7,6 @@
  */
 
 // web-app/src/types/unifiedEvents.ts
-// REMOVED: uuidv4 - unused import
 import type { Component } from 'vue'
 import { reactive } from 'vue'
 import { ChunkStage, ChunkState, ChunkStatus, ExecutionType } from './enums'
@@ -115,27 +114,24 @@ export interface UnifiedMessage {
  * Hardened: No assumptions about data quality
  */
 export function sortEventsSafely(events: UnifiedTimelineEvent[]): UnifiedTimelineEvent[] {
-  return [...events].sort((a, b) => {
-    // Primary: sequence_id (if both have it)
-    if (typeof a.sequence_id === 'number' && typeof b.sequence_id === 'number') {
-      return a.sequence_id - b.sequence_id
-    }
-    
-    // Fallback: timestamp (with error handling)
-    try {
-      const timeA = new Date(a.timestamp).getTime()
-      const timeB = new Date(b.timestamp).getTime()
-      
-      // Check for invalid dates
-      if (isNaN(timeA) || isNaN(timeB)) {
-        return 0 // Keep original order if timestamps are invalid
-      }
-      
-      return timeA - timeB
-    } catch {
-      return 0 // Keep original order on any error
-    }
-  })
+  return [...events].sort(compareEvents)
+}
+
+// Comparator extracted for reuse
+export function compareEvents(a: UnifiedTimelineEvent, b: UnifiedTimelineEvent): number {
+  const aHasSeq = typeof a.sequence_id === 'number'
+  const bHasSeq = typeof b.sequence_id === 'number'
+
+  if (aHasSeq && bHasSeq) return (a.sequence_id as number) - (b.sequence_id as number)
+  if (aHasSeq) return -1
+  if (bHasSeq) return 1
+
+  try {
+    const timeA = new Date(a.timestamp).getTime()
+    const timeB = new Date(b.timestamp).getTime()
+    if (isNaN(timeA) || isNaN(timeB)) return 0
+    return timeA - timeB
+  } catch { return 0 }
 }
 
 /**
@@ -229,10 +225,39 @@ export function buildContainerHierarchy(events: UnifiedTimelineEvent[]): Timelin
       if (event.status === ChunkStatus.ERROR) {
         container.hasError = true;
       }
+
+      // Ensure chunks remain sorted inside container
+      container.chunks.sort(compareEvents);
     }
   }
   
-  return rootContainers;
+  // Helper to get the earliest meaningful event (prefer START)
+  const getStartEvent = (c: TimelineContainer): UnifiedTimelineEvent | undefined => {
+    const start = c.chunks.find(ch => ch.stage === ChunkStage.START)
+    return start ?? c.chunks[0]
+  }
+
+  const sortedRoots = rootContainers.sort((a, b) => {
+    const evA = getStartEvent(a)
+    const evB = getStartEvent(b)
+    if (!evA || !evB) return 0
+    return compareEvents(evA, evB)
+  });
+
+  // Combine roots, promoting master children if master exists
+  const masterIndex = sortedRoots.findIndex(r => r.title === 'MasterAgent')
+  if (masterIndex !== -1) {
+    const master = sortedRoots[masterIndex]
+    const combined = [...master.children, ...sortedRoots.filter((_, idx) => idx !== masterIndex)]
+    return combined.sort((a, b) => {
+      const evA = getStartEvent(a)
+      const evB = getStartEvent(b)
+      if (!evA || !evB) return 0
+      return compareEvents(evA, evB)
+    })
+  }
+
+  return sortedRoots;
 }
 
 export function createUnifiedEvent(
@@ -325,6 +350,3 @@ export function sortEventsByTimestamp(
     return new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
   })
 }
-
-// REMOVE: Legacy conversion function - no longer needed with proper types
-// The old convertLegacyEvent function had incorrect assumptions about nested structures

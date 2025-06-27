@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed } from 'vue'
+import { isValidObject } from '@/utils/contentHelpers';
 import type { UnifiedTimelineEvent } from '@/types/unifiedEvents';
 import type { DisplayConfig } from '@/types/api/universal-types';
 import { DocumentTextIcon } from '@heroicons/vue/24/outline';
@@ -18,7 +19,7 @@ const content = computed(() => {
   if (typeof rawContent === 'string') {
     return rawContent;
   }
-  if (typeof rawContent === 'object' && rawContent !== null) {
+  if (isValidObject(rawContent)) {
     return JSON.stringify(rawContent, null, 2);
   }
   return '';

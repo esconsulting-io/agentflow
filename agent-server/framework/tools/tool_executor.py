@@ -214,7 +214,7 @@ class ToolExecutor:
             self._record_tool_start(llm_tool_call_id)
             
             # Emit appropriate start chunks based on execution type
-            # Skip for sub-agents - they handle their own container emission via wrapper
+            # Skip for sub-agents - they handle their own container emission
             if tool_instance.callable_type != ExecutionType.SUB_AGENT:
                 await self._emit_start_chunks(tool_instance, tool_name, execution_context, validated_args)
             
@@ -268,11 +268,11 @@ class ToolExecutor:
                 result, tool_instance, tool_name, llm_tool_call_id, execution_context
             )
             
-            # Emit appropriate result chunks based on execution type
+            # Emit appropriate result chunks for all tools (including sub-agents)
             await self._emit_result_chunks(tool_instance, tool_name, execution_context, final_result_for_agent_history)
             
             # Emit appropriate end chunks based on execution type
-            # Skip for sub-agents - they handle their own container emission via wrapper
+            # Skip for sub-agents - they handle their own container emission
             if tool_instance.callable_type != ExecutionType.SUB_AGENT:
                 await self._emit_end_chunks(tool_instance, execution_context, llm_tool_call_id, final_result_for_agent_history)
 
@@ -541,7 +541,23 @@ class ToolExecutor:
                         else:
                             final_result = yielded_item.content
                 else:
-                    # Store last yielded value for non-chunk items
+                    # Wrap non-MessageChunk items in a RESULT chunk and stream them
+                    if isinstance(yielded_item, str):
+                        # For string content, create a text result chunk
+                        result_chunk = MessageChunk.from_context(
+                            context=execution_context,
+                            stage=ChunkStage.RESULT,
+                            state=ChunkState.ACTIVE,
+                            content=yielded_item,
+                            display_config={
+                                "type": "text",
+                                "show_in_timeline": True,
+                                "show_header": True
+                            }
+                        )
+                        await self._stream_chunk(result_chunk)
+                    
+                    # Store last yielded value for final result
                     last_yielded_value = yielded_item
         except Exception as e:
             # Tool raised an exception during streaming - handle gracefully but mark as error

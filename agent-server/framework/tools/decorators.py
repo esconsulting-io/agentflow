@@ -1051,22 +1051,9 @@ def _create_sub_agent_wrapper_factory() -> Callable:
             if hasattr(sub_agent_instance, 'config') and hasattr(sub_agent_instance.config, 'icon'):
                 tool_container_icon = sub_agent_instance.config.icon or tool_container_icon
             
-            # 1. Emit START chunk
-            start_chunk = MessageChunk.from_context(
-                context=execution_context,
-                stage=ChunkStage.START,
-                state=ChunkState.ACTIVE,
-                display_config={
-                    "type": "sub_agent_container",
-                    "title": f"{sub_agent_instance.name} Agent",
-                    "icon": tool_container_icon,
-                    "expandable": True,
-                    "start_expanded": False
-                }
-            )
-            yield start_chunk
+            # Don't emit START chunk - sub-agent will emit its own
             
-            # 2. Emit INPUT chunk
+            # Emit INPUT chunk to show what was passed to sub-agent
             input_content = ToolRequest(
                 name=sub_agent_instance.name,
                 arguments={
@@ -1110,15 +1097,17 @@ Additional Context:
 
 Please complete the task above, taking into account the additional context provided."""
             
-            # 3. Run sub-agent and yield all its chunks
+            # Run sub-agent and yield all its chunks
             final_response = "Sub-agent completed successfully"
+            sub_start_time = datetime.utcnow()
             try:
                 sub_agent_run_output = sub_agent_instance.run(
                     message=message_for_sub_agent,
                     conversation_id=conversation_id,
                     message_id=kwargs.get('message_id'),
                     history=[], 
-                    parent_call_id=execution_context.call_id,  # Sub-agent is child of this wrapper call
+                    parent_call_id=execution_context.parent_call_id,  # Sub-agent's parent is wrapper's parent
+                    call_id=execution_context.call_id,  # Force sub-agent to use wrapper's call_id
                     model_override=model,
                     temperature_override=temperature,
                     enable_planning_override=enable_planning,
@@ -1141,17 +1130,7 @@ Please complete the task above, taking into account the additional context provi
                 logger.error(f"Sub-agent '{sub_agent_instance.name}' raised exception: {e}")
                 final_response = f"Sub-agent failed: {str(e)}"
             
-            # 4. Emit END chunk with duration
-            end_chunk = MessageChunk.from_context(
-                context=execution_context,
-                stage=ChunkStage.END,
-                state=ChunkState.COMPLETE,
-                status=ChunkStatus.SUCCESS,
-                display_config={
-                    "type": "sub_agent_container"
-                }
-            )
-            yield end_chunk
+            # Don't emit END chunk - ToolExecutor handles the container structure
 
         return sub_agent_tool_wrapper
     return wrapper_factory

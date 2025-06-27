@@ -133,10 +133,10 @@ onUnmounted(() => {
 }
 
 .prose pre {
-  background-color: #f8f9fa;
-  padding: 1rem;
-  border-radius: 0.5rem;
-  margin: 1rem 0;
+  background-color: var(--code-bg);
+  padding: var(--space-4);
+  border-radius: var(--radius-lg);
+  margin: var(--space-4) 0;
   overflow-x: auto;
   white-space: pre-wrap;
   word-wrap: break-word;
@@ -145,7 +145,7 @@ onUnmounted(() => {
 .prose code {
   background-color: var(--code-bg-inline);
   color: var(--code-text);
-  padding: 0.2rem 0.4rem;
+  padding: var(--space-1) var(--space-2);
   border-radius: var(--code-radius);
   white-space: pre-wrap;
   word-wrap: break-word;
@@ -181,8 +181,8 @@ onUnmounted(() => {
 .animated-thinking-indicator {
   position: relative;
   overflow: hidden;
-  padding: 2px 4px;
-  border-radius: 4px;
+  padding: var(--space-0.5) var(--space-1);
+  border-radius: var(--radius-sm);
   white-space: nowrap;
 }
 
@@ -215,7 +215,7 @@ onUnmounted(() => {
 }
 
 .h-8 {
-  height: 2rem;
+  height: var(--space-8);
 }
 
 .accordion-enter-active,

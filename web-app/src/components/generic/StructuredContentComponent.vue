@@ -5,6 +5,7 @@ import type { DisplayConfig } from '@/types/api/universal-types';
 import { ChunkStage, ChunkStatus, ChunkState } from '@/types/enums';
 import { getMarkedContent } from '@/utils/markdown';
 import { useIconSystem } from '@/composables/useIconSystem';
+import { isValidObject, isStringContent } from '@/utils/contentHelpers';
 import { 
   CheckCircleIcon,
   CodeBracketIcon,
@@ -37,12 +38,12 @@ const displayConfig = computed((): DisplayConfig | null => {
 // --- Content Processing - Clean Backend Direct Access ---
 const rawContent = computed(() => props.event?.content);
 
-const isStringContent = computed(() => typeof rawContent.value === 'string');
-const isObjectContent = computed(() => typeof rawContent.value === 'object' && rawContent.value !== null);
+const isStringContentComputed = computed(() => isStringContent(rawContent.value));
+const isObjectContent = computed(() => isValidObject(rawContent.value));
 
 // Display content based on type
 const displayContent = computed(() => {
-  if (isStringContent.value) {
+  if (isStringContentComputed.value) {
     return rawContent.value as string;
   }
   
@@ -78,7 +79,7 @@ const contentType = computed(() => {
   if (isToolRequest.value) return 'request';
   if (isToolResponse.value) return 'response';
   if (isErrorContent.value) return 'error';
-  if (isStringContent.value) return 'text';
+  if (isStringContentComputed.value) return 'text';
   if (isObjectContent.value) return 'json';
   return 'empty';
 });

@@ -104,7 +104,7 @@ async def planning(
         stream=True
     )
     
-    # Collect streaming response
+    # Stream and collect response
     response_content = ""
     async for chunk in completion_stream:
         if chunk.choices and chunk.choices[0].delta.content:
@@ -149,6 +149,6 @@ async def planning(
     # Complete progress
     for chunk in progress(f"Planning completed - {'Generated plan' if result['requires_plan'] and result['plan_steps'] else 'No plan needed'}", container="planning", icon="check-circle"):
         yield chunk
-    
-    # Return natural result format - ToolExecutor will handle wrapping
-    yield result 
+
+    # Yield the complete result as the final item for ToolExecutor
+    yield result

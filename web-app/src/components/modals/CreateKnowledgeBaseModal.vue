@@ -504,20 +504,20 @@ const handleClose = () => {
 <style scoped>
 /* Custom scrollbar for file list */
 .overflow-y-auto::-webkit-scrollbar {
-  width: 6px;
+  width: var(--space-1.5);
 }
 
 .overflow-y-auto::-webkit-scrollbar-track {
-  background: #f1f1f1;
-  border-radius: 3px;
+  background: var(--gray-100);
+  border-radius: var(--radius-sm);
 }
 
 .overflow-y-auto::-webkit-scrollbar-thumb {
-  background: #c1c1c1;
-  border-radius: 3px;
+  background: var(--gray-400);
+  border-radius: var(--radius-sm);
 }
 
 .overflow-y-auto::-webkit-scrollbar-thumb:hover {
-  background: #a8a8a8;
+  background: var(--gray-500);
 }
 </style> 

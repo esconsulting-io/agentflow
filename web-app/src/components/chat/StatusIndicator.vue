@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue';
 import { useIconSystem } from '@/composables/useIconSystem';
 import type { UnifiedTimelineEvent } from '@/types/unifiedEvents';
-import { ChunkStage, ChunkState } from '@/types/enums';
+import { ChunkStage } from '@/types/enums';
 import { ChevronDownIcon, ChevronRightIcon } from '@heroicons/vue/24/outline';
 
 // --- Props ---
@@ -240,13 +240,13 @@ const hasExpandableContent = computed(() => {
 .status-content {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   flex: 1;
 }
 
 .status-icon {
-  width: 0.75rem; /* 12px - explicit small size */
-  height: 0.75rem;
+  width: var(--size-3); /* 12px - explicit small size */
+  height: var(--size-3);
   color: var(--text-tertiary);
   flex-shrink: 0;
 }

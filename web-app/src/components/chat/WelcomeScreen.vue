@@ -37,27 +37,27 @@ defineEmits<{
 <style scoped>
 /* EXACT styling preservation - suggestion pills from original */
 .px-4.py-2.bg-gray-100 {
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen', 'Ubuntu', 'Cantarell', sans-serif;
-  font-size: 0.875rem;
-  font-weight: 400;
-  background-color: #f3f4f6;
-  color: #374151;
-  border: 1px solid #e5e7eb;
-  transition: all 0.15s ease;
+  font-family: var(--font-system);
+  font-size: var(--text-sm);
+  font-weight: var(--font-normal);
+  background-color: var(--gray-100);
+  color: var(--gray-700);
+  border: 1px solid var(--gray-200);
+  transition: var(--transition-all);
 }
 
 .px-4.py-2.bg-gray-100:hover {
-  background-color: #e5e7eb;
-  border-color: #d1d5db;
+  background-color: var(--gray-200);
+  border-color: var(--gray-300);
   transform: translateY(-1px);
 }
 
 /* Welcome screen typography */
 .text-2xl {
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen', 'Ubuntu', 'Cantarell', sans-serif;
-  font-weight: 500;
-  color: #111827;
-  letter-spacing: -0.01em;
+  font-family: var(--font-system);
+  font-weight: var(--font-medium);
+  color: var(--gray-900);
+  letter-spacing: var(--tracking-tight);
 }
 
 /* Interactive button improvements */

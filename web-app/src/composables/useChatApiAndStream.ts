@@ -2,7 +2,6 @@ import { ref, reactive, type Ref } from 'vue';
 import { useToolStore } from '@/stores/tools'; 
 import type { Message, IndicatorState } from './useChatState';
 import type { UnifiedMessage } from '@/types/unifiedEvents';
-import { useUniversalDisplay } from '@/composables/useUniversalDisplay';
 import { useUnifiedStream } from './useUnifiedStream';
 
 // Legacy icon imports removed - StatusIndicator now uses backend-driven icons
@@ -15,15 +14,6 @@ interface UseChatApiAndStreamOptions {
 }
 
 // *** UNIFIED ICON SYSTEM - Replaces 20+ lines of hardcoded mappings ***
-const { getToolDisplayConfig } = useUniversalDisplay();
-
-const getIconComponent = (iconName: string | null | undefined) => {
-    const config = getToolDisplayConfig({
-        icon: iconName,
-        itemType: iconName?.includes('agent') ? 'agent' : 'tool'
-    });
-    return config.iconComponent;
-};
 
 // REMOVED: computeGroupedTools function - legacy system replaced by UnifiedTimeline
 
@@ -33,7 +23,7 @@ export function useChatApiAndStream({
   messages,
   isLoading,
   isRetrying,
-  indicatorState,
+  indicatorState: _indicatorState,
 }: UseChatApiAndStreamOptions) {
   
   const toolStore = useToolStore(); // Get store instance
@@ -44,7 +34,6 @@ export function useChatApiAndStream({
   // --- Backend-Driven State Management ---
   const retryCount = ref(0);
   const hasFinalContentStarted = ref(false);
-  const activePrimaryToolCalls = new Set<string>();
 
   // --- Constants moved from ChatInterface ---
   const MAX_BUFFER_SIZE = 10 * 1024 * 1024; // Increased to 10MB for very long conversations

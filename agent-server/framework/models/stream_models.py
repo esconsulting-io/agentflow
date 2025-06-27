@@ -149,7 +149,7 @@ class MessageChunk(BaseModel):
                 display_config["type"] = "text"  # Default to text component
             display = DisplayConfig(**display_config)
         
-        return cls(
+        chunk = cls(
             conversation_id=context.conversation_id,
             message_id=context.message_id,
             call_id=context.call_id,
@@ -163,6 +163,13 @@ class MessageChunk(BaseModel):
             content=content,
             display_config=display
         )
+
+        # Ensure every chunk has a monotonically increasing sequence ID
+        chunk.sequence_id = get_next_sequence_id()
+        # Refresh timestamp at creation time (in case original default was earlier)
+        chunk.timestamp = datetime.utcnow()
+
+        return chunk
 
 # === MESSAGE CHUNK UTILITIES ===
 

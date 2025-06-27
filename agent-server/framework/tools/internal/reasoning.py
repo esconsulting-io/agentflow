@@ -109,7 +109,7 @@ async def reasoning(
         stream=True
     )
     
-    # Collect streaming response
+    # Stream and collect response
     response_content = ""
     async for chunk in completion_stream:
         if chunk.choices and chunk.choices[0].delta.content:
@@ -144,5 +144,4 @@ async def reasoning(
     for chunk in progress(f"Reasoning completed - {'Generated analysis' if result['reasoning_steps'] else 'No reasoning needed'}", container="reasoning", icon="check-circle"):
         yield chunk
     
-    # Return natural result format - ToolExecutor will handle wrapping
-    yield result 
+    # Result already streamed as tokens - no need to yield again 

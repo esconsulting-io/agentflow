@@ -32,6 +32,7 @@ Important Notes:
 import json
 import asyncio
 import uuid
+from datetime import datetime
 from typing import Any, Dict, List, Optional, AsyncGenerator, Union, TypedDict
 from functools import cached_property
 
@@ -696,6 +697,7 @@ class BaseAgent:
         message_id: str,
         history: Optional[List[Dict]] = None,
         parent_call_id: Optional[str] = None,
+        call_id: Optional[str] = None,  # Allow external specification of call_id
         **kwargs
     ) -> AsyncGenerator[MessageChunk, None]:
         """
@@ -722,8 +724,9 @@ class BaseAgent:
         # Ensure agent is initialized
         self._ensure_initialized()
         
-        # Set execution context
-        call_id = f"agent_{uuid.uuid4().hex[:8]}"
+        # Set execution context - use provided call_id or generate one
+        if not call_id:
+            call_id = f"agent_{uuid.uuid4().hex[:8]}"
         self.current_call_id = call_id
         self.current_parent_call_id = parent_call_id
         self.current_root_call_id = parent_call_id or call_id
@@ -755,18 +758,26 @@ class BaseAgent:
         conversation_history = history.copy() if history else []
         conversation_history.append({"role": MessageRole.USER, "content": message})
         
-        # Emit stream start
+        # Track start time for duration calculation
+        start_time = datetime.utcnow()
+        
+        # Emit stream start - check if this is a sub-agent call
+        is_sub_agent = parent_call_id is not None
+        display_config = {
+            "type": "sub_agent_container" if is_sub_agent else "agent",
+            "title": self.name,
+            "icon": self.icon,
+            "show_in_timeline": True,
+            "expandable": is_sub_agent,  # Sub-agents should be expandable
+            "start_expanded": False  # Start collapsed by default
+        }
+        
         yield create_message_chunk(
             context=context,
             stage=ChunkStage.START,
             state=ChunkState.ACTIVE,
             content=None,
-            display_config={
-                "type": "agent",
-                "title": self.name,
-                "icon": self.icon,
-                "show_in_timeline": True
-            }
+            display_config=display_config
         )
         
         try:
@@ -1132,6 +1143,9 @@ class BaseAgent:
                         final_response = msg["content"]
                         break
             
+            # Calculate duration
+            duration_ms = int((datetime.utcnow() - start_time).total_seconds() * 1000)
+            
             yield create_message_chunk(
                 context=context,
                 stage=ChunkStage.END,
@@ -1143,7 +1157,8 @@ class BaseAgent:
                 },
                 display_config={
                     "type": "system",
-                    "show_in_timeline": False
+                    "show_in_timeline": False,  # Always hidden
+                    "duration_ms": duration_ms
                 }
             )
     
@@ -1247,18 +1262,19 @@ class BaseAgent:
                 if delta.content:
                     content_buffer += delta.content
                     
+                    # Always show streaming chunks in timeline so UI can progressively render
+                    show_in_timeline = True
+                    
                     # Create streaming content chunk with timestamp at creation
                     content_chunk = create_message_chunk(
                         context=context,
                         stage=ChunkStage.RESULT,
                         state=ChunkState.ACTIVE,
-                        content={
-                            "content": delta.content  # Stream individual tokens
-                        },
+                        content=delta.content,  # Stream tokens directly, not wrapped in object
                         display_config={
                             "type": "text",
-                            "show_in_timeline": True,
-                            "show_header": False  # Hide headers for master agent final response
+                            "show_in_timeline": show_in_timeline,
+                            "show_header": True  # Show header only on first result chunk for sub-agents
                         }
                     )
                     

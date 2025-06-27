@@ -105,7 +105,7 @@ async def reflection(
         stream=True
     )
     
-    # Collect streaming response
+    # Stream and collect response
     reflection_content = ""
     async for chunk in completion_stream:
         if chunk.choices and chunk.choices[0].delta.content:
@@ -137,5 +137,5 @@ async def reflection(
     for chunk in progress("Assessment completed", container="reflection", icon="check-circle"):
         yield chunk
     
-    # Return natural result format - ToolExecutor will handle wrapping
+    # Yield the complete result as the final item for ToolExecutor
     yield result

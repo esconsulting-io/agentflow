@@ -32,21 +32,6 @@ const hasAssistantMessages = computed(() => {
   return props.messages.some(m => m.role === 'assistant');
 });
 
-// Get current streaming message for status indicator
-const currentStreamingMessage = computed(() => {
-  // Find the last assistant message that might still be streaming
-  const assistantMessages = props.messages.filter(m => m.role === 'assistant');
-  return assistantMessages[assistantMessages.length - 1] || null;
-});
-
-// Determine if message is complete
-const isMessageComplete = computed(() => {
-  if (!currentStreamingMessage.value) return false;
-  
-  // A message is complete if it has content and the conversation is not loading
-  return !props.isLoading && currentStreamingMessage.value.content !== '';
-});
-
 // --- Watchers ---
 watch(() => props.messages.length, () => scrollToBottom(), { flush: 'post' });
 watch(() => props.messages[props.messages.length - 1]?.content, () => scrollToBottom(), { flush: 'post' });

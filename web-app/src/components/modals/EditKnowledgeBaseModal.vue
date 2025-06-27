@@ -11,6 +11,7 @@ import {
   updateKnowledgeBase 
 } from '@/services/api'
 import type { UpdateKnowledgeBaseRequest, SearchType, KnowledgeBaseDetailResponse } from '@/types/knowledgeBases'
+import { hasFormChanges } from '@/utils/formHelpers'
 
 const props = defineProps<{
   knowledgeBaseId: string
@@ -81,23 +82,40 @@ const loadKnowledgeBase = async () => {
   }
 }
 
-// Check if form has changes
+// Check if form has changes using centralized utility
 const hasChanges = () => {
   if (!originalKB.value) return false
   
-  return (
-    formData.value.name !== originalKB.value.name ||
-    formData.value.description !== (originalKB.value.description || '') ||
-    formData.value.search_type !== originalKB.value.search_type ||
-    formData.value.top_k !== originalKB.value.top_k ||
-    formData.value.similarity_threshold !== originalKB.value.similarity_threshold ||
-    formData.value.group !== (originalKB.value.group || '') ||
-    formData.value.icon !== (originalKB.value.icon || '') ||
-    formData.value.enable_query_rewrite !== originalKB.value.enable_query_rewrite ||
-    formData.value.enable_query_expansion !== originalKB.value.enable_query_expansion ||
-    formData.value.enable_hyde !== originalKB.value.enable_hyde ||
-    formData.value.enable_surrounding_chunks !== originalKB.value.enable_surrounding_chunks
-  )
+  // Create normalized comparison objects
+  const current = {
+    name: formData.value.name,
+    description: formData.value.description,
+    search_type: formData.value.search_type,
+    top_k: formData.value.top_k,
+    similarity_threshold: formData.value.similarity_threshold,
+    group: formData.value.group,
+    icon: formData.value.icon,
+    enable_query_rewrite: formData.value.enable_query_rewrite,
+    enable_query_expansion: formData.value.enable_query_expansion,
+    enable_hyde: formData.value.enable_hyde,
+    enable_surrounding_chunks: formData.value.enable_surrounding_chunks
+  }
+  
+  const original = {
+    name: originalKB.value.name,
+    description: originalKB.value.description || '',
+    search_type: originalKB.value.search_type,
+    top_k: originalKB.value.top_k,
+    similarity_threshold: originalKB.value.similarity_threshold,
+    group: originalKB.value.group || '',
+    icon: originalKB.value.icon || '',
+    enable_query_rewrite: originalKB.value.enable_query_rewrite || false,
+    enable_query_expansion: originalKB.value.enable_query_expansion || false,
+    enable_hyde: originalKB.value.enable_hyde || false,
+    enable_surrounding_chunks: originalKB.value.enable_surrounding_chunks || false
+  }
+  
+  return hasFormChanges(current, original)
 }
 
 // Form submission
@@ -470,20 +488,20 @@ onMounted(() => {
 <style scoped>
 /* Custom scrollbar */
 .overflow-y-auto::-webkit-scrollbar {
-  width: 6px;
+  width: var(--space-1.5);
 }
 
 .overflow-y-auto::-webkit-scrollbar-track {
-  background: #f1f1f1;
-  border-radius: 3px;
+  background: var(--gray-100);
+  border-radius: var(--radius-sm);
 }
 
 .overflow-y-auto::-webkit-scrollbar-thumb {
-  background: #c1c1c1;
-  border-radius: 3px;
+  background: var(--gray-400);
+  border-radius: var(--radius-sm);
 }
 
 .overflow-y-auto::-webkit-scrollbar-thumb:hover {
-  background: #a8a8a8;
+  background: var(--gray-500);
 }
 </style> 

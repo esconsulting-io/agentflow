@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { XCircleIcon } from '@heroicons/vue/24/outline'
 import type { UnifiedTimelineEvent } from '@/types/unifiedEvents'
 import type { DisplayConfig } from '@/types/api/universal-types';
+import { isValidObject } from '@/utils/contentHelpers';
 
 const props = defineProps<{
   event: UnifiedTimelineEvent
@@ -14,7 +15,7 @@ const error = computed(() => {
   if (typeof content === 'string') {
     return { message: content };
   }
-  if (typeof content === 'object' && content !== null) {
+  if (isValidObject(content)) {
     return content as any;
   }
   return { message: 'An error occurred' };

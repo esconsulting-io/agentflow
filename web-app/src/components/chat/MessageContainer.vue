@@ -1,11 +1,10 @@
 <script setup lang="ts">
-import { computed, watchEffect } from 'vue';
+import { computed } from 'vue';
 import type { Message } from '@/composables/useChatState';
 import { XCircleIcon } from '@heroicons/vue/24/outline';
 import { SparklesIcon as SparklesIconSolid } from '@heroicons/vue/24/solid';
 import { getMarkedContent } from '@/utils/markdown';
-import MessageTimeline from './MessageTimeline.vue';
-import StatusIndicator from './StatusIndicator.vue';
+import TimelineDisplay from './TimelineDisplay.vue';
 
 // --- Props ---
 const props = defineProps<{
@@ -17,13 +16,13 @@ const props = defineProps<{
   isInitialLoading: boolean;
 }>();
 
-// Check if we have timeline events (for showing in expandable StatusIndicator)
+// Check if we have timeline events (for showing in expandable TimelineDisplay)
 const hasTimelineEvents = computed(() => {
   return props.events && props.events.length > 0;
 });
 
-// Show status indicator for all assistant messages that have timeline events
-const showStatusIndicator = computed(() => 
+// Show timeline display for all assistant messages that have timeline events
+const showTimelineDisplay = computed(() => 
   props.message.role === 'assistant' && hasTimelineEvents.value
 );
 
@@ -61,22 +60,13 @@ const finalResponseContent = computed(() => {
       </div>
       
       <div class="flex-1 space-y-4">
-        <!-- Status Indicator with Timeline Content -->
-        <StatusIndicator 
-          v-if="showStatusIndicator"
+        <!-- Timeline Display (merged StatusIndicator + UnifiedTimeline) -->
+        <TimelineDisplay 
+          v-if="showTimelineDisplay"
           :events="events"
           :isMessageComplete="isMessageComplete"
           :isInitialLoading="isInitialLoading"
-        >
-          <template #timeline-content>
-            <!-- Timeline content goes inside the expandable StatusIndicator -->
-            <MessageTimeline
-              v-if="hasTimelineEvents"
-              :events="events"
-              :prettyPrintFn="prettyPrintFn"
-            />
-          </template>
-        </StatusIndicator>
+        />
         
         <!-- Final Response Content -->
         <div 
@@ -116,11 +106,11 @@ const finalResponseContent = computed(() => {
 /* Override all paragraph styling to match user messages */
 .final-response :deep(p),
 .prose.final-response :deep(p) {
-  font-size: 1rem !important; /* Match user message font size */
-  line-height: 1.5 !important; /* Match user message line height */
-  color: #111827 !important; /* Match user message color (text-gray-900) */
+  font-size: var(--text-base) !important; /* Match user message font size */
+  line-height: var(--leading-normal) !important; /* Match user message line height */
+  color: var(--gray-900) !important; /* Match user message color (text-gray-900) */
   font-weight: 400 !important; /* Match user message font weight */
-  margin-bottom: 0.75rem !important;
+  margin-bottom: var(--space-3) !important;
 }
 
 .prose :deep(h1) { 
@@ -167,11 +157,11 @@ const finalResponseContent = computed(() => {
 }
 
 .prose :deep(blockquote) { 
-  border-left: 4px solid #d1d5db;
-  padding-left: 1rem;
+  border-left: 4px solid var(--gray-300);
+  padding-left: var(--space-4);
   font-style: italic;
-  color: #374151;
-  margin: 1rem 0;
+      color: var(--gray-700);
+  margin: var(--space-4) 0;
 }
 
 .prose :deep(code:not(.hljs)) { 

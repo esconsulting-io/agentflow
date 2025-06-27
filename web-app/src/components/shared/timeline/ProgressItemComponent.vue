@@ -74,6 +74,7 @@ import {
 } from '@heroicons/vue/24/outline'
 import type { UnifiedTimelineEvent } from '@/types/unifiedEvents'
 import { ChunkState, ChunkStatus } from '@/types/enums'
+import { hasMessageProperty, hasPercentComplete, hasPercentage, hasAssetsProperty, hasIconProperty } from '@/utils/contentHelpers'
 // import { resolveExecutionStatus } from '@/utils/timelineProcessor' // Legacy function - component not used
 
 interface Props {
@@ -85,8 +86,8 @@ const props = defineProps<Props>()
 // Extract progress message from content
 const progressMessage = computed(() => {
   const content = props.event.content
-  if (typeof content === 'object' && content !== null && 'message' in content) {
-    return content.message as string
+  if (hasMessageProperty(content)) {
+    return content.message
   }
   return 'Processing...'
 })
@@ -94,13 +95,11 @@ const progressMessage = computed(() => {
 // Extract progress percentage
 const progressPercentage = computed(() => {
   const content = props.event.content
-  if (typeof content === 'object' && content !== null) {
-    if ('percent_complete' in content && typeof content.percent_complete === 'number') {
-      return Math.round(content.percent_complete * 100)
-    }
-    if ('percentage' in content && typeof content.percentage === 'number') {
-      return Math.round(content.percentage)
-    }
+  if (hasPercentComplete(content)) {
+    return Math.round(content.percent_complete * 100)
+  }
+  if (hasPercentage(content)) {
+    return Math.round(content.percentage)
   }
   return null
 })
@@ -108,7 +107,7 @@ const progressPercentage = computed(() => {
 // Extract progress assets
 const progressAssets = computed(() => {
   const content = props.event.content
-  if (typeof content === 'object' && content !== null && 'assets' in content && Array.isArray(content.assets)) {
+  if (hasAssetsProperty(content)) {
     return content.assets
   }
   return []
@@ -139,8 +138,8 @@ const progressIcon = computed(() => {
   const content = props.event.content
   
   // Use icon from content if available
-  if (typeof content === 'object' && content !== null && 'icon' in content) {
-    const iconName = content.icon as string
+  if (hasIconProperty(content)) {
+    const iconName = content.icon
     switch (iconName) {
       case 'magnifying-glass':
         return MagnifyingGlassIcon
