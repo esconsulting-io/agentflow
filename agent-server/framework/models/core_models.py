@@ -62,6 +62,12 @@ class AgentRequest(BaseModel):
         default_factory=lambda: f"conv_{uuid.uuid4().hex[:8]}"
     )
     error: Optional[Dict[str, Any]] = None
+    
+    # Capability overrides for master agent
+    enable_retrieval: Optional[bool] = None
+    enable_planning: Optional[bool] = None  
+    enable_reasoning: Optional[bool] = None
+    enable_reflection: Optional[bool] = None
 
 
 class ToolRequest(BaseModel):

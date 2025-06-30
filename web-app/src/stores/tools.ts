@@ -9,6 +9,12 @@ export const useToolStore = defineStore('tools', () => {
   const isLoading = ref(false)
   const streamingEnabled = ref(true)  // Default to true
 
+  // Capability override settings (null means use agent defaults)
+  const enableRetrieval = ref<boolean | null>(null)
+  const enablePlanning = ref<boolean | null>(null)
+  const enableReasoning = ref<boolean | null>(null)
+  const enableReflection = ref<boolean | null>(null)
+
   async function fetchTools() {
     isLoading.value = true
     try {
@@ -26,12 +32,26 @@ export const useToolStore = defineStore('tools', () => {
     return Array.from(selectedTools.value)
   }
 
+  function getCapabilityOverrides() {
+    return {
+      enable_retrieval: enableRetrieval.value,
+      enable_planning: enablePlanning.value,
+      enable_reasoning: enableReasoning.value,
+      enable_reflection: enableReflection.value
+    }
+  }
+
   return {
     tools,
     selectedTools,
     isLoading,
     streamingEnabled,
+    enableRetrieval,
+    enablePlanning,
+    enableReasoning,
+    enableReflection,
     fetchTools,
-    getSelectedTools
+    getSelectedTools,
+    getCapabilityOverrides
   }
 }) 

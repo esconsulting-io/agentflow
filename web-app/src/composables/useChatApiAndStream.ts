@@ -151,7 +151,8 @@ export function useChatApiAndStream({
                   message: userMessageContent, // Use passed parameter
                   history: historyForBackend, 
                   stream: toolStore.streamingEnabled, 
-                  enabled_tools: toolStore.getSelectedTools() 
+                  enabled_tools: toolStore.getSelectedTools(),
+                  ...toolStore.getCapabilityOverrides() // Add capability overrides from settings
               };
               console.log('[DEBUG] Payload being sent to backend:', JSON.stringify(payloadForBackend, null, 2));
 

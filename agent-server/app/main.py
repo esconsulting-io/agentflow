@@ -83,13 +83,25 @@ async def streaming_request(
     # Create generator that yields chunks from agent
     async def chunk_generator():
         try:
+            # Build capability overrides from request
+            kwargs = {}
+            if agent_request.enable_retrieval is not None:
+                kwargs['enable_retrieval_override'] = agent_request.enable_retrieval
+            if agent_request.enable_planning is not None:
+                kwargs['enable_planning_override'] = agent_request.enable_planning
+            if agent_request.enable_reasoning is not None:
+                kwargs['enable_reasoning_override'] = agent_request.enable_reasoning
+            if agent_request.enable_reflection is not None:
+                kwargs['enable_reflection_override'] = agent_request.enable_reflection
+            
             # Directly iterate over agent's generator
             async for chunk in agent.run(
                 message=agent_request.message,
                 conversation_id=conversation_id,
                 message_id=message_id,
                 history=agent_request.history or [],
-                parent_call_id=None
+                parent_call_id=None,
+                **kwargs
             ):
                 # Chunks should now be MessageChunk objects from agent.run()
                 yield chunk
@@ -124,6 +136,17 @@ async def request(
     start_time = time.time()
     all_chunks = []
     
+    # Build capability overrides from request
+    kwargs = {}
+    if agent_request.enable_retrieval is not None:
+        kwargs['enable_retrieval_override'] = agent_request.enable_retrieval
+    if agent_request.enable_planning is not None:
+        kwargs['enable_planning_override'] = agent_request.enable_planning
+    if agent_request.enable_reasoning is not None:
+        kwargs['enable_reasoning_override'] = agent_request.enable_reasoning
+    if agent_request.enable_reflection is not None:
+        kwargs['enable_reflection_override'] = agent_request.enable_reflection
+    
     # Collect all chunks from agent's generator
     # Base agent handles all exceptions and converts them to proper error chunks
     async for chunk in agent.run(
@@ -131,7 +154,8 @@ async def request(
         conversation_id=conversation_id,
         message_id=message_id,
         history=agent_request.history or [],
-        parent_call_id=None
+        parent_call_id=None,
+        **kwargs
     ):
         # Chunks are MessageChunk objects from agent.run()
         if hasattr(chunk, 'model_dump'):
