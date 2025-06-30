@@ -82,3 +82,9 @@ yarn-error.log*
 
 *example_flow.md
 *mem.json
+# Python cache files
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
