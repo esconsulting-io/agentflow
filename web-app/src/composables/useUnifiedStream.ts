@@ -54,34 +54,16 @@ export function useUnifiedStream() {
   
   /**
    * Add event to message, handling content accumulation
-   * Fixed: Exclude final response chunks from timeline events entirely
+   * Fixed: ALWAYS add ALL events to timeline - let display components filter visually
    */
   const addEventToMessage = (event: UnifiedTimelineEvent, message: UnifiedMessage): void => {
-    // Check if this is a final response chunk
-    const isFinalResponse = 
-      event.display_config?.show_in_timeline === false ||
-      (typeof event.content === 'object' && event.content?._is_final_response === true)
-    
-    // Process final response chunks for content accumulation but DON'T add to timeline
-    if (isFinalResponse && event.call_type === ExecutionType.AGENT && event.stage === ChunkStage.RESULT) {
-      // Extract final response content
-      if (typeof event.content === 'object' && event.content?.final_response) {
-        message.content = event.content.final_response
-        console.log(`[UnifiedStream] Set final response content: "${message.content.substring(0, 100)}..."`)
-      }
-      // Don't add final response chunks to timeline events
-      return
-    }
-    
-    // For non-final response chunks, accumulate streaming content as before
+    // Handle streaming content accumulation (character-by-character from planning/LLM)
     if (event.call_type === ExecutionType.AGENT && 
         event.stage === ChunkStage.RESULT && 
         event.display_config?.type === 'text') {
       
-      // Extract content safely
-      const newContent = typeof event.content === 'object' && event.content?.content 
-        ? event.content.content 
-        : (typeof event.content === 'string' ? event.content : '')
+      // Extract content safely (now comes as raw text tokens)
+      const newContent = typeof event.content === 'string' ? event.content : ''
       
       // Append new content to existing message content
       message.content = (message.content || '') + newContent
@@ -89,7 +71,7 @@ export function useUnifiedStream() {
       console.log(`[UnifiedStream] Appended streaming content: "${newContent}" (total length: ${message.content.length})`)
     }
 
-    // Add all non-final-response events to timeline
+    // ALWAYS add ALL events to timeline (status calculation needs complete data)
     if (!message.events) {
       message.events = []
     }

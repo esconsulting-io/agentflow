@@ -9,7 +9,7 @@ import uuid
 from typing import Optional, List, Dict, Any, AsyncGenerator
 
 from framework import tool, progress
-from framework.utils.serialization import cleanup_json_response
+from framework.utils.serialization import safe_json_loads
 from framework.streaming.enhanced_logger import get_logger
 from framework.models.core_models import LLMParams
 from framework.llm.openai_utils import convert_to_openai_messages
@@ -115,33 +115,29 @@ async def reasoning(
         if chunk.choices and chunk.choices[0].delta.content:
             response_content += chunk.choices[0].delta.content
     
-    # Phase 4: Solution Synthesis
-    for chunk in progress("Synthesizing reasoning results...", container="reasoning", icon="beaker"):
-        yield chunk
-    
     # Parse and validate response
-    try:
-        cleaned_json = cleanup_json_response(response_content)
-        reasoning_data = json.loads(cleaned_json)
-        
+    fallback_result = {
+        "reasoning_steps": [],
+        "key_insights": [],
+        "conclusions": "Failed to parse reasoning response",
+        "confidence_level": 0.0,
+        "error": "JSON parsing failed"
+    }
+    
+    reasoning_data = safe_json_loads(response_content, fallback=fallback_result, context="reasoning_response")
+    
+    if isinstance(reasoning_data, dict) and not reasoning_data.get("error"):
         result = {
             "reasoning_steps": reasoning_data.get("reasoning_steps", []),
             "key_insights": reasoning_data.get("key_insights", []),
             "conclusions": reasoning_data.get("conclusions", ""),
             "confidence_level": reasoning_data.get("confidence_level", 0.5)
         }
-    except json.JSONDecodeError as e:
-        logger.error(f"Failed to parse reasoning JSON: {e}")
-        result = {
-            "reasoning_steps": [],
-            "key_insights": [],
-            "conclusions": f"Failed to parse reasoning response: {e}",
-            "confidence_level": 0.0,
-            "error": str(e)
-        }
+    else:
+        result = reasoning_data  # Use the fallback result
     
     # Complete progress
     for chunk in progress(f"Reasoning completed - {'Generated analysis' if result['reasoning_steps'] else 'No reasoning needed'}", container="reasoning", icon="check-circle"):
         yield chunk
     
-    # Result already streamed as tokens - no need to yield again 
+    yield result

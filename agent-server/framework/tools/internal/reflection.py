@@ -11,7 +11,7 @@ from typing import Optional, List, Dict, Any, AsyncGenerator
 
 from framework import tool, progress
 
-from framework.utils.serialization import cleanup_json_response
+from framework.utils.serialization import safe_json_loads
 from framework.models.core_models import LLMParams
 from framework.llm.openai_utils import convert_to_openai_messages
 from framework.prompts.utils import format_conversation_history
@@ -112,20 +112,17 @@ async def reflection(
             reflection_content += chunk.choices[0].delta.content
     
     # Parse reflection result
-    try:
-        cleaned_json = cleanup_json_response(reflection_content)
-        reflection_data = json.loads(cleaned_json)
-        
-        is_adequate = reflection_data.get("adequate", True)
-        critique = reflection_data.get("critique", "")
-        
-        logger.info(f"Reflection assessment: adequate={is_adequate}, critique='{critique[:100] if critique else 'None'}...'")
-        
-    except json.JSONDecodeError as e:
-        logger.error(f"Failed to parse reflection JSON: {e}")
-        # Default to adequate if parsing fails
-        is_adequate = True
-        critique = ""
+    fallback_result = {
+        "adequate": True,  # Default to adequate if parsing fails
+        "critique": ""
+    }
+    
+    reflection_data = safe_json_loads(reflection_content, fallback=fallback_result, context="reflection_response")
+    
+    is_adequate = reflection_data.get("adequate", True)
+    critique = reflection_data.get("critique", "")
+    
+    logger.info(f"Reflection assessment: adequate={is_adequate}, critique='{critique[:100] if critique else 'None'}...'")
     
     # Create standardized result
     result = {

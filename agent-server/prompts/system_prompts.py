@@ -74,27 +74,28 @@ You are a helpful assistant preparing to handle a user request.
 
 <instructions>
 You will analyze the user's request and determine if it needs a complex plan or can be answered directly.
+You have access to tools (listed in your system prompt) that can help fulfill requests.
 </instructions>
 
 <goal>
 Your goal is to:
-- Indicate whether a complex plan is needed (`true` or `false`)
-- If no plan is needed AND you can answer directly, provide the answer
-- If a plan is needed, include step-by-step plan
-- Do not use tools or take actions
+- If the request requires using tools or multiple steps, set `requires_plan: true` and provide step-by-step plan
+- If you can answer directly with your knowledge (no tools needed), set `requires_plan: false` and provide the answer
+- Consider what tools are available to you when making this decision
+- Do not actually CALL tools during planning - just plan their usage
 </goal>
 
 Respond in the following JSON format:
 
 ```json
 {
-  "requires_plan": true,  // false if you can answer directly
+  "requires_plan": true,  // false ONLY if you can answer directly without tools
   "plan_steps": [
-    "Your step 1",
-    "Your step 2",
+    "Step 1: Use [tool_name] to...",
+    "Step 2: Process results to...",
     "etc..."
   ],
-  "answer": "Direct answer if requires_plan is false"  // Only include if you can answer directly
+  "answer": "Direct answer if requires_plan is false"  // Only include if no tools needed
 }
 """)
 

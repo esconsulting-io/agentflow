@@ -9,7 +9,7 @@ import uuid
 from typing import Optional, List, Dict, Any, AsyncGenerator
 
 from framework import tool, progress
-from framework.utils.serialization import cleanup_json_response
+from framework.utils.serialization import safe_json_loads
 from framework.streaming.enhanced_logger import get_logger
 from framework.models.core_models import LLMParams
 from framework.llm.openai_utils import convert_to_openai_messages
@@ -41,17 +41,13 @@ async def planning(
         yield {"error": "Planning not enabled for this agent"}
         return
     
-    # Phase 1: Context Analysis
-    for chunk in progress("Analyzing user query and conversation context...", container="planning", icon="magnifying-glass"):
-        yield chunk
-    
     # Prepare conversation context
     conversation_text = ""
     if conversation_history:
         normalized_history = convert_to_openai_messages(conversation_history)
         conversation_text = format_conversation_history(normalized_history[-5:])  # Last 5 messages
     
-    # Phase 2: Strategy Formulation
+    # Phase 1: Strategy Formulation
     for chunk in progress("Formulating planning strategy...", container="planning", icon="lightbulb"):
         yield chunk
     
@@ -73,10 +69,6 @@ async def planning(
     prompt_template = (planning_config.prompt_template 
                       if planning_config and planning_config.prompt_template 
                       else DEFAULT_PLANNING_PROMPT)
-    
-    # Phase 3: LLM Planning
-    for chunk in progress("Generating plan using LLM...", container="planning", icon="robot"):
-        yield chunk
     
     # Prepare LLM messages
     system_prompt = agent.system_prompt
@@ -110,34 +102,32 @@ async def planning(
         if chunk.choices and chunk.choices[0].delta.content:
             response_content += chunk.choices[0].delta.content
     
-    # Phase 4: Plan Validation
+    # Phase 2: Plan Validation
     for chunk in progress("Validating and structuring plan...", container="planning", icon="check-circle"):
         yield chunk
     
     # Parse and validate response
-    try:
-        logger.debug(f"Planning tool received response_content: '{response_content}'")
-        cleaned_json = cleanup_json_response(response_content)
-        logger.debug(f"Planning tool cleaned_json: '{cleaned_json}'")
-        plan_data = json.loads(cleaned_json)
-        
+    logger.debug(f"Planning tool received response_content: '{response_content}'")
+    
+    # Use safe JSON parsing with fallback
+    fallback_result = {
+        "requires_plan": False,
+        "plan_steps": [],
+        "answer": f"Failed to parse planning response",
+        "error": "JSON parsing failed"
+    }
+    
+    plan_data = safe_json_loads(response_content, fallback=fallback_result, context="planning_response")
+    
+    if isinstance(plan_data, dict) and not plan_data.get("error"):
         result = {
             "requires_plan": plan_data.get("requires_plan", True),
             "plan_steps": plan_data.get("plan_steps", []),
             "answer": plan_data.get("answer", "")
         }
-    except json.JSONDecodeError as e:
-        logger.error(f"Failed to parse planning JSON: {e}")
-        result = {
-            "requires_plan": False,
-            "plan_steps": [],
-            "answer": f"Failed to parse planning response: {e}",
-            "error": str(e)
-        }
+    else:
+        result = plan_data  # Use the fallback result
     
-    # Phase 5: Plan Optimization
-    for chunk in progress("Optimizing plan structure...", container="planning", icon="cog"):
-        yield chunk
     
     # Optimize plan steps (ensure they're properly formatted)
     if result["plan_steps"]:
@@ -145,10 +135,6 @@ async def planning(
             step if isinstance(step, str) else str(step)
             for step in result["plan_steps"]
         ]
-    
-    # Complete progress
-    for chunk in progress(f"Planning completed - {'Generated plan' if result['requires_plan'] and result['plan_steps'] else 'No plan needed'}", container="planning", icon="check-circle"):
-        yield chunk
 
     # Yield the complete result as the final item for ToolExecutor
     yield result

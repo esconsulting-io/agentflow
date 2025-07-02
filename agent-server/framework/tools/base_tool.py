@@ -337,12 +337,12 @@ class BaseTool:
                     async for item in tool_output:
                         if isinstance(item, MessageChunk) and item.stage == "content" and item.content:
                             # Extract content from MessageChunk - could be dict or string
-                            if isinstance(item.content, dict) and 'content' in item.content:
-                                aggregated_content.append(item.content['content'])
+                            if isinstance(item.content, dict) and 'result' in item.content:
+                                aggregated_content.append(item.content['result'])
                             else:
                                 aggregated_content.append(str(item.content))
-                        elif isinstance(item, dict) and item.get("content"):
-                            aggregated_content.append(item.get("content"))
+                        elif isinstance(item, dict) and item.get("result"):
+                            aggregated_content.append(item.get("result"))
                         # Optionally handle other chunk types or raw strings if tools might yield them differently
                     return "".join(aggregated_content) if aggregated_content else tool_output
                 else:

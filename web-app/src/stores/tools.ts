@@ -9,11 +9,13 @@ export const useToolStore = defineStore('tools', () => {
   const isLoading = ref(false)
   const streamingEnabled = ref(true)  // Default to true
 
-  // Capability override settings (null means use agent defaults)
-  const enableRetrieval = ref<boolean | null>(null)
-  const enablePlanning = ref<boolean | null>(null)
-  const enableReasoning = ref<boolean | null>(null)
-  const enableReflection = ref<boolean | null>(null)
+  // Capability override settings - Initialize to false to explicitly disable by default
+  // When user hasn't made a choice, we should default to disabled for safety
+  // Users can explicitly enable features they want
+  const enableRetrieval = ref<boolean>(false)
+  const enablePlanning = ref<boolean>(false)
+  const enableReasoning = ref<boolean>(false)
+  const enableReflection = ref<boolean>(false)
 
   async function fetchTools() {
     isLoading.value = true
@@ -33,6 +35,7 @@ export const useToolStore = defineStore('tools', () => {
   }
 
   function getCapabilityOverrides() {
+    // Always send explicit boolean values, not null
     return {
       enable_retrieval: enableRetrieval.value,
       enable_planning: enablePlanning.value,
