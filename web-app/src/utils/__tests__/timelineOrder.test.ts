@@ -34,22 +34,18 @@ describe('Timeline Ordering', () => {
         
         if (timelineItems.length > 1) {
           // Verify logical ordering: INPUT → Child Containers → RESULT
-          let foundInput = false
-          let foundChildContainers = false
           let foundResult = false
           
           timelineItems.forEach(item => {
             if (item.kind === 'block') {
               if (item.stage === 'input') {
                 expect(foundResult).toBe(false) // INPUT should come before RESULT
-                foundInput = true
               } else if (item.stage === 'result') {
                 // RESULT should come after any child containers
                 foundResult = true
               }
             } else if (item.kind === 'container') {
               expect(foundResult).toBe(false) // Child containers should come before RESULT
-              foundChildContainers = true
             }
           })
         }

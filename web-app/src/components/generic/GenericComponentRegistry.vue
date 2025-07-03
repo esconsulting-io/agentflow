@@ -58,7 +58,6 @@ const props = defineProps<{
 // --- Component Imports ---
 // Core display components
 const StructuredContentComponent = defineAsyncComponent(() => import('./StructuredContentComponent.vue'));
-const KnowledgeDisplay = defineAsyncComponent(() => import('../shared/content/KnowledgeDisplay.vue'));
 const RichAssetDisplay = defineAsyncComponent(() => import('../shared/content/RichAssetDisplay.vue'));
 const KnowledgeResultsContent = defineAsyncComponent(() => import('./KnowledgeResultsContent.vue'));
 

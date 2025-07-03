@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from 'vue';
+import { ref, onMounted, watch } from 'vue';
 import { useIconSystem } from '@/composables/useIconSystem';
 import { XMarkIcon } from '@heroicons/vue/24/outline';
 
