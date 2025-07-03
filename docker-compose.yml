@@ -1,0 +1,160 @@
+# =============================================================================
+# Docker Compose for AgentFlow Python Server
+# Supports both development and production environments
+# =============================================================================
+
+version: '3.8'
+
+services:
+  # Production AgentFlow server
+  agentflow:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: production
+    container_name: agentflow-server
+    ports:
+      - "8000:8000"
+    environment:
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - CALL_TRACKER_MAX_HISTORY=${CALL_TRACKER_MAX_HISTORY:-1000}
+      - HOST=0.0.0.0
+      - PORT=8000
+    volumes:
+      # Persistent storage for uploads and knowledge bases
+      - agentflow_uploads:/app/uploads
+      - agentflow_logs:/app/logs
+      # Optional: Mount config for environment-specific settings
+      - ./config/.env.docker:/app/.env:ro
+    networks:
+      - agentflow-network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    depends_on:
+      - redis
+    # Resource limits for production
+    deploy:
+      resources:
+        limits:
+          memory: 4G
+          cpus: '2.0'
+        reservations:
+          memory: 2G
+          cpus: '1.0'
+
+  # Development AgentFlow server with hot reload
+  agentflow-dev:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: development
+    container_name: agentflow-dev
+    ports:
+      - "8001:8000"
+    environment:
+      - LOG_LEVEL=DEBUG
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - CALL_TRACKER_MAX_HISTORY=${CALL_TRACKER_MAX_HISTORY:-1000}
+      - HOST=0.0.0.0
+      - PORT=8000
+    volumes:
+      # Mount source code for hot reload
+      - .:/app
+      - agentflow_dev_uploads:/app/uploads
+      - agentflow_dev_logs:/app/logs
+    networks:
+      - agentflow-network
+    profiles:
+      - development
+    depends_on:
+      - redis
+
+  # Redis for caching and session storage
+  redis:
+    image: redis:7-alpine
+    container_name: agentflow-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - agentflow-network
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # Optional: PostgreSQL for persistent data storage
+  postgres:
+    image: postgres:15-alpine
+    container_name: agentflow-postgres
+    environment:
+      - POSTGRES_DB=${POSTGRES_DB:-agentflow}
+      - POSTGRES_USER=${POSTGRES_USER:-agentflow}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-agentflow123}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./sql/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    networks:
+      - agentflow-network
+    restart: unless-stopped
+    profiles:
+      - database
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-agentflow}"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # Optional: Nginx reverse proxy for production
+  nginx:
+    image: nginx:alpine
+    container_name: agentflow-nginx
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/ssl:/etc/nginx/ssl:ro
+    networks:
+      - agentflow-network
+    restart: unless-stopped
+    profiles:
+      - production
+      - proxy
+    depends_on:
+      - agentflow
+
+volumes:
+  # Production volumes
+  agentflow_uploads:
+    driver: local
+  agentflow_logs:
+    driver: local
+  redis_data:
+    driver: local
+  
+  # Development volumes
+  agentflow_dev_uploads:
+    driver: local
+  agentflow_dev_logs:
+    driver: local
+  
+  # Database volumes
+  postgres_data:
+    driver: local
+
+networks:
+  agentflow-network:
+    driver: bridge 
