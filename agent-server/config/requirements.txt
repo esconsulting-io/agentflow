@@ -10,3 +10,15 @@ pytest
 httpx
 pydantic-settings>=2.0.0
 tenacity>=8.2.3
+aiohttp
+python-multipart
+flashrank
+langchain_text_splitters
+pypdf
+python-docx
+numpy
+torch
+sentence-transformers
+chromadb
+faiss-cpu
+rank-bm25
