@@ -104,6 +104,10 @@ export const useIconSystem = () => {
             'chevron_right': IconName.CHEVRON_RIGHT,
             'share': IconName.SHARE,
             'ellipsis_horizontal': IconName.ELLIPSIS_HORIZONTAL,
+            // File type icons
+            'code_bracket': IconName.CODE_BRACKET,
+            'table_cells': IconName.TABLE_CELLS,
+            'folder': IconName.FOLDER,
             // Add more mappings as needed
         };
         

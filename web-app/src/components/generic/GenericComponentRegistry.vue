@@ -59,6 +59,8 @@ const props = defineProps<{
 // Core display components
 const StructuredContentComponent = defineAsyncComponent(() => import('./StructuredContentComponent.vue'));
 const KnowledgeDisplay = defineAsyncComponent(() => import('../shared/content/KnowledgeDisplay.vue'));
+const RichAssetDisplay = defineAsyncComponent(() => import('../shared/content/RichAssetDisplay.vue'));
+const KnowledgeResultsContent = defineAsyncComponent(() => import('./KnowledgeResultsContent.vue'));
 
 // --- Component Selection Logic ---
 const selectedComponent = computed(() => {
@@ -68,45 +70,47 @@ const selectedComponent = computed(() => {
                      props.event?.stage ||             // Fix: stage is string, not object
                      'default';
 
-  console.log(`[ComponentRegistry] Resolving component for type: ${contentType} (call: ${props.event?.call_id})`);
-  
+  console.log('GenericComponentRegistry - Display Config:', displayConfig);
+  console.log('GenericComponentRegistry - Content Type:', contentType);
+  console.log('GenericComponentRegistry - Event Stage:', props.event?.stage);
+  console.log('GenericComponentRegistry - Assets:', displayConfig?.assets?.length || 0);
+  console.log('GenericComponentRegistry - Display Config Keys:', displayConfig ? Object.keys(displayConfig) : 'none');
+
   switch (contentType) {
-    // Progress display (individual progress events within containers)
-    case 'progress':
-      return StructuredContentComponent;
-    
-    // Knowledge content
-    case 'knowledge':
-    case 'knowledge_result':
-      return KnowledgeDisplay;
-    
-    // Tool responses
-    case 'search_tool':
-    case 'knowledge_search':
-    case 'web_search':
-      return KnowledgeDisplay;
-    
-    // Legacy capability types - now handled by unified tool progress
-    case 'planning':
-    case 'reasoning': 
-    case 'reflection':
-      console.log(`[ComponentRegistry] Legacy capability type '${contentType}' - using StructuredContentComponent`);
-      return StructuredContentComponent;
-    
-    // Agent-specific legacy types - now handled by unified tool progress  
-    case 'agent_planning':
-    case 'agent_reasoning':
-    case 'agent_reflection':
-      console.log(`[ComponentRegistry] Legacy agent capability type '${contentType}' - using StructuredContentComponent`);
-      return StructuredContentComponent;
-    
-    // Default structured content
+    case 'knowledge_results':
+      return KnowledgeResultsContent;
+    case 'web_search_results':
+      return RichAssetDisplay;
+    case 'json':
+    case 'structured':
+    case 'result':
+    case 'default':
     default:
-      console.log(`[ComponentRegistry] Using StructuredContentComponent for type: ${contentType}`);
       return StructuredContentComponent;
   }
 });
 
+// --- Props to pass to selected component ---
+const componentProps = computed(() => {
+  const displayConfig = props.event?.display_config;
+  const contentType = displayConfig?.type;
+  
+  // For web_search_results, pass assets to RichAssetDisplay
+  if (contentType === 'web_search_results') {
+    const assetConfig = displayConfig as any; // Type assertion for assets property
+    const assets = assetConfig?.assets || [];
+    console.log('GenericComponentRegistry - Passing assets to RichAssetDisplay:', assets.length, assets);
+    return {
+      assets: assets,
+      showHeaders: true
+    };
+  }
+  
+  // For knowledge_results and all other components, pass the full event
+  return {
+    event: props.event
+  };
+});
 
 </script>
 
@@ -115,8 +119,8 @@ const selectedComponent = computed(() => {
     <!-- Dynamic Component Rendering -->
     <component
       :is="selectedComponent"
-      :event="event"
       :key="event.call_id + '-' + event.stage + '-' + event.timestamp"
+      v-bind="componentProps"
     />
     
 

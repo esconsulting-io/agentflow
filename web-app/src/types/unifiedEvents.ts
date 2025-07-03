@@ -64,6 +64,7 @@ export interface UnifiedTimelineEvent {
     show_in_timeline?: boolean
     duration?: number               // Legacy field - use duration_ms instead
     duration_ms?: number            // Precise duration in milliseconds from backend
+    assets?: Array<Record<string, any>>  // Assets for RichAssetDisplay
     metadata?: Record<string, any>
   }
   

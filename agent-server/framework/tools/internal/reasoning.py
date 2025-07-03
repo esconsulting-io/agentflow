@@ -34,12 +34,14 @@ async def reasoning(
 ) -> AsyncGenerator[Any, None]:
     """Perform step-by-step reasoning and analysis with detailed progress tracking."""
     
-    # Get agent and validate reasoning is enabled
+    # Get agent for reasoning configuration
     from framework.registry import agent_registry
     agent = agent_registry.get(agent_name) if agent_name else None
     
-    if not agent or not agent.config.enable_reasoning:
-        yield {"error": "Reasoning not enabled for this agent"}
+    # Note: Capability enable/disable settings only affect automatic execution in base_agent.py
+    # When tools are called directly by LLM, they should always be available
+    if not agent:
+        yield {"error": "No agent available for reasoning"}
         return
     
     # Phase 1: Problem Analysis

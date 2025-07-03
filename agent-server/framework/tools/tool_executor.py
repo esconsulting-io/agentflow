@@ -410,20 +410,232 @@ class ToolExecutor:
         # Only emit result chunks for regular tools
         # Sub-agents handle their own result display
         if tool_instance.callable_type == ExecutionType.TOOL:
-            tool_end_result_display = serialize_tool_result(final_result)
-            result_content = ToolResponse(
-                name=tool_name,
-                call_id=execution_context.call_id,
-                result=tool_end_result_display
-            )
+            # For special display handling, we'll pass the raw result to avoid JSON serialization
+            # For regular tools, we still serialize for conversation history
+            if tool_name in ["deep_research", "retrieval"]:
+                # Don't serialize - pass raw result for special display handling
+                result_content = ToolResponse(
+                    name=tool_name,
+                    call_id=execution_context.call_id,
+                    result=final_result  # Raw result for display transformation
+                )
+            else:
+                # Regular tools - serialize for JSON display
+                tool_end_result_display = serialize_tool_result(final_result)
+                result_content = ToolResponse(
+                    name=tool_name,
+                    call_id=execution_context.call_id,
+                    result=tool_end_result_display
+                )
             
-            result_chunk = MessageChunk.from_context(
-                context=execution_context,
-                stage=ChunkStage.RESULT,
-                state=ChunkState.COMPLETE,
-                status=ChunkStatus.SUCCESS,
-                content=result_content.model_dump(),
-                display_config={
+            # Special handling for deep_research tool - route to RichAssetDisplay
+            if tool_name == "deep_research":
+                # Transform the result into website assets format for RichAssetDisplay
+                assets = []
+                
+                # Extract source URLs from the research result
+                if isinstance(final_result, dict):
+                    # First, try to get URLs from sources (legacy format)
+                    sources = final_result.get("sources", [])
+                    for source in sources:
+                        if isinstance(source, dict) and source.get("url"):
+                            asset = {
+                                "type": "website",
+                                "url": source["url"],
+                                "title": source.get("title", "Research Source"),
+                                "domain": source.get("domain", ""),
+                                "description": source.get("summary", ""),
+                                "confidence": source.get("confidence_score", 0.8),
+                                "metadata": {
+                                    "search_query": source.get("search_query", ""),
+                                    "result_rank": source.get("result_rank", 1)
+                                }
+                            }
+                            assets.append(asset)
+                    
+                    # If no URLs found in sources, extract from detailed_findings and research_metadata
+                    if not assets:
+                        # Method 1: Extract URLs from content in sources array
+                        import re
+                        url_pattern = r'https?://[^\s<>"{}|\\^`\[\]]+'
+                        
+                        for i, source in enumerate(sources):
+                            if isinstance(source, dict):
+                                content = source.get("content", "")
+                                urls_in_content = re.findall(url_pattern, content)
+                                
+                                for j, url in enumerate(urls_in_content[:3]):  # Limit to 3 URLs per source
+                                    try:
+                                        from urllib.parse import urlparse
+                                        parsed = urlparse(url)
+                                        domain = parsed.netloc.replace('www.', '')
+                                    except:
+                                        domain = url.split('/')[2] if '/' in url else url
+                                    
+                                    asset = {
+                                        "type": "website",
+                                        "url": url,
+                                        "title": f"Source from {source.get('query_used', 'Research')}",
+                                        "domain": domain,
+                                        "description": content[:200] + "..." if len(content) > 200 else content,
+                                        "confidence": 0.8,
+                                        "metadata": {
+                                            "search_query": source.get("query_used", ""),
+                                            "result_rank": source.get("result_rank", i + 1),
+                                            "iteration": source.get("iteration", 1)
+                                        }
+                                    }
+                                    assets.append(asset)
+                    
+                    # Method 2: Also check for source_urls in research metadata
+                    research_metadata = final_result.get("research_metadata", {})
+                    source_urls = research_metadata.get("source_urls", [])
+                    
+                    # Add any additional URLs not already in assets
+                    existing_urls = {asset["url"] for asset in assets}
+                    for i, url in enumerate(source_urls):
+                        if url not in existing_urls:
+                            # Extract domain from URL
+                            try:
+                                from urllib.parse import urlparse
+                                parsed = urlparse(url)
+                                domain = parsed.netloc.replace('www.', '')
+                            except:
+                                domain = url.split('/')[2] if '/' in url else url
+                            
+                            asset = {
+                                "type": "website",
+                                "url": url,
+                                "title": f"Research Source {i+1}",
+                                "domain": domain,
+                                "description": "Source discovered during research",
+                                "confidence": 0.7,
+                                "metadata": {
+                                    "from_metadata": True
+                                }
+                            }
+                            assets.append(asset)
+                
+                display_config = {
+                    "type": "web_search_results",
+                    "title": f"{tool_name.title()} Results",
+                    "icon": "globe",
+                    "expandable": True,
+                    "start_expanded": True,
+                    "show_header": True,
+                    "assets": assets
+                }
+            elif tool_name == "retrieval":
+                # Special handling for retrieval tool - format for KnowledgeResultsContent
+                knowledge_documents = []
+                
+                # Extract document data from the retrieval result
+                if isinstance(final_result, dict):
+                    # Get documents from the retrieval result
+                    documents = final_result.get("documents", [])
+                    for doc in documents:
+                        if isinstance(doc, dict):
+                            # Extract filename and source information
+                            filename = doc.get("filename", "Unknown Document")
+                            source = doc.get("source", "")
+                            content = doc.get("content", "")
+                            score = doc.get("score", 0.0)
+                            
+                            # Determine file type from source with proper icons
+                            file_extension = ""
+                            file_type_name = "Document"
+                            file_icon = "document_text"
+                            
+                            if source:
+                                if source.endswith('.pdf'):
+                                    file_extension = ".pdf"
+                                    file_type_name = "PDF"
+                                    file_icon = "document_text"  # Use document_text for PDFs
+                                elif source.endswith(('.doc', '.docx')):
+                                    file_extension = ".docx"
+                                    file_type_name = "Word Document"
+                                    file_icon = "document_text"  # Use document_text for Word docs
+                                elif source.endswith('.txt'):
+                                    file_extension = ".txt"
+                                    file_type_name = "Text File"
+                                    file_icon = "document_text"  # Use document_text for text files
+                                elif source.endswith('.md'):
+                                    file_extension = ".md"
+                                    file_type_name = "Markdown"
+                                    file_icon = "code_bracket"  # Use code_bracket for markdown
+                                elif source.endswith(('.html', '.htm')):
+                                    file_extension = ".html"
+                                    file_type_name = "HTML"
+                                    file_icon = "code_bracket"  # Use code_bracket for HTML
+                                elif source.endswith('.json'):
+                                    file_extension = ".json"
+                                    file_type_name = "JSON"
+                                    file_icon = "code_bracket"  # Use code_bracket for JSON
+                                elif source.endswith(('.csv', '.xlsx')):
+                                    file_extension = ".csv"
+                                    file_type_name = "Spreadsheet"
+                                    file_icon = "table_cells"  # Use table_cells for spreadsheets
+                                else:
+                                    file_extension = ".txt"
+                                    file_type_name = "Document"
+                                    file_icon = "document_text"
+                            
+                            # Create KnowledgeDocument format
+                            knowledge_doc = {
+                                "content": content,
+                                "source": source,
+                                "filename": filename,
+                                "score": score,
+                                "file_type": {
+                                    "extension": file_extension,
+                                    "icon": file_icon,
+                                    "type_name": file_type_name
+                                },
+                                "chunk_info": {
+                                    "chunk_number": 1,  # Could be enhanced if backend provides this
+                                    "total_chunks": 1
+                                }
+                            }
+                            knowledge_documents.append(knowledge_doc)
+                    
+                    # Create KnowledgeResults format
+                    knowledge_results = {
+                        "documents": knowledge_documents,
+                        "doc_count": len(knowledge_documents),
+                        "source_count": len(set(doc["source"] for doc in knowledge_documents if doc["source"])),
+                        "sources": list(set(doc["source"] for doc in knowledge_documents if doc["source"])),
+                        "total_found": len(knowledge_documents),
+                        "knowledge_bases_searched": final_result.get("knowledge_bases_searched", ["Default KB"])
+                    }
+                    
+                    # If no documents found, check for system messages
+                    if not knowledge_documents and final_result.get("message"):
+                        knowledge_results["message"] = final_result.get("message")
+                else:
+                    # Default empty results
+                    knowledge_results = {
+                        "documents": [],
+                        "doc_count": 0,
+                        "source_count": 0,
+                        "sources": [],
+                        "total_found": 0,
+                        "knowledge_bases_searched": ["Default KB"]
+                    }
+                
+                # Override final_result for proper serialization
+                final_result = knowledge_results
+                
+                display_config = {
+                    "type": "knowledge_results",
+                    "title": f"{tool_name.title()} Results",
+                    "icon": "document-text",
+                    "expandable": True,
+                    "start_expanded": True,
+                    "show_header": True
+                }
+            else:
+                # Default handling for other tools
+                display_config = {
                     "type": "json",
                     "title": f"{tool_name.title()} Results",
                     "icon": "check_circle",
@@ -431,6 +643,14 @@ class ToolExecutor:
                     "start_expanded": False,
                     "show_header": True
                 }
+            
+            result_chunk = MessageChunk.from_context(
+                context=execution_context,
+                stage=ChunkStage.RESULT,
+                state=ChunkState.COMPLETE,
+                status=ChunkStatus.SUCCESS,
+                content=result_content.model_dump(),
+                display_config=display_config
             )
             await self._stream_chunk(result_chunk)
 

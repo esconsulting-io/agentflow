@@ -33,12 +33,14 @@ async def planning(
 ) -> AsyncGenerator[Any, None]:
     """Generate a structured plan for complex queries with detailed progress tracking."""
     
-    # Get agent and validate planning is enabled
+    # Get agent for planning configuration
     from framework.registry import agent_registry
     agent = agent_registry.get(agent_name) if agent_name else None
     
-    if not agent or not agent.config.enable_planning:
-        yield {"error": "Planning not enabled for this agent"}
+    # Note: Capability enable/disable settings only affect automatic execution in base_agent.py
+    # When tools are called directly by LLM, they should always be available
+    if not agent:
+        yield {"error": "No agent available for planning"}
         return
     
     # Prepare conversation context

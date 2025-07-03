@@ -1,5 +1,41 @@
 <template>
   <div class="rich-asset-display">
+    <!-- Document Assets -->
+    <div v-if="documentAssets.length > 0" class="document-assets">
+      <h4 v-if="showHeaders" class="asset-section-header">Documents</h4>
+      <div class="document-grid">
+        <div 
+          v-for="(asset, index) in documentAssets" 
+          :key="index"
+          class="document-card group"
+        >
+          <!-- Document Header -->
+          <div class="document-header">
+            <div class="document-icon-container">
+              <DocumentIcon class="w-5 h-5 text-blue-500" />
+            </div>
+            <div class="document-meta">
+              <div class="document-title">{{ asset.title || asset.filename }}</div>
+              <div class="document-type">{{ asset.file_type || 'Document' }}</div>
+            </div>
+            <div v-if="asset.confidence" class="confidence-badge">
+              {{ Math.round(asset.confidence * 100) }}%
+            </div>
+          </div>
+          
+          <!-- Document Description -->
+          <div v-if="asset.description" class="document-description">
+            {{ asset.description }}
+          </div>
+          
+          <!-- Document Source -->
+          <div v-if="asset.source" class="document-source">
+            Source: {{ asset.source }}
+          </div>
+        </div>
+      </div>
+    </div>
+
     <!-- Website Assets - ChatGPT Style -->
     <div v-if="websiteAssets.length > 0" class="website-assets">
       <h4 v-if="showHeaders" class="asset-section-header">Sources</h4>
@@ -227,7 +263,17 @@ const props = withDefaults(defineProps<Props>(), {
   showHeaders: true
 })
 
+// Debug logging
+console.log('RichAssetDisplay - Received assets:', props.assets.length)
+props.assets.forEach((asset, i) => {
+  console.log(`Asset ${i}:`, asset.type, asset.title || asset.filename)
+})
+
 // Categorize assets by type
+const documentAssets = computed(() => 
+  props.assets.filter(asset => asset.type === 'document')
+)
+
 const websiteAssets = computed(() => 
   props.assets.filter(asset => asset.type === 'website')
 )
@@ -255,7 +301,7 @@ const errorAssets = computed(() =>
 
 const otherAssets = computed(() =>
   props.assets.filter(asset => 
-    !['website', 'strategy_list', 'list', 'citation', 'insight', 'insights_summary', 'chart', 'visualization', 'error', 'error_details'].includes(asset.type)
+    !['document', 'website', 'strategy_list', 'list', 'citation', 'insight', 'insights_summary', 'chart', 'visualization', 'error', 'error_details'].includes(asset.type)
   )
 )
 

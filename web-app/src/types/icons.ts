@@ -9,6 +9,9 @@ import {
     CommandLineIcon, CpuChipIcon, RectangleGroupIcon, CircleStackIcon,
     CloudArrowUpIcon, // Weather icon
     
+    // File type icons
+    CodeBracketIcon, TableCellsIcon, FolderIcon,
+    
     // Navigation icons
     ChevronDownIcon, ChevronRightIcon, ShareIcon, EllipsisHorizontalIcon,
     
@@ -56,6 +59,11 @@ export enum IconName {
     CIRCLE_STACK = "circle_stack",
     CLOUD_ARROW_UP = "cloud_arrow_up", // Weather icon
     
+    // === FILE TYPE ICONS ===
+    CODE_BRACKET = "code_bracket",
+    TABLE_CELLS = "table_cells",
+    FOLDER = "folder",
+    
     // === AGENT & SYSTEM ICONS ===
     CPU_CHIP = "cpu_chip",
     CLOUD = "cloud",
@@ -101,6 +109,9 @@ export const OUTLINE_ICONS = {
     [IconName.COMMAND_LINE]: CommandLineIcon,
     [IconName.CIRCLE_STACK]: CircleStackIcon,
     [IconName.CLOUD_ARROW_UP]: CloudArrowUpIcon,
+    [IconName.CODE_BRACKET]: CodeBracketIcon,
+    [IconName.TABLE_CELLS]: TableCellsIcon,
+    [IconName.FOLDER]: FolderIcon,
     [IconName.CPU_CHIP]: CpuChipIcon,
     [IconName.CLOUD]: CloudIcon,
     [IconName.RECTANGLE_GROUP]: RectangleGroupIcon,

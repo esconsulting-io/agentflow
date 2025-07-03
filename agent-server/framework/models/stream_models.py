@@ -92,6 +92,7 @@ class DisplayConfig(BaseModel):
     show_in_timeline: Optional[bool] = True
     duration: Optional[float] = None  # Legacy field - use duration_ms instead
     duration_ms: Optional[int] = None  # Precise duration in milliseconds from backend
+    assets: Optional[List[Dict[str, Any]]] = None  # Assets for RichAssetDisplay
     metadata: Dict[str, Any] = Field(default_factory=dict)
 
 # === MESSAGE CHUNK MODELS ===

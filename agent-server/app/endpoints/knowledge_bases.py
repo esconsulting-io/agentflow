@@ -14,6 +14,9 @@ logger = get_logger()
 # Create router for knowledge base endpoints  
 router = APIRouter(prefix="/knowledge-bases", tags=["knowledge-bases"])
 
+# Create a separate router for the knowledge document endpoint (for legacy compatibility)
+doc_router = APIRouter(prefix="/knowledge", tags=["knowledge-documents"])
+
 # Initialize service layer
 kb_service = KnowledgeBaseService()
 
@@ -591,4 +594,88 @@ async def get_kb_detailed_statistics(kb_name: str = Path(...)):
         raise
     except Exception as e:
         logger.error(f"Error getting detailed statistics for KB '{kb_name}': {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error getting detailed statistics: {str(e)}") 
+        raise HTTPException(status_code=500, detail=f"Error getting detailed statistics: {str(e)}")
+
+
+# =============================================================================
+# DOCUMENT ENDPOINT (for DocumentViewerModal compatibility)
+# =============================================================================
+
+@doc_router.get("/document")
+async def get_document_content(file_path: str = Query(..., description="Path to the document file")):
+    """Get full document content for viewing in the document modal."""
+    import os
+    import mimetypes
+    from pathlib import Path
+    
+    try:
+        # Validate file path
+        if not file_path:
+            raise HTTPException(status_code=400, detail="file_path parameter is required")
+        
+        # Security check - ensure file path is safe
+        file_path = os.path.normpath(file_path)
+        if '..' in file_path or file_path.startswith('/'):
+            raise HTTPException(status_code=400, detail="Invalid file path")
+        
+        # Check if file exists
+        if not os.path.exists(file_path):
+            raise HTTPException(status_code=404, detail=f"Document not found: {file_path}")
+        
+        # Get file info
+        file_stat = os.stat(file_path)
+        file_size = file_stat.st_size
+        last_modified = file_stat.st_mtime
+        
+        # Determine file type
+        mime_type, _ = mimetypes.guess_type(file_path)
+        file_extension = Path(file_path).suffix.lower()
+        
+        # Read file content
+        try:
+            # Try UTF-8 first
+            with open(file_path, 'r', encoding='utf-8') as f:
+                content = f.read()
+            encoding = 'utf-8'
+        except UnicodeDecodeError:
+            try:
+                # Fallback to latin-1
+                with open(file_path, 'r', encoding='latin-1') as f:
+                    content = f.read()
+                encoding = 'latin-1'
+            except Exception:
+                # Last resort - read as binary and decode errors
+                with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
+                    content = f.read()
+                encoding = 'utf-8-ignore'
+        
+        # Determine file type name
+        file_type_map = {
+            '.txt': 'text',
+            '.md': 'markdown', 
+            '.pdf': 'pdf',
+            '.doc': 'word',
+            '.docx': 'word',
+            '.html': 'html',
+            '.json': 'json',
+            '.csv': 'csv',
+            '.xlsx': 'excel'
+        }
+        file_type = file_type_map.get(file_extension, 'document')
+        
+        # Return document data in the format expected by DocumentViewerModal
+        return {
+            "filename": os.path.basename(file_path),
+            "file_path": file_path,
+            "content": content,
+            "size": file_size,
+            "last_modified": last_modified,
+            "file_type": file_type,
+            "encoding": encoding
+        }
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error fetching document '{file_path}': {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Error reading document: {str(e)}") 

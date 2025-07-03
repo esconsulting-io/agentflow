@@ -45,7 +45,15 @@
               <div v-if="block.isTextContent" class="text-result">{{ block.aggregatedContent }}</div>
               <div v-else class="structured-results">
                 <div v-for="chunk in block.chunks" :key="chunk.timestamp" class="result-item">
-                  <pre v-if="chunk.display_config?.type === 'json'" class="json-content">{{ formatChunkContent(chunk) }}</pre>
+                  <!-- Use GenericComponentRegistry for rich display types -->
+                  <!-- DEBUG: Check chunk -->
+                  {{ console.log('TimelineContainer chunk type:', chunk.display_config?.type, 'Assets:', chunk.display_config?.assets?.length) }}
+                  <GenericComponentRegistry 
+                    v-if="chunk.display_config?.type === 'knowledge_results' || chunk.display_config?.type === 'web_search_results'"
+                    :event="chunk"
+                  />
+                  <!-- Fallback to simple display for other types -->
+                  <pre v-else-if="chunk.display_config?.type === 'json'" class="json-content">{{ formatChunkContent(chunk) }}</pre>
                   <div v-else class="text-content">{{ formatChunkContent(chunk) }}</div>
                 </div>
               </div>
@@ -139,7 +147,15 @@
               <div v-if="item.isTextContent" class="text-result">{{ item.aggregatedContent }}</div>
               <div v-else class="structured-results">
                 <div v-for="chunk in item.chunks" :key="chunk.timestamp" class="result-item">
-                  <pre v-if="chunk.display_config?.type === 'json'" class="code-block">{{ formatChunkContent(chunk) }}</pre>
+                  <!-- Use GenericComponentRegistry for rich display types -->
+                  <!-- DEBUG: Check chunk -->
+                  {{ console.log('TimelineContainer chunk type (card):', chunk.display_config?.type, 'Assets:', chunk.display_config?.assets?.length) }}
+                  <GenericComponentRegistry 
+                    v-if="chunk.display_config?.type === 'knowledge_results' || chunk.display_config?.type === 'web_search_results'"
+                    :event="chunk"
+                  />
+                  <!-- Fallback to simple display for other types -->
+                  <pre v-else-if="chunk.display_config?.type === 'json'" class="code-block">{{ formatChunkContent(chunk) }}</pre>
                   <div v-else class="text-content">{{ formatChunkContent(chunk) }}</div>
                 </div>
               </div>
@@ -163,6 +179,7 @@ import { useIconSystem } from '@/composables/useIconSystem'
 import { DocumentTextIcon, ClockIcon, CheckCircleIcon, ChevronDownIcon, ChevronRightIcon } from '@heroicons/vue/24/outline'
 import { formatChunkContent, formatBlockContent, aggregateTextContent } from '@/utils/contentFormatters'
 import Badge from '@/components/shared/Badge.vue'
+import GenericComponentRegistry from '@/components/generic/GenericComponentRegistry.vue'
 
 interface Props {
   container: TimelineContainer

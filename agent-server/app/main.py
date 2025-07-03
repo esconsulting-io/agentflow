@@ -34,7 +34,7 @@ from framework.models.agent_models import KnowledgeConfig
 from framework.services import ServiceRegistry
 
 # Import knowledge base endpoints
-from app.endpoints.knowledge_bases import router as kb_router
+from app.endpoints.knowledge_bases import router as kb_router, doc_router
 
 # Get the enhanced logger
 logger = get_logger()
@@ -349,6 +349,7 @@ app.add_middleware(
 
 # Include API routers
 app.include_router(kb_router)
+app.include_router(doc_router)
 
 
 # =============================================================================

@@ -30,12 +30,32 @@ async def retrieval(
 ) -> AsyncGenerator[Any, None]:
     """Search knowledge bases for relevant information with detailed progress tracking."""
     
-    # Get agent and validate retrieval is enabled
+    # Get agent for knowledge base access - enhanced resolution for direct LLM calls
     from framework.registry import agent_registry
-    agent = agent_registry.get(agent_name) if agent_name else None
+    from framework.streaming.progress import get_context
     
-    if not agent or not agent.config.enable_retrieval:
-        yield {"error": "Retrieval not enabled for this agent"}
+    agent = None
+    if agent_name:
+        agent = agent_registry.get(agent_name)
+    
+    # Fallback: Try to get agent from execution context (for direct LLM calls)
+    if not agent:
+        try:
+            context = get_context()
+            if context and context.get('invoking_agent_name'):
+                agent = agent_registry.get(context['invoking_agent_name'])
+        except RuntimeError:
+            # get_context() failed - we're not in a tool execution context
+            pass
+    
+    # Final fallback: Use MasterAgent as default
+    if not agent:
+        agent = agent_registry.get('MasterAgent')
+    
+    # Note: Capability enable/disable settings only affect automatic execution in base_agent.py
+    # When tools are called directly by LLM, they should always be available
+    if not agent:
+        yield {"error": "No agent available for retrieval"}
         return
     
     # Phase 1: Knowledge Base Discovery
@@ -118,10 +138,37 @@ async def retrieval(
             # Prioritize metadata.source_file over doc.source for better source attribution
             source = doc.metadata.get('source_file') or getattr(doc, 'source', 'unknown')
             sources.add(source)
+            
+            # Extract filename from source path
+            filename = source.split('/')[-1] if '/' in source else source
+            
+            # Determine file type from filename
+            extension = ''
+            if '.' in filename:
+                extension = '.' + filename.split('.')[-1].lower()
+            
+            # Map file extensions to display information
+            file_type_info = {
+                '.pdf': {'type': '.pdf', 'icon': 'document-text'},
+                '.docx': {'type': '.docx', 'icon': 'document'},
+                '.txt': {'type': '.txt', 'icon': 'document-text'},
+                '.md': {'type': '.md', 'icon': 'document-text'},
+                '.html': {'type': '.html', 'icon': 'globe'},
+                '.htm': {'type': '.html', 'icon': 'globe'},
+            }
+            
+            file_info = file_type_info.get(extension, {'type': extension or 'unknown', 'icon': 'document'})
+            
             doc_data.append({
                 "content": doc.content,
                 "source": source,
-                "score": getattr(doc, 'score', None)
+                "filename": filename,
+                "file_type": file_info['type'],
+                "score": getattr(doc, 'score', None),
+                "metadata": {
+                    "icon": file_info['icon'],
+                    "source_type": "knowledge_base"
+                }
             })
         
         result = {

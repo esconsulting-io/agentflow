@@ -42,12 +42,14 @@ async def reflection(
     - critique: string with specific issues (empty if adequate)
     """
     
-    # Get agent and validate reflection is enabled
+    # Get agent for reflection configuration
     from framework.registry import agent_registry
     agent = agent_registry.get(agent_name) if agent_name else None
     
-    if not agent or not agent.config.enable_reflection:
-        yield {"error": "Reflection not enabled for this agent"}
+    # Note: Capability enable/disable settings only affect automatic execution in base_agent.py
+    # When tools are called directly by LLM, they should always be available
+    if not agent:
+        yield {"error": "No agent available for reflection"}
         return
     
     # Single phase: Assessment with optional critique
