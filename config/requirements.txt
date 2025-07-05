@@ -16,7 +16,7 @@ flashrank
 langchain_text_splitters
 pypdf
 python-docx
-numpy
+numpy<2.0
 torch
 sentence-transformers
 chromadb

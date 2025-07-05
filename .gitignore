@@ -90,3 +90,6 @@ __pycache__/
 .Python
 agent-server/**
 /venv/
+# Knowledge Base Cache Files
+tests/knowledge_base/**/agent-server/.cache/
+**/.cache/knowledge/

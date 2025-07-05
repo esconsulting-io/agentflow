@@ -180,7 +180,7 @@ We have successfully standardized the knowledge system and frontend to use unifi
 #### **Knowledge System Changes**
 - **Standardized Progress Format**: All knowledge operations now use `ToolProgressChunk` instead of legacy `StreamChunk`
 - **Simplified KnowledgeManager**: Now returns documents directly (no streaming) for easier integration
-- **Unified Knowledge Tools**: `knowledge_search` tool with 4-phase progress tracking:
+- **Unified Knowledge Tools**: `retrieval` tool with 4-phase progress tracking:
   1. KB Discovery - Finding available knowledge bases
   2. Multi-KB Search - Searching multiple knowledge bases
   3. Result Processing - Processing and ranking results  
@@ -426,7 +426,7 @@ The `BaseAgent` class in `framework/agents/base_agent.py` is the **command cente
 | Phase | Method | Emits Chunks? | What Happens |
 |-------|--------|--------------|--------------|
 | **Initialization** | `_ensure_initialized()` | ❌ | Lazy-loads `llm_service`, `tool_manager`, `call_tracker`, and builds the Pydantic `AgentConfig`. |
-| **Knowledge Init** | `_ensure_knowledge_initialized()` | ✅ (progress) | Builds vector DBs and dynamically registers a `knowledge_search` tool if configured. |
+| **Knowledge Init** | `_ensure_knowledge_initialized()` | ✅ (progress) | Builds vector DBs and dynamically registers a `retrieval` tool if configured. |
 | **Planning** | `plan()` (from `PlanningMixin`) | ✅ | Produces a `planning` **stage** (`stage_start`, `content`, `stage_end`) so the UI can show the plan. |
 | **Conversation Loop** | `_run_conversation()` | ✅ | Up to `MAX_TURNS` of LLM → tool(s) → LLM iterations. |
 | **Tool Execution** | `_execute_tools()` → **ToolExecutor** | ✅ | Runs tools concurrently and streams `tool_start`/`tool_progress`/`tool_end` chunks. |

@@ -8,6 +8,7 @@ import uuid
 from typing import Optional, List, Dict, Any, AsyncGenerator
 
 from framework import tool, progress
+from framework.knowledge.knowledge_base import KnowledgeBase
 
 from framework.streaming.enhanced_logger import get_logger
 
@@ -63,19 +64,17 @@ async def retrieval(
         yield chunk
     
     # Get knowledge bases for this agent
-    if hasattr(agent, 'get_available_knowledge_managers'):
-        # Convert managers to BaseKnowledgeBase instances via registry
-        from framework.knowledge.registry import KnowledgeBaseRegistry
-        available_managers = agent.get_available_knowledge_managers()
+    if hasattr(agent, 'list_knowledge_bases'):
+        # Get KB names from agent and convert to instances
+        kb_names = agent.list_knowledge_bases()
         available_kbs = []
-        for manager in available_managers:
-            kb = KnowledgeBaseRegistry.get(manager.config.name)
+        for name in kb_names:
+            kb = KnowledgeBase.get(name)
             if kb:
                 available_kbs.append(kb)
     else:
         # Fallback to global registry
-        from framework.knowledge.registry import KnowledgeBaseRegistry
-        available_kbs = KnowledgeBaseRegistry.list_all()
+        available_kbs = KnowledgeBase.list()
     
     if not available_kbs:
         yield {"error": "No knowledge bases configured for this agent", "documents": []}
@@ -95,7 +94,16 @@ async def retrieval(
     for kb in available_kbs:
         try:
             # Search this knowledge base using BaseKnowledgeBase interface
-            search_results = await kb.search(query, top_k=top_k)
+            search_results = await kb.search(
+                query=query,
+                top_k=top_k,
+                search_type="semantic",
+                similarity_threshold=None,
+                enable_query_expansion=False,
+                enable_hyde=False,
+                enable_surrounding_chunks=False,
+                neighboring_chunks_count=0
+            )
             if search_results:
                 all_documents.extend(search_results)
                 kb_names_searched.append(kb.name)
@@ -167,7 +175,12 @@ async def retrieval(
                 "score": getattr(doc, 'score', None),
                 "metadata": {
                     "icon": file_info['icon'],
-                    "source_type": "knowledge_base"
+                    "source_type": "knowledge_base",
+                    "knowledge_base": kb_names_searched[0] if kb_names_searched else "unknown",
+                    "search_type": "semantic",
+                    "query_expansion_used": False,
+                    "hyde_used": False,
+                    "neighboring_chunks_used": False
                 }
             })
         

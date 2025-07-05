@@ -1,13 +1,20 @@
 """Knowledge Base API Endpoints - Full CRUD Operations"""
 
 from typing import List, Dict, Any, Optional
-from fastapi import APIRouter, HTTPException, Query, Path, UploadFile, File, Form
-from pydantic import BaseModel
+from fastapi import APIRouter, HTTPException, Query, Path, UploadFile, File, Form  # type: ignore
+from pydantic import BaseModel  # type: ignore
 from datetime import datetime, timezone
+import os
+import mimetypes
+from pathlib import Path as PathLib
 
-from framework.knowledge.registry import KnowledgeBaseRegistry
+from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.streaming.enhanced_logger import get_logger
-from services.knowledge_base_service import KnowledgeBaseService
+from framework.utils.file_utils import (
+    get_file_metadata, validate_uploaded_files, save_uploaded_files, 
+    determine_source_type, cleanup_kb_data, SUPPORTED_FILE_TYPES,
+    MAX_FILE_SIZE, MAX_TOTAL_SIZE
+)
 
 logger = get_logger()
 
@@ -16,23 +23,6 @@ router = APIRouter(prefix="/knowledge-bases", tags=["knowledge-bases"])
 
 # Create a separate router for the knowledge document endpoint (for legacy compatibility)
 doc_router = APIRouter(prefix="/knowledge", tags=["knowledge-documents"])
-
-# Initialize service layer
-kb_service = KnowledgeBaseService()
-
-
-class KnowledgeBaseInfo(BaseModel):
-    """Knowledge base information for list responses."""
-    name: str
-    description: str
-    tags: List[str] = []
-    group: str = "Knowledge Bases"
-    icon: str = "circle-stack"
-    default_search_type: str = "semantic"
-    top_k: int = 5
-    similarity_threshold: float = 0.7
-    total_documents: Optional[int] = None
-    file_count: Optional[int] = None
 
 
 class FileInfo(BaseModel):
@@ -51,70 +41,54 @@ class SearchRequest(BaseModel):
     """Request for knowledge base search functionality."""
     query: str
     search_type: str = "semantic"
-    top_k: int = 5
-
-
-class CreateKnowledgeBaseRequest(BaseModel):
-    """Request to create a new knowledge base."""
-    name: str
-    description: str
-    tags: List[str] = []
-    group: str = "Knowledge Bases"
-    search_type: str = "semantic"
-    top_k: int = 5
-    similarity_threshold: float = 0.7
-    chunk_size: int = 500
-    chunk_overlap: int = 50
+    top_k: int = 10
+    similarity_threshold: Optional[float] = None
+    # Advanced search features
     enable_query_rewrite: bool = False
     enable_query_expansion: bool = False
     enable_hyde: bool = False
+    enable_surrounding_chunks: bool = False
+    neighboring_chunks_count: int = 0
+    # Filters
+    metadata_filters: Optional[Dict] = None
 
 
-class UpdateKnowledgeBaseRequest(BaseModel):
+class KnowledgeBaseRequest(BaseModel):
     """Request to update knowledge base configuration."""
+    # KB Metadata
     description: Optional[str] = None
     tags: Optional[List[str]] = None
     group: Optional[str] = None
+    # KB Search Defaults
     search_type: Optional[str] = None
     top_k: Optional[int] = None
     similarity_threshold: Optional[float] = None
+    # KB Initialization Settings
     enable_query_rewrite: Optional[bool] = None
-    enable_query_expansion: Optional[bool] = None
-    enable_hyde: Optional[bool] = None
+    enable_reranking: Optional[bool] = None
 
 
 @router.get("")
 async def list_knowledge_bases():
     """List all available knowledge bases with metadata."""
     try:
-        all_kbs = KnowledgeBaseRegistry.list_all()
+        all_kbs = KnowledgeBase.list()
         
         kb_info_list = []
         for kb in all_kbs:
-            # Get real statistics from the service
-            try:
-                kb_stats = await kb_service.get_kb_statistics(kb.name)
-                files_data = await kb_service.get_kb_files(kb.name)
-            except Exception as e:
-                logger.warning(f"Could not get stats for KB '{kb.name}': {e}")
-                kb_stats = {"total_chunks": 0, "created_at": "2024-01-01T00:00:00Z", "updated_at": "2024-01-01T00:00:00Z"}
-                files_data = []
+            # Start with KB's to_dict() and add API-specific fields
+            kb_info = kb.to_dict()
             
-            kb_info = {
-                "id": kb.name,  # Use name as ID
-                "name": kb.name,
-                "description": kb.description,
-                "search_type": kb.search_type.value,
-                "top_k": kb.top_k,
-                "similarity_threshold": kb.similarity_threshold,
-                "group": kb.group or "Knowledge Bases",
-                "icon": kb.icon or "circle-stack",
-                "agent_access": await _get_agents_using_kb(kb.name),
-                "file_count": len(files_data),  # Real file count
-                "chunk_count": kb_stats.get("total_chunks", 0),  # Real chunk count
+            # Add API-specific fields
+            kb_info["id"] = kb.id
+            kb_stats = kb.get_stats()
+            kb_info.update({
+                "file_count": len(kb.source_paths),
+                "chunk_count": kb_stats.get("total_chunks", 0),
                 "created_at": kb_stats.get("created_at", "2024-01-01T00:00:00Z"),
-                "updated_at": kb_stats.get("updated_at", "2024-01-01T00:00:00Z")
-            }
+                "updated_at": kb_stats.get("updated_at", "2024-01-01T00:00:00Z"),
+            })
+            
             kb_info_list.append(kb_info)
         
         logger.info(f"Returning {len(kb_info_list)} knowledge bases")
@@ -125,122 +99,208 @@ async def list_knowledge_bases():
         raise HTTPException(status_code=500, detail=f"Error listing knowledge bases: {str(e)}")
 
 
-@router.get("/{kb_name}")
-async def get_knowledge_base(kb_name: str = Path(...)):
+@router.get("/{id}")
+async def get_knowledge_base(id: str = Path(...)):
     """Get detailed information about a specific knowledge base."""
     try:
-        kb = KnowledgeBaseRegistry.get(kb_name)
+        kb = KnowledgeBase.get(id)
         if not kb:
-            raise HTTPException(status_code=404, detail=f"Knowledge base '{kb_name}' not found")
+            raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
         
-        # Get real statistics and file data
-        try:
-            kb_stats = await kb_service.get_kb_statistics(kb_name)
-            files_data = await kb_service.get_kb_files(kb_name)
-        except Exception as e:
-            logger.warning(f"Could not get stats for KB '{kb_name}': {e}")
-            kb_stats = {"total_chunks": 0, "created_at": "2024-01-01T00:00:00Z", "updated_at": "2024-01-01T00:00:00Z"}
-            files_data = []
+        # Start with KB's to_dict() and add API-specific fields
+        kb_info = kb.to_dict()
+        kb_stats = kb.get_stats()
         
-        # Calculate processing stats from real data (files_data is list of dicts)
-        total_size = sum(f.get("size_bytes", 0) for f in files_data)
+        # Calculate file stats
+        files_data = []
+        total_size = 0
+        for file_path in kb.source_paths:
+            try:
+                file_info = await get_file_metadata(file_path)
+                files_data.append(file_info)
+                total_size += file_info.get("size_bytes", 0)
+            except Exception as e:
+                logger.warning(f"Could not get file info for '{file_path}': {e}")
+        
         total_chunks = kb_stats.get("total_chunks", 0)
         
-        return {
-            "id": kb.name,  # Use name as ID
-            "name": kb.name,
-            "description": kb.description,
-            "search_type": kb.search_type.value,
-            "top_k": kb.top_k,
-            "similarity_threshold": kb.similarity_threshold,
-            "group": kb.group or "Knowledge Bases",
-            "icon": kb.icon or "circle-stack",
-            "agent_access": await _get_agents_using_kb(kb_name),
-            "file_count": len(files_data),  # Real file count
-            "chunk_count": total_chunks,  # Real chunk count
+        # Add API-specific fields
+        kb_info.update({
+            "id": kb.id,
+            "file_count": len(files_data),
+            "chunk_count": total_chunks,
             "created_at": kb_stats.get("created_at", "2024-01-01T00:00:00Z"),
             "updated_at": kb_stats.get("updated_at", "2024-01-01T00:00:00Z"),
-            "agents_using": await _get_agents_using_kb(kb_name),
             "processing_stats": {
                 "total_files": len(files_data),
                 "total_chunks": total_chunks,
-                "total_characters": total_size,  # Use file size as approximation
+                "total_characters": total_size,
                 "total_words": total_size // 5,  # Rough word count estimate
-                "avg_chunk_size": kb_stats.get("avg_chunk_size", 500)  # Default chunk size
+                "avg_chunk_size": kb_stats.get("avg_chunk_size", 500)
             }
-        }
+        })
+        
+        return kb_info
         
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error getting knowledge base '{kb_name}': {e}", exc_info=True)
+        logger.error(f"Error getting knowledge base '{id}': {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Error getting knowledge base: {str(e)}")
 
 
-@router.get("/{kb_name}/files", response_model=List[FileInfo])
-async def list_kb_files(kb_name: str = Path(...)):
+@router.get("/{id}/files", response_model=List[FileInfo])
+async def list_kb_files(id: str = Path(...)):
     """List all source files in a knowledge base."""
     try:
-        kb = KnowledgeBaseRegistry.get(kb_name)
+        kb = KnowledgeBase.get(id)
         if not kb:
-            raise HTTPException(status_code=404, detail=f"Knowledge base '{kb_name}' not found")
+            raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
         
-        files = await _get_kb_files(kb_name)
-        logger.info(f"Returning {len(files)} files for knowledge base '{kb_name}'")
-        return files
+        # Get file information directly from KB
+        files_data = []
+        for file_path in kb.source_paths:
+            try:
+                file_info = await get_file_metadata(file_path)
+                files_data.append(FileInfo(
+                    filename=file_info["filename"],
+                    filepath=file_info["filepath"],
+                    size_bytes=file_info["size_bytes"],
+                    size_mb=file_info["size_mb"],
+                    file_type=file_info["file_type"],
+                    chunk_count=file_info.get("chunk_count"),
+                    last_modified=file_info["last_modified"],
+                    processing_status=file_info.get("processing_status", "unknown")
+                ))
+            except Exception as e:
+                logger.warning(f"Could not get file info for '{file_path}': {e}")
+
+        logger.info(f"Returning {len(files_data)} files for knowledge base '{id}'")
+        return files_data
         
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error listing files for KB '{kb_name}': {e}", exc_info=True)
+        logger.error(f"Error listing files for KB '{id}': {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Error listing files: {str(e)}")
 
 
-@router.get("/{kb_name}/content")
+@router.get("/{id}/content")
 async def browse_kb_content(
-    kb_name: str = Path(...),
+    id: str = Path(...),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     source_file: Optional[str] = Query(None)
 ):
     """Browse document chunks in a knowledge base with pagination."""
     try:
-        kb = KnowledgeBaseRegistry.get(kb_name)
+        kb = KnowledgeBase.get(id)
         if not kb:
-            raise HTTPException(status_code=404, detail=f"Knowledge base '{kb_name}' not found")
+            raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
         
-        content_result = await _browse_kb_content(kb_name, page, page_size, source_file)
-        logger.info(f"Returning page {page} of content for knowledge base '{kb_name}'")
+        # Ensure KB is initialized
+        if not kb._initialized:
+            await kb.initialize()
+        
+        # Get chunks using a direct vector DB query (simplified approach)
+        try:
+            # Use empty query to get all documents
+            all_docs = await kb.search(
+                query="",
+                top_k=10000,  # Large number to get all
+                similarity_threshold=0.0  # Very low threshold
+            )
+            
+            # Filter by source file if specified
+            if source_file:
+                filtered_docs = []
+                for doc in all_docs:
+                    doc_source = doc.metadata.get('source_file', '')
+                    if source_file in doc_source or doc_source.endswith(source_file):
+                        filtered_docs.append(doc)
+                all_docs = filtered_docs
+            
+            # Sort for consistent pagination
+            all_docs.sort(key=lambda d: (
+                d.metadata.get('source_file', ''),
+                d.metadata.get('chunk_number', 0)
+            ))
+            
+            total_count = len(all_docs)
+            
+            # Apply pagination
+            start_idx = (page - 1) * page_size
+            end_idx = start_idx + page_size
+            paginated_chunks = all_docs[start_idx:end_idx]
+            
+            content_result = {
+                "chunks": [
+                    {
+                        "chunk_id": getattr(chunk, 'id', f"chunk_{i}"),
+                        "content": chunk.content,
+                        "source_file": chunk.metadata.get('source_file', 'unknown'),
+                        "chunk_index": i,
+                        "metadata": chunk.metadata
+                    }
+                    for i, chunk in enumerate(paginated_chunks)
+                ],
+                "pagination": {
+                    "page": page,
+                    "page_size": page_size,
+                    "total_pages": (total_count + page_size - 1) // page_size,
+                    "total_chunks": total_count,
+                    "has_next": page < (total_count + page_size - 1) // page_size,
+                    "has_previous": page > 1
+                },
+                "filter": {
+                    "source_file": source_file
+                }
+            }
+        except Exception as e:
+            logger.error(f"Error browsing content for KB '{id}': {e}", exc_info=True)
+            content_result = {
+                "chunks": [],
+                "pagination": {"page": page, "page_size": page_size, "total_pages": 0, "total_chunks": 0},
+                "error": str(e)
+            }
+        logger.info(f"Returning page {page} of content for knowledge base '{id}'")
         return content_result
         
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error browsing content for KB '{kb_name}': {e}", exc_info=True)
+        logger.error(f"Error browsing content for KB '{id}': {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Error browsing content: {str(e)}")
 
 
-@router.post("/{kb_name}/search")
+@router.post("/{id}/search")
 async def search_knowledge_base(
     search_request: SearchRequest,
-    kb_name: str = Path(...),
+    id: str = Path(...),
 ):
     """Search a knowledge base."""
     try:
-        kb = KnowledgeBaseRegistry.get(kb_name)
+        kb = KnowledgeBase.get(id)
         if not kb:
-            raise HTTPException(status_code=404, detail=f"Knowledge base '{kb_name}' not found")
+            raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
         
-        # Use BaseKnowledgeBase.search() directly
-        documents = await kb.search(
+        # Search the knowledge base
+        results = await kb.search(
             query=search_request.query,
+            search_type=search_request.search_type,
             top_k=search_request.top_k,
-            search_type=search_request.search_type
+            similarity_threshold=search_request.similarity_threshold,
+            enable_query_rewrite=search_request.enable_query_rewrite,
+            enable_query_expansion=search_request.enable_query_expansion,
+            enable_hyde=search_request.enable_hyde,
+            enable_surrounding_chunks=search_request.enable_surrounding_chunks,
+            neighboring_chunks_count=search_request.neighboring_chunks_count,
+            metadata_filters=search_request.metadata_filters
         )
         
         # Format results for API response
-        results = []
-        for i, doc in enumerate(documents):
+        formatted_results = []
+        for i, doc in enumerate(results):
             chunk = {
                 "id": getattr(doc, 'id', f"doc_{i}"),
                 "content": doc.content,
@@ -252,19 +312,19 @@ async def search_knowledge_base(
             }
             
             score = doc.score if hasattr(doc, 'score') and doc.score is not None else 0.0
-            results.append({
+            formatted_results.append({
                 "chunk": chunk,
                 "score": score
             })
         
         # Sort by score (highest first)
-        results.sort(key=lambda x: x["score"], reverse=True)
+        formatted_results.sort(key=lambda x: x["score"], reverse=True)
         
-        logger.info(f"Search completed for KB '{kb_name}' with query: '{search_request.query[:50]}...' - {len(results)} results")
+        logger.info(f"Search completed for KB '{id}' with query: '{search_request.query[:50]}...' - {len(formatted_results)} results")
         
         return {
-            "results": results,
-            "total_results": len(results),
+            "results": formatted_results,
+            "total_results": len(formatted_results),
             "search_metadata": {
                 "query": search_request.query,
                 "search_type": search_request.search_type,
@@ -276,53 +336,8 @@ async def search_knowledge_base(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error searching KB '{kb_name}': {e}", exc_info=True)
+        logger.error(f"Error searching KB '{id}': {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Error searching knowledge base: {str(e)}")
-
-
-# Helper functions (placeholder implementations)
-async def _get_agents_using_kb(kb_name: str) -> List[str]:
-    """Get list of agents using this knowledge base."""
-    from framework.registry import agent_registry
-    
-    agents_using = []
-    for agent_name, agent in agent_registry.items():
-        try:
-            if hasattr(agent, 'list_knowledge_bases'):
-                kb_names = agent.list_knowledge_bases()
-                if kb_name in kb_names:
-                    agents_using.append(agent_name)
-        except Exception as e:
-            logger.warning(f"Error checking KB usage for agent '{agent_name}': {e}")
-    
-    return agents_using
-
-
-async def _get_kb_files(kb_name: str) -> List[FileInfo]:
-    """Get file information for a knowledge base using the service layer.""" 
-    files_data = await kb_service.get_kb_files(kb_name)
-    
-    return [
-        FileInfo(
-            filename=file_data["filename"],
-            filepath=file_data["filepath"],
-            size_bytes=file_data["size_bytes"],
-            size_mb=file_data["size_mb"],
-            file_type=file_data["file_type"],
-            chunk_count=file_data.get("chunk_count"),
-            last_modified=file_data["last_modified"],
-            processing_status=file_data["processing_status"]
-        )
-        for file_data in files_data
-    ]
-
-
-async def _browse_kb_content(kb_name: str, page: int, page_size: int, source_file: Optional[str]) -> Dict[str, Any]:
-    """Browse knowledge base content with pagination using the service layer."""
-    return await kb_service.browse_kb_content(kb_name, page, page_size, source_file)
-
-
-
 
 
 @router.post("", status_code=201)
@@ -340,245 +355,386 @@ async def create_knowledge_base(
 ):
     """Create a new knowledge base from uploaded files."""
     try:
-        # Validate request
-        if not files:
-            raise HTTPException(status_code=400, detail="At least one file must be provided")
+        # Check if KB already exists
+        if KnowledgeBase.get(name):
+            raise HTTPException(status_code=400, detail=f"Knowledge base '{name}' already exists")
         
-        # Check if KB name already exists
-        existing_kb = KnowledgeBaseRegistry.get(name)
-        if existing_kb:
-            raise HTTPException(status_code=409, detail=f"Knowledge base '{name}' already exists")
+        # Validate files using utility function
+        await validate_uploaded_files(files)
         
-        # Parse tags
-        parsed_tags = [tag.strip() for tag in tags.split(",") if tag.strip()] if tags else []
+        # Save files
+        saved_files = await save_uploaded_files(files, name)
         
-        # Create request object
-        request = CreateKnowledgeBaseRequest(
+        # Parse tags (comma-separated string to list)
+        tags_list = [tag.strip() for tag in tags.split(",") if tag.strip()] if tags else []
+        
+        # Determine source type
+        source_type = determine_source_type(saved_files)
+        
+        # Create KnowledgeBase directly
+        kb = KnowledgeBase(
             name=name,
             description=description,
-            tags=parsed_tags,
+            source_paths=saved_files,
+            tags=tags_list,
             group=group,
+            source_type=source_type,
             search_type=search_type,
             top_k=top_k,
             similarity_threshold=similarity_threshold,
             chunk_size=chunk_size,
-            chunk_overlap=chunk_overlap
+            chunk_overlap=chunk_overlap,
+            vector_db_type="faiss",  # Default to FAISS
         )
         
-        # Create new KB (placeholder for now)
-        new_kb = await _create_knowledge_base(request, files)
+        # Register and initialize
+        await KnowledgeBase.register(kb, auto_initialize=True)
         
-        logger.info(f"Created new knowledge base '{name}' with {len(files)} files")
-        return new_kb
+        logger.info(f"Created knowledge base '{name}' with {len(files)} files")
+        
+        return {
+            "message": f"Knowledge base '{name}' created successfully",
+            "name": name,
+            "files_uploaded": len(files),
+            "status": "completed",
+            "configuration": kb.to_dict()
+        }
         
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Error creating knowledge base '{name}': {e}", exc_info=True)
+        # Clean up on error
+        try:
+            dir = PathLib("uploads/knowledge_bases") / name
+            if dir.exists():
+                import shutil
+                shutil.rmtree(dir, ignore_errors=True)
+        except:
+            pass
         raise HTTPException(status_code=500, detail=f"Error creating knowledge base: {str(e)}")
 
 
-@router.put("/{kb_name}")
+@router.put("/{id}")
 async def update_knowledge_base(
-    request: UpdateKnowledgeBaseRequest,
-    kb_name: str = Path(...),
+    request: KnowledgeBaseRequest,
+    id: str = Path(...),
 ):
     """Update knowledge base configuration."""
     try:
-        # Get existing KB
-        kb = KnowledgeBaseRegistry.get(kb_name)
+        kb = KnowledgeBase.get(id)
         if not kb:
-            raise HTTPException(status_code=404, detail=f"Knowledge base '{kb_name}' not found")
+            raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
         
-        # Update KB configuration (placeholder for now)
-        updated_kb = await _update_knowledge_base(kb_name, request)
+        # Update KB directly
+        updated_fields = []
         
-        logger.info(f"Updated knowledge base '{kb_name}'")
-        return updated_kb
+        if request.description is not None:
+            kb.description = request.description
+            updated_fields.append("description")
+            
+        if request.tags is not None:
+            kb.tags = request.tags
+            updated_fields.append("tags")
+            
+        if request.group is not None:
+            kb.group = request.group
+            updated_fields.append("group")
+            
+        if request.search_type is not None:
+            kb.search_type = kb._validate_search_type(request.search_type)
+            updated_fields.append("search_type")
+            
+        if request.top_k is not None:
+            kb.top_k = request.top_k
+            updated_fields.append("top_k")
+            
+        if request.similarity_threshold is not None:
+            kb.similarity_threshold = request.similarity_threshold
+            updated_fields.append("similarity_threshold")
         
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error updating knowledge base '{kb_name}': {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error updating knowledge base: {str(e)}")
-
-
-@router.delete("/{kb_name}")
-async def delete_knowledge_base(
-    kb_name: str = Path(...),
-    force: bool = Query(False, description="Force deletion even if used by agents")
-):
-    """Delete a knowledge base and all its data."""
-    try:
-        # Get existing KB
-        kb = KnowledgeBaseRegistry.get(kb_name)
-        if not kb:
-            raise HTTPException(status_code=404, detail=f"Knowledge base '{kb_name}' not found")
+        # Update source info timestamp
+        from datetime import datetime, timezone
+        kb.source_info["last_updated"] = datetime.now(timezone.utc).isoformat()
         
-        # Check if KB is in use
-        agents_using = await _get_agents_using_kb(kb_name)
-        if agents_using and not force:
-            raise HTTPException(
-                status_code=409, 
-                detail=f"Knowledge base '{kb_name}' is used by agents: {', '.join(agents_using)}. Use force=true to delete anyway."
-            )
+        result = {
+            "message": f"Knowledge base '{id}' updated successfully",
+            "name": kb.name,
+            "updated_fields": updated_fields,
+            "configuration": kb.to_dict()
+        }
         
-        # Delete KB (placeholder for now)
-        await _delete_knowledge_base(kb_name)
-        
-        logger.info(f"Deleted knowledge base '{kb_name}'")
-        return {"message": f"Knowledge base '{kb_name}' deleted successfully"}
-        
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error deleting knowledge base '{kb_name}': {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error deleting knowledge base: {str(e)}")
-
-
-@router.post("/{kb_name}/refresh")
-async def refresh_knowledge_base(kb_name: str = Path(...)):
-    """Refresh knowledge base from source files."""
-    try:
-        # Get existing KB
-        kb = KnowledgeBaseRegistry.get(kb_name)
-        if not kb:
-            raise HTTPException(status_code=404, detail=f"Knowledge base '{kb_name}' not found")
-        
-        # Refresh KB (placeholder for now)
-        result = await _refresh_knowledge_base(kb_name)
-        
-        logger.info(f"Refreshed knowledge base '{kb_name}'")
+        logger.info(f"Updated knowledge base '{id}': {', '.join(updated_fields)}")
         return result
         
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error refreshing knowledge base '{kb_name}': {e}", exc_info=True)
+        logger.error(f"Error updating knowledge base '{id}': {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Error updating knowledge base: {str(e)}")
+
+
+@router.delete("/{id}")
+async def delete_knowledge_base(
+    id: str = Path(...),
+):
+    """Delete a knowledge base and all its data."""
+    try:
+        kb = KnowledgeBase.get(id)
+        if not kb:
+            raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
+        
+        # Remove from registry by removing the KB from class storage
+        if kb.id in KnowledgeBase._knowledge_bases:
+            del KnowledgeBase._knowledge_bases[kb.id]
+        if kb.name in KnowledgeBase._name_to_id:
+            del KnowledgeBase._name_to_id[kb.name]
+        
+        # Clean up files and data
+        cleanup_kb_data(kb.name)
+        
+        logger.info(f"Deleted knowledge base '{id}'")
+        return {"message": f"Knowledge base '{id}' deleted successfully"}
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error deleting knowledge base '{id}': {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Error deleting knowledge base: {str(e)}")
+
+
+@router.post("/{id}/refresh")
+async def refresh_knowledge_base(id: str = Path(...)):
+    """Refresh knowledge base from source files."""
+    try:
+        # Get existing KB
+        kb = KnowledgeBase.get(id)
+        if not kb:
+            raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
+        
+        # Re-initialize the knowledge base (rebuild from sources)
+        await kb.build_or_load()
+        
+        # Update timestamp
+        from datetime import datetime, timezone
+        kb.source_info["last_updated"] = datetime.now(timezone.utc).isoformat()
+        
+        # Get updated stats
+        stats = kb.get_stats()
+        
+        result = {
+            "message": f"Knowledge base '{id}' refresh completed",
+            "name": kb.name,
+            "files_processed": len(kb.source_paths),
+            "chunks_updated": stats.get("total_chunks", 0),
+            "status": "completed"
+        }
+        
+        logger.info(f"Refreshed knowledge base '{id}'")
+        return result
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error refreshing knowledge base '{id}': {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Error refreshing knowledge base: {str(e)}")
 
 
-# Service integration for CRUD operations
-async def _create_knowledge_base(request: CreateKnowledgeBaseRequest, files: List[UploadFile]) -> Dict[str, Any]:
-    """Create a new knowledge base using the service layer."""
-    return await kb_service.create_knowledge_base(
-        name=request.name,
-        description=request.description,
-        files=files,
-        tags=request.tags,
-        group=request.group,
-        search_type=request.search_type,
-        top_k=request.top_k,
-        similarity_threshold=request.similarity_threshold,
-        chunk_size=request.chunk_size,
-        chunk_overlap=request.chunk_overlap
-    )
-
-
-async def _update_knowledge_base(kb_name: str, request: UpdateKnowledgeBaseRequest) -> Dict[str, Any]:
-    """Update knowledge base configuration using the service layer."""
-    return await kb_service.update_knowledge_base(
-        kb_name=kb_name,
-        description=request.description,
-        tags=request.tags,
-        group=request.group,
-        search_type=request.search_type,
-        top_k=request.top_k,
-        similarity_threshold=request.similarity_threshold
-    )
-
-
-async def _delete_knowledge_base(kb_name: str) -> None:
-    """Delete a knowledge base using the service layer."""
-    await kb_service.delete_knowledge_base(kb_name)
-
-
-async def _refresh_knowledge_base(kb_name: str) -> Dict[str, Any]:
-    """Refresh knowledge base from source files using the service layer."""
-    return await kb_service.refresh_knowledge_base(kb_name)
-
-
-@router.get("/{kb_name}/summary")
-async def get_kb_content_summary(kb_name: str = Path(...)):
+@router.get("/{id}/summary")
+async def get_kb_content_summary(id: str = Path(...)):
     """Get a comprehensive content summary for a knowledge base."""
     try:
-        manager = KnowledgeBaseRegistry.get_manager(kb_name)
-        if not manager:
-            raise HTTPException(status_code=404, detail=f"Knowledge base '{kb_name}' not found")
+        kb = KnowledgeBase.get(id)
+        if not kb:
+            raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
         
-        summary = await kb_service.get_kb_content_summary(kb_name)
-        logger.info(f"Generated content summary for knowledge base '{kb_name}'")
+        # Get summary from KB stats and file info
+        stats = kb.get_stats()
+        files_data = []
+        for file_path in kb.source_paths:
+            try:
+                file_info = await get_file_metadata(file_path)
+                files_data.append(file_info)
+            except Exception as e:
+                logger.warning(f"Could not get file info for '{file_path}': {e}")
+        
+        summary = {
+            "kb_name": id,
+            "status": stats.get("status", "unknown"),
+            "files": {file_data["filename"]: file_data for file_data in files_data},
+            "content_stats": {
+                "total_documents": stats.get("total_documents", 0),
+                "total_chunks": stats.get("total_chunks", 0),
+                "avg_chunk_size": stats.get("avg_chunk_size", 0),
+                "index_size_mb": stats.get("index_size_mb", 0.0)
+            },
+            "search_capabilities": {
+                "search_types": ["semantic", "keyword", "hybrid"],
+                "supports_metadata_filtering": True,
+                "supports_reranking": kb.enable_reranking,
+                "supports_query_rewriting": kb.enable_query_rewriting
+            },
+            "last_analyzed": datetime.now(timezone.utc).isoformat()
+        }
+        
+        logger.info(f"Generated content summary for knowledge base '{id}'")
         return summary
         
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error getting content summary for KB '{kb_name}': {e}", exc_info=True)
+        logger.error(f"Error getting content summary for KB '{id}': {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Error getting content summary: {str(e)}")
 
 
-@router.post("/{kb_name}/patterns")
+@router.post("/{id}/patterns")
 async def search_content_patterns(
     patterns: List[str],
-    kb_name: str = Path(...),
+    id: str = Path(...),
 ):
     """Search for specific content patterns across the knowledge base."""
     try:
-        manager = KnowledgeBaseRegistry.get_manager(kb_name)
-        if not manager:
-            raise HTTPException(status_code=404, detail=f"Knowledge base '{kb_name}' not found")
+        kb = KnowledgeBase.get(id)
+        if not kb:
+            raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
         
         if not patterns:
             raise HTTPException(status_code=400, detail="At least one pattern must be provided")
         
-        results = await kb_service.search_content_patterns(kb_name, patterns)
-        logger.info(f"Searched {len(patterns)} patterns in knowledge base '{kb_name}'")
+        # Use the KB's search functionality for each pattern
+        pattern_results = {}
+        for pattern in patterns:
+            try:
+                results = await kb.search(pattern, top_k=20)  # Get more results for pattern matching
+                pattern_results[pattern] = [
+                    {
+                        "content": doc.content,
+                        "source": doc.metadata.get("source", "unknown"),
+                        "score": doc.metadata.get("score", 0.0),
+                        "chunk_id": doc.id
+                    }
+                    for doc in results
+                ]
+            except Exception as e:
+                logger.warning(f"Error searching pattern '{pattern}': {e}")
+                pattern_results[pattern] = []
+        
+        results = {
+            "patterns": pattern_results,
+            "total_patterns": len(patterns),
+            "successful_searches": len([p for p in pattern_results.values() if p]),
+            "search_timestamp": datetime.now(timezone.utc).isoformat()
+        }
+        
+        logger.info(f"Searched {len(patterns)} patterns in knowledge base '{id}'")
         return results
         
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error searching patterns in KB '{kb_name}': {e}", exc_info=True)
+        logger.error(f"Error searching patterns in KB '{id}': {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Error searching patterns: {str(e)}")
 
 
-@router.get("/{kb_name}/chunks/{chunk_id}")
+@router.get("/{id}/chunks/{chunk_id}")
 async def get_chunk_details(
-    kb_name: str = Path(...),
+    id: str = Path(...),
     chunk_id: str = Path(...)
 ):
     """Get detailed information about a specific chunk."""
     try:
-        kb = KnowledgeBaseRegistry.get(kb_name)
+        kb = KnowledgeBase.get(id)
         if not kb:
-            raise HTTPException(status_code=404, detail=f"Knowledge base '{kb_name}' not found")
+            raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
         
-        chunk_details = await kb_service.get_chunk_details(kb_name, chunk_id)
+        # Try to find the chunk by searching for its ID or content
+        try:
+            # Search for the chunk ID in the knowledge base
+            search_results = await kb.search(chunk_id, top_k=1)
+            
+            if search_results:
+                doc = search_results[0]
+                chunk_details = {
+                    "chunk_id": chunk_id,
+                    "kb_name": id,
+                    "status": "found",
+                    "content": doc.content,
+                    "metadata": doc.metadata,
+                    "source_file": doc.metadata.get("source", "unknown"),
+                    "char_count": len(doc.content),
+                    "word_count": len(doc.content.split()),
+                    "score": doc.metadata.get("score", 0.0)
+                }
+            else:
+                chunk_details = {
+                    "chunk_id": chunk_id,
+                    "kb_name": id,
+                    "status": "not_found",
+                    "message": f"Chunk with ID '{chunk_id}' not found in knowledge base '{id}'"
+                }
+        except Exception as e:
+            logger.warning(f"Error searching for chunk '{chunk_id}': {e}")
+            chunk_details = {
+                "chunk_id": chunk_id,
+                "kb_name": id,
+                "status": "error",
+                "message": f"Error retrieving chunk details: {str(e)}"
+            }
         
-        if "error" in chunk_details:
-            raise HTTPException(status_code=404, detail=chunk_details["error"])
-        
-        logger.info(f"Retrieved details for chunk '{chunk_id}' from KB '{kb_name}'")
+        logger.info(f"Retrieved details for chunk '{chunk_id}' from KB '{id}'")
         return chunk_details
         
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error getting chunk details for '{chunk_id}' in KB '{kb_name}': {e}", exc_info=True)
+        logger.error(f"Error getting chunk details for '{chunk_id}' in KB '{id}': {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Error getting chunk details: {str(e)}")
 
 
-@router.get("/{kb_name}/statistics")
-async def get_kb_detailed_statistics(kb_name: str = Path(...)):
+@router.get("/{id}/statistics")
+async def get_kb_detailed_statistics(id: str = Path(...)):
     """Get detailed statistics and analytics for a knowledge base."""
     try:
-        kb = KnowledgeBaseRegistry.get(kb_name)
+        kb = KnowledgeBase.get(id)
         if not kb:
-            raise HTTPException(status_code=404, detail=f"Knowledge base '{kb_name}' not found")
+            raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
         
-        # Get comprehensive statistics
-        basic_stats = await kb_service.get_kb_statistics(kb_name)
-        content_summary = await kb_service.get_kb_content_summary(kb_name)
+        # Get comprehensive statistics directly from KB
+        stats = kb.get_stats()
+        files_data = []
+        for file_path in kb.source_paths:
+            try:
+                file_info = await get_file_metadata(file_path)
+                files_data.append(file_info)
+            except Exception as e:
+                logger.warning(f"Could not get file info for '{file_path}': {e}")
+        
+        # Create basic statistics
+        basic_stats = {
+            "total_documents": stats.get("total_documents", 0),
+            "total_chunks": stats.get("total_chunks", 0),
+            "file_count": len(files_data),
+            "last_updated": stats.get("last_updated"),
+            "index_size_mb": stats.get("index_size_mb", 0),
+            "avg_chunk_size": stats.get("avg_chunk_size", 0),
+            "search_type": kb.search_type.value,
+            "embedding_model": "sentence-transformers/all-MiniLM-L6-v2",
+            "status": stats.get("status", "unknown"),
+            "initialized": stats.get("initialized", False)
+        }
+        
+        # Create content summary from available data
+        content_summary = {
+            "kb_name": id,
+            "status": stats.get("status", "unknown"),
+            "files": {file_data["filename"]: file_data for file_data in files_data},
+            "content_stats": {
+                "total_documents": stats.get("total_documents", 0),
+                "total_chunks": stats.get("total_chunks", 0),
+                "avg_chunk_size": stats.get("avg_chunk_size", 0),
+                "index_size_mb": stats.get("index_size_mb", 0.0)
+            }
+        }
         
         # Combine statistics
         detailed_stats = {
@@ -587,27 +743,19 @@ async def get_kb_detailed_statistics(kb_name: str = Path(...)):
             "generation_timestamp": datetime.now(timezone.utc).isoformat()
         }
         
-        logger.info(f"Generated detailed statistics for knowledge base '{kb_name}'")
+        logger.info(f"Generated detailed statistics for knowledge base '{id}'")
         return detailed_stats
         
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error getting detailed statistics for KB '{kb_name}': {e}", exc_info=True)
+        logger.error(f"Error getting detailed statistics for KB '{id}': {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Error getting detailed statistics: {str(e)}")
 
-
-# =============================================================================
-# DOCUMENT ENDPOINT (for DocumentViewerModal compatibility)
-# =============================================================================
 
 @doc_router.get("/document")
 async def get_document_content(file_path: str = Query(..., description="Path to the document file")):
     """Get full document content for viewing in the document modal."""
-    import os
-    import mimetypes
-    from pathlib import Path
-    
     try:
         # Validate file path
         if not file_path:
@@ -629,7 +777,7 @@ async def get_document_content(file_path: str = Query(..., description="Path to 
         
         # Determine file type
         mime_type, _ = mimetypes.guess_type(file_path)
-        file_extension = Path(file_path).suffix.lower()
+        file_extension = PathLib(file_path).suffix.lower()
         
         # Read file content
         try:
@@ -678,4 +826,4 @@ async def get_document_content(file_path: str = Query(..., description="Path to 
         raise
     except Exception as e:
         logger.error(f"Error fetching document '{file_path}': {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error reading document: {str(e)}") 
+        raise HTTPException(status_code=500, detail=f"Error reading document: {str(e)}")

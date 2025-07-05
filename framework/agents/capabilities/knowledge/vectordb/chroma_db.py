@@ -37,7 +37,7 @@ class ChromaVectorDB(BaseVectorDB):
         )
 
     async def search(
-        self, query_embedding: List[float], top_k: int, threshold: float, query: Optional[str] = None, **kwargs
+        self, query_embedding: List[float], top_k: int, threshold: float, query: Optional[str] = None, metadata_filters: Optional[Dict] = None, **kwargs
     ) -> List[Tuple[Document, float]]:
         """
         Searches the collection for a query.
@@ -46,10 +46,17 @@ class ChromaVectorDB(BaseVectorDB):
         if not query:
             raise ValueError("ChromaDB search requires the raw 'query' text.")
 
-        results = self.collection.query(
-            query_texts=[query],
-            n_results=top_k,
-        )
+        # Build ChromaDB query parameters
+        query_params = {
+            "query_texts": [query],
+            "n_results": top_k,
+        }
+        
+        # Add metadata filtering if provided
+        if metadata_filters:
+            query_params["where"] = metadata_filters
+
+        results = self.collection.query(**query_params)
 
         final_results: List[Tuple[Document, float]] = []
         if results and results["ids"]:

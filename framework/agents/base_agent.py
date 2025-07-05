@@ -33,7 +33,7 @@ import json
 import asyncio
 import uuid
 from datetime import datetime
-from typing import Any, Dict, List, Optional, AsyncGenerator, Union, TypedDict, Tuple
+from typing import Any, Dict, List, Optional, AsyncGenerator, Union, TypedDict, Tuple, TYPE_CHECKING
 from functools import cached_property
 
 from framework.streaming.enhanced_logger import get_logger, LogEventType
@@ -52,6 +52,9 @@ from framework.services import ServiceRegistry
 from config.error_handling import ToolNotFoundError, ToolExecutionError
 from framework.llm.tool_context import enrich_tool_calls
 from framework.utils.serialization import json_serialize_fallback, serialize_tool_result, safe_json_loads
+
+if TYPE_CHECKING:
+    from framework.knowledge.knowledge_base import KnowledgeBase
 
 # Get the enhanced logger
 logger = get_logger()
@@ -384,25 +387,26 @@ class BaseAgent:
     # --- Knowledge Base Management ---
     async def register_knowledge_base(
         self, 
-        knowledge_base: Union[str]
+        knowledge_base: 'KnowledgeBase'
     ) -> None:
         """
         Register a knowledge base with this agent.
         
         Args:
-            knowledge_base: Name of KB in global registry
+            knowledge_base: KnowledgeBase instance to register with this agent
         """
         # Import here to avoid circular dependency
-        from framework.knowledge.registry import KnowledgeBaseRegistry
+        from framework.knowledge.knowledge_base import KnowledgeBase
         
-        # Register by name - KB must exist in global registry
-        kb = KnowledgeBaseRegistry.get(knowledge_base)
-        if not kb:
-            raise ValueError(f"Knowledge base '{knowledge_base}' not found in global registry")
+        # Validate that it's a KnowledgeBase instance
+        if not isinstance(knowledge_base, KnowledgeBase):
+            raise ValueError(f"Expected KnowledgeBase instance, got {type(knowledge_base)}")
         
-        if knowledge_base not in self._registered_knowledge_bases:
-            self._registered_knowledge_bases.append(knowledge_base)
-            logger.info(f"Registered knowledge base '{knowledge_base}' with agent '{self.name}'")
+        # Register by name
+        name = knowledge_base.name
+        if name not in self._registered_knowledge_bases:
+            self._registered_knowledge_bases.append(name)
+            logger.info(f"Registered knowledge base '{name}' with agent '{self.name}'")
     
     def list_knowledge_bases(self) -> List[str]:
         """
@@ -411,33 +415,15 @@ class BaseAgent:
         Returns:
             List of KB names
         """
-        from framework.knowledge.registry import KnowledgeBaseRegistry
-        
         # If agent has specific KBs registered, return those
         if self._registered_knowledge_bases:
             return self._registered_knowledge_bases
         
         # Otherwise return all global KBs
-        all_kbs = KnowledgeBaseRegistry.list_all()
+        from framework.knowledge.knowledge_base import KnowledgeBase
+        all_kbs = KnowledgeBase.list()
         return [kb.name for kb in all_kbs]
     
-    def get_available_knowledge_managers(self) -> List:
-        """
-        Get available knowledge managers for this agent.
-        
-        Returns:
-            List of KnowledgeManager instances
-        """
-        from framework.knowledge.registry import KnowledgeBaseRegistry
-        
-        kb_names = self.list_knowledge_bases()
-        managers = []
-        for name in kb_names:
-            kb = KnowledgeBaseRegistry.get(name)
-            if kb and hasattr(kb, 'manager'):
-                managers.append(kb.manager)
-        return managers
-
     async def execute_tools(
         self,
         tool_calls: List[Dict[str, Any]],
@@ -665,7 +651,7 @@ class BaseAgent:
         ):
             yield chunk
     
-    async def reflect(self, response: str, original_query: str = None, conversation_history: Optional[List[Dict]] = None) -> AsyncGenerator[Union[MessageChunk, ToolResponse], None]:
+    async def reflect(self, response: str, original_query: str, conversation_history: Optional[List[Dict]] = None) -> AsyncGenerator[Union[MessageChunk, ToolResponse], None]:
         """Execute reflection capability with streaming."""
         async for chunk in self._call(
             "reflection",

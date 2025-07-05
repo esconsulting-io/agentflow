@@ -14,9 +14,9 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from core.config import MASTER_AGENT_NAME, GLOBAL_KNOWLEDGE_BASES
 
 # Import framework components needed by endpoints
-from fastapi import FastAPI, HTTPException, Path
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse as FastAPIStreamingResponse
+from fastapi import FastAPI, HTTPException, Path  # type: ignore
+from fastapi.middleware.cors import CORSMiddleware  # type: ignore
+from fastapi.responses import StreamingResponse as FastAPIStreamingResponse  # type: ignore
 
 # Import the enhanced logger
 from framework.streaming.enhanced_logger import (
@@ -29,8 +29,7 @@ from framework.models.core_models import AgentRequest, BaseAgentInfo, ToolInfoRe
 from framework.models.stream_models import create_error_chunk, ExecutionContext
 from framework.models.enums import ExecutionType
 from framework.registry import agent_registry
-from framework.knowledge.registry import KnowledgeBaseRegistry
-from framework.models.agent_models import KnowledgeConfig
+from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.services import ServiceRegistry
 
 # Import knowledge base endpoints
@@ -118,7 +117,7 @@ async def streaming_request(
                 context=context,
                 error_message=f"An unexpected error occurred: {type(e).__name__}",
                 error_type=type(e).__name__,
-                details=str(e)
+                details={"error": str(e)}
             )
             yield error_chunk
     
@@ -205,7 +204,7 @@ def error(e: Exception, conversation_id: str, message_id: str) -> List[Dict[str,
         context=context,
         error_message="Unhandled agent interaction error",
         error_type="UnhandledError",
-        details=str(e)
+        details={"error": str(e)}
     )
     return [error_chunk.model_dump()]
 
@@ -236,9 +235,23 @@ async def lifespan(app: FastAPI):
     
     # Initialize knowledge bases if configured
     if GLOBAL_KNOWLEDGE_BASES:
-        # Convert dictionaries to KnowledgeConfig objects
-        kb_configs = [KnowledgeConfig(**kb_config) for kb_config in GLOBAL_KNOWLEDGE_BASES]
-        await KnowledgeBaseRegistry.initialize(kb_configs)
+        # Create KnowledgeBase instances directly and register them
+        from framework.knowledge.knowledge_base import KnowledgeBase
+        
+        for kb_config in GLOBAL_KNOWLEDGE_BASES:
+            try:
+                # Create KnowledgeBase instance with simplified constructor
+                kb = KnowledgeBase(**kb_config)
+                
+                # Initialize the knowledge base
+                await kb.initialize()
+                
+                # Register it
+                await KnowledgeBase.register(kb)
+                
+                logger.info(f"Initialized knowledge base: {kb.name}")
+            except Exception as e:
+                logger.error(f"Failed to initialize knowledge base {kb_config.get('name', 'unknown')}: {e}")
     else:
         logger.info("No knowledge bases configured - knowledge search capabilities will be disabled")
     
@@ -270,16 +283,18 @@ async def lifespan(app: FastAPI):
 async def _cleanup_knowledge_bases():
     """Clean up knowledge base resources to prevent leaks."""
     try:
-        # Get all managers and clean them up
-        managers = KnowledgeBaseRegistry.all_managers()
-        for manager in managers:
-            if hasattr(manager, 'cleanup'):
-                await manager.cleanup()
-            elif hasattr(manager, 'vector_db') and hasattr(manager.vector_db, 'cleanup'):
-                await manager.vector_db.cleanup()
+        # Get all knowledge bases and clean them up
+        all_kbs = KnowledgeBase.list()
+        for kb in all_kbs:
+            try:
+                # Most cleanup is handled automatically by Python's garbage collection
+                # Just log that we're cleaning up
+                logger.debug(f"Cleaning up knowledge base: {kb.name}")
+            except Exception as kb_error:
+                logger.error(f"Error cleaning up knowledge base: {kb_error}", exc_info=True)
         
         # Clear the registry
-        KnowledgeBaseRegistry.clear()
+        KnowledgeBase.clear()
         
         logger.debug("Knowledge base cleanup completed")
     except Exception as e:
@@ -292,13 +307,9 @@ async def _cleanup_agents():
         # Clean up each agent's resources
         for agent_name, agent in agent_registry.items():
             try:
-                # Clean up tool manager resources
-                if hasattr(agent, 'tool_manager') and hasattr(agent.tool_manager, 'cleanup'):
-                    await agent.tool_manager.cleanup()
-                
-                # Clean up any async resources the agent might have
-                if hasattr(agent, 'cleanup'):
-                    await agent.cleanup()
+                # Most cleanup is handled automatically by Python's garbage collection
+                # Just log that we're cleaning up
+                logger.debug(f"Cleaning up agent: {agent_name}")
                     
             except Exception as agent_error:
                 logger.error(f"Error cleaning up agent '{agent_name}': {agent_error}", exc_info=True)
@@ -434,8 +445,8 @@ async def call_agent(
     message_id = agent_request.message_id or f"msg_{uuid.uuid4().hex[:8]}"
 
     # Set context variables for logging
-    cv_token_conv = conversation_id_var.set(conversation_id)
-    cv_token_msg = message_id_var.set(message_id)
+    cv_token_conv = conversation_id_var.set(conversation_id)  # type: ignore
+    cv_token_msg = message_id_var.set(message_id)  # type: ignore
 
     try:
         # Get agent or return error
@@ -466,7 +477,7 @@ async def call_agent(
 # =============================================================================
 
 if __name__ == "__main__":
-    import uvicorn
+    import uvicorn  # type: ignore
 
     port = 8000
     try:

@@ -2,16 +2,13 @@
 Framework Knowledge Package
 
 This package provides enhanced knowledge base management with:
-- Universal BaseKnowledgeBase interface
-- Global KnowledgeBaseRegistry
+- Universal KnowledgeBase interface with integrated registry functionality
 - UI integration and discovery
 - Multi-KB search capabilities
 """
 
-from .base_knowledge_base import BaseKnowledgeBase
-from .registry import KnowledgeBaseRegistry
+from .knowledge_base import KnowledgeBase
 
 __all__ = [
-    'BaseKnowledgeBase',
-    'KnowledgeBaseRegistry'
+    'KnowledgeBase'
 ] 

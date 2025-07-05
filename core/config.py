@@ -47,30 +47,31 @@ CALL_TRACKER_MAX_HISTORY = 1000
 GLOBAL_KNOWLEDGE_BASES: List[Dict[str, Any]] = [
     {
         "name": "playbook",
+        "description": "Company playbook and procedures knowledge base",
         "source_type": "file",
         "source_paths": ["knowledge_docs/mock_playbook.txt"],
         "vector_db_type": "faiss",
         "collection_name": "playbook_collection",  # Optional, defaults to name if not provided
-        "search_type": "hybrid",  # semantic, bm25, hybrid
+        "search_type": "hybrid",  # semantic, keyword, hybrid
         "similarity_threshold": 0.30,
-        "context_window": 2,  # Number of surrounding chunks to include
+        "top_k": 10,  # Number of top documents to retrieve
         
         # Document processing parameters
         "chunk_size": 500,  # Size of text chunks for processing
         "chunk_overlap": 50,  # Overlap between chunks
-        "top_k": 10,  # Number of top documents to retrieve
         
-        # Optional advanced configs
-        "reranker_config": {
-            "enabled": True,  # Now enabled - FlashRank model is working
-            "model_name": "ms-marco-TinyBERT-L-2-v2",  # Default FlashRank model
-            "top_n": 5  # Keep top 5 results after reranking
-        },
-        "query_rewriter_config": {
-            "enabled": False,
-            "model_name": "gpt-4o",
-            "prompt_template": None  # Will use default template
-        }
+        # Advanced features (initialization time)
+        "enable_reranking": True,  # Enable result reranking
+        "enable_query_rewriting": False,  # Enable query rewriting with LLM
+        "reranker_model": "sentence-transformers/all-MiniLM-L6-v2",
+        "reranker_top_n": 5,
+        
+        # UI configuration
+        "tags": ["playbook", "procedures"],
+        "group": "Knowledge Bases",
+        "icon": "book-open",
+        "icon_variant": "outline",
+        "icon_color": "blue"
     }
 ]
 

@@ -1,0 +1,558 @@
+# AgentFlow Development Guidelines
+# For AI Coding Agents
+
+## 🎯 Guiding Philosophy
+**Clarity over cleverness. Predictability over power. Simplicity over extensibility (until it hurts).**
+
+Your API is not just a contract — it's a product. Every class, function, or decorator is a UX decision.
+
+---
+
+## 🔖 1. API Design Principles (FastAPI)
+
+### ✅ Developer Experience First
+
+**Sensible defaults:**
+```python
+agent = Agent()
+agent.run("What's the weather?")
+```
+
+**Progressive disclosure:** Advanced users can pass config overrides, but shouldn't be forced to.
+
+**Auto-generated /docs** should be clean, helpful, and intuitive.
+
+### ✅ Endpoint Best Practices
+
+| Principle | Example |
+|-----------|---------|
+| **Consistent** | `/agents/{id}/run`, `/tools/{id}/run` |
+| **Predictable** | Always return structured Event streams |
+| **Minimal** | Prefer `/run?stream=true` vs multiple endpoints |
+| **Composable** | Let agents call agents or tools |
+| **Cancelable** | `/runs/{id}/cancel` |
+| **Safe** | Validate payloads with Pydantic models |
+
+---
+
+## 🧱 2. Python Code Structure & Patterns
+
+### ✅ File Layout
+Keep files focused on a single concern:
+
+- `agent/agent.py` → agent orchestration
+- `core/event.py` → event + chunk schema  
+- `tools/my_tool.py` → standalone tool
+- `utils/stream.py` → shared async generators
+
+### ✅ Composition > Inheritance
+Use inheritance only when extending capability (`Executable → Tool/Agent`), otherwise prefer injecting behavior via flags or composition.
+
+### ✅ Avoid Config Soup
+Use Pydantic models to capture configuration:
+
+```python
+class AgentConfig(BaseModel):
+    stream: bool = True
+    verbose: bool = False
+```
+
+---
+
+## ⚙️ 3. Async + Streaming Best Practices
+
+### ✅ Use Async Generators
+```python
+async def run(self, ...) -> AsyncGenerator[Event, None]:
+    yield Start(...)
+    async for delta in self.llm.stream(...): 
+        yield delta
+    yield End(...)
+```
+
+### ✅ Allow Sync Fallback
+```python
+async def run(self, stream=True):
+    if not stream:
+        return (await self.run(...)).final
+```
+
+### ✅ Always Handle Cancellation
+```python
+try:
+    # Your async code here
+    ...
+except asyncio.CancelledError:
+    mark_run_aborted(run_id)
+    raise
+```
+
+---
+
+## 🧰 4. Tool / Agent Design
+
+### ✅ All Inherit from Executable
+```python
+class Executable(Protocol):
+    async def run(self, ...): ...
+```
+
+### ✅ Use Decorators for Developer Ergonomics
+```python
+@tool(name="summarize", description="Summarizes text")
+async def summarize(text: str) -> str:
+    ...
+```
+
+### ✅ Tool Registration Pattern
+```python
+agent = Agent()
+subagent = SubAgent()
+tool = Tool()
+
+agent.register_tool(tool)
+agent.register_agent(subagent)
+await agent.run("Query")
+
+agent.call(tool)
+agent.call(subagent)
+
+# Dedicated helpers for agents and subAgents
+agent.plan(), agent.reason(), agent.retrieve(), agent.reflect(), agent.remember(), agent.recall(), agent.refine()
+```
+
+---
+
+## 🧼 5. Clean Code Conventions
+
+- Prefer flat logic over deeply nested async chains
+- Avoid magic. Abstract only after 3+ duplications
+- Use `@dataclass` or `BaseModel` over huge signatures
+- Minimize side effects in base layers
+- Prefer generators over callbacks
+- Treat every function as a reusable building block
+
+---
+
+## 🧩 6. Feature Design Guidelines
+
+| Feature Type | Design Pattern |
+|--------------|----------------|
+| **Internal Tools** | `@internal_tool(hooks=["before_llm", ...])` |
+| **New Endpoint** | Use FastAPI router modules |
+| **New Chunk/Event Type** | Define in `core/event.py`, versioned if needed |
+| **Agent loop phase** | Add method on agent, hookable via config |
+| **Optional feature** | Add `flags={"enable_planner": True}` in `.run()` |
+
+---
+
+## 🔐 7. Security & Guardrails
+
+### ✅ Guard Decorators
+```python
+@tool(guard="anthropic_restricted")
+def risky_command(...): ...
+```
+
+---
+
+## 🧪 8. Testing & Validation
+
+### ✅ Test Everything
+- **Unit:** agents, tools, decorators
+- **API:** `/run`, `/list_tools`, `/cancel`, etc.
+- **Concurrency:** multiple subagents/tools running simultaneously
+
+### ✅ Test Examples
+```python
+@pytest.mark.asyncio
+async def test_tool_stream():
+    chunks = [e async for e in tool.run("text")]
+    assert any(c.kind == "End" for c in chunks)
+```
+
+---
+
+## 🧤 9. Developer Ergonomics (SDK)
+
+### ✅ Simple, Obvious Interface
+```python
+KnowledgeBaseRegistry.register(kb)
+KnowledgeBaseRegistry.get(kb_id)
+KnowledgeBaseRegistry.list()
+
+kb = KnowledgeBase()
+kb.search(query)
+```
+
+### ✅ Common Patterns
+```python
+agent.get_knowledge_bases()
+agent.register_knowledge_base(kb)
+agent.get_tools()
+agent.get_agents()
+tool.run(...)
+agent.plan(...), agent.reason(...), etc.
+```
+
+---
+
+## 🧱 10. Recommended Directory Structure
+
+```
+framework/
+├── api/                # FastAPI app
+├── agents/             # Agent orchestration logic
+├── tools/              # User & internal tools
+├── internal_tools/     # Hooks like retrieve/reflect
+├── core/               # event model, decorators
+├── db/                 # persistence & run logs
+├── utils/              # helpers & async primitives
+└── tests/              # unit, api
+```
+
+---
+
+## 📖 11. Declarative Design (Optional)
+
+Prefer declarative config when defining tools or hooks:
+
+```python
+@internal_tool(hooks=["after_tool", "on_end"], auto=True)
+def remember_response(...): ...
+```
+
+**Future-friendly:** Tools can declare metadata for UI or Graph inspection.
+
+Enables visual planning/editing/inspection without modifying code.
+
+---
+
+## ✅ 12. Test-Driven Development
+
+- Add a failing test before you add logic
+- Write `test_*` for:
+  - New event types
+  - Tool decorators
+  - API response contract
+  - Guardrails
+  - Async edge cases
+
+---
+
+## ♻️ 13. Idempotency
+
+- All agent runs should be idempotent if re-run with same input + seed
+- Tool outputs should include unique `call_id` for deduplication
+- Internal tools (like reflection) should not alter state unless configured to
+
+---
+
+## 🔄 14. Retry & Duration Decorators
+
+### ✅ Retry Decorators
+Use `@retry` for transient failures with exponential backoff:
+
+```python
+@retry(max_attempts=3, backoff_factor=2, exceptions=(ConnectionError, TimeoutError))
+async def external_api_call(...): ...
+
+@retry(max_attempts=5, backoff_factor=1.5, exceptions=(RateLimitError,))
+async def llm_call(...): ...
+```
+
+### ✅ Duration Decorators
+Use `@timeout` and `@duration_tracking` for performance monitoring:
+
+```python
+@timeout(seconds=30)
+@duration_tracking
+async def tool_execution(...): ...
+
+@timeout(seconds=300)  # 5 minutes for complex agent runs
+@duration_tracking
+async def agent_run(...): ...
+```
+
+### ✅ Decorator Composition
+Stack decorators in logical order (outermost first):
+
+```python
+@tool(name="weather")
+@retry(max_attempts=3)
+@timeout(seconds=10)
+@duration_tracking
+async def get_weather(location: str) -> WeatherData:
+    ...
+```
+
+### ✅ Retry Configuration
+```python
+class RetryConfig(BaseModel):
+    max_attempts: int = 3
+    backoff_factor: float = 2.0
+    exceptions: tuple = (ConnectionError, TimeoutError, RateLimitError)
+    jitter: bool = True  # Add randomness to prevent thundering herd
+```
+
+### ✅ Duration Tracking
+```python
+class DurationConfig(BaseModel):
+    track_metrics: bool = True
+    log_slow_operations: bool = True
+    slow_threshold_seconds: float = 5.0
+    emit_events: bool = True  # Send duration events to stream
+```
+
+### ✅ Implementation Patterns
+
+**For tools:**
+```python
+@tool(name="api_call")
+@retry(max_attempts=3)
+async def external_api_tool(...): ...
+```
+
+**For agents:**
+```python
+@duration_tracking
+async def agent.run(self, ...): ...
+```
+
+**For subagents:**
+```python
+@timeout(seconds=60)
+@duration_tracking
+async def subagent.run(self, ...): ...
+```
+
+### ✅ Error Handling with Retries
+Always include specific exception types:
+- `ConnectionError`, `TimeoutError` for network calls
+- `RateLimitError` for API throttling
+- `ValidationError` for data processing
+- **Avoid retrying** on permanent failures (`AuthenticationError`, etc.)
+
+---
+
+## 🚨 15. Error Handling & Recovery
+
+### ✅ Exception Hierarchy
+Define custom exceptions for different failure types:
+
+```python
+class AgentError(Exception): pass
+class ToolExecutionError(AgentError): pass
+class LLMError(AgentError): pass
+class ValidationError(AgentError): pass
+```
+
+### ✅ Graceful Degradation
+Always provide fallback behavior:
+
+```python
+async def tool_with_fallback(...):
+    try:
+        return await primary_method(...)
+    except PrimaryError:
+        return await fallback_method(...)
+    except Exception as e:
+        yield ErrorEvent(error=str(e), recoverable=True)
+```
+
+### ✅ Context Preservation
+Include context in error events for debugging:
+
+```python
+yield ErrorEvent(
+    error=str(e),
+    context={"tool": "weather", "location": location},
+    recoverable=True
+)
+```
+
+---
+
+## 📊 16. Logging & Monitoring
+
+### ✅ Structured Logging
+Use structured logging with correlation IDs:
+
+```python
+logger.info("Tool execution started", extra={
+    "tool": tool_name,
+    "run_id": run_id,
+    "duration_ms": duration
+})
+```
+
+### ✅ Performance Metrics
+Track key metrics for all operations:
+- Tool execution time
+- LLM response time
+- Agent run duration
+- Error rates by tool/agent type
+
+### ✅ Health Checks
+Implement health check endpoints:
+- `/health` - Basic service health
+- `/health/detailed` - Tool availability, LLM connectivity
+- `/metrics` - Prometheus metrics endpoint
+
+---
+
+## 📐 17. Design Philosophy & Naming Best Practices
+
+**"API design is UX design."** Your API should be predictable, idiomatic, and a pleasure to use in a notebook, codebase, or CLI.
+
+### 🧘 Zen of Python (PEP 20 Highlights)
+Keep these principles top of mind:
+
+> **IMPORTANT**  
+> Beautiful is better than ugly.  
+> Explicit is better than implicit.  
+> Simple is better than complex.  
+> Complex is better than complicated.  
+> Flat is better than nested.  
+> Sparse is better than dense.  
+> Readability counts.  
+> 
+> Don't let clever abstractions obscure the actual logic. Prioritize clarity and consistency over theoretical elegance.
+> **IMPORTANT**
+
+### 🔠 Naming Conventions
+
+**Function names:** use verbs → `run()`, `plan()`, `fetch_tools()`, `submit_query()`
+
+**Class names:** use nouns → `Agent`, `Tool`, `KnowledgeBase`
+
+**Avoid overlong names** — prefer clarity but not verbosity:
+
+✅ **Good:** `cancel_run()`  
+❌ **Not great:** `cancel_active_agent_tool_execution()`
+
+**Be consistent** with your domain language: if you call it a "run" in one place, don't call it a "session" elsewhere.
+
+---
+
+## 🧱 18. RESTful API Patterns
+
+Even if you're building an agentic system, keep the backend REST idioms clear and minimal.
+
+### ✅ Use Nouns in URL Paths
+```
+/agents/, /tools/, /runs/
+```
+
+### ✅ Nest for Hierarchy
+```
+/agents/{id}/tools
+/runs/{id}/events
+```
+
+### ✅ Return JSON
+- Accept and respond with `application/json`
+- Avoid custom formats unless justified
+
+### ✅ Use Proper Verbs
+- `POST /runs` to create
+- `GET /runs/{id}` to fetch
+- `DELETE /runs/{id}` to cancel/terminate
+
+### ✅ Support Query Parameters
+```
+GET /runs?status=completed&agent_id=xyz
+```
+Add pagination: `?page=1&limit=20`
+
+### ✅ Graceful Error Handling
+Return proper HTTP status codes:
+
+| Code | Meaning |
+|------|---------|
+| 200 | OK |
+| 400 | Validation error |
+| 401 | Unauthorized |
+| 403 | Forbidden (policy) |
+| 404 | Not Found |
+| 500 | Internal error |
+
+---
+
+## 📏 19. Blueprint & Routing Strategy
+
+Use FastAPI's router composition pattern:
+
+```python
+from fastapi import APIRouter
+
+router = APIRouter()
+
+@router.post("/run")
+async def run_agent(...): ...
+```
+
+Mount your modules in `main.py`:
+```python
+app.include_router(agent_router, prefix="/agents")
+app.include_router(tool_router, prefix="/tools")
+```
+
+Split routers by domain:
+```
+api/
+├── agent.py
+├── tool.py
+├── run.py
+└── kb.py
+```
+
+---
+
+## 🧪 20. Type Hints, Models & @dataclass
+
+- Use `@dataclass` for config and simple structs
+- Use `pydantic.BaseModel` for validated inputs and schema generation
+- Use full type hints for all public APIs (and most internal ones too):
+
+```python
+@dataclass
+class ToolOutput:
+    value: str
+    success: bool
+
+async def run_tool(tool: Tool, input: str) -> ToolOutput: ...
+```
+
+---
+
+## 📏 21. Code Quality Standards (Checklist)
+
+These should be routinely reviewed in PRs and CI checks:
+
+| Criterion | Description |
+|-----------|-------------|
+| ✅ **Functionality** | It works. Every feature fulfills its purpose. |
+| ✅ **Readability** | Code is simple, clean, and easily understood. |
+| ✅ **Documentation** | Every public function/class is explained. |
+| ✅ **Standards** | Complies with PEP8 and naming best practices. |
+| ✅ **Reusability** | Code can be reused without fragile coupling. |
+| ✅ **Maintainability** | Easy to change or extend without bugs. |
+| ✅ **Robustness** | Handles bad inputs and unexpected edge cases. |
+| ✅ **Testability** | Is covered by unit and integration tests. |
+| ✅ **Efficiency** | No major bottlenecks or unnecessary complexity. |
+| ✅ **Scalability** | Handles concurrent load or bigger inputs. |
+
+---
+
+## 🧠 Inspiration Sources
+
+| Project | Lessons to Steal |
+|---------|------------------|
+| **Typer** | Minimal, intuitive CLI experience |
+| **Pydantic** | Type-safe, dev-friendly configuration |
+| **FastAPI** | Autodocs + async clean UX |
+| **LangGraph** | Subagent orchestration with states |
+| **AgnoAI** | Stream events, verbosity toggle |
+| **OpenAI SDK** | Robust defaults, reliable streaming |
+

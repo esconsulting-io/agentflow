@@ -71,12 +71,14 @@ class FaissVectorDB(BaseVectorDB):
 
     async def search(
         self, query_embedding: List[float], top_k: int, threshold: float, query: Optional[str] = None,
-        search_type: Literal["semantic", "hybrid"] = "semantic", context_window: int = 0
+        search_type: Literal["semantic", "hybrid"] = "semantic", context_window: int = 0, metadata_filters: Optional[Dict] = None
     ) -> List[Tuple[Document, float]]:
         if self.index is None: return []
 
         print(f"\n[DEBUG] FaissVectorDB.search called with query: '{query[:50]}...'")
         print(f"[DEBUG] Search params: top_k={top_k}, threshold={threshold}, search_type='{search_type}'")
+        if metadata_filters:
+            print(f"[DEBUG] Metadata filters: {metadata_filters}")
 
         # Step 1: Semantic Search
         query_array = np.array([query_embedding], dtype=np.float32)
@@ -120,6 +122,16 @@ class FaissVectorDB(BaseVectorDB):
         else:
             primary_doc_ids = set(filtered_semantic_results.keys())
 
+        # Step 3.5: Apply metadata filtering
+        if metadata_filters:
+            filtered_doc_ids = set()
+            for doc_id in primary_doc_ids:
+                doc = self.doc_map.get(doc_id)
+                if doc and self._matches_metadata_filters(doc.metadata, metadata_filters):
+                    filtered_doc_ids.add(doc_id)
+            primary_doc_ids = filtered_doc_ids
+            print(f"[DEBUG] After metadata filtering: {len(primary_doc_ids)} documents remain")
+
         print(f"[DEBUG] Total unique documents after combining methods: {len(primary_doc_ids)}")
 
         # Step 4: Expand Context
@@ -155,6 +167,59 @@ class FaissVectorDB(BaseVectorDB):
         
         print(f"[DEBUG] Returning {len(final_results)} total documents after context expansion.")
         return final_results
+
+    def _matches_metadata_filters(self, metadata: Dict[str, Any], filters: Dict[str, Any]) -> bool:
+        """
+        Check if document metadata matches the provided filters.
+        
+        Supports:
+        - Exact match: {"key": "value"}
+        - List membership: {"key": ["value1", "value2"]}
+        - Range queries: {"key": {"$gte": 10, "$lte": 20}}
+        - Nested filters: {"key.subkey": "value"}
+        """
+        for filter_key, filter_value in filters.items():
+            # Handle nested keys (e.g., "key.subkey")
+            if "." in filter_key:
+                keys = filter_key.split(".")
+                current_value = metadata
+                for key in keys:
+                    if isinstance(current_value, dict) and key in current_value:
+                        current_value = current_value[key]
+                    else:
+                        return False
+                doc_value = current_value
+            else:
+                # Simple key lookup
+                if filter_key not in metadata:
+                    return False
+                doc_value = metadata[filter_key]
+            
+            # Apply filter logic
+            if isinstance(filter_value, list):
+                # List membership check
+                if doc_value not in filter_value:
+                    return False
+            elif isinstance(filter_value, dict):
+                # Range queries
+                if "$gte" in filter_value and doc_value < filter_value["$gte"]:
+                    return False
+                if "$lte" in filter_value and doc_value > filter_value["$lte"]:
+                    return False
+                if "$gt" in filter_value and doc_value <= filter_value["$gt"]:
+                    return False
+                if "$lt" in filter_value and doc_value >= filter_value["$lt"]:
+                    return False
+                if "$eq" in filter_value and doc_value != filter_value["$eq"]:
+                    return False
+                if "$ne" in filter_value and doc_value == filter_value["$ne"]:
+                    return False
+            else:
+                # Exact match
+                if doc_value != filter_value:
+                    return False
+        
+        return True
 
     async def save(self, path: str):
         if self.index is None:
