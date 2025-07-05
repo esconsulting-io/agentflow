@@ -239,9 +239,9 @@ async def run_test_suites(
             'description': 'Agent-KB integration'
         },
         'api': {
-            'script': None,  # No script version yet
-            'notebook': Path(__file__).parent / 'api' / 'test_kb_endpoints.ipynb',
-            'description': 'REST API endpoints'
+            'script': Path(__file__).parent / 'api' / 'test_kb_crud_api.py',
+            'notebook': Path(__file__).parent / 'api' / 'test_kb_crud_api.ipynb',
+            'description': 'REST API CRUD endpoints'
         }
     }
     
@@ -356,8 +356,8 @@ Examples:
     parser.add_argument(
         '--suites', '-s', 
         type=str, 
-        default='fundamentals,search,integration',
-        help='Comma-separated list of test suites to run (default: fundamentals,search,integration)'
+        default='fundamentals,search,integration,api',
+        help='Comma-separated list of test suites to run (default: fundamentals,search,integration,api)'
     )
     parser.add_argument('--verbose', '-v', action='store_true', help='Enable verbose logging')
     parser.add_argument('--log-file', '-l', type=str, help='Log output to file')
