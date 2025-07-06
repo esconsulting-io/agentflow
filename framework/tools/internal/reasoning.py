@@ -17,7 +17,6 @@ from framework.prompts.utils import format_conversation_history
 
 logger = get_logger()
 
-
 @tool(
     agent="MasterAgent",
     tags=["reasoning", "capability"],
@@ -44,10 +43,6 @@ async def reasoning(
         yield {"error": "No agent available for reasoning"}
         return
     
-    # Phase 1: Problem Analysis
-    for chunk in progress("Analyzing the problem and context...", container="reasoning", icon="magnifying-glass"):
-        yield chunk
-    
     # Prepare conversation context
     conversation_text = ""
     if conversation_history:
@@ -72,7 +67,7 @@ async def reasoning(
     llm_config["response_format"] = {"type": "json_object"}
     
     # Get prompt template
-    from prompts import DEFAULT_REASONING_PROMPT
+    from prompts.system_prompts import DEFAULT_REASONING_PROMPT
     prompt_template = (reasoning_config.prompt_template 
                       if reasoning_config and reasoning_config.prompt_template 
                       else DEFAULT_REASONING_PROMPT)
@@ -113,9 +108,13 @@ async def reasoning(
     
     # Stream and collect response
     response_content = ""
-    async for chunk in completion_stream:
-        if chunk.choices and chunk.choices[0].delta.content:
-            response_content += chunk.choices[0].delta.content
+    try:
+        async for chunk in completion_stream:
+            if chunk.choices and chunk.choices[0].delta.content:
+                response_content += chunk.choices[0].delta.content
+    except Exception as e:
+        logger.error(f"Error streaming reasoning response: {e}")
+        response_content = ""
     
     # Parse and validate response
     fallback_result = {
