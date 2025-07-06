@@ -1,17 +1,16 @@
-from framework import BaseAgent
-from framework.tools.decorators import agent
+from framework.decorators import agent
+from framework.agents.base_agent import BaseAgent
 from core.config import MASTER_AGENT_NAME
 from framework.streaming.enhanced_logger import get_logger
 
 logger = get_logger()
 
 @agent(
-    name=MASTER_AGENT_NAME,
-    description="The primary orchestrating agent capable of executing complex tasks.",
+    name="MasterAgent",
+    description="The primary agent that orchestrates and coordinates with specialized sub-agents",
     enable_planning=True,
     enable_reasoning=True,
     enable_reflection=True,
-    enable_retrieval=True,
     # knowledge_bases=[
     #     {
     #         "name": "playbook",
@@ -24,4 +23,10 @@ logger = get_logger()
     # ]
 )
 class MasterAgent(BaseAgent):
+    """
+    The master agent that coordinates with specialized sub-agents.
+    
+    This agent can delegate tasks to specialized agents like SalesforceAgent
+    based on the nature of the request.
+    """
     pass

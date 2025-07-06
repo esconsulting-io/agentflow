@@ -77,7 +77,7 @@ class BaseAgent:
     - Reflection: reflection tool for response evaluation and improvement
     """
 
-    def __init__(self, name: str = None, **config_overrides):
+    def __init__(self, name: Optional[str] = None, **config_overrides):
         """
         Initialize the BaseAgent with minimal setup.
         
@@ -109,9 +109,8 @@ class BaseAgent:
     
     def _get_agent_name(self) -> str:
         """Get agent name from decorator or class name."""
-        if hasattr(self.__class__, '_agent_config'):
-            return self.__class__._agent_config.get('name', self.__class__.__name__)
-        return self.__class__.__name__
+        agent_config = getattr(self.__class__, '_agent_config', {})
+        return agent_config.get('name', self.__class__.__name__)
     
     @cached_property
     def llm_service(self) -> LLMService:
@@ -165,7 +164,7 @@ class BaseAgent:
                 def get_calls(self):
                     return []
             
-            return MinimalCallTracker()
+            return MinimalCallTracker()  # type: ignore
     
     @cached_property
     def config(self) -> AgentConfig:
@@ -283,7 +282,7 @@ class BaseAgent:
         )
     
     @property
-    def description(self) -> str:
+    def description(self) -> Optional[str]:
         """Get agent description."""
         return self.config.description
     
@@ -1353,40 +1352,41 @@ class BaseAgent:
             tool_calls_buffer = {}
             finish_reason = None
             
-            async for chunk in stream_generator:
-                if not chunk.choices:
-                    continue
+            if stream_generator is not None:
+                async for chunk in stream_generator:
+                    if not chunk.choices:
+                        continue
+                        
+                    choice = chunk.choices[0]
+                    delta = choice.delta
                     
-                choice = chunk.choices[0]
-                delta = choice.delta
-                
-                # Handle content streaming
-                if delta.content:
-                    content_buffer += delta.content
+                    # Handle content streaming
+                    if delta.content:
+                        content_buffer += delta.content
+                        
+                        # Create streaming content chunk with timestamp at creation
+                        content_chunk = create_message_chunk(
+                            context=context,
+                            stage=ChunkStage.RESULT,
+                            state=ChunkState.ACTIVE,
+                            content=delta.content,  # Raw text tokens for progressive streaming
+                            display_config={
+                                "type": "text",
+                                "show_in_timeline": True,
+                                "show_header": True
+                            }
+                        )
+                        
+                        yield content_chunk
                     
-                    # Create streaming content chunk with timestamp at creation
-                    content_chunk = create_message_chunk(
-                        context=context,
-                        stage=ChunkStage.RESULT,
-                        state=ChunkState.ACTIVE,
-                        content=delta.content,  # Raw text tokens for progressive streaming
-                        display_config={
-                            "type": "text",
-                            "show_in_timeline": True,
-                            "show_header": True
-                        }
-                    )
+                    # Handle tool calls streaming
+                    if delta.tool_calls:
+                        self._process_tool_call_deltas(delta.tool_calls, tool_calls_buffer)
                     
-                    yield content_chunk
-                
-                # Handle tool calls streaming
-                if delta.tool_calls:
-                    self._process_tool_call_deltas(delta.tool_calls, tool_calls_buffer)
-                
-                # Handle finish reason
-                if choice.finish_reason:
-                    finish_reason = choice.finish_reason
-                    break
+                    # Handle finish reason
+                    if choice.finish_reason:
+                        finish_reason = choice.finish_reason
+                        break
             
             # Convert tool calls buffer to list
             tool_calls = list(tool_calls_buffer.values()) if tool_calls_buffer else []

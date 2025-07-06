@@ -6,6 +6,7 @@
 # - agent_models: Agent configuration and outcome models  
 # - tool_models: Tool-related models and configurations
 # - enums: All enumerations consolidated
+# - executable: Executable protocol and event system
 
 # Import everything for backward compatibility
 from .core_models import *
@@ -19,6 +20,13 @@ from .stream_models import (
 )
 from .agent_models import *
 from .enums import *
+from .executable import (
+    Executable,
+    Event,
+    EventType,
+    is_executable,
+    get_executable_role
+)
 
 # Re-export key classes that are commonly imported
 __all__ = [
@@ -55,4 +63,11 @@ __all__ = [
     'IconVariant',
     'IconColor',
     'RetryStrategy',
+    
+    # Executable Protocol & Event System
+    'Executable',
+    'Event',
+    'EventType', 
+    'is_executable',
+    'get_executable_role',
 ] 

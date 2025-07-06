@@ -7,7 +7,7 @@ Uses @tool decorator and new progress() helper for clean progress tracking.
 import uuid
 from typing import Optional, List, Dict, Any, AsyncGenerator
 
-from framework import tool, progress
+from framework import tool
 from framework.knowledge.knowledge_base import KnowledgeBase
 
 from framework.streaming.enhanced_logger import get_logger
@@ -59,10 +59,6 @@ async def retrieval(
         yield {"error": "No agent available for retrieval"}
         return
     
-    # Phase 1: Knowledge Base Discovery
-    for chunk in progress("Discovering available knowledge bases...", container="retrieval", icon="database"):
-        yield chunk
-    
     # Get knowledge bases for this agent
     if hasattr(agent, 'list_knowledge_bases'):
         # Get KB names from agent and convert to instances
@@ -79,14 +75,6 @@ async def retrieval(
     if not available_kbs:
         yield {"error": "No knowledge bases configured for this agent", "documents": []}
         return
-    
-    # Phase 2: Query Processing
-    for chunk in progress(f"Processing query for {len(available_kbs)} knowledge bases...", container="retrieval", icon="cog"):
-        yield chunk
-    
-    # Phase 3: Knowledge Base Search
-    for chunk in progress("Searching knowledge bases...", container="retrieval", icon="magnifying-glass"):
-        yield chunk
     
     all_documents = []
     kb_names_searched = []
@@ -112,20 +100,12 @@ async def retrieval(
             logger.warning(f"Error searching KB '{kb.name}': {e}")
             continue
     
-    # Phase 4: Result Processing
-    for chunk in progress("Processing and ranking results...", container="retrieval", icon="list"):
-        yield chunk
-    
     # Sort by relevance score if available
     if all_documents and hasattr(all_documents[0], 'score'):
         all_documents.sort(key=lambda doc: getattr(doc, 'score', 0), reverse=True)
     
     # Limit to top_k results
     final_documents = all_documents[:top_k]
-    
-    # Phase 5: Context Integration
-    for chunk in progress("Integrating results with conversation context...", container="retrieval", icon="puzzle-piece"):
-        yield chunk
     
     # Prepare rich JSON result instead of formatted string
     if not final_documents:
@@ -192,10 +172,6 @@ async def retrieval(
             "total_found": len(all_documents),
             "knowledge_bases_searched": kb_names_searched
         }
-    
-    # Complete progress
-    for chunk in progress(f"Retrieval completed - Found {len(final_documents)} relevant documents", container="retrieval", icon="check-circle"):
-        yield chunk
     
     # Return natural result format - ToolExecutor will handle wrapping
     yield result 

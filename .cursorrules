@@ -138,7 +138,7 @@ agent.plan(), agent.reason(), agent.retrieve(), agent.reflect(), agent.remember(
 
 | Feature Type | Design Pattern |
 |--------------|----------------|
-| **Internal Tools** | `@internal_tool(hooks=["before_llm", ...])` |
+| **Internal Tools** | `@global_tool()` |
 | **New Endpoint** | Use FastAPI router modules |
 | **New Chunk/Event Type** | Define in `core/event.py`, versioned if needed |
 | **Agent loop phase** | Add method on agent, hookable via config |
@@ -150,7 +150,7 @@ agent.plan(), agent.reason(), agent.retrieve(), agent.reflect(), agent.remember(
 
 ### ✅ Guard Decorators
 ```python
-@tool(guard="anthropic_restricted")
+@guard("pii")
 def risky_command(...): ...
 ```
 
@@ -191,6 +191,7 @@ agent.get_knowledge_bases()
 agent.register_knowledge_base(kb)
 agent.get_tools()
 agent.get_agents()
+agent.run()
 tool.run(...)
 agent.plan(...), agent.reason(...), etc.
 ```
@@ -204,7 +205,7 @@ framework/
 ├── api/                # FastAPI app
 ├── agents/             # Agent orchestration logic
 ├── tools/              # User & internal tools
-├── internal_tools/     # Hooks like retrieve/reflect
+├── global_tools/       # Global tool like retrieve/reflect/remember/reason/plan
 ├── core/               # event model, decorators
 ├── db/                 # persistence & run logs
 ├── utils/              # helpers & async primitives
@@ -213,12 +214,11 @@ framework/
 
 ---
 
-## 📖 11. Declarative Design (Optional)
+## 📖 11. Declarative Design
 
 Prefer declarative config when defining tools or hooks:
 
 ```python
-@internal_tool(hooks=["after_tool", "on_end"], auto=True)
 def remember_response(...): ...
 ```
 
@@ -262,15 +262,15 @@ async def llm_call(...): ...
 ```
 
 ### ✅ Duration Decorators
-Use `@timeout` and `@duration_tracking` for performance monitoring:
+Use `@timeout` and `@duration` for performance monitoring:
 
 ```python
 @timeout(seconds=30)
-@duration_tracking
+@duration
 async def tool_execution(...): ...
 
 @timeout(seconds=300)  # 5 minutes for complex agent runs
-@duration_tracking
+@duration
 async def agent_run(...): ...
 ```
 
@@ -281,7 +281,7 @@ Stack decorators in logical order (outermost first):
 @tool(name="weather")
 @retry(max_attempts=3)
 @timeout(seconds=10)
-@duration_tracking
+@duration
 async def get_weather(location: str) -> WeatherData:
     ...
 ```
@@ -315,14 +315,14 @@ async def external_api_tool(...): ...
 
 **For agents:**
 ```python
-@duration_tracking
+@duration
 async def agent.run(self, ...): ...
 ```
 
 **For subagents:**
 ```python
 @timeout(seconds=60)
-@duration_tracking
+@duration
 async def subagent.run(self, ...): ...
 ```
 
@@ -396,7 +396,6 @@ Track key metrics for all operations:
 ### ✅ Health Checks
 Implement health check endpoints:
 - `/health` - Basic service health
-- `/health/detailed` - Tool availability, LLM connectivity
 - `/metrics` - Prometheus metrics endpoint
 
 ---
@@ -422,14 +421,14 @@ Keep these principles top of mind:
 
 ### 🔠 Naming Conventions
 
-**Function names:** use verbs → `run()`, `plan()`, `fetch_tools()`, `submit_query()`
+**Function names:** use verbs → `run()`, `plan()`, `list_tools()`, `call_tool()`
 
 **Class names:** use nouns → `Agent`, `Tool`, `KnowledgeBase`
 
 **Avoid overlong names** — prefer clarity but not verbosity:
 
 ✅ **Good:** `cancel_run()`  
-❌ **Not great:** `cancel_active_agent_tool_execution()`
+❌ **Bad:** `cancel_active_agent_tool_execution()`
 
 **Be consistent** with your domain language: if you call it a "run" in one place, don't call it a "session" elsewhere.
 

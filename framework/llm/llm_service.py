@@ -1,27 +1,12 @@
 """
-agent-server/framework/llm_service.py
+This module provides the core LLM service interface and implementation.
 
-This module provides the core LLM (Language Model) service interface and implementation.
-It handles:
-
-1. LLM Protocol: Defines the interface for interacting with language models
-2. OpenAI Integration: Implements the protocol using OpenAI's API
-3. Retry Logic: Handles connection and timeout errors with exponential backoff
-4. Streaming Support: Manages both streaming and non-streaming completions
-5. Parameter Validation: Ensures proper formatting of LLM requests
-
-The module uses a Protocol-based design to allow for different LLM implementations
+It uses a Protocol-based design to allow for different LLM implementations
 while maintaining a consistent interface. The OpenAICompletionService provides
-the default implementation with robust error handling and retry mechanisms.
-
-Key features:
-- Protocol-based design for flexibility
-- Automatic retry with exponential backoff
-- Support for both streaming and non-streaming modes
-- Consistent error handling and logging
-- Type-safe parameter handling
+the default implementation with error handling and retry mechanisms.
 """
 
+from __future__ import annotations
 from abc import abstractmethod
 from typing import (
     Protocol,

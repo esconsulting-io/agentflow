@@ -52,24 +52,24 @@ from pathlib import Path
 from datetime import datetime, timezone
 
 # Import knowledge base components
-from framework.agents.capabilities.knowledge.base import BaseKnowledgeSource, BaseVectorDB, Document as BaseDocument
-from framework.agents.capabilities.knowledge.rerankers.sentence_transformer import SentenceTransformerReranker
-from framework.agents.capabilities.knowledge.query_rewriters.llm_rewriter import LLMQueryRewriter
-from framework.services import ServiceRegistry
-from framework.llm.llm_service import LLMService
+from ..agents.capabilities.knowledge.base import BaseKnowledgeSource, BaseVectorDB, Document as BaseDocument
+from ..agents.capabilities.knowledge.rerankers.sentence_transformer import SentenceTransformerReranker
+from ..agents.capabilities.knowledge.query_rewriters.llm_rewriter import LLMQueryRewriter
+from ..services import ServiceRegistry
+from ..llm.llm_service import LLMService
 
 # Import all source types
-from framework.agents.capabilities.knowledge.sources.file import FileKnowledgeSource
-from framework.agents.capabilities.knowledge.sources.pdf import PdfKnowledgeSource
-from framework.agents.capabilities.knowledge.sources.url import UrlKnowledgeSource
-from framework.agents.capabilities.knowledge.sources.docx import DocxKnowledgeSource
+from ..agents.capabilities.knowledge.sources.file import FileKnowledgeSource
+from ..agents.capabilities.knowledge.sources.pdf import PdfKnowledgeSource
+from ..agents.capabilities.knowledge.sources.url import UrlKnowledgeSource
+from ..agents.capabilities.knowledge.sources.docx import DocxKnowledgeSource
 
 # Import VDB types
-from framework.agents.capabilities.knowledge.vectordb.faiss_db import FaissVectorDB
-from framework.agents.capabilities.knowledge.vectordb.chroma_db import ChromaVectorDB
+from ..agents.capabilities.knowledge.vectordb.faiss_db import FaissVectorDB
+from ..agents.capabilities.knowledge.vectordb.chroma_db import ChromaVectorDB
 
 # Import Embedder types
-from framework.agents.capabilities.knowledge.embedders.sentence_transformer import SentenceTransformerEmbedder
+from ..agents.capabilities.knowledge.embedders.sentence_transformer import SentenceTransformerEmbedder
 
 logger = logging.getLogger(__name__)
 

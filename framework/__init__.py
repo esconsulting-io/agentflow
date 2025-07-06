@@ -1,65 +1,52 @@
 # Framework package initialization
 
-from .agents.base_agent import BaseAgent
+# from .agents.base_agent import BaseAgent  # Temporarily disabled - using new Agent class
+from .agents.agent import Agent
 from .tools.base_tool import BaseTool
+from .tools.tool import Tool
+# from .knowledge.knowledge_base import KnowledgeBase  # Temporarily disabled for import cleanup
+from .llm.llm_service import LLMService
 
 from .tools.tool_manager import ToolManager
 
 # Import decorators
-from .tools.decorators import agent, register_agent, tool
+from .decorators import agent, register_agent, tool
 
-# Import progress helper, tool composition, and context access
-from .streaming.progress import (
-    progress, 
-    call_tool, 
-    get_context, 
-    get_tool_manager, 
-    get_llm_service, 
-    get_agent_config
-)
+# Import streaming utilities
+from .streaming.progress import progress
 
-# Import stream progress decorator and utilities
-from .streaming.stream_progress import (
-    stream_progress,
-    send_progress,
-    stream_context
-)
-
-# Import LLM service classes/protocols
-from .llm.llm_service import LLMService, OpenAICompletionService
-
-# Import registry functions/vars if they need to be accessible via `framework.`
-from .registry import (
-    agent_registry,
-    deferred_agent_registrations,
-    deferred_tool_registrations,
-)
-
-from .streaming.call_tracker import CallTracker
-from .services import ServiceRegistry
+# Import model classes
+from .models.core_models import ToolRequest, ToolResponse
+from .models.enums import ExecutionType, ChunkStage, ChunkState, ChunkStatus
+from .models.stream_models import MessageChunk
 
 # Define what gets imported with `from framework import *`
 __all__ = [
-    "BaseAgent",
-    "BaseTool",
-    "ToolManager",
-    "tool",
-    "agent",
-    "register_agent",
-    "progress",
-    "call_tool",
-    "get_context",
-    "get_tool_manager", 
-    "get_llm_service",
-    "get_agent_config",
-    "stream_progress",
-    "send_progress",
-    "stream_context",
-    "LLMService",
-    "OpenAICompletionService",
-    "agent_registry",
-    "deferred_agent_registrations",
-    "deferred_tool_registrations",
-    "CallTracker",
-    "ServiceRegistry",
+    # Core classes
+    # 'BaseAgent',  # Temporarily disabled - using new Agent class
+    'Agent',
+    'Tool',
+    'KnowledgeBase',
+    'LLMService',
+    'BaseTool',
+    'ToolManager',
+    
+    # Decorators
+    'agent',
+    'register_agent',
+    'tool',
+    
+    # Streaming utilities
+    'progress',
+    
+    # Models
+    'ToolRequest',
+    'ToolResponse',
+    'MessageChunk',
+    
+    # Enums
+    'ExecutionType',
+    'ChunkStage',
+    'ChunkState',
+    'ChunkStatus',
 ]

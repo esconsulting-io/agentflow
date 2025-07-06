@@ -1,5 +1,5 @@
+from __future__ import annotations
 from typing import Any
-
 from pydantic import BaseModel, Field
 
 from framework.models.core_models import ErrorInfo
@@ -173,9 +173,6 @@ class ToolNotFoundError(ToolError):
         )
 
 
-# --- Pydantic Data Models (Renamed/Refined) ---
-
-
 class ToolErrorData(BaseModel):
     """Pydantic model for structured data representation of a tool error in responses/chunks."""
 
@@ -185,6 +182,3 @@ class ToolErrorData(BaseModel):
         description="Type of error (e.g., 'ToolValidationError', 'ToolExecutionError', 'ToolNotFoundError', 'JSONDecodeError', 'TypeError')"
     )
     message: str = Field(description="Detailed error message")
-    # Keep optional fields for context if needed later
-    # inputs: Optional[Dict[str, Any]] = Field(default=None, description="Inputs provided to the tool that caused the failure")
-    # details: Optional[Dict[str, Any]] = Field(default=None, description="Additional context/details about the error")

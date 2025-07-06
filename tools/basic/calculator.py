@@ -3,10 +3,10 @@ import asyncio
 import json
 import logging
 import math
-from typing import Dict, Any, Union, Optional
+from typing import Dict, Any, Union, Optional, List
 
 from config.error_handling import ToolError
-from framework.tools.decorators import tool
+from framework.decorators import tool
 from pydantic import BaseModel, Field
 
 # Setup logger for this module
@@ -259,6 +259,75 @@ async def calculate_square_root(n: float) -> Dict[str, Any]:
     except ValueError as e: # Should be caught by initial check
          logger.error(f"Calculator: Error during square_root for n={n}: {e}")
          raise ToolError(message=str(e), tool_name="calculator_square_root", error_type="EXECUTION_ERROR", inputs={"n":n})
+
+@tool(
+    name="calculator",
+    description="Perform basic mathematical calculations including addition, subtraction, multiplication, division, and percentage calculations",
+    tags=["math", "basic", "calculation"],
+    group="basic"
+)
+def calculator(
+    operation: str,
+    numbers: List[Union[int, float]],
+    precision: Optional[int] = 2
+) -> Union[int, float]:
+    """
+    Perform basic mathematical operations.
+    
+    Args:
+        operation: The operation to perform. Supported: "add", "subtract", "multiply", "divide", "percentage"
+        numbers: List of numbers to operate on
+        precision: Number of decimal places for the result (default: 2)
+    
+    Returns:
+        The result of the mathematical operation
+    
+    Examples:
+        >>> calculator("add", [1, 2, 3])
+        6
+        >>> calculator("multiply", [4, 5])
+        20
+        >>> calculator("divide", [10, 2])
+        5.0
+        >>> calculator("percentage", [50, 200])
+        25.0
+    """
+    if not numbers:
+        raise ValueError("At least one number is required")
+    
+    if operation == "add":
+        result = sum(numbers)
+    elif operation == "subtract":
+        result = numbers[0]
+        for num in numbers[1:]:
+            result -= num
+    elif operation == "multiply":
+        result = 1
+        for num in numbers:
+            result *= num
+    elif operation == "divide":
+        if len(numbers) < 2:
+            raise ValueError("Division requires at least 2 numbers")
+        result = numbers[0]
+        for num in numbers[1:]:
+            if num == 0:
+                raise ValueError("Cannot divide by zero")
+            result /= num
+    elif operation == "percentage":
+        if len(numbers) != 2:
+            raise ValueError("Percentage calculation requires exactly 2 numbers")
+        result = (numbers[0] / numbers[1]) * 100
+    else:
+        raise ValueError(f"Unsupported operation: {operation}")
+    
+    # Round to specified precision if it's a float
+    if isinstance(result, float):
+        result = round(result, precision)
+        # Return as int if it's a whole number
+        if result == int(result):
+            result = int(result)
+    
+    return result
 
 # --- Remove your old CalculatorInput, _sync_calculator, and calculator async wrapper ---
 # class OperationType(str, Enum): ...

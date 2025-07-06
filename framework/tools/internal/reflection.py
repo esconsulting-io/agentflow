@@ -52,10 +52,6 @@ async def reflection(
         yield {"error": "No agent available for reflection"}
         return
     
-    # Single phase: Assessment with optional critique
-    for chunk in progress("Assessing response adequacy and generating critique if needed...", container="reflection", icon="mirror"):
-        yield chunk
-    
     # Prepare conversation context
     conversation_text = ""
     if conversation_history:
@@ -132,9 +128,4 @@ async def reflection(
         "critique": critique
     }
     
-    # Complete progress
-    for chunk in progress("Assessment completed", container="reflection", icon="check-circle"):
-        yield chunk
-    
-    # Yield the complete result as the final item for ToolExecutor
     yield result

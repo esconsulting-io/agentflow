@@ -1,14 +1,14 @@
 # agent-server/framework/tools/tool_manager.py
+
+from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from pydantic import BaseModel
+# Framework imports
+from .tool import Tool
+from framework.streaming.enhanced_logger import get_logger
 
-# Framework imports (now assuming they succeed in integrated app)
-from .base_tool import BaseTool
-from framework.streaming.enhanced_logger import LogEventType, get_logger # Import logger directly
-
-logger = get_logger() # Initialize logger directly
+logger = get_logger()
 
 
 class ToolManager:
@@ -21,27 +21,27 @@ class ToolManager:
         Args:
             agent_name: The name of the agent this manager belongs to (for logging).
         """
-        self._tools: dict[str, BaseTool] = {}
+        self._tools: dict[str, Tool] = {}
         self.agent_name = agent_name
-        self.logger = logger # Keep logger instance
+        self.logger = logger
 
     def register_tool(
         self,
-        tool_instance: BaseTool # Expect pre-instantiated BaseTool
+        tool_instance: Tool
     ):
         """
-        Registers a pre-instantiated BaseTool instance for the agent.
+        Registers a pre-instantiated Tool instance for the agent.
         Uniqueness check should be performed by the caller (e.g., BaseAgent).
         """
-        if not isinstance(tool_instance, BaseTool):
-            raise TypeError(f"Expected a BaseTool instance, got {type(tool_instance)}")
+        if not isinstance(tool_instance, Tool):
+            raise TypeError(f"Expected a Tool instance, got {type(tool_instance)}")
 
         tool_name = tool_instance.name
 
         try:
-            self._tools[tool_name] = tool_instance # Directly store the instance
+            self._tools[tool_name] = tool_instance
             self.logger.debug(
-                f"Tool '{tool_name}' ({tool_instance.callable_type}) registered with agent '{self.agent_name}'. Schema: {tool_instance.args_schema.__name__ if tool_instance.args_schema else 'None'}",
+                f"Tool '{tool_name}' ({tool_instance.role}) registered with agent '{self.agent_name}'. Schema: {tool_instance.args_schema.__name__ if tool_instance.args_schema else 'None'}",
                 agent=self.agent_name,
                 tool=tool_name
             )
@@ -64,7 +64,7 @@ class ToolManager:
                     "name": tool.name,
                     "description": tool.description,
                     "input_schema_openai": tool.input_schema_openai,
-                    "callable_type": tool.callable_type,
+                    "callable_type": tool.role,
                     "tags": tool.tags,
                     "group": tool.group,
                     "icon": tool.icon,
@@ -101,7 +101,7 @@ class ToolManager:
         else:
             raise ValueError(f"Unsupported format for list_agents: {format}")
 
-    def get_tool(self, tool_name: str) -> BaseTool | None:
+    def get_tool(self, tool_name: str) -> Tool | None:
         """Retrieves a registered tool instance by name."""
         return self._tools.get(tool_name)
 
@@ -110,6 +110,6 @@ class ToolManager:
         return [tool.get_tool_definition() for tool in self._tools.values()]
 
     @property
-    def tools(self) -> dict[str, BaseTool]:
+    def tools(self) -> dict[str, Tool]:
         """Returns the dictionary of registered tools."""
         return self._tools
