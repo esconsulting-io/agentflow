@@ -24,7 +24,7 @@ from framework.decorators.agent import agent
 from framework.models.executable import ExecutionContext
 from framework.models.enums import ExecutionType
 from framework.services import ServiceRegistry
-from framework.testing.test_utils import TestServiceFactory, MockLLMService, TestDataBuilders
+from tests.utils.test_utils import TestServiceFactory, MockLLMService, TestDataBuilders
 
 
 # Test tracking

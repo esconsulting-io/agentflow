@@ -9,7 +9,8 @@ import pytest
 from framework.agents.agent import Agent
 from framework.tools.tool import Tool
 from framework.services import ServiceRegistry
-from framework.testing.test_utils import TestServiceFactory, TestDataBuilders
+from tests.utils import TestServiceFactory, TestDataBuilders
+from tests.utils.mock_services import MockLLMService
 
 
 class TestAgentToolIntegration:
@@ -54,7 +55,6 @@ class TestAgentToolIntegration:
         )
         
         # Set up mock LLM that will trigger tool usage (like the working example)
-        from framework.testing.test_utils import MockLLMService
         mock_llm_with_tools = MockLLMService(
             responses=["I'll calculate that for you.", "The result is 8."],
             tool_calls_responses=[[tool_call_obj]]
