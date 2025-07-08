@@ -1,5 +1,5 @@
 from __future__ import annotations
-from typing import Any
+from typing import Any, Optional, Dict, Union
 from pydantic import BaseModel, Field
 
 from framework.models.core_models import ErrorInfo
@@ -9,7 +9,7 @@ from framework.models.core_models import ErrorInfo
 class FrameworkError(Exception):
     """Base class for framework-specific exceptions."""
 
-    def __init__(self, message: str, details: dict[str, Any] | None = None):
+    def __init__(self, message: str, details: Optional[Dict[str, Any]] = None):
         super().__init__(message)
         self.message = message
         self.details = details or {}
@@ -29,12 +29,12 @@ class ToolError(FrameworkError):
     def __init__(
         self,
         message: str,
-        tool_name: str | None = None,
-        details: dict[str, Any] | None = None,
-        is_retryable: bool | None = None,
-        error_type: str | None = None,
-        inputs: dict[str, Any] | None = None,
-        documentation_content: str | None = None,
+        tool_name: Optional[str] = None,
+        details: Optional[Dict[str, Any]] = None,
+        is_retryable: Optional[bool] = None,
+        error_type: Optional[str] = None,
+        inputs: Optional[Dict[str, Any]] = None,
+        documentation_content: Optional[str] = None,
     ):
         super().__init__(message, details)
         self.tool_name = tool_name
@@ -44,7 +44,7 @@ class ToolError(FrameworkError):
         self.documentation_content = documentation_content
 
     @property
-    def is_retryable(self) -> bool | None:
+    def is_retryable(self) -> Optional[bool]:
         """Provides access to the retryable hint."""
         return getattr(self, "_is_retryable", None)
 
@@ -67,9 +67,9 @@ class ToolValidationError(ToolError):
     def __init__(
         self,
         message: str,
-        tool_name: str | None = None,
-        details: dict[str, Any] | None = None,
-        documentation_content: str | None = None,
+        tool_name: Optional[str] = None,
+        details: Optional[Dict[str, Any]] = None,
+        documentation_content: Optional[str] = None,
     ):
         # Validation errors are typically not retryable with the same input
         super().__init__(
@@ -87,13 +87,13 @@ class ToolExecutionError(ToolError):
     def __init__(
         self,
         message: str,
-        tool_name: str | None = None,
-        details: dict[str, Any] | None = None,
-        is_retryable: bool | None = None,
-        execution_id: str | None = None,
-        error_type: str | None = None,
-        inputs: dict[str, Any] | None = None,
-        documentation_content: str | None = None,
+        tool_name: Optional[str] = None,
+        details: Optional[Dict[str, Any]] = None,
+        is_retryable: Optional[bool] = None,
+        execution_id: Optional[str] = None,
+        error_type: Optional[str] = None,
+        inputs: Optional[Dict[str, Any]] = None,
+        documentation_content: Optional[str] = None,
     ):
         super().__init__(
             message=message,
@@ -113,14 +113,14 @@ class ToolRetryFailedError(ToolExecutionError):
     def __init__(
         self,
         message: str,
-        tool_name: str | None = None,
+        tool_name: Optional[str] = None,
         attempts: int = 0,
-        last_exception: Exception | None = None,
-        details: dict[str, Any] | None = None,
-        execution_id: str | None = None,
-        error_type: str | None = None,
-        inputs: dict[str, Any] | None = None,
-        documentation_content: str | None = None,
+        last_exception: Optional[Exception] = None,
+        details: Optional[Dict[str, Any]] = None,
+        execution_id: Optional[str] = None,
+        error_type: Optional[str] = None,
+        inputs: Optional[Dict[str, Any]] = None,
+        documentation_content: Optional[str] = None,
     ):
         final_message = f"Tool '{tool_name}' failed after {attempts} attempt(s). Last error: {last_exception}. Original Message: {message}"
         base_details = {"attempts": attempts, "last_exception": str(last_exception)}
@@ -160,9 +160,9 @@ class ToolNotFoundError(ToolError):
     def __init__(
         self,
         message: str,
-        tool_name: str | None = None,
-        details: dict[str, Any] | None = None,
-        documentation_content: str | None = None,
+        tool_name: Optional[str] = None,
+        details: Optional[Dict[str, Any]] = None,
+        documentation_content: Optional[str] = None,
     ):
         super().__init__(
             message=message, 
@@ -176,7 +176,7 @@ class ToolNotFoundError(ToolError):
 class ToolErrorData(BaseModel):
     """Pydantic model for structured data representation of a tool error in responses/chunks."""
 
-    tool_name: str | None = Field(None, description="Name of the tool that failed")
+    tool_name: Optional[str] = Field(None, description="Name of the tool that failed")
     # Use specific strings for error types, matching exception class names where possible
     error_type: str = Field(
         description="Type of error (e.g., 'ToolValidationError', 'ToolExecutionError', 'ToolNotFoundError', 'JSONDecodeError', 'TypeError')"

@@ -1,30 +1,29 @@
 """
 Sub-Agent Decorator
 
-A clean, simple decorator for registering agent classes as tools that can be
-called by master agents, enabling hierarchical agent structures.
+A decorator for enhancing SubAgent classes with tool capabilities and optional
+auto-registration with master agents.
 
 Usage:
-    @agent(name="ResearchAgent")
-    class ResearchAgent(BaseAgent):
+    @sub_agent(name="ResearchAgent", master_agents=["MasterAgent"])
+    class ResearchAgent(SubAgent):
         pass
     
+    # For manual registration (if not using master_agents parameter)
     @register_agent(master_agent="MasterAgent")
-    class ResearchAgent(BaseAgent):
+    class ResearchAgent(SubAgent):
         pass
 """
 
-from typing import Any, Dict, List, Optional, Type, Callable, Tuple, AsyncGenerator, get_type_hints
-from collections.abc import Awaitable
+import inspect
+from typing import Any, Dict, List, Optional, Type, Callable, AsyncGenerator, Union
 import uuid
-import asyncio
 
 from pydantic import BaseModel, Field, create_model
 
 from ..streaming.enhanced_logger import get_logger
-from ..models.stream_models import MessageChunk, ExecutionContext
-from ..models.enums import ChunkStage, ChunkState, ExecutionType
-from ..models.core_models import ToolRequest
+from ..models.executable import ExecutionContext
+from ..models.enums import ExecutionType
 
 logger = get_logger()
 
@@ -37,6 +36,180 @@ class InvalidAgentDefinitionError(Exception):
     def __init__(self, agent_name: str, message: str):
         super().__init__(f"Invalid agent definition for '{agent_name}': {message}")
         self.agent_name = agent_name
+
+
+# === Main Sub-Agent Decorator ===
+
+def sub_agent(
+    cls: Optional[Type] = None,
+    *,
+    name: Optional[str] = None,
+    description: Optional[str] = None,
+    master_agents: Optional[Union[str, List[str]]] = None,
+    system_prompt: Optional[str] = None,
+    llm_config: Optional[Dict[str, Any]] = None,
+    examples: Optional[List[Dict[str, Any]]] = None,
+    icon: Optional[str] = None,
+    enable_planning: bool = False,
+    planning_llm_config: Optional[Dict[str, Any]] = None,
+    planning_prompt_template: Optional[str] = None,
+    planning_max_thought_steps: Optional[int] = None,
+    custom_instructions: Optional[str] = None,
+    additional_context_for_prompt: Optional[Dict[str, Any]] = None,
+    enable_reflection: bool = False,
+    reflection_llm_config: Optional[Dict[str, Any]] = None,
+    reflection_prompt_template: Optional[str] = None,
+    max_reflection_attempts: Optional[int] = None,
+    enable_reasoning: bool = False,
+    reasoning_llm_config: Optional[Dict[str, Any]] = None,
+    reasoning_prompt_template: Optional[str] = None,
+    sub_agent_tool_context_description: Optional[str] = None,
+    enable_retrieval: bool = False,
+    retrieval_config: Optional[Dict[str, Any]] = None,
+    knowledge_bases: Optional[List[Dict[str, Any]]] = None
+) -> Callable:
+    """
+    Decorator to enhance a SubAgent class with tool capabilities.
+    
+    This decorator validates inheritance from SubAgent and stores configuration
+    for later use during instantiation. It also sets up auto-registration
+    if master_agents are specified.
+    
+    Args:
+        cls: Class to decorate (when used without parentheses)
+        name: Name of the sub-agent (defaults to class name)
+        description: Description of the sub-agent's capabilities (defaults to docstring)
+        master_agents: Master agent name(s) to auto-register with (string or list)
+        system_prompt: System prompt for the sub-agent
+        llm_config: Configuration for the LLM (model, temperature, etc.)
+        examples: List of example interactions showing how the sub-agent should behave
+        icon: Optional UI icon identifier
+        enable_planning: Enable pre-run planning phase
+        planning_llm_config: LLM config for planning phase
+        planning_prompt_template: Custom prompt for planning
+        planning_max_thought_steps: Max steps for planning output
+        custom_instructions: Sub-agent-specific instructions for system prompt
+        additional_context_for_prompt: Structured context for system prompt
+        enable_reflection: Enable post-response self-reflection
+        reflection_llm_config: LLM config for reflection phase
+        reflection_prompt_template: Custom prompt for reflection
+        max_reflection_attempts: Max reflection attempts
+        enable_reasoning: Enable thinking steps between tool calls
+        reasoning_llm_config: LLM config for reasoning phase
+        reasoning_prompt_template: Custom prompt for reasoning
+        sub_agent_tool_context_description: Description for sub-agent tool context
+        enable_retrieval: Enable retrieval (knowledge base auto-search)
+        retrieval_config: Configuration for retrieval phase
+        knowledge_bases: List of knowledge base configs for retrieval
+    
+    Returns:
+        The decorated class with _agent_config attribute
+    
+    Raises:
+        InvalidAgentDefinitionError: If the class doesn't inherit from SubAgent
+    """
+    
+    def decorator(cls: Type) -> Type:
+        # Import here to avoid circular imports
+        from ..agents.sub_agent import SubAgent
+        
+        # Extract defaults from class if not provided
+        agent_name = name or cls.__name__
+        agent_description = description
+        
+        # Extract description from docstring if not provided
+        if agent_description is None:
+            docstring = inspect.getdoc(cls)
+            if docstring:
+                # Use first line of docstring as description
+                agent_description = docstring.split('\n')[0].strip()
+            else:
+                agent_description = f"Sub-agent: {agent_name}"
+        
+        # Validate that the class inherits from SubAgent
+        if not issubclass(cls, SubAgent):
+            raise InvalidAgentDefinitionError(
+                agent_name,
+                f"Class '{cls.__name__}' must inherit from SubAgent"
+            )
+        
+        # Normalize master_agents to list
+        master_agents_list = []
+        if master_agents:
+            if isinstance(master_agents, str):
+                master_agents_list = [master_agents]
+            elif isinstance(master_agents, list):
+                master_agents_list = master_agents
+            else:
+                raise InvalidAgentDefinitionError(
+                    agent_name,
+                    "master_agents must be a string or list of strings"
+                )
+        
+        # Store configuration on the class
+        config = {
+            "name": agent_name,
+            "description": agent_description,
+            "agent_type": "sub_agent",
+            "master_agents": master_agents_list,
+            "system_prompt": system_prompt,
+            "examples": examples,
+            "icon": icon,
+            "agent_class": cls,
+            "enable_planning": enable_planning,
+            "planning_llm_config": planning_llm_config,
+            "planning_prompt_template": planning_prompt_template,
+            "planning_max_thought_steps": planning_max_thought_steps,
+            "custom_instructions": custom_instructions,
+            "additional_context_for_prompt": additional_context_for_prompt,
+            "enable_reflection": enable_reflection,
+            "reflection_llm_config": reflection_llm_config,
+            "reflection_prompt_template": reflection_prompt_template,
+            "max_reflection_attempts": max_reflection_attempts,
+            "enable_reasoning": enable_reasoning,
+            "reasoning_llm_config": reasoning_llm_config,
+            "reasoning_prompt_template": reasoning_prompt_template,
+            "sub_agent_tool_context_description": sub_agent_tool_context_description,
+            "enable_retrieval": enable_retrieval,
+            "retrieval_config": retrieval_config,
+            "knowledge_bases": knowledge_bases,
+        }
+        
+        # Only include llm_config if provided (so Pydantic defaults work)
+        if llm_config is not None:
+            config["llm_config"] = llm_config
+        
+        # Store the configuration on the class
+        cls._agent_config = config  # type: ignore
+        
+        # Set up auto-registration if master_agents specified
+        if master_agents_list:
+            cls._sub_agent_registration = {  # type: ignore
+                "registration_type": "sub_agent",
+                "sub_agent_class": cls,
+                "target_master_agent_names": master_agents_list,
+                "agent_config": config,
+                "is_sub_agent_class": True,
+                "auto_register": True
+            }
+            
+            # Register for auto-registration
+            from ..registry import register_sub_agent_for_auto_registration
+            register_sub_agent_for_auto_registration(cls, master_agents_list, config)
+            
+            logger.debug(f"Auto-registration configured for sub-agent '{agent_name}' with master agents: {master_agents_list}")
+        
+        logger.debug(f"Enhanced SubAgent class '{cls.__name__}' with name '{agent_name}'")
+        
+        return cls
+    
+    # Handle both @sub_agent and @sub_agent() syntax
+    if cls is None:
+        # Called with parentheses: @sub_agent() or @sub_agent(name="...")
+        return decorator
+    else:
+        # Called without parentheses: @sub_agent
+        return decorator(cls)
 
 
 # === Schema Generation ===
@@ -66,70 +239,17 @@ def create_sub_agent_schema(
     # Create valid model name
     schema_model_name = f"{sub_agent_name.replace(' ', '_')}ToolInputModel"
     
-    # Define schema fields
-    fields: Dict[str, Tuple[Type, Any]] = {
-        "message": (
-            str,
-            Field(
-                ...,
-                description="The specific task, request, or question to delegate to this specialized agent."
-            )
-        ),
-        "additional_context": (
-            str,
-            Field(
-                ...,
-                description=context_description
-            )
-        ),
-        "conversation_id": (
-            Optional[str],
-            Field(default=None, description="The ID of the current conversation, if available.")
-        ),
-        "model": (
-            Optional[str],
-            Field(
-                default=None,
-                description="Override the default LLM model for this sub-agent call."
-            )
-        ),
-        "temperature": (
-            Optional[float],
-            Field(
-                default=None,
-                ge=0.0,
-                le=2.0,
-                description="Override the default temperature for this sub-agent call (value between 0.0 and 2.0)."
-            )
-        ),
-        "enable_planning": (
-            Optional[bool],
-            Field(
-                default=None,
-                description="Enable a pre-execution planning phase for complex tasks."
-            )
-        ),
-        "enable_reasoning": (
-            Optional[bool],
-            Field(
-                default=None,
-                description="Enable a post-tool execution thinking phase."
-            )
-        ),
-        "enable_reflection": (
-            Optional[bool],
-            Field(
-                default=None,
-                description="Enable a post-response self-critique phase."
-            )
-        ),
-        "enable_retrieval": (
-            Optional[bool],
-            Field(
-                default=None,
-                description="Enable retrieval (knowledge base auto-search) phase."
-            )
-        )
+    # Define schema fields with proper typing
+    fields = {
+        "message": (str, Field(..., description="The specific task, request, or question to delegate to this specialized agent.")),
+        "additional_context": (str, Field(..., description=context_description)),
+        "conversation_id": (Optional[str], Field(default=None, description="The ID of the current conversation, if available.")),
+        "model": (Optional[str], Field(default=None, description="Override the default LLM model for this sub-agent call.")),
+        "temperature": (Optional[float], Field(default=None, ge=0.0, le=2.0, description="Override the default temperature for this sub-agent call (value between 0.0 and 2.0).")),
+        "enable_planning": (Optional[bool], Field(default=None, description="Enable a pre-execution planning phase for complex tasks.")),
+        "enable_reasoning": (Optional[bool], Field(default=None, description="Enable a post-tool execution thinking phase.")),
+        "enable_reflection": (Optional[bool], Field(default=None, description="Enable a post-response self-critique phase.")),
+        "enable_retrieval": (Optional[bool], Field(default=None, description="Enable retrieval (knowledge base auto-search) phase."))
     }
     
     try:
@@ -163,107 +283,62 @@ def create_sub_agent_wrapper(sub_agent_class: Type, master_agent_name: str) -> C
         parent_call_id: Optional[str] = None,
         message_id: Optional[str] = None,
         **kwargs
-    ) -> AsyncGenerator[MessageChunk, None]:
+    ) -> AsyncGenerator[Any, None]:
         """
-        Execute the sub-agent and yield results as message chunks.
+        Execute the sub-agent and yield results as events.
         
         This wrapper creates an instance of the sub-agent class and runs it
-        with the provided parameters, yielding all response chunks.
+        with the provided parameters, yielding all response events.
         """
         logger.info(f"Invoking sub-agent '{sub_agent_name}' for master agent '{master_agent_name}'")
         
         # Create execution context for this sub-agent call
         call_id = f"sub_agent_{uuid.uuid4().hex[:8]}"
-        execution_context = ExecutionContext.create(
-            conversation_id=conversation_id or "temp",
-            message_id=message_id or "temp",
-            call_type=ExecutionType.SUB_AGENT,
-            call_name=sub_agent_name,
+        execution_context = ExecutionContext(
             call_id=call_id,
+            parent_call_id=parent_call_id,
             root_call_id=kwargs.get('root_call_id', call_id),
-            parent_call_id=parent_call_id
+            stream=True,
+            verbose=False,
+            conversation_id=conversation_id or "temp",
+            message_id=message_id or "temp"
         )
-        
-        # Emit input chunk to show what was passed to sub-agent
-        input_content = ToolRequest(
-            name=sub_agent_name,
-            arguments={
-                "message": message,
-                "additional_context": additional_context,
-                "model": model,
-                "temperature": temperature,
-                "enable_retrieval": enable_retrieval,
-                "enable_planning": enable_planning,
-                "enable_reasoning": enable_reasoning,
-                "enable_reflection": enable_reflection,
-            },
-            call_id=execution_context.call_id,
-            parent_call_id=execution_context.parent_call_id,
-            conversation_id=execution_context.conversation_id
-        )
-        
-        input_chunk = MessageChunk.from_context(
-            context=execution_context,
-            stage=ChunkStage.INPUT,
-            state=ChunkState.ACTIVE,
-            content=input_content.model_dump(),
-            display_config={
-                "type": "json",
-                "title": f"{sub_agent_name} Request",
-                "icon": "document_text",
-                "expandable": True,
-                "start_expanded": False,
-                "show_header": True
-            }
-        )
-        yield input_chunk
         
         try:
             # Create sub-agent instance (this should use dependency injection in production)
             sub_agent_instance = sub_agent_class()
             
-            # Prepare the message for the sub-agent
-            request = message
-            if additional_context.strip():
-                request = f"{message}\n\n{additional_context}"
-            
-            # Run sub-agent and yield all its chunks
-            response = sub_agent_instance.run(
-                message=request,
+            # Use SubAgent's execute_as_tool method for proper parameter handling
+            async for event in sub_agent_instance.execute_as_tool(
+                message=message,
+                additional_context=additional_context,
                 conversation_id=conversation_id,
-                message_id=message_id,
-                history=[],
-                parent_call_id=execution_context.parent_call_id,
-                call_id=execution_context.call_id,
-                model_override=model,
-                temperature_override=temperature,
-                enable_retrieval_override=enable_retrieval,
-                enable_planning_override=enable_planning,
-                enable_reasoning_override=enable_reasoning,
-                enable_reflection_override=enable_reflection
-            )
-            
-            # Stream all chunks from the sub-agent
-            async for chunk in response:
-                yield chunk
+                model=model,
+                temperature=temperature,
+                enable_retrieval=enable_retrieval,
+                enable_planning=enable_planning,
+                enable_reasoning=enable_reasoning,
+                enable_reflection=enable_reflection,
+                parent_call_id=parent_call_id,
+                message_id=message_id
+            ):
+                yield event
                 
         except Exception as e:
             logger.error(f"Sub-agent '{sub_agent_name}' raised exception: {e}")
-            # TODO: Emit error chunk here
             raise
     
     return sub_agent_tool_wrapper
 
 
-# === Main Decorator ===
+# === Manual Registration Decorator ===
 
 def register_agent(master_agent: str) -> Callable:
     """
-    Decorator to register an agent class as a sub-agent tool.
+    Decorator to manually register an agent class as a sub-agent tool.
     
-    This decorator marks an @agent-decorated class as a sub-agent that can be
-    called as a tool by the specified master agent. It creates the necessary
-    schema and wrapper functions for the sub-agent to function as a tool.
+    This is for cases where you don't want to use the master_agents parameter
+    in the @sub_agent decorator, or for legacy compatibility.
     
     Args:
         master_agent: Name of the master agent that will use this sub-agent as a tool
@@ -275,60 +350,49 @@ def register_agent(master_agent: str) -> Callable:
         InvalidAgentDefinitionError: If the class is not properly configured
     
     Examples:
-        >>> @agent(name="ResearchAgent", description="Research specialist")
-        ... class ResearchAgent(BaseAgent):
+        >>> @sub_agent(name="ResearchAgent", description="Research specialist")
+        ... class ResearchAgent(SubAgent):
         ...     pass
         ...
         >>> @register_agent(master_agent="MasterAgent")
-        ... class ResearchAgent(BaseAgent):
+        ... class ResearchAgent(SubAgent):
         ...     pass
-        
-        >>> # The ResearchAgent can now be called as a tool by MasterAgent
     """
     
     def decorator(cls: Type) -> Type:
         # Import here to avoid circular imports
-        from ..agents.base_agent import BaseAgent
+        from ..agents.sub_agent import SubAgent
         
-        # Validate that the class is decorated with @agent
-        if not hasattr(cls, "_agent_config"):
+        # Type annotations to tell the type checker about dynamic attributes
+        if hasattr(cls, '_agent_config'):
+            sub_agent_config = cls._agent_config  # type: ignore
+        else:
             raise InvalidAgentDefinitionError(
                 cls.__name__,
-                "Class must be decorated with @agent before @register_agent."
+                "Class must be decorated with @sub_agent before @register_agent."
             )
         
-        # Validate that the class inherits from BaseAgent
-        if not issubclass(cls, BaseAgent):
+        # Validate that the class inherits from SubAgent
+        if not issubclass(cls, SubAgent):
             raise InvalidAgentDefinitionError(
                 cls.__name__,
-                "Class must inherit from BaseAgent to be registered as a sub-agent tool."
+                "Class must inherit from SubAgent to be registered as a sub-agent tool."
             )
         
         # Get agent configuration
-        sub_agent_config = cls._agent_config
         sub_agent_name = sub_agent_config.get("name", cls.__name__)
         
         try:
-            # Create schema and wrapper for the sub-agent tool
-            schema_class = create_sub_agent_schema(sub_agent_name, sub_agent_config)
-            wrapper_func = create_sub_agent_wrapper(cls, master_agent)
-            
-            # Store sub-agent tool metadata on the class
-            cls._sub_agent_tool_schema = schema_class
-            cls._sub_agent_tool_wrapper = wrapper_func
-            cls._sub_agent_master_agent = master_agent
-            
-            # Store registration information
-            cls._sub_agent_registration = {
+            # Store registration information for SubAgent classes
+            cls._sub_agent_registration = {  # type: ignore
                 "registration_type": "sub_agent",
                 "sub_agent_class": cls,
                 "target_master_agent_name": master_agent,
                 "agent_config": sub_agent_config,
-                "schema_class": schema_class,
-                "wrapper_func": wrapper_func
+                "is_sub_agent_class": True
             }
             
-            logger.debug(f"Registered sub-agent '{sub_agent_name}' for master agent '{master_agent}'")
+            logger.debug(f"Manually registered SubAgent '{sub_agent_name}' for master agent '{master_agent}'")
             
         except Exception as e:
             logger.error(f"Failed to register sub-agent '{sub_agent_name}': {e}")
@@ -344,14 +408,25 @@ def register_agent(master_agent: str) -> Callable:
 
 # === Utility Functions ===
 
-def get_sub_agent_registration(cls: Type) -> Optional[Dict[str, Any]]:
-    """Get the sub-agent registration information from a decorated class."""
-    return getattr(cls, '_sub_agent_registration', None)
+def get_sub_agent_config(cls: Type) -> Optional[Dict[str, Any]]:
+    """Get the sub-agent configuration from a decorated class."""
+    return getattr(cls, '_agent_config', None)
 
 
 def is_sub_agent_class(cls: Type) -> bool:
-    """Check if a class is registered as a sub-agent."""
-    return hasattr(cls, '_sub_agent_registration')
+    """Check if a class is decorated with @sub_agent."""
+    return hasattr(cls, '_agent_config') and getattr(cls, '_agent_config', {}).get('agent_type') == 'sub_agent'
+
+
+def get_sub_agent_name(cls: Type) -> Optional[str]:
+    """Get the sub-agent name from a decorated class."""
+    config = get_sub_agent_config(cls)
+    return config.get('name') if config else None
+
+
+def get_sub_agent_registration(cls: Type) -> Optional[Dict[str, Any]]:
+    """Get the sub-agent registration information from a decorated class."""
+    return getattr(cls, '_sub_agent_registration', None)
 
 
 def get_sub_agent_schema(cls: Type) -> Optional[Type[BaseModel]]:

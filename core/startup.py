@@ -8,6 +8,7 @@ from typing import Dict, Any
 from openai import AsyncOpenAI
 
 from framework.registry import agent_registry, deferred_agent_registrations, deferred_tool_registrations
+from framework.registry import auto_register_sub_agents, discover_and_register_sub_agents
 from framework.llm.llm_service import OpenAICompletionService
 from framework.streaming.call_tracker import CallTracker
 from framework.services import ServiceRegistry
@@ -90,7 +91,35 @@ def load_modules(package_name: str, recursive: bool = True) -> None:
 
 def process_deferred_registrations(services: Dict[str, Any]) -> None:
     """Process deferred registrations in two passes: agents, then tools."""
-    from framework.tools.base_tool import BaseTool
+    from framework.tools.tool import Tool
+    
+    # Collect tools from new decorator system
+    def collect_new_tools():
+        """Collect tools created by the new @tool decorator."""
+        new_tools = []
+        
+        # Import modules that might contain decorated tools
+        import framework.tools.internal
+        import tools.basic
+        import tools.research
+        import tools.simulation
+        
+        # Scan for functions with _tool attribute (created by new @tool decorator)
+        for module_name in ['framework.tools.internal', 'tools.basic', 'tools.research', 'tools.simulation']:
+            try:
+                module = __import__(module_name, fromlist=['*'])
+                for attr_name in dir(module):
+                    attr = getattr(module, attr_name)
+                    if hasattr(attr, '_tool') and hasattr(attr, '_target_agent'):
+                        new_tools.append({
+                            'func': attr,
+                            'tool_instance': attr._tool,
+                            'target_agent': attr._target_agent
+                        })
+            except ImportError:
+                logger.debug(f"Module {module_name} not found, skipping")
+        
+        return new_tools
     
     # --- PASS 1: AGENT REGISTRATION ---
     if not deferred_agent_registrations:
@@ -115,7 +144,16 @@ def process_deferred_registrations(services: Dict[str, Any]) -> None:
                 
                 # Register the sub-agent as a tool with the master agent
                 logger.info(f"Registering sub-agent '{agent_name}' as a tool with master agent '{master_agent_name}'")
-                master_agent.register_agent(instance)
+                
+                # Check if it's a SubAgent class with built-in functionality
+                if hasattr(instance, 'register_with_master_agent'):
+                    instance.register_with_master_agent(master_agent_name)
+                    # Register the tool definition with the master agent
+                    tool_definition = instance.get_tool_definition()
+                    master_agent.register_tool(instance)
+                else:
+                    # Legacy approach for BaseAgent/Agent classes
+                    master_agent.register_agent(instance)
     
     # --- PASS 2: TOOL REGISTRATION ---
     if not deferred_tool_registrations:
@@ -124,40 +162,67 @@ def process_deferred_registrations(services: Dict[str, Any]) -> None:
         logger.info(f"Processing {len(deferred_tool_registrations)} deferred tool registrations...")
         for reg_info in deferred_tool_registrations:
             tool_name = reg_info.get("name")
+            if not tool_name:
+                logger.warning(f"Tool registration missing name, skipping.")
+                continue
+                
+            # Check for target agent from old system
             target_agent_name = reg_info.get("target_agent_name", MASTER_AGENT_NAME)
+            
+            # Check for target agent from new system (if function has _target_agent attribute)
+            func = reg_info.get("func")
+            if func and hasattr(func, '_target_agent') and func._target_agent:
+                target_agent_name = func._target_agent
+            
             target_agent = agent_registry.get(target_agent_name)
 
             if not target_agent:
                 logger.warning(f"Target agent '{target_agent_name}' not found for tool '{tool_name}'. Skipping.")
                 continue
             
-            tool_instance = BaseTool(
-                func=reg_info["func"], 
+            tool_instance = Tool(
                 name=tool_name, 
                 description=reg_info["description"],
-                args_schema=reg_info.get("args_schema"),
+                func=reg_info["func"],
                 tags=reg_info.get("tags"),
                 group=reg_info.get("group"), 
-                icon=reg_info.get("icon"),
-                callable_type=reg_info.get("callable_type", ExecutionType.TOOL),
-                param_descriptions=reg_info.get("param_descriptions"),
-                max_retries=reg_info.get("max_retries"), 
-                retry_strategy=reg_info.get("retry_strategy"),
-                retry_delay=reg_info.get("retry_delay"),
-                backoff_factor=reg_info.get("backoff_factor"),
-                retry_on_exceptions=reg_info.get("retry_on_exceptions"),
-                max_retry_time=reg_info.get("max_retry_time"), 
                 examples=reg_info.get("examples"),
-                inject_context_on_error=reg_info.get("inject_context_on_error"),
+                param_descriptions=reg_info.get("param_descriptions"),
             )
             target_agent.register_tool(tool_instance)
             logger.debug(f"Registered tool '{tool_name}' with agent '{target_agent_name}'.")
 
+    # --- PASS 3: NEW TOOL REGISTRATION ---
+    new_tools = collect_new_tools()
+    if new_tools:
+        logger.info(f"Processing {len(new_tools)} tools from new decorator system...")
+        for tool_info in new_tools:
+            target_agent_name = tool_info['target_agent']
+            target_agent = agent_registry.get(target_agent_name)
+            
+            if not target_agent:
+                logger.warning(f"Target agent '{target_agent_name}' not found for new tool '{tool_info['tool_instance'].name}'. Skipping.")
+                continue
+            
+            target_agent.register_tool(tool_info['tool_instance'])
+            logger.debug(f"Registered new tool '{tool_info['tool_instance'].name}' with agent '{target_agent_name}'.")
+    
     # Log final tool counts for each agent
     logger.info("Final tool registration summary:")
     for agent_name, agent_instance in agent_registry.items():
         tool_count = len(agent_instance.tool_manager.list_tools())
         logger.info(f"Agent '{agent_name}' has {tool_count} tools.")
+
+    # --- PASS 4: SUB-AGENT AUTO-REGISTRATION ---
+    logger.info("Processing sub-agent auto-registrations...")
+    discover_and_register_sub_agents()
+    auto_register_sub_agents()
+    
+    # Log final sub-agent counts for each agent
+    logger.info("Final sub-agent registration summary:")
+    for agent_name, agent_instance in agent_registry.items():
+        sub_agent_count = len(agent_instance.list_sub_agents())
+        logger.info(f"Agent '{agent_name}' has {sub_agent_count} sub-agents.")
 
     deferred_agent_registrations.clear()
     deferred_tool_registrations.clear()

@@ -9,7 +9,7 @@ import json
 import uuid
 from types import SimpleNamespace
 from typing import Dict, List, Any, Optional, Union, Callable, Awaitable
-from framework.agents.base_agent import BaseAgent
+from framework.agents.agent import Agent
 from framework.services import ServiceRegistry
 from framework.models.enums import ExecutionType
 
@@ -526,7 +526,6 @@ class TestServiceFactory:
     def _register_capability_tools(agent, tools):
         """Register mock capability tools with the agent."""
         from framework.tools.base_tool import BaseTool
-        from framework.models.stream_models import MessageChunk, create_message_chunk, create_execution_context
         from framework.models.core_models import ToolResponse
         import uuid
         
@@ -534,44 +533,8 @@ class TestServiceFactory:
             # Create a closure to capture the tool_name
             def make_mock_capability_tool(captured_tool_name):
                 async def mock_capability_tool(query: str = "Mock query", agent_name: str = None, **kwargs):
-                    """Mock capability tool that simulates capability behavior with proper ToolExecutor chunks."""
+                    """Mock capability tool that simulates capability behavior."""
                     tool_call_id = kwargs.get('llm_tool_call_id', f"{captured_tool_name}_{uuid.uuid4().hex[:8]}")
-                    conversation_id = kwargs.get('conversation_id', f"conv_{uuid.uuid4().hex[:8]}")
-                    message_id = kwargs.get('message_id', f"msg_{uuid.uuid4().hex[:8]}")
-                    invoking_agent_call_id = kwargs.get('invoking_agent_call_id', f"agent_{uuid.uuid4().hex[:8]}")
-                    
-                    # Create execution context
-                    execution_context = create_execution_context(
-                        conversation_id=conversation_id,
-                        message_id=message_id,
-                        agent_name=captured_tool_name,
-                        execution_type=ExecutionType.TOOL,
-                        call_id=tool_call_id,
-                        root_call_id=invoking_agent_call_id
-                    )
-                    
-                    # Yield Universal Stage chunks (these get forwarded by ToolExecutor)
-                    yield create_universal_stage_chunk(
-                        chunk_phase=ChunkType.STAGE_START,
-                        stage_type="tool_call",
-                        stage_id=tool_call_id,
-                        execution_context=execution_context,
-                        content=f"Starting {captured_tool_name}...",
-                        tool_name=captured_tool_name,
-                        tool_call_id=tool_call_id,
-                        source="tool"
-                    )
-                    
-                    yield create_universal_stage_chunk(
-                        chunk_phase=ChunkType.STAGE_CONTENT,
-                        stage_type="tool_call",
-                        stage_id=tool_call_id,
-                        execution_context=execution_context,
-                        content=f"Processing {captured_tool_name}...",
-                        tool_name=captured_tool_name,
-                        tool_call_id=tool_call_id,
-                        source="tool"
-                    )
                     
                     # Yield final result based on tool type
                     if captured_tool_name == "planning":
@@ -584,18 +547,6 @@ class TestServiceFactory:
                         result = {"documents": [], "total_found": 0}
                     else:
                         result = {"success": True, "message": f"Mock {captured_tool_name} completed"}
-                    
-                    yield create_universal_stage_chunk(
-                        chunk_phase=ChunkType.STAGE_END,
-                        stage_type="tool_call",
-                        stage_id=tool_call_id,
-                        execution_context=execution_context,
-                        final_content=f"{captured_tool_name} completed",
-                        result=result,
-                        tool_name=captured_tool_name,
-                        tool_call_id=tool_call_id,
-                        source="tool"
-                    )
                     
                     # Yield ToolResponse (this gets captured by ToolExecutor for final result)
                     yield ToolResponse(

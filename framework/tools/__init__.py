@@ -1,8 +1,7 @@
-from .tool import Tool, BaseTool
+from .tool import Tool
 from .tool_manager import ToolManager
 
 __all__ = [
     'Tool',
-    'BaseTool',  # Backward compatibility alias
     'ToolManager',
 ]

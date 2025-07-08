@@ -116,7 +116,7 @@ def extract_examples_from_docstring(docstring: str) -> List[ToolExample]:
                     output=output_val
                 ))
         except Exception as e:
-            logger.debug(f"Failed to parse example: {e}")
+            logger.debug(f"Failed to parse example from docstring: {e}")
     
     return examples
 
@@ -160,10 +160,13 @@ def tool(
     *,
     name: Optional[str] = None,
     description: Optional[str] = None,
+    agent: Optional[str] = None,
     tags: Optional[List[str]] = None,
     group: Optional[str] = None,
     icon: Optional[str] = None,
-    examples: Optional[List[ToolExample]] = None
+    examples: Optional[List[ToolExample]] = None,
+    retry_config: Optional[Any] = None,
+    inject_context_on_error: bool = False
 ) -> Callable:
     """
     Decorator to create a Tool from a function.
@@ -213,12 +216,15 @@ def tool(
             tags=tags or [],
             group=group,
             icon=icon,
-            examples=[ex.model_dump() for ex in tool_examples],
+            examples=[ex.model_dump() if hasattr(ex, 'model_dump') else ex for ex in tool_examples],
             param_descriptions=param_descriptions
         )
         
-        # Store tool instance on function for easy access
+        # Store tool instance and agent target on function for easy access
         func._tool = tool_instance  # type: ignore
+        func._target_agent = agent  # type: ignore
+        func._retry_config = retry_config  # type: ignore
+        func._inject_context_on_error = inject_context_on_error  # type: ignore
         
         # Add convenience methods
         def get() -> Tool:
@@ -258,7 +264,7 @@ def register_tool_with_agent(func: Callable, agent) -> None:
     if tool_instance:
         tool_instance.register_with_agent(agent)
     else:
-        raise ValueError(f"Function {func.__name__} is not a decorated tool")
+        raise ValueError(f"Function '{func.__name__}' is not a decorated tool. Use @tool decorator first.")
 
 
 def register_tool_with_agents(func: Callable, agents: List) -> None:
@@ -267,4 +273,4 @@ def register_tool_with_agents(func: Callable, agents: List) -> None:
     if tool_instance:
         tool_instance.register_with_agents(agents)
     else:
-        raise ValueError(f"Function {func.__name__} is not a decorated tool") 
+        raise ValueError(f"Function '{func.__name__}' is not a decorated tool. Use @tool decorator first.") 

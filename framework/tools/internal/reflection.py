@@ -9,7 +9,7 @@ import json
 import uuid
 from typing import Optional, List, Dict, Any, AsyncGenerator
 
-from framework import tool, progress
+from framework import tool
 
 from framework.utils.serialization import safe_json_loads
 from framework.models.core_models import LLMParams
@@ -105,9 +105,14 @@ async def reflection(
     
     # Stream and collect response
     reflection_content = ""
-    async for chunk in completion_stream:
-        if chunk.choices and chunk.choices[0].delta.content:
-            reflection_content += chunk.choices[0].delta.content
+    try:
+        if completion_stream:
+            async for chunk in completion_stream:
+                if chunk.choices and chunk.choices[0].delta.content:
+                    reflection_content += chunk.choices[0].delta.content
+    except Exception as e:
+        logger.error(f"Error streaming reflection response: {e}")
+        reflection_content = ""
     
     # Parse reflection result
     fallback_result = {

@@ -1,5 +1,5 @@
 from framework.decorators import agent
-from framework.agents.base_agent import BaseAgent
+from framework.agents.agent import Agent
 from core.config import MASTER_AGENT_NAME
 from framework.streaming.enhanced_logger import get_logger
 
@@ -22,7 +22,7 @@ logger = get_logger()
     #     }
     # ]
 )
-class MasterAgent(BaseAgent):
+class MasterAgent(Agent):
     """
     The master agent that coordinates with specialized sub-agents.
     

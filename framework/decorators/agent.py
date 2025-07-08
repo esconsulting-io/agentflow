@@ -1,31 +1,22 @@
 """
 Agent Decorator
 
-A clean, simple decorator for configuring agent classes with their
-capabilities and settings.
+A decorator for configuring regular Agent classes with common settings.
 
 Usage:
-    @agent
-    class MyAgent(BaseAgent):
+    @agent(name="MasterAgent", description="Main orchestrator agent")
+    class MasterAgent(Agent):
         pass
     
-    @agent(
-        name="ResearchAgent",
-        description="Specialized research agent",
-        enable_planning=True,
-        enable_reflection=True
-    )
-    class ResearchAgent(BaseAgent):
+    @agent(name="HelperAgent", enable_planning=True, enable_retrieval=True)
+    class HelperAgent(Agent):
         pass
 """
 
 import inspect
-from typing import Any, Dict, List, Optional, Callable, Type, TYPE_CHECKING
+from typing import Any, Dict, List, Optional, Callable, Type
 
 from ..streaming.enhanced_logger import get_logger
-
-if TYPE_CHECKING:
-    from ..agents.agent import Agent
 
 logger = get_logger()
 
@@ -64,16 +55,15 @@ def agent(
     enable_reasoning: bool = False,
     reasoning_llm_config: Optional[Dict[str, Any]] = None,
     reasoning_prompt_template: Optional[str] = None,
-    sub_agent_tool_context_description: Optional[str] = None,
     enable_retrieval: bool = False,
     retrieval_config: Optional[Dict[str, Any]] = None,
     knowledge_bases: Optional[List[Dict[str, Any]]] = None
 ) -> Callable:
     """
-    Decorator to configure an agent class.
+    Decorator to configure regular Agent classes with common settings.
     
-    This decorator stores configuration on the class for later use during 
-    instantiation. It ensures the decorated class inherits from BaseAgent.
+    This decorator stores configuration on the class for later use during
+    instantiation. It does NOT handle sub-agents (use @sub_agent for those).
     
     Args:
         cls: Class to decorate (when used without parentheses)
@@ -96,7 +86,6 @@ def agent(
         enable_reasoning: Enable thinking steps between tool calls
         reasoning_llm_config: LLM config for reasoning phase
         reasoning_prompt_template: Custom prompt for reasoning
-        sub_agent_tool_context_description: Description for sub-agent tool context
         enable_retrieval: Enable retrieval (knowledge base auto-search)
         retrieval_config: Configuration for retrieval phase
         knowledge_bases: List of knowledge base configs for retrieval
@@ -105,11 +94,11 @@ def agent(
         The decorated class with _agent_config attribute
     
     Raises:
-        InvalidAgentDefinitionError: If the class doesn't inherit from BaseAgent
+        InvalidAgentDefinitionError: If the class doesn't inherit from Agent
     """
     
     def decorator(cls: Type) -> Type:
-        # Import here to avoid circular import - use new Agent class
+        # Import here to avoid circular imports
         from ..agents.agent import Agent
         
         # Extract defaults from class if not provided
@@ -125,17 +114,26 @@ def agent(
             else:
                 agent_description = f"Agent: {agent_name}"
         
-        # Validate that the class inherits from Agent
+        # Validate that the class inherits from Agent (not SubAgent)
         if not issubclass(cls, Agent):
             raise InvalidAgentDefinitionError(
                 agent_name,
                 f"Class '{cls.__name__}' must inherit from Agent"
             )
         
+        # Check if it's trying to use @agent on a SubAgent
+        from ..agents.sub_agent import SubAgent
+        if issubclass(cls, SubAgent):
+            raise InvalidAgentDefinitionError(
+                agent_name,
+                f"Class '{cls.__name__}' inherits from SubAgent. Use @sub_agent decorator instead."
+            )
+        
         # Store configuration on the class
         config = {
             "name": agent_name,
             "description": agent_description,
+            "agent_type": "agent",
             "system_prompt": system_prompt,
             "examples": examples,
             "icon": icon,
@@ -153,7 +151,6 @@ def agent(
             "enable_reasoning": enable_reasoning,
             "reasoning_llm_config": reasoning_llm_config,
             "reasoning_prompt_template": reasoning_prompt_template,
-            "sub_agent_tool_context_description": sub_agent_tool_context_description,
             "enable_retrieval": enable_retrieval,
             "retrieval_config": retrieval_config,
             "knowledge_bases": knowledge_bases,
@@ -166,7 +163,7 @@ def agent(
         # Store the configuration on the class
         cls._agent_config = config  # type: ignore
         
-        logger.debug(f"Configured agent class '{cls.__name__}' with name '{agent_name}'")
+        logger.debug(f"Enhanced Agent class '{cls.__name__}' with name '{agent_name}'")
         
         return cls
     
@@ -188,10 +185,16 @@ def get_agent_config(cls: Type) -> Optional[Dict[str, Any]]:
 
 def is_agent_class(cls: Type) -> bool:
     """Check if a class is decorated with @agent."""
-    return hasattr(cls, '_agent_config')
+    return hasattr(cls, '_agent_config') and getattr(cls, '_agent_config', {}).get('agent_type') == 'agent'
 
 
 def get_agent_name(cls: Type) -> Optional[str]:
     """Get the agent name from a decorated class."""
     config = get_agent_config(cls)
-    return config.get('name') if config else None 
+    return config.get('name') if config else None
+
+
+def get_agent_type(cls: Type) -> Optional[str]:
+    """Get the agent type from a decorated class."""
+    config = get_agent_config(cls)
+    return config.get('agent_type') if config else None 

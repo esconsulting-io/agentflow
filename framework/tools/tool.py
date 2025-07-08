@@ -122,8 +122,7 @@ class Tool(Executable):
             return create_model(model_name, **fields)
         
         except Exception as e:
-            if self.verbose:
-                print(f"Failed to generate schema for {self.func.__name__}: {e}")
+            logger.warning(f"Failed to generate schema for tool '{self.name}' function '{self.func.__name__}': {e}")
             return None
     
     def get_examples(self) -> List[Dict[str, Any]]:
@@ -169,8 +168,7 @@ class Tool(Executable):
                 }
             }
         except Exception as e:
-            if self.verbose:
-                print(f"Failed to generate tool definition for {self.name}: {e}")
+            logger.warning(f"Failed to generate tool definition for tool '{self.name}': {e}")
             return {
                 "type": "function",
                 "function": {
@@ -224,30 +222,39 @@ class Tool(Executable):
         if isinstance(input, str):
             try:
                 args = json.loads(input)
-            except json.JSONDecodeError:
+            except json.JSONDecodeError as e:
+                logger.debug(f"Tool '{self.name}' received non-JSON string input, treating as plain text: {e}")
                 args = {"input": input}
+        elif isinstance(input, dict):
+            args = input
         else:
-            args = input if isinstance(input, dict) else {"input": input}
+            logger.debug(f"Tool '{self.name}' received non-dict input, wrapping in input field")
+            args = {"input": input}
         
         # Check function signature to see if it accepts parameters
         sig = inspect.signature(self.func)
         params = [p for p in sig.parameters.values() if p.name not in ('self', 'cls')]
         
         # Execute function
-        if self._is_async:
-            if len(params) == 0:
-                # Function takes no parameters
-                result = await self.func()
+        try:
+            if self._is_async:
+                if len(params) == 0:
+                    # Function takes no parameters
+                    result = await self.func()
+                else:
+                    # Function takes parameters
+                    result = await self.func(**args)
             else:
-                # Function takes parameters
-                result = await self.func(**args)
-        else:
-            if len(params) == 0:
-                # Function takes no parameters
-                result = self.func()
-            else:
-                # Function takes parameters
-                result = self.func(**args)
+                if len(params) == 0:
+                    # Function takes no parameters
+                    result = self.func()
+                else:
+                    # Function takes parameters
+                    result = self.func(**args)
+        except Exception as e:
+            logger.error(f"Tool '{self.name}' execution failed: {e}")
+            # Re-raise the exception to let the caller handle it
+            raise
         
         # Emit result
         yield Event.delta(

@@ -3,7 +3,7 @@ Prompt templates and utilities.
 """
 from datetime import datetime
 from enum import Enum
-from typing import Any, List, Dict, Optional
+from typing import Any, List, Dict, Optional, Union
 from textwrap import dedent
 
 from framework.streaming.enhanced_logger import get_logger

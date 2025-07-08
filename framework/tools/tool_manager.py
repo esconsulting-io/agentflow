@@ -73,6 +73,8 @@ class ToolManager:
             ]
         elif format == "names":
             return list(self._tools.keys())
+        elif format == "objects":
+            return list(self._tools.values())
         else:
             raise ValueError(f"Unsupported format for list_tools: {format}")
 

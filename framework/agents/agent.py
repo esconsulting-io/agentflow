@@ -17,9 +17,10 @@ Key Features:
 import uuid
 import asyncio
 import json
-from typing import Any, Dict, List, Optional, AsyncIterator, Union
+from typing import Any, Dict, List, Optional, AsyncIterator, Union, AsyncGenerator
 from abc import abstractmethod
 from functools import cached_property
+import time
 
 from ..models.executable import Executable, Event, EventType, ExecutionContext, EventMetadata
 from ..models.enums import ExecutionType, MessageRole
@@ -27,10 +28,28 @@ from ..models.agent_models import AgentConfig
 from ..tools.tool import Tool
 from ..tools.tool_manager import ToolManager
 from ..llm.llm_service import LLMService, OpenAICompletionService
+from ..llm.retry_manager import RetryManager
 from ..services import ServiceRegistry
+from ..streaming.enhanced_logger import get_logger
+from ..utils.tool_utils import build_capability_tool_call, build_reflection_tool_call
+from ..utils.serialization import serialize_tool_result
 
-from core.config import DEFAULT_AGENT_LLM_CONFIG, DEFAULT_MAX_TURNS, settings
+from core.config import (
+    DEFAULT_AGENT_LLM_CONFIG, 
+    DEFAULT_MAX_TURNS, 
+    DEFAULT_MAX_REFLECTION_ATTEMPTS,
+    DEFAULT_ENABLE_RETRIEVAL,
+    DEFAULT_ENABLE_PLANNING, 
+    DEFAULT_ENABLE_REASONING,
+    DEFAULT_ENABLE_REFLECTION,
+    DEFAULT_TOOL_TIMEOUT,
+    DEFAULT_LLM_TIMEOUT,
+    DEFAULT_TOOL_MAX_RETRIES,
+    DEFAULT_TOOL_RETRY_DELAY,
+    DEFAULT_TOOL_BACKOFF_FACTOR
+)
 
+logger = get_logger()
 
 class Agent(Executable):
     """
@@ -55,10 +74,11 @@ class Agent(Executable):
                  llm_service: Optional[Any] = None,
                  llm_config: Optional[Dict[str, Any]] = None,
                  system_prompt: Optional[str] = None,
-                 enable_retrieval: bool = False,
-                 enable_planning: bool = False,
-                 enable_reasoning: bool = False,
-                 enable_reflection: bool = False,
+                 enable_retrieval: bool = DEFAULT_ENABLE_RETRIEVAL,
+                 enable_planning: bool = DEFAULT_ENABLE_PLANNING,
+                 enable_reasoning: bool = DEFAULT_ENABLE_REASONING,
+                 enable_reflection: bool = DEFAULT_ENABLE_REFLECTION,
+                 max_reflection_attempts: int = DEFAULT_MAX_REFLECTION_ATTEMPTS,
                  **config_overrides):
         """
         Initialize the Agent.
@@ -76,21 +96,42 @@ class Agent(Executable):
             enable_reflection: Enable reflection capabilities
             **config_overrides: Additional configuration overrides
         """
-        # Let Executable handle name, description, icon
+        # Get configuration from decorator if not provided
+        decorator_config = getattr(self.__class__, '_agent_config', {})
+        
+        # Use decorator name if not provided in constructor
+        if name is None:
+            name = decorator_config.get('name')
+        
+        # Use decorator description if not provided in constructor
+        if description is None:
+            description = decorator_config.get('description')
+        
         super().__init__(name=name, description=description, icon=icon)
+        
+        # Properly merge llm_config with defaults from config.py
+        merged_llm_config = DEFAULT_AGENT_LLM_CONFIG.copy()
+        if llm_config:
+            merged_llm_config.update(llm_config)
         
         # Store overrides for configuration building
         self._config_overrides = {
             'description': description,
             'icon': icon,
-            'llm_config': llm_config or DEFAULT_AGENT_LLM_CONFIG.copy(),
+            'llm_config': merged_llm_config,
             'system_prompt': system_prompt,
             'enable_retrieval': enable_retrieval,
             'enable_planning': enable_planning,
             'enable_reasoning': enable_reasoning,
             'enable_reflection': enable_reflection,
+            'max_reflection_attempts': max_reflection_attempts,
             **config_overrides
         }
+        
+        # Timeout and retry configuration
+        self._tool_timeout = getattr(self, '_tool_timeout', DEFAULT_TOOL_TIMEOUT)
+        self._llm_timeout = getattr(self, '_llm_timeout', DEFAULT_LLM_TIMEOUT)
+        self._tool_retry_config = None  # Lazy-loaded
         
         # Service overrides
         self._llm_service = llm_service
@@ -110,7 +151,7 @@ class Agent(Executable):
     def role(self) -> ExecutionType:
         """Agents have AGENT role."""
         return ExecutionType.AGENT
-
+    
     def _ensure_initialized(self) -> None:
         """Ensure agent is fully initialized before use, but don't require LLM service for basic operations."""
         if not self._initialized:
@@ -118,9 +159,40 @@ class Agent(Executable):
             _ = self.tool_manager
             _ = self.config
             
+            # Auto-register capability tools if enabled
+            self._register_capability_tools()
+            
             # LLM service is optional for basic operations - only initialize when needed
             # Mark as initialized
             self._initialized = True
+
+    def _register_capability_tools(self) -> None:
+        """Register capability tools if enabled using direct imports."""
+        try:
+            # Import capability tools directly (safer than dynamic imports)
+            from ..tools.internal import retrieval, planning, reasoning, reflection
+            
+            # Simple mapping of capability names to their tool instances
+            capability_map = {
+                'retrieval': retrieval._tool,
+                'planning': planning._tool, 
+                'reasoning': reasoning._tool,
+                'reflection': reflection._tool
+            }
+            
+            # Register each enabled capability
+            for capability_name, tool in capability_map.items():
+                if getattr(self.config, f'enable_{capability_name}', False):
+                    try:
+                        self.tool_manager.register_tool(tool)
+                        logger.debug(f"Registered capability tool '{capability_name}' for agent '{self.name}'")
+                    except Exception as e:
+                        logger.warning(f"Failed to register {capability_name} tool for agent '{self.name}': {e}")
+                        
+        except ImportError as e:
+            logger.warning(f"Failed to import capability tools for agent '{self.name}': {e}")
+        except Exception as e:
+            logger.warning(f"Error registering capability tools for agent '{self.name}': {e}")
 
     @cached_property
     def config(self) -> AgentConfig:
@@ -169,16 +241,18 @@ class Agent(Executable):
     def _auto_initialize_llm_service(self) -> LLMService:
         """Auto-initialize LLM service if not already available."""
         from openai import AsyncOpenAI
+        import os
         
-        # Check if settings are available
-        if not settings or not settings.OPENAI_API_KEY:
+        # Check if API key is available
+        api_key = os.getenv('OPENAI_API_KEY')
+        if not api_key:
             raise RuntimeError(
                 f"Cannot auto-initialize LLM service for agent '{self.name}': "
                 "OpenAI API key not configured. Please set OPENAI_API_KEY in your .env file."
             )
         
         # Create OpenAI client and service
-        openai_client = AsyncOpenAI(api_key=settings.OPENAI_API_KEY)
+        openai_client = AsyncOpenAI(api_key=api_key)
         llm_service = OpenAICompletionService(client=openai_client)
         
         # Register it in ServiceRegistry for future use
@@ -219,7 +293,21 @@ class Agent(Executable):
             additional_context=self.config.additional_context
         )
     
-    def register_tool(self, tool) -> None:
+    @property
+    def tool_retry_config(self) -> Dict[str, Any]:
+        """Get tool retry configuration."""
+        if self._tool_retry_config is None:
+            from ..models.core_models import RetryStrategy
+            self._tool_retry_config = RetryManager.configure_retry(
+                strategy=RetryStrategy.EXPONENTIAL,
+                max_retries=DEFAULT_TOOL_MAX_RETRIES,
+                retry_delay=DEFAULT_TOOL_RETRY_DELAY,
+                backoff_factor=DEFAULT_TOOL_BACKOFF_FACTOR
+            )
+        return self._tool_retry_config
+    
+
+    def register_tool(self, tool: 'Tool') -> None:
         """
         Register a tool for this agent to use.
         
@@ -243,7 +331,8 @@ class Agent(Executable):
         """
         Register a sub-agent that this agent can call.
         
-        For @agent decorated sub-agents, we store them directly and call them via run().
+        This method handles both decorated and undecorated sub-agents,
+        ensuring they're properly registered as tools with the tool manager.
         
         Args:
             agent: Agent instance to register as sub-agent
@@ -260,6 +349,37 @@ class Agent(Executable):
         
         # Store in local registry for direct access
         self._sub_agents[agent.name] = agent
+        
+        # Register as tool with tool manager if it's a SubAgent
+        from ..agents.sub_agent import SubAgent
+        if isinstance(agent, SubAgent):
+            # This is a SubAgent - register it as a tool
+            from ..tools.tool import Tool
+            from ..models.enums import ExecutionType
+            
+            # Create a tool wrapper for the sub-agent
+            def sub_agent_tool_wrapper(**kwargs):
+                """Wrapper to call sub-agent as a tool."""
+                # This will be called by the tool executor
+                # The actual execution happens in _execute_tool_calls
+                return kwargs
+            
+            # Create tool instance
+            sub_agent_tool = Tool(
+                func=sub_agent_tool_wrapper,
+                name=agent.name,
+                description=agent.description or f"Sub-agent: {agent.name}",
+                callable_type=ExecutionType.SUB_AGENT,
+                args_schema=agent.tool_schema,
+                sub_agent_instance=agent  # Store reference to the sub-agent instance
+            )
+            
+            # Register with tool manager
+            self.tool_manager.register_tool(sub_agent_tool)
+            
+            logger.debug(f"Registered sub-agent '{agent.name}' as tool with agent '{self.name}'")
+        else:
+            logger.debug(f"Registered agent '{agent.name}' as sub-agent (not tool-callable) with agent '{self.name}'")
     
     def list_tools(self) -> List[str]:
         """List all registered tool names."""
@@ -268,6 +388,14 @@ class Agent(Executable):
     def list_sub_agents(self) -> List[str]:
         """List all registered sub-agent names."""
         return list(self._sub_agents.keys())
+    
+    def get_tools(self) -> list:
+        """Return all registered tool objects."""
+        return self.tool_manager.list_tools(format="objects")
+
+    def get_sub_agents(self) -> list:
+        """Return all registered sub-agent objects."""
+        return list(self._sub_agents.values())
     
     def get_tool_definitions(self) -> List[Dict[str, Any]]:
         """Get OpenAI-compatible tool definitions for registered tools."""
@@ -311,11 +439,30 @@ class Agent(Executable):
             return [kb.name for kb in all_kbs]
         except ImportError:
             return []
+    
+    def get_knowledge_bases(self) -> list:
+        """
+        Get knowledge base objects available to this agent.
+        
+        Returns:
+            List of KnowledgeBase objects
+        """
+        try:
+            from ..knowledge.knowledge_base import KnowledgeBase
+            # If agent has specific KBs registered, return those
+            if self._registered_knowledge_bases:
+                return [KnowledgeBase.get(name) for name in self._registered_knowledge_bases]
+            
+            # Otherwise return all global KBs
+            return KnowledgeBase.list()
+        except ImportError:
+            return []
 
     async def call_sub_agent(self, 
                             agent_name: str,
                             message: str,
-                            context: ExecutionContext) -> AsyncIterator[Event]:
+                            context: ExecutionContext,
+                            conversation_history: Optional[List[Dict[str, Any]]] = None) -> AsyncIterator[Event]:
         """
         Call a registered sub-agent and stream its events.
         
@@ -323,6 +470,7 @@ class Agent(Executable):
             agent_name: Name of the sub-agent to call
             message: Message to send to the sub-agent
             context: Execution context
+            conversation_history: Optional conversation history to pass to sub-agent
             
         Yields:
             Events from sub-agent execution
@@ -342,7 +490,8 @@ class Agent(Executable):
             stream=context.stream,
             verbose=context.verbose,
             conversation_id=context.conversation_id,
-            message_id=context.message_id
+            message_id=context.message_id,
+            conversation_history=conversation_history
         ):
             yield event
     
@@ -377,14 +526,23 @@ class Agent(Executable):
         if temperature_override is not None:
             llm_config["temperature"] = temperature_override
         
-        # Create streaming chat completion
-        stream_generator = await self.llm_service.create_chat_completion(
-            messages=messages,
-            model=llm_config["model"],
-            temperature=llm_config["temperature"],
-            stream=True,
-            tools=tools,
-            tool_choice="auto" if tools else "none"
+        # Validate required configuration keys exist
+        if "model" not in llm_config:
+            raise ValueError(f"Agent '{self.name}' missing required 'model' in llm_config. Check DEFAULT_AGENT_LLM_CONFIG in config.py")
+        if "temperature" not in llm_config:
+            raise ValueError(f"Agent '{self.name}' missing required 'temperature' in llm_config. Check DEFAULT_AGENT_LLM_CONFIG in config.py")
+        
+        # Create streaming chat completion with timeout (LLM service has its own retry)
+        stream_generator = await asyncio.wait_for(
+            self.llm_service.create_chat_completion(
+                messages=messages,
+                model=llm_config["model"],
+                temperature=llm_config["temperature"],
+                stream=True,
+                tools=tools,
+                tool_choice="auto" if tools else "none"
+            ),
+            timeout=self._llm_timeout
         )
         
         # Stream the response
@@ -477,95 +635,195 @@ class Agent(Executable):
     
     async def _execute_tool_calls(self, 
                                  tool_calls: List[Dict[str, Any]], 
-                                 context: ExecutionContext) -> AsyncIterator[Event]:
+                                 context: ExecutionContext,
+                                 content: str = "") -> AsyncIterator[Event]:
         """
-        Execute tool calls and add results to conversation history.
+        Execute tool calls concurrently and stream events to client.
         
         Args:
             tool_calls: List of tool calls in OpenAI format
             context: Execution context
             
         Yields:
-            Events from tool execution
+            Events from tool execution (tools emit their own events)
         """
-        for tool_call in tool_calls:
+        if not tool_calls:
+            return
+            
+        # Add assistant message with tool calls to conversation history FIRST
+        # This ensures OpenAI's required conversation format is maintained
+        context.conversation_history.append({
+            "role": MessageRole.ASSISTANT,
+            "content": content,
+            "tool_calls": tool_calls
+        })
+            
+        tool_names = [tc["function"]["name"] for tc in tool_calls]
+        
+        # Use a queue to collect events from all tools
+        event_queue = asyncio.Queue()
+        tool_results = {}
+        completed_tools = set()
+        
+        async def execute_single_tool(tool_call):
             tool_name = tool_call["function"]["name"]
             tool_call_id = tool_call["id"]
             
             # Check if it's a regular tool
             tool = self.tool_manager.get_tool(tool_name)
             if tool is not None:
-                
-                # Call tool.run() and stream events
-                tool_result = ""
-                async for event in tool.run(
-                    input=tool_call["function"]["arguments"],
-                    call_id=f"tool_{tool_call_id}",
-                    parent_call_id=context.call_id,
-                    root_call_id=context.root_call_id,
-                    stream=context.stream,
-                    conversation_id=context.conversation_id,
-                    message_id=context.message_id
-                ):
-                    yield event  # Stream tool events
+                try:
+                    # Execute tool with timeout and retry
+                    async def execute_tool_with_retry():
+                        tool_result = ""
+                        async for event in tool.run(
+                            input=tool_call["function"]["arguments"],
+                            call_id=tool_call_id,  # Use OpenAI's call ID directly
+                            parent_call_id=context.call_id,
+                            root_call_id=context.root_call_id,
+                            stream=context.stream,
+                            conversation_id=context.conversation_id,
+                            message_id=context.message_id,
+                            verbose=True
+                        ):
+                            # Put event in queue for streaming to client
+                            await event_queue.put(event)
+                            
+                            # Collect final result for conversation history
+                            if event.type == EventType.DELTA and event.content is not None:
+                                tool_result = str(event.content)
+                            elif event.type == EventType.ERROR:
+                                tool_result = f"Tool {tool_name} failed with error (see event stream)"
+                        
+                        return tool_result
                     
-                    # Collect final result for conversation history
-                    if event.type == EventType.DELTA and event.content is not None:
-                        tool_result = str(event.content)
-                    elif event.type == EventType.ERROR:
-                        # Let Executable handle errors
-                        tool_result = f"Tool {tool_name} failed with error (see event stream)"
-                
-                # Add tool result to conversation history
-                context.conversation_history.append({
-                    "role": MessageRole.TOOL,
-                    "tool_call_id": tool_call_id,
-                    "name": tool_name,
-                    "content": tool_result
-                })
+                    # Execute with retry and timeout
+                    tool_result = await asyncio.wait_for(
+                        RetryManager.execute_with_retry(
+                            execute_tool_with_retry,
+                            self.tool_retry_config
+                        ),
+                        timeout=self._tool_timeout
+                    )
+                    
+                    tool_results[tool_call_id] = {
+                        "tool_name": tool_name,
+                        "result": tool_result,
+                        "success": True
+                    }
+                    
+                except Exception as e:
+                    error_msg = f"Tool '{tool_name}' execution failed: {str(e)}"
+                    tool_results[tool_call_id] = {
+                        "tool_name": tool_name,
+                        "result": error_msg,
+                        "success": False
+                    }
             
             # Check if it's a sub-agent
             elif tool_name in self._sub_agents:
-                # Parse arguments and call sub-agent
-                args = json.loads(tool_call["function"]["arguments"])
-                message = args.get("message", "")
-                
-                # Call the sub-agent and collect the final result
-                sub_agent_result = ""
-                async for event in self.call_sub_agent(tool_name, message, context):
-                    yield event
-                    # Collect the final response content for conversation history
-                    if (event.type == EventType.DELTA and 
-                        isinstance(event.content, str) and
-                        event.content.strip()):
-                        sub_agent_result += event.content
-                    elif event.type == EventType.ERROR:
-                        # Let Executable handle errors - no manual error handling
-                        sub_agent_result = f"Sub-agent {tool_name} failed with error (see event stream)"
-                
-                # Add sub-agent result to conversation history
-                if sub_agent_result:
-                    context.conversation_history.append({
-                        "role": MessageRole.TOOL,
-                        "tool_call_id": tool_call_id,
-                        "name": tool_name,
-                        "content": sub_agent_result
-                    })
+                try:
+                    # Parse arguments and call sub-agent
+                    args = json.loads(tool_call["function"]["arguments"])
+                    message = args.get("message", "")
+                    
+                    # Get the sub-agent instance
+                    sub_agent = self._sub_agents[tool_name]
+                    
+                    # Execute sub-agent with timeout and retry
+                    async def execute_sub_agent_with_retry():
+                        sub_agent_result = ""
+                        async for event in sub_agent.run(
+                            input=message,
+                            call_id=tool_call_id,  # Use OpenAI's call ID directly
+                            parent_call_id=context.call_id,
+                            root_call_id=context.root_call_id,
+                            stream=context.stream,
+                            verbose=context.verbose,
+                            conversation_id=context.conversation_id,
+                            message_id=context.message_id,
+                            conversation_history=context.conversation_history
+                        ):
+                            # Put event in queue for streaming to client
+                            await event_queue.put(event)
+                            
+                            # Collect the final response content for conversation history
+                            if (event.type == EventType.DELTA and 
+                                isinstance(event.content, str) and
+                                event.content.strip()):
+                                sub_agent_result += event.content
+                            elif event.type == EventType.ERROR:
+                                sub_agent_result = f"Sub-agent {tool_name} failed with error (see event stream)"
+                        
+                        return sub_agent_result
+                    
+                    # Execute with retry and timeout
+                    sub_agent_result = await asyncio.wait_for(
+                        RetryManager.execute_with_retry(
+                            execute_sub_agent_with_retry,
+                            self.tool_retry_config  # Use same config as tools
+                        ),
+                        timeout=self._tool_timeout
+                    )
+                    
+                    tool_results[tool_call_id] = {
+                        "tool_name": tool_name,
+                        "result": sub_agent_result,
+                        "success": True
+                    }
+                    
+                except Exception as e:
+                    error_msg = f"Sub-agent '{tool_name}' execution failed: {str(e)}"
+                    tool_results[tool_call_id] = {
+                        "tool_name": tool_name,
+                        "result": error_msg,
+                        "success": False
+                    }
             
             else:
-                # Unknown tool - add error to conversation history  
+                # Unknown tool
                 error_msg = f"Unknown tool or sub-agent: {tool_name}"
+                tool_results[tool_call_id] = {
+                    "tool_name": tool_name,
+                    "result": error_msg,
+                    "success": False
+                }
+            
+            # Mark tool as completed
+            completed_tools.add(tool_call_id)
+            if len(completed_tools) == len(tool_calls):
+                # All tools completed, signal end
+                await event_queue.put(None)
+        
+        # Start all tool executions concurrently
+        for tool_call in tool_calls:
+            asyncio.create_task(execute_single_tool(tool_call))
+        
+        # Stream events as they arrive from tools
+        while True:
+            event = await event_queue.get()
+            if event is None:
+                break
+            yield event
+        
+        # Process results and add to conversation history
+        for tool_call in tool_calls:
+            tc_id = tool_call["id"]
+            result = tool_results.get(tc_id)
+            if result:
+                # Use the same serialization utility as regular tools
+                content_for_history = serialize_tool_result(result["result"], result["tool_name"])
                 
-                # Add error to conversation history
                 context.conversation_history.append({
                     "role": MessageRole.TOOL,
-                    "tool_call_id": tool_call_id,
-                    "name": tool_name,
-                    "content": error_msg
+                    "tool_call_id": tc_id,
+                    "content": content_for_history
                 })
-                
-                # Raise error to let Executable handle it properly
-                raise ValueError(f"Unknown tool or sub-agent: {tool_name}")
+        
+        # Slice conversation history to last 10 messages AFTER adding all messages
+        # This ensures assistant messages with tool_calls and their corresponding tool results stay together
+        if len(context.conversation_history) > 20:
+            context.conversation_history = context.conversation_history[-10:]
     
     async def _do(self, 
                  input: str, 
@@ -578,7 +836,7 @@ class Agent(Executable):
         Main agent logic - orchestrates conversation with LLM and tool execution.
         
         This method serves as the conductor, coordinating between:
-        - LLM conversation (chat_with_llm)
+        - LLM conversation (chat)
         - Tool execution (_execute_tool_calls)  
         - Sub-agent calls (call_sub_agent)
         - Conversation history management
@@ -597,11 +855,13 @@ class Agent(Executable):
         # Ensure agent is fully initialized
         self._ensure_initialized()
         
-        # Check if LLM service is available for conversation
-        if not self._has_llm_service():
+        # Ensure LLM service is available (auto-initialize if needed)
+        try:
+            _ = self.llm_service  # This will auto-initialize if needed
+        except Exception as e:
             yield Event.error(
                 call_id=context.call_id,
-                error_message=f"LLM service not available for agent '{self.name}'. "
+                error_message=f"LLM service not available for agent '{self.name}': {str(e)}. "
                              "Cannot process conversations. Ensure services are initialized.",
                 error_type="ServiceUnavailableError",
                 parent_call_id=context.parent_call_id,
@@ -619,13 +879,60 @@ class Agent(Executable):
         # Configuration
         max_turns = max_turns or DEFAULT_MAX_TURNS
         turn = 0
-
-        if self.config.enable_planning:
-            pass
-
-        if self.config.enable_retrieval:
-            pass
+        max_reflection_attempts = self.config.max_reflection_attempts or DEFAULT_MAX_REFLECTION_ATTEMPTS
+        reflection_attempts = 0
         
+        # Define capability tools to prevent reasoning loops
+        CAPABILITY_TOOLS = {"retrieval", "planning", "reasoning", "reflection"}
+
+        # 1. PRE-CONVERSATION PHASE
+        # Execute retrieval if enabled
+        if self.config.enable_retrieval:
+            retrieval_tool_call = build_capability_tool_call(
+                capability_name="retrieval",
+                query=input,
+                conversation_history=context.conversation_history[-10:],
+                agent_name=self.name
+            )
+            
+            # Execute retrieval and add to conversation history (just like regular tools)
+            async for event in self._execute_tool_calls([retrieval_tool_call], context):
+                yield event
+        
+        # Execute planning if enabled  
+        if self.config.enable_planning:
+            planning_tool_call = build_capability_tool_call(
+                capability_name="planning",
+                query=input,
+                conversation_history=context.conversation_history[-10:],  # Now includes retrieval results!
+                agent_name=self.name
+            )
+            
+            # Execute planning and add to conversation history
+            planning_result = None
+            async for event in self._execute_tool_calls([planning_tool_call], context):
+                yield event
+                # Capture planning result for early termination check
+                if (event.type == EventType.DELTA and 
+                    event.call_id == planning_tool_call["id"] and
+                    isinstance(event.content, dict)):
+                    planning_result = event.content
+            
+            # Check for early termination
+            if planning_result and not planning_result.get("requires_plan", True):
+                # Planning says no plan needed, return direct answer
+                direct_answer = planning_result.get("answer", "")
+                if direct_answer:
+                    yield Event.delta(
+                        call_id=context.call_id,
+                        content=direct_answer,
+                        parent_call_id=context.parent_call_id,
+                        root_call_id=context.root_call_id,
+                        metadata=context.metadata
+                    )
+                return
+        
+        # 2. MAIN CONVERSATION LOOP
         while turn < max_turns:
             turn += 1
             
@@ -642,34 +949,44 @@ class Agent(Executable):
                 if event.type == EventType.DELTA:
                     # Check if it's the final response with tool calls
                     if isinstance(event.content, dict) and "tool_calls" in event.content:
-                        # This is the final response from chat_with_llm
+                        # This is the final response from chat - extract data but don't yield
                         content_buffer = event.content.get("final_response", "")
                         tool_calls = event.content.get("tool_calls", [])
                         break
                     elif isinstance(event.content, str):
                         # Regular streaming content - pass through and accumulate
                         content_buffer += event.content
-                        yield event  # Let Executable handle stream control
+                        yield event  # Stream individual chunks
                 
                 elif event.type == EventType.ERROR:
-                    # Pass through error events
-                    yield event
-                    return
+                    # Propagate error by raising an exception
+                    error_content = event.content or {}
+                    error_message = error_content.get("error_message", "Unknown error from chat")
+                    error_type = error_content.get("error_type", "ChatError")
+                    raise RuntimeError(f"{error_type}: {error_message}")
             
             # Decide what to do based on LLM response
             if tool_calls:
-                # LLM wants to use tools
-                await self._handle_tool_calls({
-                    "content": content_buffer,
-                    "tool_calls": tool_calls
-                }, context)
-                
-                # Stream tool execution events
-                async for tool_event in self._execute_tool_calls(tool_calls, context):
+                # LLM wants to use tools - execute them with unified handling
+                async for tool_event in self._execute_tool_calls(tool_calls, context, content_buffer):
                     yield tool_event
                 
+                # 3. POST-TOOL REASONING (only for non-capability tools)
                 if self.config.enable_reasoning:
-                    pass
+                    non_capability_tools = [tc for tc in tool_calls 
+                                           if tc["function"]["name"] not in CAPABILITY_TOOLS]
+                    
+                    if non_capability_tools:
+                        reasoning_tool_call = build_capability_tool_call(
+                            capability_name="reasoning",
+                            query=input,
+                            conversation_history=context.conversation_history[-10:],
+                            agent_name=self.name
+                        )
+                        
+                        # Execute reasoning tool
+                        async for event in self._execute_tool_calls([reasoning_tool_call], context):
+                            yield event
                 
                 # Continue conversation loop with tool results
                 continue
@@ -680,18 +997,43 @@ class Agent(Executable):
                     "role": MessageRole.ASSISTANT,
                     "content": content_buffer
                 })
-
-                if self.config.enable_reasoning:
-                    # input = {}
-                    # result = self._execute_tool_calls(
-                    #     tool_name="reasoning",
-                    #     input=input,
-                    #     stream=context.stream,
-                    #     verbose=context.verbose
-                    # )
-                    pass
                 
-                # Conversation complete
+                # 4. POST-RESPONSE REFLECTION
+                reflection_result = None  # Initialize to avoid UnboundLocalError
+                if self.config.enable_reflection and reflection_attempts < max_reflection_attempts:
+                    reflection_attempts += 1
+                    
+                    reflection_tool_call = build_reflection_tool_call(
+                        response=content_buffer,
+                        original_query=input,
+                        conversation_history=context.conversation_history[-10:],
+                        agent_name=self.name
+                    )
+                    
+                    # Execute reflection tool and capture result (consistent with retrieval)
+                    async for event in self._execute_tool_calls([reflection_tool_call], context):
+                        yield event  # Always return reflection response to client
+                        # Capture reflection result for adequacy check
+                        if (event.type == EventType.DELTA and 
+                            event.call_id == reflection_tool_call["id"] and
+                            isinstance(event.content, dict)):
+                            reflection_result = event.content
+                
+                # Check if response is adequate (only if reflection ran)
+                if reflection_result and not reflection_result.get("adequate", True):
+                    # Response is inadequate, add critique for next turn
+                    critique = reflection_result.get("critique", "")
+                    if critique:
+                        # Use proper refinement prompt from config
+                        from prompts.system_prompts import DEFAULT_REFINEMENT_PROMPT
+                        refinement_message = DEFAULT_REFINEMENT_PROMPT.format(critique=critique)
+                        context.conversation_history.append({
+                            "role": MessageRole.SYSTEM,
+                            "content": refinement_message
+                        })
+                    continue  # Another turn
+                
+                # Response is adequate or max reflection attempts reached
                 break
                 
             else:
@@ -701,23 +1043,10 @@ class Agent(Executable):
         # Check termination conditions
         if turn >= max_turns:
             raise ValueError(f"Maximum conversation turns ({max_turns}) reached")
+
     
-    
-    async def _handle_tool_calls(self, llm_response: Dict[str, Any], context: ExecutionContext) -> None:
-        """
-        Handle tool calls by adding them to conversation history.
-        
-        Args:
-            llm_response: LLM response containing tool calls
-            context: Execution context
-        """
-        tool_calls = llm_response.get("tool_calls", [])
-        content = llm_response.get("content", "")
-        
-        if tool_calls:
-            # Add assistant message with tool calls to history
-            context.conversation_history.append({
-                "role": MessageRole.ASSISTANT,
-                "content": content,
-                "tool_calls": tool_calls
-            }) 
+
+
+
+
+ 

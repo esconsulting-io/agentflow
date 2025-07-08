@@ -1,7 +1,7 @@
 """
 Retrieval capability tool for agents.
 
-Uses @tool decorator and new progress() helper for clean progress tracking.
+Uses @tool decorator for clean tool integration.
 """
 
 import uuid
@@ -9,7 +9,6 @@ from typing import Optional, List, Dict, Any, AsyncGenerator
 
 from framework import tool
 from framework.knowledge.knowledge_base import KnowledgeBase
-
 from framework.streaming.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -29,11 +28,10 @@ async def retrieval(
     top_k: int = 5,
     **kwargs  # Framework-injected context
 ) -> AsyncGenerator[Any, None]:
-    """Search knowledge bases for relevant information with detailed progress tracking."""
+    """Search knowledge bases for relevant information."""
     
     # Get agent for knowledge base access - enhanced resolution for direct LLM calls
     from framework.registry import agent_registry
-    from framework.streaming.progress import get_context
     
     agent = None
     if agent_name:
@@ -42,7 +40,7 @@ async def retrieval(
     # Fallback: Try to get agent from execution context (for direct LLM calls)
     if not agent:
         try:
-            context = get_context()
+            context = kwargs.get('context') # Assuming context is passed via kwargs
             if context and context.get('invoking_agent_name'):
                 agent = agent_registry.get(context['invoking_agent_name'])
         except RuntimeError:

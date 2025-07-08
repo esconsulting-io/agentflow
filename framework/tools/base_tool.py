@@ -51,7 +51,6 @@ from framework.streaming.enhanced_logger import get_logger
 
 from pydantic import BaseModel
 from framework.models.core_models import RetryStrategy
-from framework.models.stream_models import MessageChunk
 from framework.models.enums import ExecutionType
 
 logger = get_logger()
@@ -220,7 +219,7 @@ class BaseTool:
         invoking_agent_name: str,
         root_call_id: str,
         call_type: ExecutionType
-    ) -> Union[Any, AsyncGenerator[Union[Dict, MessageChunk], None]]:
+    ) -> Union[Any, AsyncGenerator[Union[Dict, Dict], None]]:
         """
         Executes the tool. If the tool has chained steps, executes them in sequence.
         Otherwise, executes the single tool function.
@@ -335,13 +334,7 @@ class BaseTool:
                     logger.debug(f"Tool '{self.name}' returned an async generator, but non-streaming was requested. Consuming and aggregating content.")
                     aggregated_content = []
                     async for item in tool_output:
-                        if isinstance(item, MessageChunk) and item.stage == "content" and item.content:
-                            # Extract content from MessageChunk - could be dict or string
-                            if isinstance(item.content, dict) and 'result' in item.content:
-                                aggregated_content.append(item.content['result'])
-                            else:
-                                aggregated_content.append(str(item.content))
-                        elif isinstance(item, dict) and item.get("result"):
+                        if isinstance(item, dict) and item.get("result"):
                             aggregated_content.append(item.get("result"))
                         # Optionally handle other chunk types or raw strings if tools might yield them differently
                     return "".join(aggregated_content) if aggregated_content else tool_output

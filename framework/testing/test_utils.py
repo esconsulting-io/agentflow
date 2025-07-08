@@ -9,7 +9,7 @@ import json
 import uuid
 from types import SimpleNamespace
 from typing import Dict, List, Any, Optional, Union, Callable, Awaitable
-from framework.agents.base_agent import BaseAgent
+from framework.agents.agent import Agent
 from framework.services import ServiceRegistry
 from framework.models.enums import ExecutionType
 
@@ -102,7 +102,7 @@ class MockLLMService:
     def _get_intelligent_response(self, messages: list, tools: list):
         """Get intelligent response based on conversation context."""
         if not messages:
-            return self.default_responses[0]
+            return self.default_responses[0], None
             
         # Get the last user message
         last_message = None
@@ -112,7 +112,7 @@ class MockLLMService:
                 break
         
         if not last_message:
-            return self.default_responses[0]
+            return self.default_responses[0], None
             
         # Check for intelligent response patterns
         last_message_lower = last_message.lower()
@@ -133,13 +133,13 @@ class MockLLMService:
     
     async def create_chat_completion(
         self,
-        messages: list[dict],
+        messages: List[Dict],
         model: str,
         temperature: float,
         stream: bool = True,
-        tools: list[dict] | None = None,
+        tools: Optional[List[Dict]] = None,
         tool_choice: str = "auto",
-        response_format: dict[str, str] | None = None,
+        response_format: Optional[Dict[str, str]] = None,
     ):
         """Create a mock completion response - INTERFACE MATCHES REAL SERVICE EXACTLY."""
         # Record the call with proper parameters (not a single params object)
@@ -193,12 +193,12 @@ class MockLLMService:
     
     async def create_stream(
         self,
-        messages: list[dict],
+        messages: List[Dict],
         model: str,
         temperature: float,
-        tools: list[dict] | None = None,
+        tools: Optional[List[Dict]] = None,
         tool_choice: str = "auto",
-        response_format: dict[str, str] | None = None,
+        response_format: Optional[Dict[str, str]] = None,
     ):
         """Create a mock streaming response - INTERFACE MATCHES REAL SERVICE EXACTLY."""
         # Record the call with proper parameters
@@ -472,8 +472,6 @@ class TestServiceFactory:
         Returns:
             BaseAgent: Configured test agent
         """
-        from framework.agents.base_agent import BaseAgent
-        
         # Service setup
         if llm_service is None:
             llm_service = TestServiceFactory.create_mock_llm_service()
@@ -499,7 +497,7 @@ class TestServiceFactory:
         }
         
         # Create agent
-        agent = BaseAgent(**agent_config)
+        agent = Agent(**agent_config)
         
         # Register tools if provided
         if tools:
@@ -525,8 +523,7 @@ class TestServiceFactory:
     @staticmethod
     def _register_capability_tools(agent, tools):
         """Register mock capability tools with the agent."""
-        from framework.tools.base_tool import BaseTool
-        from framework.models.stream_models import MessageChunk, create_message_chunk, create_execution_context
+        from framework.tools.tool import Tool
         from framework.models.core_models import ToolResponse
         import uuid
         
@@ -534,44 +531,8 @@ class TestServiceFactory:
             # Create a closure to capture the tool_name
             def make_mock_capability_tool(captured_tool_name):
                 async def mock_capability_tool(query: str = "Mock query", agent_name: str = None, **kwargs):
-                    """Mock capability tool that simulates capability behavior with proper ToolExecutor chunks."""
+                    """Mock capability tool that simulates capability behavior."""
                     tool_call_id = kwargs.get('llm_tool_call_id', f"{captured_tool_name}_{uuid.uuid4().hex[:8]}")
-                    conversation_id = kwargs.get('conversation_id', f"conv_{uuid.uuid4().hex[:8]}")
-                    message_id = kwargs.get('message_id', f"msg_{uuid.uuid4().hex[:8]}")
-                    invoking_agent_call_id = kwargs.get('invoking_agent_call_id', f"agent_{uuid.uuid4().hex[:8]}")
-                    
-                    # Create execution context
-                    execution_context = create_execution_context(
-                        conversation_id=conversation_id,
-                        message_id=message_id,
-                        agent_name=captured_tool_name,
-                        execution_type=ExecutionType.TOOL,
-                        call_id=tool_call_id,
-                        root_call_id=invoking_agent_call_id
-                    )
-                    
-                    # Yield Universal Stage chunks (these get forwarded by ToolExecutor)
-                    yield create_universal_stage_chunk(
-                        chunk_phase=ChunkType.STAGE_START,
-                        stage_type="tool_call",
-                        stage_id=tool_call_id,
-                        execution_context=execution_context,
-                        content=f"Starting {captured_tool_name}...",
-                        tool_name=captured_tool_name,
-                        tool_call_id=tool_call_id,
-                        source="tool"
-                    )
-                    
-                    yield create_universal_stage_chunk(
-                        chunk_phase=ChunkType.STAGE_CONTENT,
-                        stage_type="tool_call",
-                        stage_id=tool_call_id,
-                        execution_context=execution_context,
-                        content=f"Processing {captured_tool_name}...",
-                        tool_name=captured_tool_name,
-                        tool_call_id=tool_call_id,
-                        source="tool"
-                    )
                     
                     # Yield final result based on tool type
                     if captured_tool_name == "planning":
@@ -585,18 +546,6 @@ class TestServiceFactory:
                     else:
                         result = {"success": True, "message": f"Mock {captured_tool_name} completed"}
                     
-                    yield create_universal_stage_chunk(
-                        chunk_phase=ChunkType.STAGE_END,
-                        stage_type="tool_call",
-                        stage_id=tool_call_id,
-                        execution_context=execution_context,
-                        final_content=f"{captured_tool_name} completed",
-                        result=result,
-                        tool_name=captured_tool_name,
-                        tool_call_id=tool_call_id,
-                        source="tool"
-                    )
-                    
                     # Yield ToolResponse (this gets captured by ToolExecutor for final result)
                     yield ToolResponse(
                         name=captured_tool_name,
@@ -606,7 +555,7 @@ class TestServiceFactory:
                 return mock_capability_tool
             
             # Create the tool
-            tool = BaseTool(
+            tool = Tool(
                 func=make_mock_capability_tool(tool_name),
                 name=tool_name,
                 description=f"Mock {tool_name} capability tool for testing",
@@ -622,7 +571,7 @@ class TestServiceFactory:
     @staticmethod
     def create_test_agent_with_mock_tools(tool_specs=None, **agent_kwargs):
         """Create an agent with mock tools for testing tool execution."""
-        from framework.tools.base_tool import BaseTool
+        from framework.tools.tool import Tool
 
         
         agent = TestServiceFactory.create_test_agent(**agent_kwargs)
@@ -641,7 +590,7 @@ class TestServiceFactory:
                 yield {"type": "stage_progress", "phase": f"{tool_name}_complete", "message": f"{tool_name} completed"}
                 yield {"result": f"Mock result from {tool_name}", "success": True}
             
-            tool = BaseTool(
+            tool = Tool(
                 func=mock_tool_func,
                 name=spec["name"],
                 description=spec["description"],

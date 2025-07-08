@@ -103,6 +103,7 @@ class AgentConfig(BaseAgentInfo):
     enable_reasoning: bool = DEFAULT_ENABLE_REASONING
     enable_reflection: bool = DEFAULT_ENABLE_REFLECTION
     enable_retrieval: bool = DEFAULT_ENABLE_RETRIEVAL
+    max_reflection_attempts: int = DEFAULT_MAX_REFLECTION_ATTEMPTS
     
     # Capability configurations - now properly included
     planning_config: Optional[PlanningConfig] = None

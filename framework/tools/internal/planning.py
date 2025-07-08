@@ -8,7 +8,7 @@ import json
 import uuid
 from typing import Optional, List, Dict, Any, AsyncGenerator
 
-from framework import tool, progress
+from framework import tool
 from framework.utils.serialization import safe_json_loads
 from framework.streaming.enhanced_logger import get_logger
 from framework.models.core_models import LLMParams
@@ -48,10 +48,6 @@ async def planning(
     if conversation_history:
         normalized_history = convert_to_openai_messages(conversation_history)
         conversation_text = format_conversation_history(normalized_history[-5:])  # Last 5 messages
-    
-    # Phase 1: Strategy Formulation
-    for chunk in progress("Formulating planning strategy...", container="planning", icon="lightbulb"):
-        yield chunk
     
     # Get planning configuration
     planning_config = agent.config.planning_config
@@ -100,13 +96,14 @@ async def planning(
     
     # Stream and collect response
     response_content = ""
-    async for chunk in completion_stream:
-        if chunk.choices and chunk.choices[0].delta.content:
-            response_content += chunk.choices[0].delta.content
-    
-    # Phase 2: Plan Validation
-    for chunk in progress("Validating and structuring plan...", container="planning", icon="check-circle"):
-        yield chunk
+    try:
+        if completion_stream:
+            async for chunk in completion_stream:
+                if chunk.choices and chunk.choices[0].delta.content:
+                    response_content += chunk.choices[0].delta.content
+    except Exception as e:
+        logger.error(f"Error streaming planning response: {e}")
+        response_content = ""
     
     # Parse and validate response
     logger.debug(f"Planning tool received response_content: '{response_content}'")
@@ -129,7 +126,6 @@ async def planning(
         }
     else:
         result = plan_data  # Use the fallback result
-    
     
     # Optimize plan steps (ensure they're properly formatted)
     if result["plan_steps"]:

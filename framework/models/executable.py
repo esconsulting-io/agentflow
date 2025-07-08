@@ -9,7 +9,7 @@ import uuid
 import time
 from abc import ABC, abstractmethod
 from datetime import datetime
-from typing import Any, Dict, List, Optional, AsyncGenerator, AsyncIterator
+from typing import Any, Dict, List, Optional, AsyncGenerator, AsyncIterator, Union
 from enum import Enum
 
 from .enums import ExecutionType
@@ -307,13 +307,28 @@ class Executable(ABC):
             full_result = []
             async_iter = self._do(input, context)
             async for event in async_iter:
-                # Control delta event emission based on stream parameter
+                # Control event emission based on stream and verbose parameters
                 if event.type == EventType.DELTA:
                     # Only emit delta events if streaming is enabled
                     if stream:
                         yield event
-                else:
-                    # Always emit non-delta events (START/END/ERROR from nested calls)
+                elif event.type == EventType.START:
+                    # Only emit start events if verbose is enabled
+                    if verbose:
+                        yield event
+                elif event.type == EventType.END:
+                    # Emit END events based on stream and verbose settings
+                    if stream:
+                        # When streaming, emit all END events
+                        yield event
+                    elif verbose:
+                        # When verbose=True but not streaming, emit all END events
+                        yield event
+                    elif event.call_id == call_id:
+                        # When not streaming and not verbose, only emit top-level END event
+                        yield event
+                elif event.type == EventType.ERROR:
+                    # Always emit ERROR events
                     yield event
                 
                 # Only collect delta content from this execution (not nested calls)

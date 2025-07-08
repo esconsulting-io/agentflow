@@ -8,7 +8,7 @@ import json
 import uuid
 from typing import Optional, List, Dict, Any, AsyncGenerator
 
-from framework import tool, progress
+from framework import tool
 from framework.utils.serialization import safe_json_loads
 from framework.streaming.enhanced_logger import get_logger
 from framework.models.core_models import LLMParams
@@ -49,10 +49,6 @@ async def reasoning(
         normalized_history = convert_to_openai_messages(conversation_history)
         conversation_text = format_conversation_history(normalized_history[-5:])
     
-    # Phase 2: Context Integration
-    for chunk in progress("Integrating plan steps and conversation context...", container="reasoning", icon="puzzle-piece"):
-        yield chunk
-    
     # Get reasoning configuration
     reasoning_config = agent.config.reasoning_config
     llm_config = reasoning_config.llm_config if reasoning_config else {}
@@ -71,10 +67,6 @@ async def reasoning(
     prompt_template = (reasoning_config.prompt_template 
                       if reasoning_config and reasoning_config.prompt_template 
                       else DEFAULT_REASONING_PROMPT)
-    
-    # Phase 3: Step-by-Step Reasoning
-    for chunk in progress("Performing step-by-step reasoning...", container="reasoning", icon="brain"):
-        yield chunk
     
     # Prepare LLM messages
     system_prompt = agent.system_prompt
@@ -109,9 +101,10 @@ async def reasoning(
     # Stream and collect response
     response_content = ""
     try:
-        async for chunk in completion_stream:
-            if chunk.choices and chunk.choices[0].delta.content:
-                response_content += chunk.choices[0].delta.content
+        if completion_stream:
+            async for chunk in completion_stream:
+                if chunk.choices and chunk.choices[0].delta.content:
+                    response_content += chunk.choices[0].delta.content
     except Exception as e:
         logger.error(f"Error streaming reasoning response: {e}")
         response_content = ""
@@ -132,13 +125,10 @@ async def reasoning(
             "reasoning_steps": reasoning_data.get("reasoning_steps", []),
             "key_insights": reasoning_data.get("key_insights", []),
             "conclusions": reasoning_data.get("conclusions", ""),
-            "confidence_level": reasoning_data.get("confidence_level", 0.5)
+            "confidence_level": reasoning_data.get("confidence_level", 0.0)
         }
     else:
         result = reasoning_data  # Use the fallback result
     
-    # Complete progress
-    for chunk in progress(f"Reasoning completed - {'Generated analysis' if result['reasoning_steps'] else 'No reasoning needed'}", container="reasoning", icon="check-circle"):
-        yield chunk
     
     yield result
