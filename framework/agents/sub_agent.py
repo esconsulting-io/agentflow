@@ -19,7 +19,7 @@ Key Features:
 
 import json
 import uuid
-from typing import Any, Dict, List, Optional, AsyncIterator, Type
+from typing import Any, Dict, List, Optional, AsyncIterator, Type, Tuple, Literal
 from functools import cached_property
 
 from pydantic import BaseModel, Field, create_model
@@ -113,13 +113,24 @@ class SubAgent(Agent):
     
     def _create_tool_schema(self) -> Type[BaseModel]:
         """
-        Create a Pydantic schema for sub-agent tool parameters.
+        Create enhanced tool schema for this sub-agent.
         
-        This generates a schema that includes the standard sub-agent parameters
-        plus any custom context description from the agent configuration.
+        This schema allows master agents to call this sub-agent as a tool.
+        Uses enhanced schema generation for better LLM guidance.
         """
-        # Get custom context description or use default
-        custom_context_desc = self.config.custom_instructions or self.config.additional_context
+        schema_model_name = f"{self.name.replace(' ', '_')}ToolInputModel"
+        
+        # Use enhanced schema generation for sub-agent context description
+        # Check various config sources for custom context description
+        custom_context_desc = None
+        if hasattr(self.config, 'custom_instructions') and self.config.custom_instructions:
+            custom_context_desc = self.config.custom_instructions
+        elif hasattr(self.config, 'additional_context') and self.config.additional_context:
+            if isinstance(self.config.additional_context, dict):
+                custom_context_desc = self.config.additional_context.get('context_description')
+            elif isinstance(self.config.additional_context, str):
+                custom_context_desc = self.config.additional_context
+        
         default_context_desc = (
             "REQUIRED. Relevant background or situational awareness from the broader "
             "user conversation that could help this specialized agent perform its task "
@@ -128,79 +139,128 @@ class SubAgent(Agent):
             "provide an empty string (\"\"). Consider including: conversation history, "
             "user preferences, previous results, or any other relevant background."
         )
-        context_description = custom_context_desc or default_context_desc
-        
-        # Create valid model name
-        schema_model_name = f"{self.name.replace(' ', '_')}ToolInputModel"
-        
-        # Define schema fields
-        fields: Dict[str, tuple] = {
-            "message": (
-                str,
-                Field(
-                    ...,
-                    description="The specific task, request, or question to delegate to this specialized agent."
-                )
-            ),
-            "additional_context": (
-                str,
-                Field(
-                    ...,
-                    description=context_description
-                )
-            ),
-            "conversation_id": (
-                Optional[str],
-                Field(default=None, description="The ID of the current conversation, if available.")
-            ),
-            "model": (
-                Optional[str],
-                Field(
-                    default=None,
-                    description="Override the default LLM model for this sub-agent call."
-                )
-            ),
-            "temperature": (
-                Optional[float],
-                Field(
-                    default=None,
-                    ge=0.0,
-                    le=2.0,
-                    description="Override the default temperature for this sub-agent call (value between 0.0 and 2.0)."
-                )
-            ),
-            "enable_planning": (
-                Optional[bool],
-                Field(
-                    default=None,
-                    description="Enable a pre-execution planning phase for complex tasks."
-                )
-            ),
-            "enable_reasoning": (
-                Optional[bool],
-                Field(
-                    default=None,
-                    description="Enable a post-tool execution thinking phase."
-                )
-            ),
-            "enable_reflection": (
-                Optional[bool],
-                Field(
-                    default=None,
-                    description="Enable a post-response self-critique phase."
-                )
-            ),
-            "enable_retrieval": (
-                Optional[bool],
-                Field(
-                    default=None,
-                    description="Enable retrieval (knowledge base auto-search) phase."
-                )
-            )
-        }
-        
+        final_context_description = custom_context_desc or default_context_desc
+
         try:
-            return create_model(schema_model_name, **fields)
+            # Define fields for the sub-agent tool input model
+            fields = {
+                "message": (
+                    str,
+                    Field(
+                        ...,
+                        description="The specific task, request, or question to delegate "
+                                   "to this specialized agent."
+                    )
+                ),
+                "additional_context": (
+                    str,
+                    Field(
+                        ...,
+                        description=final_context_description
+                    )
+                ),
+                "conversation_id": (
+                    Optional[str],
+                    Field(default=None, description="The ID of the current conversation, if available.")
+                ),
+                # === Overrides for Sub-Agent Execution ===
+                "model": (
+                    Optional[str],
+                    Field(
+                        default=None,
+                        description="Override the default LLM model for this sub-agent call. Valid values: gpt-4o, gpt-4o-mini, o3, o4-mini, gpt-4.1, gpt-4.1-mini, gpt-4.1-nano, gpt-4.5-preview"
+                    )
+                ),
+                "temperature": (
+                    Optional[float],
+                    Field(
+                        default=None,
+                        ge=0.0,
+                        le=2.0,
+                        description="Override the default temperature for this sub-agent call (value between 0.0 and 2.0)."
+                    )
+                ),
+                "enable_planning": (
+                    Optional[bool],
+                    Field(
+                        default=None,
+                        description="Enable a pre-execution planning phase for complex tasks. The agent will formulate a step-by-step plan before acting. Set to True to enable, False to disable."
+                    )
+                ),
+                "enable_reasoning": (
+                    Optional[bool],
+                    Field(
+                        default=None,
+                        description="Enable a post-tool execution thinking phase. The agent will analyze tool results and reflect on its progress before deciding on the next action. Set to True to enable, False to disable."
+                    )
+                ),
+                "enable_reflection": (
+                    Optional[bool],
+                    Field(
+                        default=None,
+                        description="Enable a post-response self-critique phase. The agent will evaluate its own answer for quality and accuracy, and attempt to refine it if necessary. Set to True to enable, False to disable."
+                    )
+                ),
+                "enable_retrieval": (
+                    Optional[bool],
+                    Field(
+                        default=None,
+                        description="Enable retrieval (knowledge base auto-search) phase."
+                    )
+                )
+            }
+            
+            # Create the model using enhanced schema generation approach
+            schema_model = create_model(schema_model_name, **fields)
+            
+            # Enhance the schema with additional metadata if possible
+            try:
+                from ..utils.schema_utils import create_enhanced_openai_schema
+                
+                # Create a mock function signature to generate enhanced OpenAI schema
+                def mock_sub_agent_function(
+                    message: str,
+                    additional_context: str,
+                    conversation_id: Optional[str] = None,
+                    model: Optional[str] = None,
+                    temperature: Optional[float] = None,
+                    enable_planning: Optional[bool] = None,
+                    enable_reasoning: Optional[bool] = None,
+                    enable_reflection: Optional[bool] = None,
+                    enable_retrieval: Optional[bool] = None
+                ):
+                    """Mock function for enhanced schema generation"""
+                    pass
+                
+                # Generate enhanced schema with descriptions
+                param_descriptions = {
+                    "message": "The specific task, request, or question to delegate to this specialized agent",
+                    "additional_context": final_context_description,
+                    "conversation_id": "The ID of the current conversation, if available",
+                    "model": "Override the default LLM model for this sub-agent call",
+                    "temperature": "Override the default temperature (0.0 to 2.0)",
+                    "enable_planning": "Enable pre-execution planning phase",
+                    "enable_reasoning": "Enable post-tool execution thinking phase", 
+                    "enable_reflection": "Enable post-response self-critique phase",
+                    "enable_retrieval": "Enable retrieval (knowledge base auto-search) phase"
+                }
+                
+                enhanced_schema = create_enhanced_openai_schema(
+                    mock_sub_agent_function,
+                    self.name,
+                    param_descriptions
+                )
+                
+                # Store enhanced schema on the model
+                schema_model.__enhanced_openai_schema__ = enhanced_schema  # type: ignore
+                
+                logger.debug(f"Generated enhanced schema for sub-agent '{self.name}' with rich type information")
+                
+            except Exception as schema_enhancement_error:
+                logger.debug(f"Enhanced schema generation failed for sub-agent '{self.name}', using standard schema: {schema_enhancement_error}")
+            
+            return schema_model
+            
         except Exception as e:
             logger.error(f"Failed to create tool schema for sub-agent '{self.name}': {e}")
             # Return a minimal schema as fallback
