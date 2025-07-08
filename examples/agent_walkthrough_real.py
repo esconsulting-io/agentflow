@@ -1520,6 +1520,213 @@ async def test_real_advanced_scenarios():
     print_result("Real dynamic tool selection successful")
 
 
+@measure_time
+async def test_real_developer_api_methods():
+    """Test all the new developer API methods with real OpenAI."""
+    print_section("REAL OPENAI - DEVELOPER API METHODS")
+    
+    # Create agent with all capabilities enabled
+    agent = Agent(
+        name="RealDevApiAgent",
+        enable_planning=True,
+        enable_retrieval=True,
+        enable_reasoning=True,
+        enable_reflection=True
+    )
+    
+    # Test 1: Bulk tool registration
+    print_test("Real developer API - Bulk tool registration")
+    
+    # Create some mock tools for testing
+    @tool
+    def real_mock_tool1(input_data: str) -> str:
+        """Real mock tool 1 for testing."""
+        return f"Real mock tool 1 processed: {input_data}"
+    
+    @tool
+    def real_mock_tool2(input_data: str) -> str:
+        """Real mock tool 2 for testing."""
+        return f"Real mock tool 2 processed: {input_data}"
+    
+    try:
+        # Test bulk registration
+        tools = [real_mock_tool1._tool, real_mock_tool2._tool]
+        agent.register_tools(tools)
+        
+        # Verify tools were registered
+        tool_names = agent.list_tools()
+        assert "real_mock_tool1" in tool_names
+        assert "real_mock_tool2" in tool_names
+        print_result("✅ Bulk tool registration with real OpenAI successful")
+    except Exception as e:
+        print_result(f"❌ Bulk tool registration failed: {e}")
+    
+    # Test 2: Individual capability methods with real OpenAI
+    print_test("Real developer API - Individual capability methods")
+    
+    test_query = "Explain the concept of artificial intelligence"
+    
+    try:
+        # Test plan method with real OpenAI
+        print_result("Testing plan() method with real OpenAI...")
+        plan_events = []
+        async for event in agent.plan(test_query):
+            plan_events.append(event)
+            if len(plan_events) >= 3:  # Limit for real API
+                break
+        
+        assert len(plan_events) > 0
+        print_result("✅ plan() method works with real OpenAI")
+        
+        # Test retrieve method with real OpenAI
+        print_result("Testing retrieve() method with real OpenAI...")
+        retrieve_events = []
+        async for event in agent.retrieve(test_query):
+            retrieve_events.append(event)
+            if len(retrieve_events) >= 3:  # Limit for real API
+                break
+        
+        assert len(retrieve_events) > 0
+        print_result("✅ retrieve() method works with real OpenAI")
+        
+        # Test reason method with real OpenAI
+        print_result("Testing reason() method with real OpenAI...")
+        reason_events = []
+        async for event in agent.reason(test_query):
+            reason_events.append(event)
+            if len(reason_events) >= 3:  # Limit for real API
+                break
+        
+        assert len(reason_events) > 0
+        print_result("✅ reason() method works with real OpenAI")
+        
+        # Test reflect method with real OpenAI
+        print_result("Testing reflect() method with real OpenAI...")
+        test_response = "AI is a field of computer science that focuses on creating systems that can perform tasks requiring human-like intelligence."
+        reflect_events = []
+        async for event in agent.reflect(test_response, test_query):
+            reflect_events.append(event)
+            if len(reflect_events) >= 3:  # Limit for real API
+                break
+        
+        assert len(reflect_events) > 0
+        print_result("✅ reflect() method works with real OpenAI")
+        
+        print_result("✅ All individual capability methods work with real OpenAI")
+        
+    except Exception as e:
+        print_result(f"❌ Individual capability methods failed: {e}")
+    
+    # Test 3: Developer API integration with real OpenAI workflows
+    print_test("Real developer API - Integration with workflows")
+    
+    try:
+        # Test using multiple developer API methods in sequence
+        workflow_agent = Agent(
+            name="WorkflowAgent",
+            enable_planning=True,
+            enable_reasoning=True,
+            enable_reflection=True
+        )
+        
+        # Register tools
+        workflow_agent.register_tools([real_mock_tool1._tool, real_mock_tool2._tool])
+        
+        # Create a workflow using the developer API
+        workflow_query = "Create a simple plan for learning Python"
+        
+        # Step 1: Plan
+        plan_result = None
+        async for event in workflow_agent.plan(workflow_query):
+            plan_result = event
+            break  # Just get the first event
+        
+        # Step 2: Reason about the plan
+        if plan_result:
+            reason_result = None
+            async for event in workflow_agent.reason(f"Analyze this plan: {plan_result}"):
+                reason_result = event
+                break  # Just get the first event
+        
+        # Step 3: Reflect on the reasoning
+        if reason_result:
+            reflect_result = None
+            async for event in workflow_agent.reflect(str(reason_result), workflow_query):
+                reflect_result = event
+                break  # Just get the first event
+        
+        print_result("✅ Developer API workflow integration successful")
+        
+    except Exception as e:
+        print_result(f"❌ Developer API workflow integration failed: {e}")
+    
+    # Test 4: Error handling with real OpenAI
+    print_test("Real developer API - Error handling")
+    
+    try:
+        # Test capability validation with real OpenAI
+        disabled_agent = Agent(
+            name="RealDisabledAgent",
+            enable_planning=False,
+            enable_retrieval=False,
+            enable_reasoning=False,
+            enable_reflection=False
+        )
+        
+        validation_passed = 0
+        
+        # Test plan validation with real OpenAI
+        try:
+            async for event in disabled_agent.plan(test_query):
+                break
+            print_result("❌ plan() should fail when disabled")
+        except ValueError as e:
+            if "not enabled" in str(e):
+                validation_passed += 1
+                print_result("✅ plan() validation works with real OpenAI")
+        
+        # Test retrieve validation with real OpenAI  
+        try:
+            async for event in disabled_agent.retrieve(test_query):
+                break
+            print_result("❌ retrieve() should fail when disabled")
+        except ValueError as e:
+            if "not enabled" in str(e):
+                validation_passed += 1
+                print_result("✅ retrieve() validation works with real OpenAI")
+        
+        if validation_passed >= 2:
+            print_result("✅ Error handling works correctly with real OpenAI")
+        else:
+            print_result(f"❌ Only {validation_passed}/2 validation tests passed")
+            
+    except Exception as e:
+        print_result(f"❌ Error handling test failed: {e}")
+    
+    # Test 5: Performance with real OpenAI
+    print_test("Real developer API - Performance")
+    
+    try:
+        # Test that developer API methods don't add significant overhead
+        start_time = time.time()
+        
+        # Quick capability method call
+        quick_events = []
+        async for event in agent.plan("What is 2+2?"):
+            quick_events.append(event)
+            if len(quick_events) >= 2:  # Limit for performance test
+                break
+        
+        api_time = time.time() - start_time
+        
+        print_result(f"✅ Developer API performance: {api_time:.2f}s for capability method")
+        
+    except Exception as e:
+        print_result(f"❌ Performance test failed: {e}")
+    
+    print_result("🎉 Real OpenAI developer API tests completed!")
+
+
 # ========================================
 # MAIN EXECUTION
 # ========================================
@@ -1553,6 +1760,7 @@ async def main():
         ("Enhanced error handling", test_real_enhanced_error_handling),
         ("Comprehensive integration", test_real_comprehensive_integration),
         ("Advanced scenarios", test_real_advanced_scenarios),
+        ("Developer API methods", test_real_developer_api_methods),
     ]
     
     passed_tests = []

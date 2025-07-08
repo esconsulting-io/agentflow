@@ -31,8 +31,8 @@ from ..llm.llm_service import LLMService, OpenAICompletionService
 from ..llm.retry_manager import RetryManager
 from ..services import ServiceRegistry
 from ..streaming.enhanced_logger import get_logger
-from ..utils.tool_utils import build_capability_tool_call, build_reflection_tool_call
-from ..utils.serialization import serialize_tool_result
+from ..utils.tool_utils import build_tool_call
+from ..utils.serialization import serialize_tool_result, json_serialize_fallback
 
 from core.config import (
     DEFAULT_AGENT_LLM_CONFIG, 
@@ -327,6 +327,16 @@ class Agent(Executable):
         # Register in ToolManager only (consolidated registry)
         self.tool_manager.register_tool(tool)
     
+    def register_tools(self, tools: List['Tool']) -> None:
+        """
+        Register multiple tools for this agent to use.
+        
+        Args:
+            tools: List of Tool instances to register
+        """
+        for tool in tools:
+            self.register_tool(tool)
+    
     def register_sub_agent(self, agent: 'Agent') -> None:
         """
         Register a sub-agent that this agent can call.
@@ -380,6 +390,16 @@ class Agent(Executable):
             logger.debug(f"Registered sub-agent '{agent.name}' as tool with agent '{self.name}'")
         else:
             logger.debug(f"Registered agent '{agent.name}' as sub-agent (not tool-callable) with agent '{self.name}'")
+    
+    def register_sub_agents(self, agents: List[Any]) -> None:
+        """
+        Register multiple sub-agents for this agent to use.
+        
+        Args:
+            agents: List of Agent or SubAgent instances to register as sub-agents
+        """
+        for agent in agents:
+            self.register_sub_agent(agent)
     
     def list_tools(self) -> List[str]:
         """List all registered tool names."""
@@ -439,25 +459,258 @@ class Agent(Executable):
             return [kb.name for kb in all_kbs]
         except ImportError:
             return []
-    
-    def get_knowledge_bases(self) -> list:
-        """
-        Get knowledge base objects available to this agent.
-        
-        Returns:
-            List of KnowledgeBase objects
-        """
-        try:
-            from ..knowledge.knowledge_base import KnowledgeBase
-            # If agent has specific KBs registered, return those
-            if self._registered_knowledge_bases:
-                return [KnowledgeBase.get(name) for name in self._registered_knowledge_bases]
-            
-            # Otherwise return all global KBs
-            return KnowledgeBase.list()
-        except ImportError:
-            return []
 
+    # --- Individual Capability Methods ---
+    
+    async def plan(self, query: str, conversation_history: Optional[List[Dict[str, Any]]] = None, call_id: Optional[str] = None) -> AsyncIterator[Event]:
+        """
+        Execute planning capability directly.
+        
+        Args:
+            query: The user query to plan for
+            conversation_history: Optional conversation history to include
+            call_id: Optional call ID to use for the planning execution
+            
+        Yields:
+            Events from planning execution
+            
+        Raises:
+            ValueError: If planning capability is not enabled
+        """
+        if not self.config.enable_planning:
+            raise ValueError(f"Planning capability is not enabled for agent '{self.name}'")
+        
+        # Build the planning tool call with provided or generated call_id
+        tool_call = build_tool_call(
+            tool_name="planning",
+            arguments={
+                "query": query,
+                "conversation_history": conversation_history or [],
+                "agent_name": self.name
+            },
+            call_id=call_id
+        )
+        
+        # Execute the planning tool
+        context = ExecutionContext(
+            call_id=call_id or f"planning_{uuid.uuid4().hex[:8]}",
+            parent_call_id=None,
+            root_call_id=None,
+            stream=True,
+            verbose=False,
+            conversation_id=f"planning_{uuid.uuid4().hex[:8]}",
+            message_id=f"planning_{uuid.uuid4().hex[:8]}",
+            conversation_history=conversation_history or []
+        )
+        
+        # Execute tool calls with unified handling
+        async for event in self._execute_tool_calls([tool_call], context):
+            yield event
+    
+    async def retrieve(self, query: str, conversation_history: Optional[List[Dict[str, Any]]] = None, call_id: Optional[str] = None) -> AsyncIterator[Event]:
+        """
+        Execute retrieval capability directly.
+        
+        Args:
+            query: The user query to retrieve information for
+            conversation_history: Optional conversation history to include
+            call_id: Optional call ID to use for the retrieval execution
+            
+        Yields:
+            Events from retrieval execution
+            
+        Raises:
+            ValueError: If retrieval capability is not enabled
+        """
+        if not self.config.enable_retrieval:
+            raise ValueError(f"Retrieval capability is not enabled for agent '{self.name}'")
+        
+        # Build the retrieval tool call with provided or generated call_id
+        tool_call = build_tool_call(
+            tool_name="retrieval",
+            arguments={
+                "query": query,
+                "conversation_history": conversation_history or [],
+                "agent_name": self.name
+            },
+            call_id=call_id
+        )
+        
+        # Execute the retrieval tool
+        context = ExecutionContext(
+            call_id=call_id or f"retrieval_{uuid.uuid4().hex[:8]}",
+            parent_call_id=None,
+            root_call_id=None,
+            stream=True,
+            verbose=False,
+            conversation_id=f"retrieval_{uuid.uuid4().hex[:8]}",
+            message_id=f"retrieval_{uuid.uuid4().hex[:8]}",
+            conversation_history=conversation_history or []
+        )
+        
+        # Execute tool calls with unified handling
+        async for event in self._execute_tool_calls([tool_call], context):
+            yield event
+    
+    async def reason(self, query: str, conversation_history: Optional[List[Dict[str, Any]]] = None, call_id: Optional[str] = None) -> AsyncIterator[Event]:
+        """
+        Execute reasoning capability directly.
+        
+        Args:
+            query: The user query to reason about
+            conversation_history: Optional conversation history to include
+            call_id: Optional call ID to use for the reasoning execution
+            
+        Yields:
+            Events from reasoning execution
+            
+        Raises:
+            ValueError: If reasoning capability is not enabled
+        """
+        if not self.config.enable_reasoning:
+            raise ValueError(f"Reasoning capability is not enabled for agent '{self.name}'")
+        
+        # Build the reasoning tool call with provided or generated call_id
+        tool_call = build_tool_call(
+            tool_name="reasoning",
+            arguments={
+                "query": query,
+                "conversation_history": conversation_history or [],
+                "agent_name": self.name
+            },
+            call_id=call_id
+        )
+        
+        # Execute the reasoning tool
+        context = ExecutionContext(
+            call_id=call_id or f"reasoning_{uuid.uuid4().hex[:8]}",
+            parent_call_id=None,
+            root_call_id=None,
+            stream=True,
+            verbose=False,
+            conversation_id=f"reasoning_{uuid.uuid4().hex[:8]}",
+            message_id=f"reasoning_{uuid.uuid4().hex[:8]}",
+            conversation_history=conversation_history or []
+        )
+        
+        # Execute tool calls with unified handling
+        async for event in self._execute_tool_calls([tool_call], context):
+            yield event
+    
+    async def reflect(self, response: str, original_query: str, conversation_history: Optional[List[Dict[str, Any]]] = None, call_id: Optional[str] = None) -> AsyncIterator[Event]:
+        """
+        Execute reflection capability directly.
+        
+        Args:
+            response: The response to reflect on
+            original_query: The original user query
+            conversation_history: Optional conversation history to include
+            call_id: Optional call ID to use for the reflection execution
+            
+        Yields:
+            Events from reflection execution
+            
+        Raises:
+            ValueError: If reflection capability is not enabled
+        """
+        if not self.config.enable_reflection:
+            raise ValueError(f"Reflection capability is not enabled for agent '{self.name}'")
+        
+        # Build the reflection tool call with provided or generated call_id
+        tool_call = build_tool_call(
+            tool_name="reflection",
+            arguments={
+                "response": response,
+                "original_query": original_query,
+                "conversation_history": conversation_history or [],
+                "agent_name": self.name
+            },
+            call_id=call_id
+        )
+        
+        # Execute the reflection tool
+        context = ExecutionContext(
+            call_id=call_id or f"reflection_{uuid.uuid4().hex[:8]}",
+            parent_call_id=None,
+            root_call_id=None,
+            stream=True,
+            verbose=False,
+            conversation_id=f"reflection_{uuid.uuid4().hex[:8]}",
+            message_id=f"reflection_{uuid.uuid4().hex[:8]}",
+            conversation_history=conversation_history or []
+        )
+        
+        # Execute tool calls with unified handling
+        async for event in self._execute_tool_calls([tool_call], context):
+            yield event
+    
+    async def call_tool(self, 
+                       tool_or_name: Union[str, 'Tool'],
+                       arguments: Dict[str, Any],
+                       context: Optional[ExecutionContext] = None) -> AsyncIterator[Event]:
+        """
+        Call a tool directly and stream its events.
+        
+        Args:
+            tool_or_name: Either a tool name (str) for registered tools, or a Tool object
+            arguments: Dictionary of arguments to pass to the tool
+            context: Optional execution context (creates minimal one if not provided)
+            
+        Yields:
+            Events from tool execution
+            
+        Examples:
+            # Using registered tool by name
+            async for event in agent.call_tool("calculator", {"operation": "add", "a": 5, "b": 3}):
+                print(event)
+                
+            # Using tool object directly
+            tool = Tool(name="my_tool", func=lambda x: x * 2)
+            async for event in agent.call_tool(tool, {"x": 5}):
+                print(event)
+        """
+        # Ensure initialized
+        self._ensure_initialized()
+        
+        # Handle both tool object and tool name
+        if isinstance(tool_or_name, str):
+            # Look up registered tool by name
+            tool = self.tool_manager.get_tool(tool_or_name)
+            if tool is None:
+                raise ValueError(f"Tool '{tool_or_name}' not found. Available tools: {self.list_tools()}")
+            tool_name = tool_or_name
+        else:
+            # Use tool object directly
+            tool = tool_or_name
+            tool_name = tool.name
+        
+        # Create minimal context if not provided
+        if context is None:
+            context = ExecutionContext(
+                call_id=f"tool_{uuid.uuid4().hex[:8]}",
+                parent_call_id=None,
+                root_call_id=None,
+                stream=True,
+                verbose=False,
+                conversation_id=f"tool_{uuid.uuid4().hex[:8]}",
+                message_id=f"tool_{uuid.uuid4().hex[:8]}",
+                conversation_history=[]
+            )
+        
+        # Call the tool directly via run() - let errors bubble up
+        async for event in tool.run(
+            input=json.dumps(arguments, default=json_serialize_fallback),
+            call_id=f"tool_{tool_name}_{uuid.uuid4().hex[:8]}",
+            parent_call_id=context.call_id,
+            root_call_id=context.root_call_id,
+            stream=context.stream,
+            verbose=context.verbose,
+            conversation_id=context.conversation_id,
+            message_id=context.message_id,
+            conversation_history=getattr(context, 'conversation_history', [])
+        ):
+            yield event
+    
     async def call_sub_agent(self, 
                             agent_name: str,
                             message: str,
@@ -888,33 +1141,23 @@ class Agent(Executable):
         # 1. PRE-CONVERSATION PHASE
         # Execute retrieval if enabled
         if self.config.enable_retrieval:
-            retrieval_tool_call = build_capability_tool_call(
-                capability_name="retrieval",
-                query=input,
-                conversation_history=context.conversation_history[-10:],
-                agent_name=self.name
-            )
-            
-            # Execute retrieval and add to conversation history (just like regular tools)
-            async for event in self._execute_tool_calls([retrieval_tool_call], context):
+            # Create call ID for retrieval capability
+            retrieval_call_id = f"retrieval_{uuid.uuid4().hex[:8]}"
+            # Use the new developer API method
+            async for event in self.retrieve(input, context.conversation_history[-10:], call_id=retrieval_call_id):
                 yield event
         
         # Execute planning if enabled  
         if self.config.enable_planning:
-            planning_tool_call = build_capability_tool_call(
-                capability_name="planning",
-                query=input,
-                conversation_history=context.conversation_history[-10:],  # Now includes retrieval results!
-                agent_name=self.name
-            )
-            
-            # Execute planning and add to conversation history
+            # Create call ID for planning capability
+            planning_call_id = f"planning_{uuid.uuid4().hex[:8]}"
+            # Use the new developer API method
             planning_result = None
-            async for event in self._execute_tool_calls([planning_tool_call], context):
+            async for event in self.plan(input, context.conversation_history[-10:], call_id=planning_call_id):
                 yield event
                 # Capture planning result for early termination check
                 if (event.type == EventType.DELTA and 
-                    event.call_id == planning_tool_call["id"] and
+                    event.call_id == planning_call_id and
                     isinstance(event.content, dict)):
                     planning_result = event.content
             
@@ -977,15 +1220,10 @@ class Agent(Executable):
                                            if tc["function"]["name"] not in CAPABILITY_TOOLS]
                     
                     if non_capability_tools:
-                        reasoning_tool_call = build_capability_tool_call(
-                            capability_name="reasoning",
-                            query=input,
-                            conversation_history=context.conversation_history[-10:],
-                            agent_name=self.name
-                        )
-                        
-                        # Execute reasoning tool
-                        async for event in self._execute_tool_calls([reasoning_tool_call], context):
+                        # Create call ID for reasoning capability
+                        reasoning_call_id = f"reasoning_{uuid.uuid4().hex[:8]}"
+                        # Use the new developer API method
+                        async for event in self.reason(input, context.conversation_history[-10:], call_id=reasoning_call_id):
                             yield event
                 
                 # Continue conversation loop with tool results
@@ -1003,19 +1241,14 @@ class Agent(Executable):
                 if self.config.enable_reflection and reflection_attempts < max_reflection_attempts:
                     reflection_attempts += 1
                     
-                    reflection_tool_call = build_reflection_tool_call(
-                        response=content_buffer,
-                        original_query=input,
-                        conversation_history=context.conversation_history[-10:],
-                        agent_name=self.name
-                    )
-                    
-                    # Execute reflection tool and capture result (consistent with retrieval)
-                    async for event in self._execute_tool_calls([reflection_tool_call], context):
+                    # Create call ID for reflection capability
+                    reflection_call_id = f"reflection_{uuid.uuid4().hex[:8]}"
+                    # Use the new developer API method
+                    async for event in self.reflect(content_buffer, input, context.conversation_history[-10:], call_id=reflection_call_id):
                         yield event  # Always return reflection response to client
                         # Capture reflection result for adequacy check
                         if (event.type == EventType.DELTA and 
-                            event.call_id == reflection_tool_call["id"] and
+                            event.call_id == reflection_call_id and
                             isinstance(event.content, dict)):
                             reflection_result = event.content
                 

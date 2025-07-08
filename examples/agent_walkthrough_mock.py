@@ -350,7 +350,7 @@ async def test_tool_agent_integration():
     assert "simple_calculator" in tool_names
     print_result(f"Registered tools: {tool_names}")
     
-    # Test 2: Tool execution via agent
+    # Test 2: Tool execution via agent LLM")
     print_test("Tool execution via agent LLM")
     events = await collect_events(agent.run(
         input="Please calculate 15 + 27 for me",
@@ -1586,6 +1586,225 @@ async def test_performance_enhancements():
     print_result(f"Retry logic: {retry_time:.4f}s for 5 iterations")
 
 
+async def test_developer_api_methods():
+    """Test all the new developer API methods."""
+    print_section("DEVELOPER API METHODS")
+    
+    # Create agent with all capabilities enabled
+    agent = Agent(
+        name="DevApiAgent",
+        enable_planning=True,
+        enable_retrieval=True,
+        enable_reasoning=True,
+        enable_reflection=True
+    )
+    
+    # Test 1: Bulk tool registration
+    print_test("Developer API - Bulk tool registration")
+    
+    # Create some mock tools for testing
+    @tool
+    def mock_tool1(input_data: str) -> str:
+        """Mock tool 1 for testing."""
+        return f"Mock tool 1 processed: {input_data}"
+    
+    @tool
+    def mock_tool2(input_data: str) -> str:
+        """Mock tool 2 for testing."""
+        return f"Mock tool 2 processed: {input_data}"
+    
+    try:
+        # Test bulk registration
+        tools = [mock_tool1._tool, mock_tool2._tool]
+        agent.register_tools(tools)
+        
+        # Verify tools were registered
+        tool_names = agent.list_tools()
+        assert "mock_tool1" in tool_names
+        assert "mock_tool2" in tool_names
+        print_result("Bulk tool registration successful")
+    except Exception as e:
+        print_result(f"Bulk tool registration failed: {e}", success=False)
+    
+    # Test 2: Individual capability methods
+    print_test("Developer API - Individual capability methods")
+    
+    test_query = "What are the benefits of renewable energy?"
+    
+    try:
+        # Test plan method
+        print_result("Testing plan() method...")
+        plan_events = []
+        async for event in agent.plan(test_query):
+            plan_events.append(event)
+        
+        assert len(plan_events) > 0
+        print_result("✅ plan() method works correctly")
+        
+        # Test retrieve method
+        print_result("Testing retrieve() method...")
+        retrieve_events = []
+        async for event in agent.retrieve(test_query):
+            retrieve_events.append(event)
+        
+        assert len(retrieve_events) > 0
+        print_result("✅ retrieve() method works correctly")
+        
+        # Test reason method
+        print_result("Testing reason() method...")
+        reason_events = []
+        async for event in agent.reason(test_query):
+            reason_events.append(event)
+        
+        assert len(reason_events) > 0
+        print_result("✅ reason() method works correctly")
+        
+        # Test reflect method
+        print_result("Testing reflect() method...")
+        test_response = "Renewable energy has many benefits including environmental protection and cost savings."
+        reflect_events = []
+        async for event in agent.reflect(test_response, test_query):
+            reflect_events.append(event)
+        
+        assert len(reflect_events) > 0
+        print_result("✅ reflect() method works correctly")
+        
+        print_result("All individual capability methods work correctly")
+        
+    except Exception as e:
+        print_result(f"Individual capability methods failed: {e}", success=False)
+    
+    # Test 3: Capability validation
+    print_test("Developer API - Capability validation")
+    
+    # Create agent with capabilities disabled
+    disabled_agent = Agent(
+        name="DisabledAgent",
+        enable_planning=False,
+        enable_retrieval=False,
+        enable_reasoning=False,
+        enable_reflection=False
+    )
+    
+    try:
+        # Test that disabled capabilities raise appropriate errors
+        validation_passed = 0
+        
+        # Test plan validation
+        try:
+            async for event in disabled_agent.plan(test_query):
+                break
+            print_result("❌ plan() should fail when disabled")
+        except ValueError as e:
+            if "not enabled" in str(e):
+                validation_passed += 1
+                print_result("✅ plan() properly validates capability is enabled")
+        
+        # Test retrieve validation
+        try:
+            async for event in disabled_agent.retrieve(test_query):
+                break
+            print_result("❌ retrieve() should fail when disabled")
+        except ValueError as e:
+            if "not enabled" in str(e):
+                validation_passed += 1
+                print_result("✅ retrieve() properly validates capability is enabled")
+        
+        # Test reason validation
+        try:
+            async for event in disabled_agent.reason(test_query):
+                break
+            print_result("❌ reason() should fail when disabled")
+        except ValueError as e:
+            if "not enabled" in str(e):
+                validation_passed += 1
+                print_result("✅ reason() properly validates capability is enabled")
+        
+        # Test reflect validation
+        try:
+            async for event in disabled_agent.reflect("test response", test_query):
+                break
+            print_result("❌ reflect() should fail when disabled")
+        except ValueError as e:
+            if "not enabled" in str(e):
+                validation_passed += 1
+                print_result("✅ reflect() properly validates capability is enabled")
+        
+        if validation_passed == 4:
+            print_result("All capability validation tests passed")
+        else:
+            print_result(f"Only {validation_passed}/4 capability validation tests passed", success=False)
+            
+    except Exception as e:
+        print_result(f"Capability validation tests failed: {e}", success=False)
+    
+    # Test 4: Sub-agent registration
+    print_test("Developer API - Sub-agent registration")
+    
+    try:
+        # Create mock sub-agents
+        from framework.agents.sub_agent import SubAgent
+        
+        sub_agent1 = SubAgent(name="SubAgent1", description="Test sub-agent 1")
+        sub_agent2 = SubAgent(name="SubAgent2", description="Test sub-agent 2")
+        
+        # Test bulk sub-agent registration
+        sub_agents = [sub_agent1, sub_agent2]
+        agent.register_sub_agents(sub_agents)
+        
+        # Verify sub-agents were registered
+        sub_agent_names = agent.list_sub_agents()
+        assert "SubAgent1" in sub_agent_names
+        assert "SubAgent2" in sub_agent_names
+        print_result("Bulk sub-agent registration successful")
+        
+    except Exception as e:
+        print_result(f"Sub-agent registration failed: {e}", success=False)
+    
+    # Test 5: Direct tool calling
+    print_test("Developer API - Direct tool calling")
+    
+    try:
+        # Test 1: Using registered tool by name
+        tool_events = []
+        async for event in agent.call_tool("mock_tool1", {"input_data": "test data"}):
+            tool_events.append(event)
+        
+        assert len(tool_events) > 0
+        print_result("✅ call_tool(tool_name, args) method works correctly")
+        
+        # Test 2: Using tool object directly (without registration)
+        from framework.tools.tool import Tool
+        direct_tool = Tool(
+            name="direct_tool",
+            func=lambda x: f"Direct result: {x}",
+            description="A tool used directly without registration"
+        )
+        
+        direct_events = []
+        async for event in agent.call_tool(direct_tool, {"x": "test input"}):
+            direct_events.append(event)
+        
+        assert len(direct_events) > 0
+        print_result("✅ call_tool(tool_object, args) method works correctly")
+        
+        # Test 3: Error handling for non-existent tool name
+        try:
+            async for event in agent.call_tool("non_existent_tool", {"data": "test"}):
+                break
+            print_result("❌ call_tool() should fail for non-existent tool")
+        except ValueError as e:
+            if "not found" in str(e):
+                print_result("✅ call_tool() properly validates tool existence")
+            else:
+                print_result(f"❌ Unexpected error: {e}")
+        
+        print_result("Direct tool calling successful")
+        
+    except Exception as e:
+        print_result(f"Direct tool calling failed: {e}", success=False)
+
+
 # ========================================
 # MAIN EXECUTION
 # ========================================
@@ -1630,6 +1849,7 @@ async def main():
         await test_comprehensive_integration()
         await test_schema_utilities_comprehensive()
         await test_performance_enhancements()
+        await test_developer_api_methods() # Added this line
         
         # Summary
         print_section("MOCK TEST SUMMARY", "=")
@@ -1658,6 +1878,7 @@ async def main():
         print("   • Comprehensive integration ✅")
         print("   • Schema utilities ✅")
         print("   • Performance enhancements ✅")
+        print("   • Developer API methods ✅") # Added this line
         
         print(f"\n🎉 Agent Framework core mechanics validated!")
         print("💡 Run 'python agent_walkthrough_real.py' for comprehensive OpenAI integration tests")
