@@ -96,6 +96,23 @@ class MockLLMService:
         """Get intelligent response based on conversation context."""
         if not messages:
             return self.default_responses[0], None
+        
+        # Check if there are tool results in recent messages
+        # This prevents infinite loops by providing final responses after tool calls
+        for msg in reversed(messages):
+            if msg.get("role") == "tool":
+                # Found a tool result, provide a final response based on the tool result
+                tool_name = msg.get("name", "")
+                tool_content = msg.get("content", "")
+                
+                if "simple_calculator" in tool_name or "math" in tool_name:
+                    return f"Great! I've calculated the result for you: {tool_content}. The calculation is complete.", None
+                elif "weather" in tool_name:
+                    return f"Here's the weather information: {tool_content}. Is there anything else you'd like to know?", None
+                elif "data_analyzer" in tool_name:
+                    return f"I've analyzed the data for you: {tool_content}. The analysis is complete.", None
+                else:
+                    return f"I've successfully executed the {tool_name} tool. The result is: {tool_content}", None
             
         # Get the last user message
         last_message = None
