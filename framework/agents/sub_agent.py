@@ -113,15 +113,14 @@ class SubAgent(Agent):
     
     def _create_tool_schema(self) -> Type[BaseModel]:
         """
-        Create enhanced tool schema for this sub-agent.
+        Create tool schema for this sub-agent.
         
         This schema allows master agents to call this sub-agent as a tool.
-        Uses enhanced schema generation for better LLM guidance.
+        Uses direct field definition for clean, maintainable code.
         """
         schema_model_name = f"{self.name.replace(' ', '_')}ToolInputModel"
         
-        # Use enhanced schema generation for sub-agent context description
-        # Check various config sources for custom context description
+        # Get custom context description from config
         custom_context_desc = None
         if hasattr(self.config, 'custom_instructions') and self.config.custom_instructions:
             custom_context_desc = self.config.custom_instructions
@@ -142,7 +141,7 @@ class SubAgent(Agent):
         final_context_description = custom_context_desc or default_context_desc
 
         try:
-            # Define fields for the sub-agent tool input model
+            # Define fields directly - clean, maintainable approach
             fields = {
                 "message": (
                     str,
@@ -163,7 +162,6 @@ class SubAgent(Agent):
                     Optional[str],
                     Field(default=None, description="The ID of the current conversation, if available.")
                 ),
-                # === Overrides for Sub-Agent Execution ===
                 "model": (
                     Optional[str],
                     Field(
@@ -210,54 +208,10 @@ class SubAgent(Agent):
                 )
             }
             
-            # Create the model using enhanced schema generation approach
+            # Create the model directly - no mock functions needed
             schema_model = create_model(schema_model_name, **fields)
             
-            # Enhance the schema with additional metadata if possible
-            try:
-                from ..utils.schema_utils import create_enhanced_openai_schema
-                
-                # Create a mock function signature to generate enhanced OpenAI schema
-                def mock_sub_agent_function(
-                    message: str,
-                    additional_context: str,
-                    conversation_id: Optional[str] = None,
-                    model: Optional[str] = None,
-                    temperature: Optional[float] = None,
-                    enable_planning: Optional[bool] = None,
-                    enable_reasoning: Optional[bool] = None,
-                    enable_reflection: Optional[bool] = None,
-                    enable_retrieval: Optional[bool] = None
-                ):
-                    """Mock function for enhanced schema generation"""
-                    pass
-                
-                # Generate enhanced schema with descriptions
-                param_descriptions = {
-                    "message": "The specific task, request, or question to delegate to this specialized agent",
-                    "additional_context": final_context_description,
-                    "conversation_id": "The ID of the current conversation, if available",
-                    "model": "Override the default LLM model for this sub-agent call",
-                    "temperature": "Override the default temperature (0.0 to 2.0)",
-                    "enable_planning": "Enable pre-execution planning phase",
-                    "enable_reasoning": "Enable post-tool execution thinking phase", 
-                    "enable_reflection": "Enable post-response self-critique phase",
-                    "enable_retrieval": "Enable retrieval (knowledge base auto-search) phase"
-                }
-                
-                enhanced_schema = create_enhanced_openai_schema(
-                    mock_sub_agent_function,
-                    self.name,
-                    param_descriptions
-                )
-                
-                # Store enhanced schema on the model
-                schema_model.__enhanced_openai_schema__ = enhanced_schema  # type: ignore
-                
-                logger.debug(f"Generated enhanced schema for sub-agent '{self.name}' with rich type information")
-                
-            except Exception as schema_enhancement_error:
-                logger.debug(f"Enhanced schema generation failed for sub-agent '{self.name}', using standard schema: {schema_enhancement_error}")
+            logger.debug(f"Generated clean schema for sub-agent '{self.name}' using direct field definition")
             
             return schema_model
             

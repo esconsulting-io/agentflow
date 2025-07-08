@@ -12,8 +12,10 @@ from typing import Any, Dict, List, Optional, Callable, AsyncIterator, Type, get
 from pydantic import BaseModel, Field, create_model
 
 from ..models.executable import Executable, Event, ExecutionContext
-from ..models.enums import ExecutionType
+from ..models.enums import ExecutionType, RetryStrategy
 from ..streaming.enhanced_logger import get_logger
+from ..utils.schema_utils import create_enhanced_pydantic_model_from_signature
+from ..llm.retry_manager import RetryManager
 
 logger = get_logger()
 
@@ -24,10 +26,11 @@ class Tool(Executable):
     
     This class provides tool-specific functionality:
     - Function wrapping and execution
-    - Schema generation from function signatures
+    - Enhanced schema generation with rich type information
     - OpenAI function calling format
     - Tool registration with agents
     - Parameter validation and parsing
+    - Retry logic and error handling
     """
     
     # Default icon for all tools
@@ -42,6 +45,13 @@ class Tool(Executable):
         group: Optional[str] = None,
         examples: Optional[List[Dict[str, Any]]] = None,
         param_descriptions: Optional[Dict[str, str]] = None,
+        # Retry configuration
+        retry_strategy: Optional[RetryStrategy] = None,
+        max_retries: Optional[int] = None,
+        retry_delay: Optional[float] = None,
+        backoff_factor: Optional[float] = None,
+        retry_on_exceptions: Optional[List[Type[Exception]]] = None,
+        max_retry_time: Optional[float] = None,
         **kwargs
     ):
         """
@@ -55,6 +65,12 @@ class Tool(Executable):
             group: Group for organization
             examples: Usage examples
             param_descriptions: Parameter descriptions for schema generation
+            retry_strategy: Retry strategy (NONE, FIXED, EXPONENTIAL)
+            max_retries: Maximum number of retry attempts
+            retry_delay: Initial delay between retries in seconds
+            backoff_factor: Multiplier for exponential backoff
+            retry_on_exceptions: Specific exceptions that trigger retries
+            max_retry_time: Maximum total time to spend retrying
             **kwargs: Additional arguments passed to Executable
         """
         # Initialize Executable with shared functionality
@@ -71,6 +87,14 @@ class Tool(Executable):
         self.examples = examples or []
         self.param_descriptions = param_descriptions or {}
         
+        # Retry configuration
+        self.retry_strategy = retry_strategy or RetryStrategy.NONE
+        self.max_retries = max_retries if max_retries is not None else 3
+        self.retry_delay = retry_delay if retry_delay is not None else 0.5
+        self.backoff_factor = backoff_factor if backoff_factor is not None else 2.0
+        self.retry_on_exceptions = retry_on_exceptions
+        self.max_retry_time = max_retry_time
+        
         # Validate function
         if self.func is None:
             raise ValueError("Tool requires a function")
@@ -78,19 +102,37 @@ class Tool(Executable):
         # Analyze function
         self._is_async = inspect.iscoroutinefunction(self.func)
         
-        # Generate schema from function signature
-        self.args_schema = self._generate_schema_from_signature()
-    
-    def _generate_schema_from_signature(self) -> Optional[Type]:
-        """
-        Generate a Pydantic schema from function signature and type hints.
+        # Generate enhanced schema from function signature
+        self.args_schema = self._generate_enhanced_schema()
         
-        This is tool-specific functionality for converting function signatures
-        into structured schemas that can be used by LLMs.
+        # Setup retry configuration
+        self._retry_config = self._setup_retry_config()
+    
+    def _generate_enhanced_schema(self) -> Optional[Type]:
+        """
+        Generate enhanced Pydantic schema using the schema utilities.
+        
+        This uses the enhanced schema generation that includes rich type information,
+        constraints, enum handling, and better descriptions.
         """
         if not self.func:
             return None
             
+        try:
+            return create_enhanced_pydantic_model_from_signature(
+                func=self.func,
+                func_name=self.func.__name__,
+                param_descriptions=self.param_descriptions
+            )
+        except Exception as e:
+            logger.warning(f"Failed to generate enhanced schema for tool '{self.name}': {e}")
+            # Fallback to basic schema generation
+            return self._generate_basic_schema()
+    
+    def _generate_basic_schema(self) -> Optional[Type]:
+        """
+        Fallback basic schema generation if enhanced schema fails.
+        """
         try:
             sig = inspect.signature(self.func)
             type_hints = get_type_hints(self.func)
@@ -102,7 +144,6 @@ class Tool(Executable):
                 if param_name in ('self', 'cls'):
                     continue
                 if param.kind in (param.VAR_POSITIONAL, param.VAR_KEYWORD):
-                    # Skip *args and **kwargs parameters
                     continue
                 
                 # Get type annotation
@@ -110,10 +151,8 @@ class Tool(Executable):
                 
                 # Handle default values
                 if param.default == param.empty:
-                    # Required parameter
                     field_info = Field(description=self.param_descriptions.get(param_name, ""))
                 else:
-                    # Optional parameter with default
                     field_info = Field(
                         default=param.default,
                         description=self.param_descriptions.get(param_name, "")
@@ -126,8 +165,22 @@ class Tool(Executable):
             return create_model(model_name, **fields)
         
         except Exception as e:
-            logger.warning(f"Failed to generate schema for tool '{self.name}' function '{self.func.__name__}': {e}")
+            logger.error(f"Failed to generate even basic schema for tool '{self.name}': {e}")
             return None
+    
+    def _setup_retry_config(self) -> Dict[str, Any]:
+        """Setup retry configuration using RetryManager."""
+        # Handle None case for retry_on_exceptions
+        retry_exceptions = self.retry_on_exceptions if self.retry_on_exceptions is not None else []
+        
+        return RetryManager.configure_retry(
+            strategy=self.retry_strategy,
+            max_retries=self.max_retries,
+            retry_delay=self.retry_delay,
+            backoff_factor=self.backoff_factor,
+            retry_on_exceptions=retry_exceptions,
+            max_retry_time=self.max_retry_time
+        )
     
     def validate_parameters(self, args: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -151,7 +204,14 @@ class Tool(Executable):
             validated_model = self.args_schema(**args)
             return validated_model.model_dump()
         except Exception as validation_error:
-            # Create detailed error message
+            # Create detailed error message with enhanced context
+            error_context = {
+                "tool_name": self.name,
+                "function_name": self.func.__name__ if self.func else "unknown",
+                "provided_args": args,
+                "validation_error": str(validation_error)
+            }
+            
             if "missing" in str(validation_error).lower():
                 required_fields = [
                     name for name, field in self.args_schema.model_fields.items() 
@@ -159,16 +219,36 @@ class Tool(Executable):
                 ]
                 provided_fields = list(args.keys())
                 missing_fields = [f for f in required_fields if f not in provided_fields]
+                error_context.update({
+                    "error_type": "missing_parameters",
+                    "missing_fields": missing_fields,
+                    "required_fields": required_fields,
+                    "provided_fields": provided_fields
+                })
                 error_details = f"Missing required parameters: {missing_fields}. Required: {required_fields}, Provided: {provided_fields}"
+                
             elif "extra" in str(validation_error).lower():
                 allowed_fields = list(self.args_schema.model_fields.keys())
                 provided_fields = list(args.keys())
                 extra_fields = [f for f in provided_fields if f not in allowed_fields]
+                error_context.update({
+                    "error_type": "unexpected_parameters", 
+                    "extra_fields": extra_fields,
+                    "allowed_fields": allowed_fields,
+                    "provided_fields": provided_fields
+                })
                 error_details = f"Unexpected parameters: {extra_fields}. Allowed: {allowed_fields}, Provided: {provided_fields}"
+                
             else:
+                error_context["error_type"] = "validation_error"
                 error_details = str(validation_error)
             
-            raise ValueError(f"Parameter validation failed for tool '{self.name}': {error_details}")
+            # Create enhanced error with context
+            enhanced_error = ValueError(f"Parameter validation failed for tool '{self.name}': {error_details}")
+            enhanced_error.error_context = error_context  # type: ignore
+            
+            logger.error(f"Parameter validation failed for tool '{self.name}'", extra=error_context)
+            raise enhanced_error
     
     def get_parameter_info(self) -> Dict[str, Any]:
         """
@@ -191,9 +271,15 @@ class Tool(Executable):
         
         return {
             "tool_name": self.name,
+            "function_name": self.func.__name__ if self.func else "unknown",
             "parameters": param_info,
             "total_params": len(param_info),
-            "required_params": sum(1 for info in param_info.values() if info["required"])
+            "required_params": sum(1 for info in param_info.values() if info["required"]),
+            "retry_config": {
+                "strategy": self.retry_strategy.value if self.retry_strategy else "none",
+                "max_retries": self.max_retries,
+                "retry_enabled": self._retry_config["retry_enabled"]
+            }
         }
     
     def get_examples(self) -> List[Dict[str, Any]]:
@@ -209,20 +295,24 @@ class Tool(Executable):
         try:
             # Convert Pydantic schema to OpenAI format
             if self.args_schema:
-                schema_dict = self.args_schema.model_json_schema()
-                # Clean up the schema for OpenAI
-                properties = schema_dict.get("properties", {})
-                required = schema_dict.get("required", [])
-                
-                # Remove Pydantic-specific fields
-                for prop_name, prop_def in properties.items():
-                    prop_def.pop("title", None)
-                
-                parameters = {
-                    "type": "object",
-                    "properties": properties,
-                    "required": required
-                }
+                # Try to use enhanced schema if available
+                if hasattr(self.args_schema, '__enhanced_openai_schema__'):
+                    parameters = self.args_schema.__enhanced_openai_schema__
+                else:
+                    # Fallback to standard schema conversion
+                    schema_dict = self.args_schema.model_json_schema()
+                    properties = schema_dict.get("properties", {})
+                    required = schema_dict.get("required", [])
+                    
+                    # Remove Pydantic-specific fields
+                    for prop_name, prop_def in properties.items():
+                        prop_def.pop("title", None)
+                    
+                    parameters = {
+                        "type": "object",
+                        "properties": properties,
+                        "required": required
+                    }
             else:
                 parameters = {
                     "type": "object",
@@ -278,6 +368,50 @@ class Tool(Executable):
         """Tools have TOOL role."""
         return ExecutionType.TOOL
     
+    async def _execute_with_retry(self, validated_args: Dict[str, Any]) -> Any:
+        """Execute the function with retry logic."""
+        async def execute_function():
+            # Check function signature to see if it accepts parameters
+            sig = inspect.signature(self.func)
+            params = [p for p in sig.parameters.values() if p.name not in ('self', 'cls')]
+            
+            # Execute function
+            if self._is_async:
+                if len(params) == 0:
+                    return await self.func()
+                else:
+                    return await self.func(**validated_args)
+            else:
+                if len(params) == 0:
+                    return self.func()
+                else:
+                    return self.func(**validated_args)
+        
+        # Execute with retry if enabled
+        if self._retry_config["retry_enabled"]:
+            try:
+                return await RetryManager.execute_with_retry(
+                    execute_function,
+                    self._retry_config
+                )
+            except Exception as e:
+                # Enhance error with tool context
+                error_context = {
+                    "tool_name": self.name,
+                    "function_name": self.func.__name__ if self.func else "unknown",
+                    "retry_attempts": self._retry_config.get("max_attempts", 1) - 1,
+                    "retry_strategy": self.retry_strategy.value if self.retry_strategy else "none"
+                }
+                
+                enhanced_error = type(e)(f"Tool '{self.name}' failed after retries: {str(e)}")
+                enhanced_error.error_context = error_context  # type: ignore
+                enhanced_error.__cause__ = e
+                
+                logger.error(f"Tool '{self.name}' failed after retries", extra=error_context)
+                raise enhanced_error
+        else:
+            return await execute_function()
+    
     async def _do(self, input: str, context: ExecutionContext) -> AsyncIterator[Event]:
         """
         Execute the wrapped function using Executable protocol.
@@ -312,28 +446,15 @@ class Tool(Executable):
                 validated_args = self.validate_parameters(args)
                 logger.debug(f"Tool '{self.name}' parameters validated successfully")
             except ValueError as validation_error:
-                logger.error(str(validation_error))
+                logger.error(f"Tool '{self.name}' parameter validation failed: {validation_error}")
                 raise validation_error
         else:
             # No parameters expected or no schema available
             validated_args = args
         
-        # Execute function
+        # Execute function with retry logic
         try:
-            if self._is_async:
-                if len(params) == 0:
-                    # Function takes no parameters
-                    result = await self.func()
-                else:
-                    # Function takes parameters - use validated args
-                    result = await self.func(**validated_args)
-            else:
-                if len(params) == 0:
-                    # Function takes no parameters
-                    result = self.func()
-                else:
-                    # Function takes parameters - use validated args
-                    result = self.func(**validated_args)
+            result = await self._execute_with_retry(validated_args)
         except Exception as e:
             logger.error(f"Tool '{self.name}' execution failed: {e}")
             # Re-raise the exception to let the caller handle it

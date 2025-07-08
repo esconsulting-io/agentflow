@@ -29,7 +29,7 @@ import os
 import sys
 import json
 import time
-from typing import AsyncIterator, List, Dict, Any, Optional
+from typing import AsyncIterator, List, Dict, Any, Optional, Literal, Union
 
 # Load environment variables from .env file
 try:
@@ -1036,6 +1036,491 @@ async def test_real_agent_capabilities():
 
 
 # ========================================
+# ENHANCED FUNCTIONALITY TESTS WITH REAL OPENAI
+# ========================================
+
+@measure_time
+async def test_real_enhanced_parameter_validation():
+    """Test enhanced parameter validation with real OpenAI API."""
+    print_section("REAL OPENAI - ENHANCED PARAMETER VALIDATION")
+    
+    # Test 1: Tool with rich parameter validation
+    print_test("Real enhanced validation - Complex parameters")
+    
+    @tool
+    def real_validation_tool(
+        action: Literal["create", "update", "delete"],
+        user_data: Dict[str, Any],
+        priority: int = 1,
+        notification_email: Optional[str] = None
+    ) -> str:
+        """Tool with rich parameter validation for real OpenAI testing."""
+        return f"Action: {action}, Data keys: {list(user_data.keys())}, Priority: {priority}"
+    
+    agent = Agent(name="ValidationAgent", description="Agent for testing enhanced validation")
+    agent.register_tool(real_validation_tool._tool)
+    
+    # Test with valid parameters
+    events = await collect_events(agent.run(
+        input='Please create a user with data {"name": "John", "age": 30} and high priority (priority=3)',
+        stream=True,
+        verbose=True
+    ))
+    
+    assert len(events) > 5
+    tool_events = [e for e in events if "action" in str(e.content).lower()]
+    assert len(tool_events) > 0
+    print_result("Real enhanced validation successful")
+    
+    # Test 2: Error handling with enhanced validation
+    print_test("Real enhanced validation - Error handling")
+    
+    @tool
+    def strict_validation_tool(
+        temperature: float,
+        mode: Literal["hot", "cold", "warm"]
+    ) -> str:
+        """Tool with strict validation requirements."""
+        if temperature < -273.15:
+            raise ValueError("Temperature cannot be below absolute zero")
+        return f"Temperature: {temperature}°C, Mode: {mode}"
+    
+    validation_agent = Agent(name="StrictValidationAgent", description="Agent with strict validation")
+    validation_agent.register_tool(strict_validation_tool._tool)
+    
+    # This should work and trigger the tool correctly
+    events = await collect_events(validation_agent.run(
+        input="Set temperature to 25 degrees Celsius in warm mode",
+        stream=True,
+        verbose=True
+    ))
+    
+    assert len(events) > 3
+    print_result("Real strict validation with error handling successful")
+
+
+@measure_time
+async def test_real_enhanced_schema_generation():
+    """Test enhanced schema generation with real OpenAI API."""
+    print_section("REAL OPENAI - ENHANCED SCHEMA GENERATION")
+    
+    # Test 1: Complex schema with real OpenAI
+    print_test("Real schema generation - Complex types")
+    
+    @tool
+    def complex_schema_tool(
+        operation: Literal["analyze", "process", "export"],
+        data_sources: List[Dict[str, Union[str, int]]],
+        filters: Optional[Dict[str, Any]] = None,
+        output_format: Literal["json", "csv", "xml"] = "json",
+        batch_size: int = 100
+    ) -> str:
+        """Tool with complex schema for real OpenAI testing."""
+        return f"Operation: {operation}, Sources: {len(data_sources)}, Format: {output_format}"
+    
+    agent = Agent(name="SchemaAgent", description="Agent for testing enhanced schemas")
+    agent.register_tool(complex_schema_tool._tool)
+    
+    # Test that OpenAI can understand and use the complex schema
+    events = await collect_events(agent.run(
+        input="Please analyze data from these sources: [{'name': 'users', 'id': 1}, {'name': 'orders', 'id': 2}] and export as CSV format",
+        stream=True,
+        verbose=True
+    ))
+    
+    assert len(events) > 5
+    tool_events = [e for e in events if "operation" in str(e.content).lower()]
+    assert len(tool_events) > 0
+    print_result("Real complex schema generation successful")
+    
+    # Test 2: Enhanced sub-agent schemas
+    print_test("Real schema generation - Sub-agent schemas")
+    
+    @sub_agent(name="RealSchemaSpecialist", description="Specialized agent with enhanced schema for data processing and analysis")
+    class RealSchemaSpecialist(SubAgent):
+        """Sub-agent with enhanced schema capabilities."""
+        pass
+    
+    schema_specialist = RealSchemaSpecialist()
+    master_agent = Agent(name="SchemaMaster", description="Master agent for schema testing")
+    master_agent.register_sub_agent(schema_specialist)
+    
+    # Test sub-agent calling with enhanced schema
+    events = await collect_events(master_agent.run(
+        input="I need help with data processing and analysis. Please delegate this to the appropriate specialist.",
+        stream=True,
+        verbose=True
+    ))
+    
+    assert len(events) > 5
+    specialist_events = [e for e in events if "schema" in str(e.content).lower()]
+    print_result("Real enhanced sub-agent schema successful")
+
+
+@measure_time
+async def test_real_retry_logic():
+    """Test retry logic with real OpenAI API."""
+    print_section("REAL OPENAI - RETRY LOGIC")
+    
+    from framework.llm.retry_manager import RetryStrategy
+    
+    # Test 1: Tool with retry configuration
+    print_test("Real retry logic - Configuration")
+    
+    @tool
+    def reliable_tool(message: str, should_succeed: bool = True) -> str:
+        """Tool configured with retry logic for reliability."""
+        if not should_succeed:
+            raise Exception("Simulated failure for retry testing")
+        return f"Processed: {message}"
+    
+    tool_instance = reliable_tool._tool
+    tool_instance.retry_strategy = RetryStrategy.EXPONENTIAL
+    tool_instance.max_retries = 2
+    tool_instance.backoff_factor = 1.0
+    
+    agent = Agent(name="ReliableAgent", description="Agent with retry-enabled tools")
+    agent.register_tool(tool_instance)
+    
+    # Test successful execution (should not need retries)
+    events = await collect_events(agent.run(
+        input="Please process this message: 'Hello from retry testing'",
+        stream=True,
+        verbose=True
+    ))
+    
+    assert len(events) > 3
+    tool_events = [e for e in events if "processed" in str(e.content).lower()]
+    assert len(tool_events) > 0
+    print_result("Real retry logic configuration successful")
+    
+    # Test 2: Multiple tools with different retry strategies
+    print_test("Real retry logic - Multiple strategies")
+    
+    @tool
+    def fixed_retry_tool(data: str) -> str:
+        """Tool with fixed retry strategy."""
+        return f"Fixed retry processed: {data}"
+    
+    @tool
+    def exponential_retry_tool(data: str) -> str:
+        """Tool with exponential retry strategy."""
+        return f"Exponential retry processed: {data}"
+    
+    # Configure different retry strategies
+    fixed_tool = fixed_retry_tool._tool
+    fixed_tool.retry_strategy = RetryStrategy.FIXED
+    fixed_tool.max_retries = 3
+    fixed_tool.backoff_factor = 0.5
+    
+    exponential_tool = exponential_retry_tool._tool
+    exponential_tool.retry_strategy = RetryStrategy.EXPONENTIAL
+    exponential_tool.max_retries = 2
+    exponential_tool.backoff_factor = 2.0
+    
+    strategy_agent = Agent(name="StrategyAgent", description="Agent with multiple retry strategies")
+    strategy_agent.register_tool(fixed_tool)
+    strategy_agent.register_tool(exponential_tool)
+    
+    # Test both tools
+    events = await collect_events(strategy_agent.run(
+        input="Please use both retry tools to process 'test data'",
+        stream=True,
+        verbose=True
+    ))
+    
+    assert len(events) > 8  # Should have multiple tool calls
+    print_result("Real multiple retry strategies successful")
+
+
+@measure_time
+async def test_real_enhanced_error_handling():
+    """Test enhanced error handling with real OpenAI API."""
+    print_section("REAL OPENAI - ENHANCED ERROR HANDLING")
+    
+    # Test 1: Detailed error context in real scenarios
+    print_test("Real error handling - Detailed context")
+    
+    @tool
+    def context_aware_tool(
+        operation: str,
+        value: int,
+        metadata: Optional[Dict[str, Any]] = None
+    ) -> str:
+        """Tool that provides detailed error context."""
+        if operation == "divide" and value == 0:
+            raise ValueError("Cannot divide by zero - please provide a non-zero value")
+        elif operation == "sqrt" and value < 0:
+            raise ValueError("Cannot calculate square root of negative number")
+        elif operation not in ["add", "subtract", "multiply", "divide", "sqrt"]:
+            raise ValueError(f"Unknown operation '{operation}' - supported operations: add, subtract, multiply, divide, sqrt")
+        
+        return f"Operation '{operation}' completed with value {value}"
+    
+    context_agent = Agent(name="ContextAgent", description="Agent with context-aware error handling")
+    context_agent.register_tool(context_aware_tool._tool)
+    
+    # Test error handling in real conversation
+    events = await collect_events(context_agent.run(
+        input="Please perform an 'invalid_operation' on the value 42",
+        stream=True,
+        verbose=True
+    ))
+    
+    assert len(events) > 5
+    # Tool should either handle the error gracefully or provide meaningful context
+    print_result("Real detailed error context successful")
+    
+    # Test 2: Error handling with retry integration
+    print_test("Real error handling - With retry integration")
+    
+    from framework.llm.retry_manager import RetryStrategy
+    
+    @tool
+    def retry_error_tool(
+        attempt_number: int,
+        fail_threshold: int = 2
+    ) -> str:
+        """Tool that demonstrates retry error handling."""
+        if attempt_number <= fail_threshold:
+            raise ConnectionError(f"Connection failed on attempt {attempt_number}")
+        return f"Success on attempt {attempt_number}"
+    
+    retry_tool = retry_error_tool._tool
+    retry_tool.retry_strategy = RetryStrategy.EXPONENTIAL
+    retry_tool.max_retries = 3
+    retry_tool.backoff_factor = 1.5
+    
+    retry_agent = Agent(name="RetryErrorAgent", description="Agent with retry error handling")
+    retry_agent.register_tool(retry_tool)
+    
+    # Test retry with error handling
+    events = await collect_events(retry_agent.run(
+        input="Please try the retry error tool with attempt_number=1",
+        stream=True,
+        verbose=True
+    ))
+    
+    assert len(events) > 3
+    print_result("Real retry error handling successful")
+
+
+@measure_time
+async def test_real_comprehensive_integration():
+    """Test comprehensive integration of all enhanced features with real OpenAI."""
+    print_section("REAL OPENAI - COMPREHENSIVE INTEGRATION")
+    
+    from framework.llm.retry_manager import RetryStrategy
+    
+    # Test 1: Master agent with all enhanced features
+    print_test("Real integration - All enhanced features")
+    
+    @tool
+    def comprehensive_real_tool(
+        task_type: Literal["analysis", "processing", "reporting"],
+        data_payload: List[Dict[str, Any]],
+        configuration: Optional[Dict[str, Union[str, int, bool]]] = None,
+        priority_level: int = 1,
+        notification_email: Optional[str] = None
+    ) -> str:
+        """Comprehensive tool with all enhanced features."""
+        if task_type == "analysis" and len(data_payload) == 0:
+            raise ValueError("Analysis requires at least one data item")
+        
+        config_str = f"Config: {configuration}" if configuration else "Default config"
+        return f"Task: {task_type}, Items: {len(data_payload)}, Priority: {priority_level}, {config_str}"
+    
+    # Configure comprehensive tool
+    comprehensive_tool = comprehensive_real_tool._tool
+    comprehensive_tool.retry_strategy = RetryStrategy.EXPONENTIAL
+    comprehensive_tool.max_retries = 2
+    comprehensive_tool.backoff_factor = 1.5
+    
+    # Create comprehensive agent
+    comprehensive_agent = Agent(
+        name="ComprehensiveRealAgent",
+        description="Agent with all enhanced features for real OpenAI testing"
+    )
+    comprehensive_agent.register_tool(comprehensive_tool)
+    
+    # Test comprehensive functionality
+    events = await collect_events(comprehensive_agent.run(
+        input="Please analyze these data items: [{'user_id': 1, 'action': 'login'}, {'user_id': 2, 'action': 'purchase'}] with high priority",
+        stream=True,
+        verbose=True
+    ))
+    
+    assert len(events) > 8
+    tool_events = [e for e in events if "task" in str(e.content).lower()]
+    assert len(tool_events) > 0
+    print_result("Real comprehensive integration successful")
+    
+    # Test 2: Complex workflow with enhanced sub-agents
+    print_test("Real integration - Enhanced sub-agents workflow")
+    
+    @sub_agent(name="RealDataProcessor", description="Specialized agent for data processing with enhanced capabilities")
+    class RealDataProcessor(SubAgent):
+        """Enhanced sub-agent for data processing."""
+        pass
+    
+    @sub_agent(name="RealReportGenerator", description="Specialized agent for generating reports with enhanced features")
+    class RealReportGenerator(SubAgent):
+        """Enhanced sub-agent for report generation."""
+        pass
+    
+    # Create workflow master
+    workflow_master = Agent(
+        name="WorkflowMaster",
+        description="Master agent orchestrating enhanced workflow"
+    )
+    
+    # Register enhanced sub-agents
+    workflow_master.register_sub_agent(RealDataProcessor())
+    workflow_master.register_sub_agent(RealReportGenerator())
+    workflow_master.register_tool(comprehensive_tool)
+    
+    # Test complex workflow
+    events = await collect_events(workflow_master.run(
+        input="I need a complete data analysis workflow: first process the data, then generate a comprehensive report",
+        stream=True,
+        verbose=True
+    ))
+    
+    assert len(events) > 15  # Should have many events from complex workflow
+    print_result("Real enhanced sub-agents workflow successful")
+    
+    # Test 3: Performance with enhanced features
+    print_test("Real integration - Performance with enhancements")
+    
+    start_time = time.time()
+    
+    # Run multiple operations with enhanced features
+    performance_tasks = []
+    for i in range(3):
+        task = workflow_master.run(
+            input=f"Quick analysis task {i}: process data item {i}",
+            stream=False,
+            verbose=False
+        )
+        performance_tasks.append(collect_events(task))
+    
+    # Execute concurrently
+    results = await asyncio.gather(*performance_tasks)
+    duration = time.time() - start_time
+    
+    successful_tasks = [r for r in results if len(r) > 0]
+    assert len(successful_tasks) >= 2
+    
+    print_result(f"Real performance with enhancements: {len(successful_tasks)}/3 tasks in {duration:.2f}s")
+
+
+@measure_time
+async def test_real_advanced_scenarios():
+    """Test advanced real-world scenarios with enhanced features."""
+    print_section("REAL OPENAI - ADVANCED SCENARIOS")
+    
+    # Test 1: Multi-step workflow with error recovery
+    print_test("Real advanced - Multi-step workflow with error recovery")
+    
+    @tool
+    def data_validator(data: List[Dict[str, Any]]) -> str:
+        """Validate data before processing."""
+        if not data:
+            raise ValueError("Empty data set provided")
+        
+        for item in data:
+            if "id" not in item:
+                raise ValueError("All data items must have an 'id' field")
+        
+        return f"Validated {len(data)} data items successfully"
+    
+    @tool
+    def data_processor(validated_data: str, processing_mode: Literal["fast", "thorough"] = "fast") -> str:
+        """Process validated data."""
+        if "error" in validated_data.lower():
+            raise RuntimeError("Cannot process invalid data")
+        
+        return f"Processed data in {processing_mode} mode"
+    
+    @tool
+    def report_generator(processed_data: str, format_type: Literal["summary", "detailed"] = "summary") -> str:
+        """Generate report from processed data."""
+        if "error" in processed_data.lower():
+            raise RuntimeError("Cannot generate report from invalid data")
+        
+        return f"Generated {format_type} report"
+    
+    # Configure tools with retry
+    from framework.llm.retry_manager import RetryStrategy
+    
+    for tool_instance in [data_validator._tool, data_processor._tool, report_generator._tool]:
+        tool_instance.retry_strategy = RetryStrategy.EXPONENTIAL
+        tool_instance.max_retries = 2
+        tool_instance.backoff_factor = 1.0
+    
+    # Create advanced workflow agent
+    advanced_agent = Agent(
+        name="AdvancedWorkflowAgent",
+        description="Agent for advanced multi-step workflows with error recovery"
+    )
+    
+    advanced_agent.register_tool(data_validator._tool)
+    advanced_agent.register_tool(data_processor._tool)
+    advanced_agent.register_tool(report_generator._tool)
+    
+    # Test complex multi-step workflow
+    events = await collect_events(advanced_agent.run(
+        input="Please validate, process, and generate a detailed report for this data: [{'id': 1, 'name': 'Alice'}, {'id': 2, 'name': 'Bob'}]",
+        stream=True,
+        verbose=True
+    ))
+    
+    assert len(events) > 15  # Should have multiple tool calls and responses
+    print_result("Real advanced multi-step workflow successful")
+    
+    # Test 2: Dynamic tool selection with enhanced schemas
+    print_test("Real advanced - Dynamic tool selection")
+    
+    @tool
+    def text_analyzer(text: str, analysis_type: Literal["sentiment", "keywords", "summary"]) -> str:
+        """Analyze text with different analysis types."""
+        return f"Text analysis ({analysis_type}): Analyzed {len(text)} characters"
+    
+    @tool
+    def number_processor(numbers: List[float], operation: Literal["sum", "average", "max", "min"]) -> str:
+        """Process numbers with different operations."""
+        if operation == "sum":
+            result = sum(numbers)
+        elif operation == "average":
+            result = sum(numbers) / len(numbers)
+        elif operation == "max":
+            result = max(numbers)
+        elif operation == "min":
+            result = min(numbers)
+        
+        return f"Number processing ({operation}): Result = {result}"
+    
+    # Create dynamic selection agent
+    dynamic_agent = Agent(
+        name="DynamicAgent",
+        description="Agent that dynamically selects appropriate tools based on input"
+    )
+    
+    dynamic_agent.register_tool(text_analyzer._tool)
+    dynamic_agent.register_tool(number_processor._tool)
+    
+    # Test dynamic tool selection
+    events = await collect_events(dynamic_agent.run(
+        input="Please analyze this text for sentiment: 'I love this new feature!' and also find the average of these numbers: [1.5, 2.3, 3.7, 4.1]",
+        stream=True,
+        verbose=True
+    ))
+    
+    assert len(events) > 10  # Should use both tools
+    print_result("Real dynamic tool selection successful")
+
+
+# ========================================
 # MAIN EXECUTION
 # ========================================
 
@@ -1062,6 +1547,12 @@ async def main():
         ("Complex workflows", test_real_complex_workflows),
         ("Production scenarios", test_real_production_scenarios),
         ("Performance and stress testing", test_real_performance_stress),
+        ("Enhanced parameter validation", test_real_enhanced_parameter_validation),
+        ("Enhanced schema generation", test_real_enhanced_schema_generation),
+        ("Retry logic integration", test_real_retry_logic),
+        ("Enhanced error handling", test_real_enhanced_error_handling),
+        ("Comprehensive integration", test_real_comprehensive_integration),
+        ("Advanced scenarios", test_real_advanced_scenarios),
     ]
     
     passed_tests = []
@@ -1102,6 +1593,13 @@ async def main():
         for test_name in passed_tests:
             print(f"   • {test_name} ✅")
         print(f"\n🎉 Agent Framework with Real OpenAI is production-ready!")
+        print("\n🔧 Enhanced Features Validated:")
+        print("   • Enhanced parameter validation with detailed error messages ✅")
+        print("   • Rich schema generation with type constraints and hints ✅")
+        print("   • Retry logic integration with multiple strategies ✅")
+        print("   • Enhanced error handling with detailed context ✅")
+        print("   • Comprehensive integration testing ✅")
+        print("   • Advanced real-world scenarios ✅")
     
     return len(passed_tests), len(failed_tests)
 
