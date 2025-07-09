@@ -111,6 +111,32 @@ class ToolManager:
         """Returns the list of tools formatted for OpenAI API."""
         return [tool.get_tool_definition() for tool in self._tools.values()]
 
+    def remove_tool(self, tool_name: str) -> bool:
+        """
+        Removes a registered tool instance by name.
+        
+        Args:
+            tool_name: The name of the tool to remove
+            
+        Returns:
+            True if tool was removed, False if tool was not found
+        """
+        if tool_name in self._tools:
+            removed_tool = self._tools.pop(tool_name)
+            self.logger.debug(
+                f"Tool '{tool_name}' removed from agent '{self.agent_name}'",
+                agent=self.agent_name,
+                tool=tool_name
+            )
+            return True
+        else:
+            self.logger.warning(
+                f"Attempted to remove non-existent tool '{tool_name}' from agent '{self.agent_name}'",
+                agent=self.agent_name,
+                tool=tool_name
+            )
+            return False
+
     @property
     def tools(self) -> dict[str, Tool]:
         """Returns the dictionary of registered tools."""

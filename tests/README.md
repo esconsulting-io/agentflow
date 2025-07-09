@@ -1,236 +1,292 @@
 # AgentFlow Test Suite
 
-This directory contains the comprehensive test suite for the AgentFlow framework, organized using professional testing best practices.
+This directory contains the comprehensive test suite for the AgentFlow framework, organized for maximum clarity and efficiency.
 
-## Test Structure
+## 🧹 Test Organization Background
+
+This test suite was comprehensively reorganized to eliminate confusion and improve maintainability:
+
+### ✅ **What We Kept** (Essential Tests Only)
+- **Knowledge Base Tests**: Core functionality and search features
+- **Configuration Endpoints**: API testing for agent configuration
+- **Agent Walkthroughs**: End-to-end workflow demonstrations
+
+### ❌ **What We Removed** (30+ Scattered Files)
+- **From agentflow/ root**: 15+ test files including `test_api_working_endpoints.py`, `test_decorated_agent_llm.py`, `test_both_decorators.py`, etc.
+- **From agent/ root**: 4 planning test files (`test_end_to_end_planning.py`, `test_planning_real.py`, etc.)
+- **Log files**: All `.log` files and `test_output.log`
+- **Redundant structure**: Confusing unit/integration/e2e hierarchy
+
+### 🎉 **Results**
+- **Reduction**: 30+ scattered files → 7 organized essential tests
+- **Structure**: Clean 3-category system (api/core/examples)
+- **Execution**: Single command runs all tests with detailed reporting
+- **Maintainability**: Clear documentation and easy extension
+
+## 🏗️ Test Structure
 
 ```
 tests/
-├── unit/           # Fast unit tests (isolated, mocked dependencies)
-├── integration/    # Integration tests (component interactions)
-├── e2e/           # End-to-end tests (full workflows)
-├── fixtures/      # Test data and fixtures
-├── utils/         # Test utilities and helpers
-├── conftest.py    # Pytest configuration and fixtures
-├── pytest.ini    # Pytest settings
-└── README.md      # This file
+├── api/                    # API endpoint tests
+│   ├── test_config_endpoints.py      # Agent configuration endpoints
+│   └── test_knowledge_base_api.py    # Knowledge base REST APIs
+├── core/                   # Core framework tests  
+│   ├── test_knowledge_base.py        # Knowledge base functionality
+│   ├── test_knowledge_base.ipynb     # Interactive KB testing
+│   └── test_agent_execution.py      # Agent execution flows
+├── examples/               # Example walkthroughs
+│   ├── agent_walkthrough_mock.py     # Mock service walkthrough
+│   ├── agent_walkthrough_real.py     # Real service walkthrough  
+│   └── agent_walkthrough.ipynb       # Interactive walkthrough
+├── fixtures/               # Test data and fixtures
+│   └── sample_documents/             # Sample files for testing
+├── utils/                  # Test utilities and helpers
+└── run_tests.py           # Main test runner
 ```
 
-## Test Categories
+## 🎯 Test Categories
 
-### Unit Tests (`tests/unit/`)
-- **Purpose**: Test individual components in isolation
-- **Speed**: Fast (< 1 second per test)
-- **Dependencies**: Mocked/stubbed
-- **Examples**: Agent creation, tool registration, configuration
+### 🌐 API Tests (`tests/api/`)
+- **Purpose**: Test REST API endpoints
+- **Speed**: Medium (requires running server)
+- **Dependencies**: Backend server on localhost:8000
+- **Examples**: Configuration endpoints, knowledge base CRUD
 
-### Integration Tests (`tests/integration/`)
-- **Purpose**: Test component interactions
-- **Speed**: Medium (1-10 seconds per test)
-- **Dependencies**: Real components, mocked external services
-- **Examples**: Agent-tool interactions, service integrations
+### 🔧 Core Tests (`tests/core/`)
+- **Purpose**: Test core framework functionality
+- **Speed**: Fast to Medium
+- **Dependencies**: Framework components only
+- **Examples**: Knowledge base operations, agent creation
 
-### End-to-End Tests (`tests/e2e/`)
-- **Purpose**: Test complete workflows
-- **Speed**: Slow (10+ seconds per test)
-- **Dependencies**: Full system, may use real services
+### 📚 Examples (`tests/examples/`)
+- **Purpose**: End-to-end workflow demonstrations
+- **Speed**: Slow (full workflows)
+- **Dependencies**: May use real services
 - **Examples**: Complete agent conversations, multi-step workflows
 
-## Running Tests
+## 🚀 Running Tests
 
 ### Quick Start
 ```bash
 # Run all tests
-pytest
+python tests/run_tests.py
 
-# Run only unit tests (fast)
-pytest -m unit
-
-# Run only integration tests
-pytest -m integration
-
-# Run only e2e tests
-pytest -m e2e
-
-# Skip real service tests
-pytest -m "not real_services"
-
-# Run fast tests only
-pytest -m "unit or integration"
-```
-
-### Advanced Usage
-```bash
-# Run with coverage
-pytest --cov=framework
-
-# Run with verbose output
-pytest -v
-
-# Run specific test file
-pytest tests/unit/test_agent_creation.py
+# Run specific category
+python tests/run_tests.py --api          # API tests only
+python tests/run_tests.py --core         # Core tests only  
+python tests/run_tests.py --examples     # Example walkthroughs
 
 # Run specific test
-pytest tests/unit/test_agent_creation.py::TestAgentCreation::test_create_basic_agent
-
-# Run tests matching pattern
-pytest -k "agent_creation"
-
-# Run tests in parallel (requires pytest-xdist)
-pytest -n auto
+python tests/api/test_config_endpoints.py
+python tests/core/test_knowledge_base.py
 ```
 
-## Test Utilities
+### Interactive Testing
+```bash
+# Start Jupyter for interactive testing
+jupyter notebook tests/core/test_knowledge_base.ipynb
+jupyter notebook tests/examples/agent_walkthrough.ipynb
+```
 
-The framework provides comprehensive testing utilities in `framework.testing`:
+## 🔧 Prerequisites
 
-### Mock Services
-- `MockLLMService`: Intelligent mock that simulates real LLM behavior
-- `MockCallTracker`: Tracks service calls for verification
-- `NoOpStreamHandler`: Stream handler for testing
+### For API Tests
+```bash
+# Start the backend server
+cd agentflow
+python3 -m uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+```
 
-### Test Factories
-- `TestServiceFactory`: Creates test services and agents
-- `TestDataBuilders`: Builds test data structures
+### For Real Service Tests
+```bash
+# Set your OpenAI API key
+export OPENAI_API_KEY="your-api-key-here"
+# Or add to .env file
+echo "OPENAI_API_KEY=your-api-key-here" >> .env
+```
 
-### Test Assertions
-- `TestAssertions`: Domain-specific assertions for agents
-- Custom assertions for streaming, tool usage, etc.
+### Install Dependencies
+```bash
+# Install all required packages
+pip install -r config/requirements.txt
+```
 
-### Test Helpers
-- `quick_agent_test()`: Quick test utility for basic functionality
-- `capability_test()`: Test agent capabilities
-- `run_agent_with_timeout()`: Run agents with timeout protection
+## 📊 Test Categories Explained
 
-## Writing Tests
+### 🌐 API Tests
+**What they test:**
+- REST endpoint functionality
+- Request/response validation  
+- Authentication and authorization
+- Error handling
+- API contract compliance
 
-### Basic Test Structure
+**When to run:**
+- Before deploying API changes
+- After modifying endpoints
+- For integration testing with frontend
+
+**Example output:**
+```
+🚀 Configuration Endpoints Test
+✅ Server is running
+✅ Created agent with ID: abc123
+✅ Agent configuration retrieved successfully
+✅ Sub-agent configuration retrieved successfully
+🎉 ALL TESTS PASSED!
+```
+
+### 🔧 Core Tests
+**What they test:**
+- Knowledge base creation and search
+- Agent execution and capabilities
+- Framework component interactions
+- Internal tool functionality
+
+**When to run:**
+- During development
+- Before committing changes
+- For regression testing
+
+**Example output:**
+```
+🔧 Knowledge Base Fundamentals Test
+✅ KB Creation & Initialization: 12 passed
+✅ Registry Operations: 8 passed  
+✅ Search Functionality: 15 passed
+📊 Overall Success Rate: 100.0%
+```
+
+### 📚 Examples
+**What they test:**
+- Complete end-to-end workflows
+- Real-world usage scenarios
+- Integration with external services
+- User experience flows
+
+**When to run:**
+- Before releases
+- For manual testing
+- For demonstration purposes
+
+## 🔍 Debugging Failed Tests
+
+### API Test Failures
+1. **Check server status:**
+   ```bash
+   curl http://localhost:8000/
+   ```
+
+2. **Check server logs:**
+   ```bash
+   # Server should show request logs
+   ```
+
+3. **Verify endpoints:**
+   ```bash
+   curl http://localhost:8000/docs  # Swagger UI
+   ```
+
+### Core Test Failures
+1. **Check imports:**
+   ```bash
+   cd agentflow
+   python -c "from framework.knowledge.knowledge_base import KnowledgeBase"
+   ```
+
+2. **Check file paths:**
+   ```bash
+   ls tests/fixtures/sample_documents/
+   ```
+
+3. **Run with verbose output:**
+   ```bash
+   python tests/core/test_knowledge_base.py --verbose
+   ```
+
+### Example Test Failures
+1. **Check API key:**
+   ```bash
+   echo $OPENAI_API_KEY
+   ```
+
+2. **Check network connectivity:**
+   ```bash
+   curl https://api.openai.com/v1/models
+   ```
+
+## 🛠️ Adding New Tests
+
+### API Tests
 ```python
-import pytest
-from framework.testing import TestServiceFactory, TestAssertions
+# tests/api/test_new_endpoints.py
+import requests
 
-class TestMyComponent:
-    def test_basic_functionality(self, mock_services):
-        # Create test objects
-        agent = TestServiceFactory.create_test_agent(name="TestAgent")
-        
-        # Test the functionality
-        result = agent.some_method()
-        
-        # Assert results
-        assert result is not None
-    
-    @pytest.mark.asyncio
-    async def test_async_functionality(self, mock_services):
-        # Test async functionality
-        agent = TestServiceFactory.create_test_agent(name="AsyncAgent")
-        
-        events = []
-        async for event in agent.run("test message"):
-            events.append(event)
-        
-        # Use custom assertions
-        TestAssertions.assert_streaming_behavior(events)
+def test_new_endpoint():
+    response = requests.get("http://localhost:8000/new-endpoint")
+    assert response.status_code == 200
 ```
 
-### Test Fixtures
-Common fixtures are available in `conftest.py`:
-- `mock_services`: Set up mock services
-- `test_agent`: Create a basic test agent
-- `test_agent_with_tools`: Create agent with tools
-- `temp_dir`: Temporary directory for test files
-
-### Test Markers
-Use markers to categorize tests:
+### Core Tests  
 ```python
-@pytest.mark.unit
-def test_unit_functionality():
-    pass
+# tests/core/test_new_feature.py
+from framework.new_feature import NewFeature
 
-@pytest.mark.integration
-def test_integration_functionality():
-    pass
-
-@pytest.mark.e2e
-@pytest.mark.slow
-def test_e2e_functionality():
-    pass
-
-@pytest.mark.real_services
-def test_with_real_api():
-    pass
+def test_new_feature():
+    feature = NewFeature()
+    result = feature.do_something()
+    assert result is not None
 ```
 
-## Environment Variables
-
-Control test behavior with environment variables:
-- `OPENAI_API_KEY`: Required for real service tests
-- `SKIP_REAL_SERVICES=true`: Skip tests that use real services
-- `TEST_MODE=true`: Enable test mode features
-
-## Best Practices
-
-### Test Organization
-1. **One test class per component**: Keep tests focused
-2. **Descriptive test names**: Use clear, descriptive names
-3. **Test independence**: Each test should be independent
-4. **Use appropriate markers**: Mark tests by type and speed
-
-### Test Data
-1. **Use fixtures**: Create reusable test data with fixtures
-2. **Avoid hardcoded values**: Use constants or generate data
-3. **Clean up**: Ensure tests clean up after themselves
-
-### Assertions
-1. **Use domain assertions**: Prefer `TestAssertions` over raw asserts
-2. **Clear error messages**: Provide helpful assertion messages
-3. **Test positive and negative cases**: Test both success and failure
-
-### Performance
-1. **Mock external dependencies**: Keep unit tests fast
-2. **Use appropriate test types**: Don't make unit tests do integration work
-3. **Parallel execution**: Design tests to run in parallel
-
-## Troubleshooting
-
-### Common Issues
-1. **Import errors**: Ensure PYTHONPATH includes the project root
-2. **Service conflicts**: Use `clean_registry` fixture to avoid conflicts
-3. **Timeout issues**: Use `run_agent_with_timeout()` for long-running tests
-4. **Async issues**: Use `@pytest.mark.asyncio` for async tests
-
-### Debug Tips
-1. **Use pytest -v**: Get verbose output
-2. **Use pytest -s**: See print statements
-3. **Use pytest --pdb**: Drop into debugger on failure
-4. **Check test logs**: Look for error messages in test output
-
-## Migration Guide
-
-### From Legacy Tests
-If migrating from legacy test files:
-1. Move tests to appropriate category (unit/integration/e2e)
-2. Update imports to use new testing utilities
-3. Use new fixtures instead of manual setup
-4. Add appropriate markers
-5. Update assertions to use `TestAssertions`
-
-### Example Migration
+### Examples
 ```python
-# Old style
-from framework.testing.test_utils import TestServiceFactory
+# tests/examples/new_walkthrough.py
+from examples.agent_walkthrough import run_example
 
-# New style
-from framework.testing import TestServiceFactory, TestAssertions
+def demonstrate_new_workflow():
+    result = run_example("new workflow")
+    print(f"Workflow result: {result}")
 ```
 
-## Contributing
+## 📈 Test Results
 
-When adding new tests:
-1. Choose the appropriate test category
-2. Use existing fixtures and utilities
-3. Follow naming conventions
-4. Add appropriate markers
-5. Update documentation if needed
+Each test provides:
+- ✅ **Pass/Fail tracking** - Clear success indicators
+- ⏱️ **Execution timing** - Performance monitoring  
+- 📊 **Coverage metrics** - Feature coverage tracking
+- 🔍 **Error details** - Debugging information
+- 📝 **Summary reporting** - Overall results
 
-For questions or issues with testing, please refer to the framework documentation or create an issue. 
+## 🎉 Benefits of This Structure
+
+### ✅ **Clarity**
+- Clear purpose for each test category
+- Easy to find the right test for your needs
+- Intuitive directory naming
+
+### ✅ **Efficiency**
+- Centralized test runner with detailed reporting
+- No duplicate or redundant tests
+- Fast execution with targeted testing
+
+### ✅ **Maintainability**
+- Well-documented test purposes
+- Easy to add new tests in correct category
+- Clear separation of concerns
+
+### ✅ **Developer Experience**
+- Simple commands to run tests
+- Interactive notebooks for exploration
+- Comprehensive documentation and troubleshooting
+
+## 🎯 Best Practices
+
+1. **Run tests before committing** - Ensure your changes don't break existing functionality
+2. **Use appropriate test types** - API tests for endpoints, core tests for logic
+3. **Keep tests independent** - Each test should work in isolation
+4. **Use descriptive names** - Test names should clearly indicate what they test
+5. **Add tests for new features** - Every new feature should have corresponding tests
+
+---
+
+🎯 **Testing is essential for maintaining a reliable AI agent framework!** Use these tests to ensure your agents work correctly across all scenarios. 

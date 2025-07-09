@@ -47,12 +47,12 @@ class LogEventType:
 
 
 # Context variables for request tracking
-request_id_var = ContextVar("request_id", default=None)
-agent_var = ContextVar("agent", default=None)
-tool_var = ContextVar("tool", default=None)
-conversation_id_var = ContextVar("conversation_id", default=None)
-message_id_var = ContextVar("message_id", default=None)
-call_id_var = ContextVar("call_id", default=None)
+request_id_var: ContextVar[str | None] = ContextVar("request_id", default=None)
+agent_var: ContextVar[str | None] = ContextVar("agent", default=None)
+tool_var: ContextVar[str | None] = ContextVar("tool", default=None)
+conversation_id_var: ContextVar[str | None] = ContextVar("conversation_id", default=None)
+message_id_var: ContextVar[str | None] = ContextVar("message_id", default=None)
+call_id_var: ContextVar[str | None] = ContextVar("call_id", default=None)
 
 
 def json_serialize_default(obj):

@@ -100,18 +100,35 @@ def find_sub_agent_classes() -> List[Type["SubAgent"]]:
     
     sub_agent_classes = []
     
-    # Check all modules in sys.modules
+    # Check only our application modules in sys.modules to avoid third-party module issues
     import sys
     for module_name, module in sys.modules.items():
         if module is None:
             continue
             
-        # Look for SubAgent classes in the module
-        for name, obj in inspect.getmembers(module, inspect.isclass):
-            if (issubclass(obj, SubAgent) and 
-                obj != SubAgent and 
-                is_sub_agent_class(obj)):
-                sub_agent_classes.append(obj)
+        # Only check modules that are part of our application
+        # Skip third-party modules to avoid import issues like werkzeug
+        if not (module_name.startswith('agents.') or 
+                module_name.startswith('framework.') or
+                module_name.startswith('tools.') or
+                module_name == 'agents' or
+                module_name == 'framework' or
+                module_name == 'tools'):
+            continue
+            
+        try:
+            # Look for SubAgent classes in the module
+            for name, obj in inspect.getmembers(module, inspect.isclass):
+                if (issubclass(obj, SubAgent) and 
+                    obj != SubAgent and 
+                    is_sub_agent_class(obj)):
+                    sub_agent_classes.append(obj)
+        except Exception as e:
+            # Skip modules that cause import errors
+            from .streaming.enhanced_logger import get_logger
+            logger = get_logger()
+            logger.warning(f"Skipping module '{module_name}' during sub-agent discovery: {e}")
+            continue
     
     return sub_agent_classes
 

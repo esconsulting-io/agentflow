@@ -8,7 +8,7 @@ from typing import List, Dict, Coroutine, Any
 import httpx
 from bs4 import BeautifulSoup
 
-from framework.tools.decorators import tool
+from framework.decorators import tool
 from config.error_handling import ToolError
 
 # Default timeout for HTTP requests
