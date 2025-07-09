@@ -28,15 +28,10 @@
 - **Sequencing Metadata**: Rich metadata in each chunk for frontend ordering and reconstruction
 
 ### Tool Execution
-- **Parallel Execution**: Multiple tools can execute concurrently  
-  • Concurrent `tool_start` chunks that belong to the same logical LLM request MUST share the same `tool_request_batch_id`. The frontend groups those calls using the unified timeline system for chronological display.
-- **Serial Execution**: Tools can execute in sequence when dependencies exist
-- **Mixed Execution**: Support both parallel and serial patterns within same conversation
-- **Tool Types**: Regular tools, sub-agents, and future tool types
-- **Error Isolation**: Tool failures don't crash the entire conversation
-- **Retry Feedback**: Failed tool calls should trigger visual indicators and expose retry options to the user
-- **Tool Cancellation**: Allow agents or users to cancel long-running or stalled tools mid-execution, with proper cleanup and event notification
-- **Direct Results**: Tools return results directly without middleware processing
+- **Individual Tool Execution**: Tools execute individually with comprehensive streaming
+- **Retry System**: Configurable retry strategies (FIXED, EXPONENTIAL, NONE) with backoff
+- **Error Handling**: Graceful error handling with detailed error information
+- **JSON Response Format**: Structured responses for internal tools (planning, reasoning, reflection)
 
 ### Agent Capabilities
 - **Planning**: Pre-execution planning phase with structured output
@@ -65,8 +60,6 @@
 ### Tool Call Data Format Standardization
 - **Universal OpenAI Format**: Single enriched OpenAI tool call format throughout entire system
 - **API Compatibility**: Extra fields safely ignored by OpenAI API - no cleaning required
-
-```
 
 ## Frontend Integration Requirements
 
@@ -218,17 +211,23 @@ To achieve a sleek, modern, ChatGPT-style user experience, we follow these princ
   - ✅ Structured data extraction tools - require JSON output
 - **Validation**: Messages requesting JSON format must contain the word "json" to satisfy OpenAI API requirements
 
-## Future Requirements (Design Considerations)
+## 🔮 **Future Requirements**
 
-### Memory System (to be added later)
-- **Short-Term Memory**: Recent context injection
-- **Long-Term Memory**: Persistent knowledge injection  
-- **Relevance Filtering**: Inject only relevant memory
-- **Memory Types**: Support different memory categories
+### **Concurrent Tool Execution** (Not Yet Implemented)
+- **Parallel Execution**: Multiple tools can execute concurrently
+  • Concurrent `tool_start` chunks that belong to the same logical LLM request MUST share the same `tool_request_batch_id`. The frontend groups those calls using the unified timeline system for chronological display.
+- **Batch Processing**: Tools can be batched for efficiency
+- **Tool Cancellation**: Ability to cancel running tools
+- **Advanced Event Types**: Additional event types for complex workflows
 
-### Database Integration (just mock for now and leave placeholders)
-- **MySQL Storage**: Primary data storage in MySQL
-- **Complete Reconstruction**: Recreate entire chat from database
-- **Real-Time Sync**: Live database updates during conversations
-- **Query Optimization**: Efficient data retrieval patterns
-- **Chunk Storage**: Store all chunk metadata for complete reconstruction
+### **Memory System** (Not Yet Implemented)
+- **Short-term Memory**: Conversation-scoped memory for context retention
+- **Long-term Memory**: Persistent memory across conversations
+- **Memory Retrieval**: Intelligent memory search and retrieval
+- **Memory Management**: Automatic cleanup and optimization
+
+### **Database Integration** (Not Yet Implemented)
+- **Persistent Storage**: Database backend for long-term data persistence
+- **Query Optimization**: Efficient database queries for large datasets
+- **Data Migration**: Seamless data migration between versions
+- **Backup/Recovery**: Automated backup and recovery systems
