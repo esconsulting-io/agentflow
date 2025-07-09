@@ -64,7 +64,7 @@ async def planning(
     llm_config["response_format"] = {"type": "json_object"}
     
     # Get prompt template
-    from prompts.system_prompts import DEFAULT_PLANNING_PROMPT
+    from framework.prompts.system_prompts import DEFAULT_PLANNING_PROMPT
     prompt_template = (planning_config.prompt_template 
                       if planning_config and planning_config.prompt_template 
                       else DEFAULT_PLANNING_PROMPT)

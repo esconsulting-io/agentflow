@@ -1,7 +1,7 @@
 from typing import Optional, List, Dict, Any
 from ..base import BaseQueryRewriter
 from framework.llm.llm_service import LLMService
-from prompts.system_prompts import DEFAULT_QUERY_REWRITE_PROMPT
+from framework.prompts.system_prompts import DEFAULT_QUERY_REWRITE_PROMPT
 
 class LLMQueryRewriter(BaseQueryRewriter):
     """

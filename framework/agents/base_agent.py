@@ -270,7 +270,7 @@
     #             return self.config.system_prompt
             
     #         # Lazy import to avoid circular dependency
-    #         from prompts.system_prompts import get_system_prompt
+            #         from framework.prompts.system_prompts import get_system_prompt
             
     #         # Otherwise generate with current tool list
     #         return get_system_prompt(

@@ -283,7 +283,7 @@ class Agent(Executable):
             return self.config.system_prompt
         
         # Use the sophisticated prompt builder
-        from prompts.system_prompts import get_system_prompt
+        from framework.prompts.system_prompts import get_system_prompt
         
         return get_system_prompt(
             agent_name=self.name,
@@ -715,7 +715,8 @@ class Agent(Executable):
                             agent_name: str,
                             message: str,
                             context: ExecutionContext,
-                            conversation_history: Optional[List[Dict[str, Any]]] = None) -> AsyncIterator[Event]:
+                            conversation_history: Optional[List[Dict[str, Any]]] = None
+        ) -> AsyncIterator[Event]:
         """
         Call a registered sub-agent and stream its events.
         
@@ -1263,7 +1264,7 @@ class Agent(Executable):
                     critique = reflection_result.get("critique", "")
                     if critique:
                         # Use proper refinement prompt from config
-                        from prompts.system_prompts import DEFAULT_REFINEMENT_PROMPT
+                        from framework.prompts.system_prompts import DEFAULT_REFINEMENT_PROMPT
                         refinement_message = DEFAULT_REFINEMENT_PROMPT.format(critique=critique)
                         context.conversation_history.append({
                             "role": MessageRole.SYSTEM,

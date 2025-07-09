@@ -64,7 +64,7 @@ async def reasoning(
     llm_config["response_format"] = {"type": "json_object"}
     
     # Get prompt template
-    from prompts.system_prompts import DEFAULT_REASONING_PROMPT
+    from framework.prompts.system_prompts import DEFAULT_REASONING_PROMPT
     prompt_template = (reasoning_config.prompt_template 
                       if reasoning_config and reasoning_config.prompt_template 
                       else DEFAULT_REASONING_PROMPT)
