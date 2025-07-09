@@ -24,7 +24,7 @@ from pydantic import BaseModel
 
 from ..tools.tool import Tool
 from ..models.enums import ExecutionType
-from ..streaming.enhanced_logger import get_logger
+from ..logging.enhanced_logger import get_logger
 
 logger = get_logger()
 

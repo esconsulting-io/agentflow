@@ -20,7 +20,7 @@ from framework.tools.tool import Tool
 from framework.models.executable import Event, EventType, EventMetadata
 from framework.models.enums import ExecutionType
 from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.streaming.enhanced_logger import get_logger
+from framework.logging.enhanced_logger import get_logger
 
 # Import from parent app
 import sys
@@ -59,7 +59,7 @@ class SubAgentInfo(BaseModel):
     name: str
     description: Optional[str] = None
     icon: Optional[str] = None
-    schema: Dict[str, Any] = Field(default_factory=dict)
+    tool_schema: Dict[str, Any] = Field(default_factory=dict)
 
 class RunRequest(BaseModel):
     """Request model for running agents, tools, or sub-agents."""
@@ -188,7 +188,7 @@ class SubAgentInfoResponse(BaseModel):
     name: str
     description: Optional[str] = None
     icon: Optional[str] = None
-    schema: Dict[str, Any] = Field(default_factory=dict)
+    tool_schema: Dict[str, Any] = Field(default_factory=dict)
 
 
 class AgentConfigResponse(BaseModel):
@@ -503,7 +503,7 @@ async def list_sub_agents(
             name=sub_agent.name,
             description=sub_agent.description,
             icon=sub_agent.icon,
-            schema=schema
+            tool_schema=schema
         ))
     
     return sub_agents
@@ -534,7 +534,7 @@ async def get_sub_agent_info(
         "name": sub_agent.name,
         "description": sub_agent.description,
         "icon": sub_agent.icon,
-        "schema": schema,
+        "tool_schema": schema,
         "tool_definition": sub_agent.get_tool_definition() if hasattr(sub_agent, 'get_tool_definition') else {}
     }
 

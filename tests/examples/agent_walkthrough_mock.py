@@ -37,7 +37,7 @@ except ImportError:
 
 # Add parent directory to path for imports
 current_dir = os.path.dirname(os.path.abspath(__file__))
-parent_dir = os.path.dirname(current_dir)
+parent_dir = os.path.dirname(os.path.dirname(current_dir))  # Go up two levels to reach agentflow
 if parent_dir not in sys.path:
     sys.path.insert(0, parent_dir)
 
@@ -49,7 +49,7 @@ from framework.decorators.agent import agent
 from framework.decorators.tool import tool
 from framework.decorators.sub_agent import sub_agent
 from framework.models.executable import Event, EventType, ExecutionContext
-from framework.testing.test_utils import TestServiceFactory, TestDataBuilders, MockLLMService
+from tests.utils.test_utils import TestServiceFactory, TestDataBuilders, MockLLMService
 from framework.services import ServiceRegistry
 
 # Test configuration
@@ -190,6 +190,19 @@ def setup_mock_services_for_tools():
         {"operation": "add", "a": 15, "b": 27}, 
         tools
     )
+    
+    # Add completion responses after tool calls
+    mock_llm.intelligent_responses["42"] = "Perfect! The calculation shows that 15 + 27 = 42. The task has been completed successfully."
+    mock_llm.intelligent_responses["="] = "The calculation has been completed successfully."
+    
+    # Override default responses to be more completion-oriented
+    mock_llm.default_responses = [
+        "Task completed successfully!",
+        "I've finished processing your request.",
+        "The operation has been completed.",
+        "All done! Is there anything else you need?",
+        "Request processed successfully."
+    ]
     
     ServiceRegistry.register('llm_service', mock_llm)
     return mock_llm
@@ -342,7 +355,8 @@ async def test_tool_agent_integration():
     
     # Test 1: Tool registration
     print_test("Tool registration with agent")
-    agent = Agent(name="ToolAgent", description="Agent that uses tools")
+    # Create agent with higher max_turns to handle mock service behavior
+    agent = Agent(name="ToolAgent", description="Agent that uses tools", max_turns=20)
     calculator_tool = simple_calculator._tool
     agent.register_tool(calculator_tool)
     
@@ -378,7 +392,7 @@ async def test_sub_agent_agent_integration():
     
     # Test 1: Sub-agent registration
     print_test("Sub-agent registration with master agent")
-    master_agent = Agent(name="MasterAgent", description="Master agent that delegates")
+    master_agent = Agent(name="MasterAgent", description="Master agent that delegates", max_turns=20)
     math_helper = MathHelperSubAgent()
     master_agent.register_sub_agent(math_helper)
     

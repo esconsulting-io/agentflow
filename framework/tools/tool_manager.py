@@ -6,7 +6,7 @@ from typing import Any
 
 # Framework imports
 from .tool import Tool
-from framework.streaming.enhanced_logger import get_logger
+from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 

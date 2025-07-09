@@ -18,7 +18,7 @@ services:
     environment:
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
-      - CALL_TRACKER_MAX_HISTORY=${CALL_TRACKER_MAX_HISTORY:-1000}
+      - MASTER_AGENT_NAME=${MASTER_AGENT_NAME:-MasterAgent}
       - HOST=0.0.0.0
       - PORT=8000
     volumes:
@@ -60,7 +60,7 @@ services:
     environment:
       - LOG_LEVEL=DEBUG
       - OPENAI_API_KEY=${OPENAI_API_KEY}
-      - CALL_TRACKER_MAX_HISTORY=${CALL_TRACKER_MAX_HISTORY:-1000}
+      - MASTER_AGENT_NAME=${MASTER_AGENT_NAME:-MasterAgent}
       - HOST=0.0.0.0
       - PORT=8000
     volumes:

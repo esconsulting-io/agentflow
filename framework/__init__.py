@@ -17,9 +17,6 @@ from .services import ServiceRegistry
 # Import decorators
 from .decorators import agent, register_agent, tool
 
-# Import streaming utilities
-from .streaming.progress_simple import progress
-
 # Import model classes
 from .models.core_models import ToolRequest, ToolResponse
 
@@ -50,9 +47,6 @@ __all__ = [
     'agent',
     'register_agent',
     'tool',
-    
-    # Streaming utilities
-    'progress',
     
     # Models
     'ToolRequest',

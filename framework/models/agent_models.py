@@ -8,7 +8,7 @@ like planning, thinking, reflection, and knowledge base integration.
 from typing import Any, Dict, List, Optional, Literal
 from pydantic import BaseModel, Field
 
-from core.config import (
+from config.settings import (
     DEFAULT_AGENT_LLM_CONFIG, 
     DEFAULT_MAX_TURNS,
     DEFAULT_ENABLE_PLANNING,
@@ -118,7 +118,7 @@ class AgentConfig(BaseAgentInfo):
         extra = "allow"
 
 
-class ResearchOutcome(BaseModel):
+class DeepResearchOutcome(BaseModel):
     """Model for research tool outcomes."""
     summary: str
     detailed_findings: List[str]

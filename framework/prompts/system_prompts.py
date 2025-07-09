@@ -6,7 +6,7 @@ from enum import Enum
 from typing import Any, List, Dict, Optional, Union
 from textwrap import dedent
 
-from framework.streaming.enhanced_logger import get_logger
+from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 

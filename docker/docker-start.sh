@@ -19,6 +19,12 @@ PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 ENV_FILE="$PROJECT_DIR/.env"
 ENV_EXAMPLE="$PROJECT_DIR/.env.example"
 
+# Agent Configuration
+export MASTER_AGENT_NAME="MasterAgent"
+
+# Performance/Scaling Configuration
+export HOST="0.0.0.0"
+
 # Functions
 print_header() {
     echo -e "\n${BLUE}==============================================================================${NC}"
@@ -81,9 +87,7 @@ OPENAI_API_KEY=your_openai_api_key_here
 
 # Application Settings
 LOG_LEVEL=INFO
-HOST=0.0.0.0
 PORT=8000
-CALL_TRACKER_MAX_HISTORY=1000
 
 # Database Settings (optional)
 POSTGRES_DB=agentflow

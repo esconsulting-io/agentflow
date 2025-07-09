@@ -1,7 +1,7 @@
 """
-Application startup and initialization.
-This replaces the complex bootstrap.py
+Application startup and service initialization.
 """
+import asyncio
 import importlib
 import pkgutil
 from typing import Dict, Any
@@ -10,15 +10,14 @@ from openai import AsyncOpenAI
 from framework.registry import agent_registry, deferred_agent_registrations, deferred_tool_registrations
 from framework.registry import auto_register_sub_agents, discover_and_register_sub_agents
 from framework.llm.llm_service import OpenAICompletionService
-from framework.streaming.call_tracker import CallTracker
 from framework.services import ServiceRegistry
 from framework.models.enums import ExecutionType
 
 from agents.master_agent import MasterAgent
 
-from .config import settings, MASTER_AGENT_NAME
+from config.settings import settings, MASTER_AGENT_NAME
 
-from framework.streaming.enhanced_logger import get_logger
+from framework.logging.enhanced_logger import get_logger
 logger = get_logger()
 
 
@@ -28,13 +27,11 @@ async def create_services() -> Dict[str, Any]:
         logger.error("OpenAI API key not configured. Application cannot start LLM services.")
         raise ValueError("OpenAI API key not configured. Please set OPENAI_API_KEY environment variable.")
     
-    logger.debug("Creating core services: LLMService, CallTracker.")
+    logger.debug("Creating core services: LLMService.")
     openai_client = AsyncOpenAI(api_key=settings.OPENAI_API_KEY)
     llm_service = OpenAICompletionService(client=openai_client)
-    call_tracker = CallTracker(max_history=settings.CALL_TRACKER_MAX_HISTORY)
     
     ServiceRegistry.register('llm_service', llm_service)
-    ServiceRegistry.register('call_tracker', call_tracker)
     logger.debug("Core services registered in ServiceRegistry.")
     
     # Create master agent with minimal setup
@@ -47,7 +44,6 @@ async def create_services() -> Dict[str, Any]:
     
     return {
         "llm_service": llm_service,
-        "call_tracker": call_tracker,
         "master_agent": master_agent
     }
 
@@ -99,13 +95,12 @@ def process_deferred_registrations(services: Dict[str, Any]) -> None:
         new_tools = []
         
         # Import modules that might contain decorated tools
-        import framework.tools.internal
+        import tools.internal
         import tools.basic
         import tools.research
-        import tools.simulation
         
         # Scan for functions with _tool attribute (created by new @tool decorator)
-        for module_name in ['framework.tools.internal', 'tools.basic', 'tools.research', 'tools.simulation']:
+        for module_name in ['tools.internal', 'tools.basic', 'tools.research']:
             try:
                 module = __import__(module_name, fromlist=['*'])
                 for attr_name in dir(module):
@@ -131,6 +126,16 @@ def process_deferred_registrations(services: Dict[str, Any]) -> None:
             agent_config = reg_info.get("agent_config", {})
             agent_name = agent_config.get("name", "UnnamedSubAgent")
             master_agent_name = reg_info.get("target_master_agent_name")
+            
+            # Add null checks
+            if not sub_agent_class:
+                logger.error(f"Sub-agent class missing for '{agent_name}'. Skipping.")
+                continue
+                
+            if not master_agent_name:
+                logger.error(f"Master agent name missing for sub-agent '{agent_name}'. Skipping.")
+                continue
+                
             master_agent = agent_registry.get(master_agent_name)
 
             if not master_agent:
@@ -152,8 +157,8 @@ def process_deferred_registrations(services: Dict[str, Any]) -> None:
                     tool_definition = instance.get_tool_definition()
                     master_agent.register_tool(instance)
                 else:
-                    # Legacy approach for BaseAgent/Agent classes
-                    master_agent.register_agent(instance)
+                    # Register as a tool instead of using non-existent register_agent method
+                    master_agent.register_tool(instance)
     
     # --- PASS 2: TOOL REGISTRATION ---
     if not deferred_tool_registrations:
@@ -235,15 +240,15 @@ async def initialize_app() -> Dict[str, Any]:
     services = await create_services()
     
     # Update config module with instances
-    import core.config
-    core.config.llm_service = services["llm_service"]
-    core.config.call_tracker = services["call_tracker"]
-    core.config.master_agent = services["master_agent"]
+    import config.settings as core_config
+    # Set the config globals
+    core_config.llm_service = services["llm_service"]
+    core_config.master_agent = services["master_agent"]
     
-    logger.debug("Loading 'agents', 'tools', and 'framework.tools.internal' packages to trigger decorators...")
+    logger.debug("Loading 'agents', 'tools', and 'tools.internal' packages to trigger decorators...")
     load_modules("agents")
     load_modules("tools")
-    load_modules("framework.tools.internal")
+    load_modules("tools.internal")
     
     # Process deferred registrations
     process_deferred_registrations(services)

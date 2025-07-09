@@ -6,7 +6,7 @@ OpenAI API safely ignores extra fields like `_context`, so no cleaning needed.
 """
 
 from typing import Dict, List, Any, Optional
-from framework.streaming.enhanced_logger import get_logger
+from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
 
 logger = get_logger()

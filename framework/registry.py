@@ -58,7 +58,7 @@ def auto_register_sub_agents() -> None:
     This should be called after all agents have been instantiated and
     added to the agent_registry.
     """
-    from .streaming.enhanced_logger import get_logger
+    from .logging.enhanced_logger import get_logger
     
     logger = get_logger()
     
@@ -125,7 +125,7 @@ def find_sub_agent_classes() -> List[Type["SubAgent"]]:
                     sub_agent_classes.append(obj)
         except Exception as e:
             # Skip modules that cause import errors
-            from .streaming.enhanced_logger import get_logger
+            from .logging.enhanced_logger import get_logger
             logger = get_logger()
             logger.warning(f"Skipping module '{module_name}' during sub-agent discovery: {e}")
             continue

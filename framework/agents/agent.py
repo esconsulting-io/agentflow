@@ -30,11 +30,11 @@ from ..tools.tool_manager import ToolManager
 from ..llm.llm_service import LLMService, OpenAICompletionService
 from ..llm.retry_manager import RetryManager
 from ..services import ServiceRegistry
-from ..streaming.enhanced_logger import get_logger
+from ..logging.enhanced_logger import get_logger
 from ..utils.tool_utils import build_tool_call
 from ..utils.serialization import serialize_tool_result, json_serialize_fallback
 
-from core.config import (
+from config.settings import (
     DEFAULT_AGENT_LLM_CONFIG, 
     DEFAULT_MAX_TURNS, 
     DEFAULT_MAX_REFLECTION_ATTEMPTS,
@@ -170,7 +170,7 @@ class Agent(Executable):
         """Register capability tools if enabled using direct imports."""
         try:
             # Import capability tools directly (safer than dynamic imports)
-            from ..tools.internal import retrieval, planning, reasoning, reflection
+            from tools.internal import retrieval, planning, reasoning, reflection
             
             # Simple mapping of capability names to their tool instances
             capability_map = {
@@ -204,7 +204,8 @@ class Agent(Executable):
             'description', 'icon', 'llm_config', 'system_prompt',
             'custom_instructions', 'additional_context', 'examples',
             'enable_planning', 'enable_reflection', 'enable_reasoning', 
-            'enable_retrieval', 'max_reflection_attempts', 'knowledge_bases'
+            'enable_retrieval', 'max_reflection_attempts', 'knowledge_bases',
+            'max_turns'  # Added to support max_turns configuration
         }
         config_overrides = {
             k: v for k, v in self._config_overrides.items() 
@@ -1131,7 +1132,7 @@ class Agent(Executable):
         })
         
         # Configuration
-        max_turns = max_turns or DEFAULT_MAX_TURNS
+        max_turns = max_turns or self.config.max_turns
         turn = 0
         max_reflection_attempts = self.config.max_reflection_attempts or DEFAULT_MAX_REFLECTION_ATTEMPTS
         reflection_attempts = 0

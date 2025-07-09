@@ -102,7 +102,7 @@ class MockLLMService:
     def _get_intelligent_response(self, messages: list, tools: list):
         """Get intelligent response based on conversation context."""
         if not messages:
-            return self.default_responses[0]
+            return self.default_responses[0], None
             
         # Get the last user message
         last_message = None
@@ -112,7 +112,7 @@ class MockLLMService:
                 break
         
         if not last_message:
-            return self.default_responses[0]
+            return self.default_responses[0], None
             
         # Check for intelligent response patterns
         last_message_lower = last_message.lower()

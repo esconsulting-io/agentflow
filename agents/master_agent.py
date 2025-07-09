@@ -1,7 +1,7 @@
 from framework.decorators import agent
 from framework.agents.agent import Agent
-from core.config import MASTER_AGENT_NAME
-from framework.streaming.enhanced_logger import get_logger
+from config.settings import MASTER_AGENT_NAME
+from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 

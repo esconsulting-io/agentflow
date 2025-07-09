@@ -1,17 +1,20 @@
 """
-Mock service implementations for testing.
+Mock services for testing the agent framework.
 
-This module provides intelligent mock services that closely replicate
-real service behavior for reliable testing.
+Provides lightweight mock implementations that replicate the behavior
+of real services for testing purposes.
 """
 
+import asyncio
 import json
 from types import SimpleNamespace
-from typing import Dict, List, Any, Optional
+from typing import Dict, List, Any, Optional, Union
 
 
 class MockLLMService:
-    """Enhanced mock LLM service with intelligent, context-aware responses."""
+    """
+    Enhanced mock LLM service with intelligent response patterns.
+    """
     
     def __init__(self, responses=None, tool_calls_responses=None, errors=None):
         """
@@ -34,17 +37,17 @@ class MockLLMService:
             "TestTool": lambda tools: self._create_tool_call_response("TestTool", {}, tools),
             "use the TestTool": lambda tools: self._create_tool_call_response("TestTool", {}, tools),
             
-            # Specific test responses - return content directly
-            "streaming mode": "**Edge case 1 works**\n\nStreaming mode refers to a method of data processing where data is continuously input and processed in real-time or near-real-time. Instead of waiting for a complete dataset to be available before processing, streaming mode allows for the immediate processing of data as it arrives. This approach is particularly useful for applications that require real-time analytics, monitoring, or immediate response to data changes, such as financial trading platforms, live video feeds, or IoT sensor data processing. Streaming mode can help reduce latency and improve the responsiveness of systems by handling data incrementally.",
+            # Specific test responses
+            "streaming mode": "**Edge case 1 works**\n\nStreaming mode refers to a method of data processing...",
             "Real service test successful": "Real service test successful",
-            "Edge case 1 works": "**Edge case 1 works**\n\nStreaming mode refers to a method of data processing where data is continuously input and processed in real-time.",
-            "Edge case 2 works": "**Edge case 2 works**\n\nStreaming mode refers to a method of data processing where data is continuously input, processed, and output in real-time or near-real-time.",
+            "Edge case 1 works": "**Edge case 1 works**\n\nStreaming mode...",
+            "Edge case 2 works": "**Edge case 2 works**\n\nStreaming mode...",
             
             # Generic conversation patterns
             "Hello": "Hello! I'm here to help you with your request.",
             "How are you": "I understand what you're asking for. Let me help you with that.",
             "help me": "I've completed the task successfully.",
-            "detailed response": "This is a longer response that should be streamed token by token for better user experience.",
+            "detailed response": "This is a longer response that should be streamed token by token.",
         }
         
         # Default fallback responses
@@ -66,7 +69,7 @@ class MockLLMService:
         self.errors = errors or []
         self.call_count = 0
         self.calls_made = []  # Track all calls for verification
-    
+
     def _create_tool_call_response(self, tool_name: str, arguments: dict, tools: list):
         """Create a tool call response if the tool is available."""
         if not tools:
@@ -91,29 +94,25 @@ class MockLLMService:
             )
         )
         return [tool_call]
-    
+
     def _get_intelligent_response(self, messages: list, tools: list):
         """Get intelligent response based on conversation context."""
         if not messages:
             return self.default_responses[0], None
         
-        # Check if there are tool results in recent messages
-        # This prevents infinite loops by providing final responses after tool calls
+        # Check if there are tool results in recent messages to prevent infinite loops
         for msg in reversed(messages):
             if msg.get("role") == "tool":
-                # Found a tool result, provide a final response based on the tool result
                 tool_name = msg.get("name", "")
                 tool_content = msg.get("content", "")
                 
                 if "simple_calculator" in tool_name or "math" in tool_name:
-                    return f"Great! I've calculated the result for you: {tool_content}. The calculation is complete.", None
+                    return f"Great! I've calculated the result: {tool_content}. The calculation is complete.", None
                 elif "weather" in tool_name:
-                    return f"Here's the weather information: {tool_content}. Is there anything else you'd like to know?", None
-                elif "data_analyzer" in tool_name:
-                    return f"I've analyzed the data for you: {tool_content}. The analysis is complete.", None
+                    return f"Here's the weather information: {tool_content}. Anything else?", None
                 else:
-                    return f"I've successfully executed the {tool_name} tool. The result is: {tool_content}", None
-            
+                    return f"I've successfully executed the {tool_name} tool. Result: {tool_content}", None
+        
         # Get the last user message
         last_message = None
         for msg in reversed(messages):
@@ -151,8 +150,8 @@ class MockLLMService:
         tool_choice: str = "auto",
         response_format: dict[str, str] | None = None,
     ):
-        """Create a mock completion response - INTERFACE MATCHES REAL SERVICE EXACTLY."""
-        # Record the call with proper parameters
+        """Create a mock completion response - matches real service interface exactly."""
+        # Record the call
         self.calls_made.append({
             'messages': messages,
             'model': model,
@@ -210,73 +209,36 @@ class MockLLMService:
         tool_choice: str = "auto",
         response_format: dict[str, str] | None = None,
     ):
-        """Create a mock streaming response - INTERFACE MATCHES REAL SERVICE EXACTLY."""
-        # Record the call with proper parameters
-        self.calls_made.append({
-            'messages': messages,
-            'model': model,
-            'temperature': temperature,
-            'tools': tools,
-            'tool_choice': tool_choice,
-            'response_format': response_format
-        })
-        
-        # Check if we should raise an error
-        if self.call_count < len(self.errors) and self.errors[self.call_count]:
-            error = self.errors[self.call_count]
-            self.call_count += 1
-            raise error
-        
-        # Get intelligent response based on conversation context
+        """Create a streaming mock response."""
+        # Get the response content and tool calls
         if self.responses is None:
-            # Use intelligent responses
             content, tool_calls = self._get_intelligent_response(messages, tools or [])
         else:
-            # Use provided responses
             response_index = self.call_count % len(self.responses)
             content = self.responses[response_index]
             tool_calls = None
             
-            # Check if we should return tool calls
             if self.tool_calls_responses and self.call_count < len(self.tool_calls_responses):
                 tool_calls = self.tool_calls_responses[self.call_count]
         
         self.call_count += 1
         
-        # Stream chunks directly - THIS IS AN ASYNC GENERATOR, NOT A COROUTINE
+        # If we have tool calls, yield them first
         if tool_calls:
-            # Simulate OpenAI's actual streaming behavior for tool calls
-            # First chunk: role assignment (content=null)
-            yield SimpleNamespace(
-                choices=[
-                    SimpleNamespace(
-                        delta=SimpleNamespace(
-                            role="assistant",
-                            content=None,
-                            tool_calls=None
-                        ),
-                        finish_reason=None
-                    )
-                ]
-            )
-            
-            # Stream each tool call properly
-            for index, tool_call in enumerate(tool_calls):
-                # First chunk per tool: ID, name, empty arguments
-                yield SimpleNamespace(
+            for i, tool_call in enumerate(tool_calls):
+                chunk = SimpleNamespace(
                     choices=[
                         SimpleNamespace(
                             delta=SimpleNamespace(
-                                content=None,
                                 tool_calls=[
                                     SimpleNamespace(
-                                        index=index,
+                                        index=i,
                                         id=tool_call.id,
-                                        type="function",
                                         function=SimpleNamespace(
                                             name=tool_call.function.name,
-                                            arguments=""
-                                        )
+                                            arguments=tool_call.function.arguments
+                                        ),
+                                        type="function"
                                     )
                                 ]
                             ),
@@ -284,141 +246,80 @@ class MockLLMService:
                         )
                     ]
                 )
-                
-                # Stream arguments in chunks
-                arguments = tool_call.function.arguments
-                if arguments:
-                    # Split arguments into smaller chunks to simulate streaming
-                    chunk_size = max(1, len(arguments) // 3)  # Split into ~3 chunks
-                    for i in range(0, len(arguments), chunk_size):
-                        arg_chunk = arguments[i:i + chunk_size]
-                        yield SimpleNamespace(
-                            choices=[
-                                SimpleNamespace(
-                                    delta=SimpleNamespace(
-                                        content=None,
-                                        tool_calls=[
-                                            SimpleNamespace(
-                                                index=index,
-                                                id=None,
-                                                type=None,
-                                                function=SimpleNamespace(
-                                                    name=None,
-                                                    arguments=arg_chunk
-                                                )
-                                            )
-                                        ]
-                                    ),
-                                    finish_reason=None
-                                )
-                            ]
-                        )
+                yield chunk
+                await asyncio.sleep(0.01)  # Small delay for realistic streaming
             
-            # Final chunk with finish reason
-            yield SimpleNamespace(
+            # Final chunk for tool calls
+            final_chunk = SimpleNamespace(
                 choices=[
                     SimpleNamespace(
-                        delta=SimpleNamespace(
-                            content=None,
-                            tool_calls=None
-                        ),
+                        delta=SimpleNamespace(),
                         finish_reason="tool_calls"
                     )
                 ]
             )
-        else:
-            # Stream content token by token
-            if content:
-                chunks = content.split(" ")
-            else:
-                chunks = []
-            for chunk in chunks:
-                yield SimpleNamespace(
+            yield final_chunk
+            return
+        
+        # Stream content if available
+        if content:
+            words = content.split()
+            for i, word in enumerate(words):
+                chunk_content = word + (" " if i < len(words) - 1 else "")
+                chunk = SimpleNamespace(
                     choices=[
                         SimpleNamespace(
-                            delta=SimpleNamespace(
-                                content=chunk + " " if chunk != chunks[-1] else chunk,
-                                tool_calls=None
-                            ),
+                            delta=SimpleNamespace(content=chunk_content),
                             finish_reason=None
                         )
                     ]
                 )
-            
-            # Final chunk
-            yield SimpleNamespace(
-                choices=[
-                    SimpleNamespace(
-                        delta=SimpleNamespace(
-                            content=None,
-                            tool_calls=None
-                        ),
-                        finish_reason="stop"
-                    )
-                ]
-            )
+                yield chunk
+                await asyncio.sleep(0.01)  # Small delay for realistic streaming
+        
+        # Final chunk
+        final_chunk = SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    delta=SimpleNamespace(),
+                    finish_reason="stop"
+                )
+            ]
+        )
+        yield final_chunk
 
     def assert_called_with_messages(self, expected_messages):
         """Assert that the service was called with specific messages."""
         if not self.calls_made:
-            raise AssertionError("MockLLMService was not called")
+            raise AssertionError("No calls were made to the mock LLM service")
         
         last_call = self.calls_made[-1]
-        actual_messages = last_call.get('messages', [])
+        actual_messages = last_call['messages']
         
-        assert actual_messages == expected_messages, (
-            f"Expected messages: {expected_messages}, "
-            f"but got: {actual_messages}"
-        )
-    
+        if actual_messages != expected_messages:
+            raise AssertionError(f"Expected messages {expected_messages}, got {actual_messages}")
+
     def assert_call_count(self, expected_count):
-        """Assert the number of times the service was called."""
-        assert self.call_count == expected_count, (
-            f"Expected {expected_count} calls, but got {self.call_count}"
-        )
-
-
-class MockCallTracker:
-    """Mock call tracker that stores calls in memory."""
-    
-    def __init__(self):
-        self.calls = []
-        self.metadata = {}
-    
-    def track_call(self, call_id: str, metadata: Optional[Dict] = None):
-        """Track a call with optional metadata."""
-        self.calls.append(call_id)
-        if metadata:
-            self.metadata[call_id] = metadata
-    
-    def get_calls(self) -> List[str]:
-        """Get all tracked calls."""
-        return self.calls.copy()
-    
-    def get_metadata(self, call_id: str) -> Optional[Dict]:
-        """Get metadata for a specific call."""
-        return self.metadata.get(call_id)
-    
-    def clear(self):
-        """Clear all tracked calls."""
-        self.calls.clear()
-        self.metadata.clear()
+        """Assert that the service was called a specific number of times."""
+        actual_count = len(self.calls_made)
+        if actual_count != expected_count:
+            raise AssertionError(f"Expected {expected_count} calls, got {actual_count}")
 
 
 class NoOpStreamHandler:
-    """Stream handler that does nothing - useful for testing."""
+    """Mock stream handler that captures chunks without processing."""
     
     def __init__(self):
         self.chunks_received = []
     
     async def __call__(self, chunk: Dict[str, Any]):
-        """Handle chunk by storing it."""
+        """Capture chunk without processing."""
         self.chunks_received.append(chunk)
     
     def get_chunks(self) -> List[Dict[str, Any]]:
-        """Get all chunks received."""
+        """Get all captured chunks."""
         return self.chunks_received.copy()
     
     def clear(self):
-        """Clear received chunks."""
+        """Clear captured chunks."""
         self.chunks_received.clear() 

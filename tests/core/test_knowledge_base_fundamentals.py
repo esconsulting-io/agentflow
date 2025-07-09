@@ -33,7 +33,7 @@ sys.path.append(str(agentflow_root))
 from framework.knowledge.knowledge_base import KnowledgeBase, SearchType, Document
 
 # Test data paths
-TEST_FILES_DIR = Path(__file__).parent.parent.parent / "fixtures" / "sample_documents"
+TEST_FILES_DIR = Path(__file__).parent.parent / "fixtures" / "sample_documents"
 SAMPLE_FILES = ["sample1.txt", "sample2.md", "sample3.txt"]
 
 class TestResults:

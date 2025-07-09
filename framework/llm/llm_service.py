@@ -24,7 +24,7 @@ from tenacity import (
 )
 
 from framework.models.core_models import LLMParams
-from framework.streaming.enhanced_logger import get_logger
+from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 

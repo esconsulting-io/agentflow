@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field, create_model
 
 from ..models.executable import Executable, Event, ExecutionContext
 from ..models.enums import ExecutionType, RetryStrategy
-from ..streaming.enhanced_logger import get_logger
+from ..logging.enhanced_logger import get_logger
 from ..utils.schema_utils import create_enhanced_pydantic_model_from_signature
 from ..llm.retry_manager import RetryManager
 

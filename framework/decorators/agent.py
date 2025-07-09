@@ -16,7 +16,7 @@ Usage:
 import inspect
 from typing import Any, Dict, List, Optional, Callable, Type
 
-from ..streaming.enhanced_logger import get_logger
+from ..logging.enhanced_logger import get_logger
 
 logger = get_logger()
 

@@ -1,382 +1,496 @@
-# Success Agents
+# AgentFlow
 
-A powerful, architecturally-transformed agent system that integrates OpenAI's GPT models with custom tools for enhanced functionality and task automation. Built with FastAPI and Vue.js.
+A powerful, production-ready AI agent framework that integrates OpenAI's GPT models with custom tools for enhanced functionality and task automation. Built with FastAPI and Vue.js.
 
-## 🎉 **Architectural Transformation Complete + Legacy Code Eliminated**
+## 🎯 **Key Features**
 
-**Success Agents has undergone a complete architectural transformation**, resulting in:
-- ✅ **85% fewer chunk types** (35+ → 6 universal types)
-- ✅ **60% reduction in network traffic** (eliminated duplicate resultChunks)
-- ✅ **95% less code for new features** (registry-driven extensibility)
-- ✅ **100% preserved functionality** (zero degradation)
-- ✅ **Dramatically improved maintainability** (clean separation of concerns)
-- ✅ **🆕 Zero legacy code** (eliminated backward compatibility overhead)
-- ✅ **🆕 Clean modular imports** (direct, predictable structure)
+- **🤖 Modular AI Agent Framework**: Easily create and deploy custom AI agents with specialized capabilities
+- **🛠️ Extensible Tool System**: Add new tools using simple decorators and automatic registration
+- **🔄 Advanced Streaming**: Real-time chunk streaming via Server-Sent Events (SSE)
+- **📊 Knowledge Base Integration**: Built-in knowledge base system with semantic search
+- **🎨 Modern UI**: Clean Vue.js frontend with real-time timeline visualization
+- **🔧 Robust Architecture**: Clean separation of concerns with comprehensive error handling
+- **📝 Structured Logging**: Centralized logging with automatic context injection
 
-## Overview
-
-Success Agents is a **next-generation full-stack AI agent framework** featuring a revolutionary universal chunk system, registry-driven extensibility, and autonomous frontend content parsing. The backend uses clean universal chunk emission while the Vue.js frontend provides an enhanced interactive timeline experience.
-
-## 🚀 **Key Transformation Features**
-
-### **Universal Chunk System**
-- **6 Universal Chunk Types**: Replaced 35+ legacy chunk types with a clean universal system
-- **Registry-Driven Processing**: Single source of truth for all stage behavior
-- **Type-Safe Interfaces**: Strong TypeScript definitions throughout
-
-### **Clean Modular Architecture** 🆕
-- **Backend Models**: Organized into focused modules (`core_models`, `enums`, `stream_models`, `agent_models`, `tool_models`)
-- **Frontend Types**: Modular API types (`request-response`, `progress-types`, `universal-types`)
-- **Direct Imports**: No backward compatibility layer, clean import paths
-- **Zero Legacy Code**: Eliminated all legacy code and compatibility overhead
-
-### **Autonomous Frontend**
-- **Frontend Content Parsing**: Autonomous structured data extraction from raw content
-- **Registry-Driven UI**: Automatic component selection and rendering
-- **Real-Time Timeline**: Enhanced timeline with rich structured displays
-
-### **Clean Backend Architecture**
-- **Source-Level Control**: Clean emission control with `emit_result_chunks` parameter
-- **Preserved Internal Processing**: Maintains conversation history and LLM context
-- **60% Network Efficiency**: Eliminated duplicate resultChunk transmission
-
-### **Original Features (Preserved & Enhanced)**
-- **Modular AI Agent Framework**: Enhanced with universal chunk processing
-- **Extensible Tool System**: Easily add new tools using the `@tool` decorator
-- **Advanced Streaming**: Real-time universal chunk streaming via Server-Sent Events (SSE)
-- **Robust Error Handling**: Custom exceptions and configurable retries
-- **Structured JSON Logging**: Centralized logging with automatic context injection
-- **Modern UI**: Enhanced Vue.js frontend with autonomous content parsing
-
-## 🏗️ **Simplified Architecture**
-
-### **Universal Data Flow**
-```
-Backend Agent → Universal Chunks → Frontend Parser → Rich UI
-     ↓               ↓                   ↓            ↓
-Internal Processing  6 Chunk Types    Autonomous     Registry-Driven
-(Preserved)         (vs 35+ before)   Parsing       Components
-```
-
-### **Clean Modular Imports** 🆕
-```python
-# Backend: Direct modular imports - no legacy layer
-from framework.models.core_models import AgentRequest, ToolResponse
-from framework.models.enums import ChunkType, MessageRole  
-from framework.models.stream_models import StreamChunk
-from framework.models.agent_models import AgentConfig, PlanningOutcome
-from framework.models.tool_models import RetryStrategy, ToolExample
-```
-
-```typescript
-// Frontend: Clean re-exports from modular structure
-export * from './api/request-response';  // Core API types
-export * from './api/progress-types';    // Progress management
-export * from './api/universal-types';   // Modern chunk system
-```
-
-### **Registry-Driven Magic**
-```typescript
-// Adding a new stage type = 2 file changes only!
-export const UNIFIED_STAGE_REGISTRY = {
-  [STAGE_TYPES.NEW_STAGE]: {
-    type: STAGE_TYPES.NEW_STAGE,
-    universalStageType: 'new_stage',
-    displayComponent: NewStageDisplay,
-    parseContent: parseNewStageContent,
-    icon: NewStageIcon,
-    // ... configuration
-  }
-}
-```
-
-## Project Structure
+## 🏗️ **Architecture Overview**
 
 ```
-├── agent-server/              # FastAPI backend server (Clean Modular Architecture)
-│   ├── main.py                # Universal chunk streaming, SSE endpoints
-│   ├── framework/             # Core agent framework (Clean Modular)
-│   │   ├── base_agent.py      # Universal chunk orchestration
-│   │   ├── planning.py        # Planning mixin (universal chunk emission)
-│   │   ├── thinking.py        # Thinking mixin (universal chunk emission)
-│   │   ├── reflection.py      # Reflection mixin (universal chunk emission)
-│   │   ├── base_tool.py       # Base tool class
-│   │   ├── decorators.py      # @agent, @tool decorators
-│   │   ├── llm_service.py     # LLM service protocol
-│   │   ├── models/            # 🆕 Clean Modular Models Structure
-│   │   │   ├── __init__.py    # Re-exports for convenience
-│   │   │   ├── core_models.py # Core request/response models
-│   │   │   ├── enums.py       # All enumerations consolidated
-│   │   │   ├── stream_models.py # Streaming chunks and responses
-│   │   │   ├── agent_models.py # Agent configurations and outcomes
-│   │   │   └── tool_models.py # Tool examples and configurations
-│   │   ├── registry.py        # Agent registry
-│   │   ├── tool_manager.py    # Tool management
-│   │   └── call_tracker.py    # Execution tracking
-│   ├── core/                  # Core system components
-│   │   ├── bootstrap.py       # Dynamic loading and DI setup
-│   │   └── config.py          # Configuration management
-│   ├── agents/                # Agent implementations
-│   │   └── ...
-│   ├── tools/                 # Tool implementations
-│   │   └── ...
-│   └── requirements.txt       # Backend dependencies
+┌─────────────────────────────────────────────────────────────────────────────────┐
+│                                AgentFlow                                        │
+├─────────────────────────────────────────────────────────────────────────────────┤
+│  Frontend (Vue.js)                    │  Backend (FastAPI)                       │
+│  ├── Chat Interface                   │  ├── Agent Framework                     │
+│  ├── Knowledge Base Management        │  ├── Tool System                         │
+│  ├── Real-time Timeline               │  ├── Streaming Engine                    │
+│  └── Settings & Configuration         │  └── Knowledge Base API                  │
+└─────────────────────────────────────────────────────────────────────────────────┘
+```
+
+## 📁 **Project Structure**
+
+```
+agentflow/
+├── README.md                     # This file
+├── pyproject.toml               # Python project configuration
+├── requirements.txt             # Python dependencies
+├── .env.example                 # Environment variables template
+├── .gitignore                   # Git ignore patterns
+├── uploads/                     # File uploads and knowledge base storage
+│   ├── .cache/                  # Cache directory for embeddings and indexes
+│   │   ├── knowledge/           # Knowledge base cache files
+│   │   └── flashrank/           # Reranker model cache
+│   └── knowledge_bases/         # Knowledge base document storage
 │
-├── web-app/                   # Vue.js frontend (Enhanced Modular)
+├── framework/                   # Core agent framework
+│   ├── agents/                  # Agent implementations
+│   │   ├── agent.py             # Main agent class
+│   │   ├── sub_agent.py         # Sub-agent implementation
+│   │   └── capabilities/        # Agent capabilities (moved to framework/knowledge/)
+│   ├── knowledge/               # Knowledge base system
+│   │   ├── knowledge_base.py    # Main knowledge base class
+│   │   ├── base.py              # Base classes for knowledge components
+│   │   ├── embedders/           # Text embedding implementations
+│   │   ├── rerankers/           # Result reranking implementations
+│   │   ├── sources/             # Document source processors
+│   │   └── vectordb/            # Vector database implementations
+│   ├── tools/                   # Tool system
+│   │   ├── base_tool.py         # Base tool class
+│   │   ├── tool_executor.py     # Tool execution engine
+│   │   ├── tool_manager.py      # Tool registry and management
+│   │   └── decorators.py        # Tool decorators
+│   ├── models/                  # Data models
+│   │   ├── agent_models.py      # Agent configuration models
+│   │   ├── core_models.py       # Core system models
+│   │   ├── enums.py             # System enumerations
+│   │   └── stream_models.py     # Streaming data models
+│   ├── llm/                     # LLM integration
+│   │   ├── llm_service.py       # LLM service interface
+│   │   ├── openai_utils.py      # OpenAI utilities
+│   │   └── retry_manager.py     # Retry logic for LLM calls
+│   ├── streaming/               # Streaming system
+│   │   ├── enhanced_logger.py   # Enhanced logging with streaming
+│   │   ├── progress.py          # Progress tracking
+│   │   └── streamable.py        # Streamable interface
+│   └── utils/                   # Utility functions
+│       ├── file_utils.py        # File handling utilities
+│       ├── schema_utils.py      # Schema generation utilities
+│       └── serialization.py    # Data serialization utilities
+│
+├── app/                         # FastAPI application
+│   ├── main.py                  # FastAPI app entry point
+│   └── endpoints/               # API endpoints
+│       ├── agents.py            # Agent management endpoints
+│       └── knowledge_bases.py   # Knowledge base endpoints
+│
+├── agents/                      # Agent implementations
+│   ├── master_agent.py          # Master coordination agent
+│   └── salesforce_agent.py      # Salesforce integration agent
+│
+├── tools/                       # Tool implementations
+│   ├── basic/                   # Basic utility tools
+│   │   ├── calculator.py        # Calculator tool
+│   │   ├── weather.py           # Weather information tool
+│   │   └── text_to_structured_data.py # Text parsing tool
+│   ├── research/                # Research and web tools
+│   │   ├── search_web.py        # Web search tool
+│   │   ├── deep_research.py     # Deep research tool
+│   │   └── url_context.py       # URL content extraction
+│   ├── salesforce/              # Salesforce integration tools
+│   │   ├── salesforce_client.py # Salesforce API client
+│   │   ├── account_summary.py   # Account summary tool
+│   │   └── rep_business_summary.py # Rep business summary tool
+│   └── internal/                # Internal framework tools
+│       ├── planning.py          # Planning capability
+│       ├── reasoning.py         # Reasoning capability
+│       ├── reflection.py        # Reflection capability
+│       └── retrieval.py         # Knowledge retrieval
+│
+├── tests/                       # Test suite
+│   ├── unit/                    # Unit tests
+│   ├── integration/             # Integration tests
+│   └── e2e/                     # End-to-end tests
+│
+├── agentflow-ui/               # Vue.js frontend
 │   ├── src/
-│   │   ├── components/
-│   │   │   └── shared/
-│   │   │       ├── content/   # Registry-driven display components
-│   │   │       │   ├── PlanningDisplay.vue    # Frontend parsing
-│   │   │       │   ├── ReasoningDisplay.vue   # Frontend parsing
-│   │   │       │   ├── ReflectionDisplay.vue  # Frontend parsing
-│   │   │       │   └── ToolDisplay.vue        # Frontend parsing
-│   │   │       └── timeline/
-│   │   │           └── UnifiedTimeline.vue    # Universal processor
-│   │   ├── composables/
-│   │   │   └── useUnifiedStream.ts            # Universal chunk processing
-│   │   ├── types/
-│   │   │   ├── api.ts         # 🆕 Clean re-export structure  
-│   │   │   ├── api/           # 🆕 Modular API types
-│   │   │   │   ├── request-response.ts # Core API request/response
-│   │   │   │   ├── progress-types.ts   # Progress and phase management
-│   │   │   │   ├── universal-types.ts  # Modern chunk system
-│   │   │   │   └── stream-chunks.ts    # Legacy chunk definitions
-│   │   │   └── unifiedEvents.ts       # Universal timeline events
-│   │   ├── utils/
-│   │   │   ├── contentParsers.ts      # Frontend content parsers
-│   │   │   └── unifiedRegistry.ts     # Registry-driven configuration
-│   │   └── ...
-│   └── package.json           # Frontend dependencies
+│   │   ├── components/          # Vue components
+│   │   │   ├── chat/            # Chat interface components
+│   │   │   ├── modals/          # Modal dialogs
+│   │   │   └── shared/          # Shared components
+│   │   ├── composables/         # Vue composables
+│   │   ├── pages/               # Page components
+│   │   ├── stores/              # Pinia stores
+│   │   ├── types/               # TypeScript types
+│   │   └── utils/               # Frontend utilities
+│   ├── package.json             # Frontend dependencies
+│   └── vite.config.ts           # Vite configuration
 │
-├── ARCHITECTURE_OVERVIEW.md   # Complete architecture documentation
-├── IMPROVEMENT_PROPOSALS.md   # Completed transformation details
-├── DESIGN_REQUIREMENTS.md     # Design principles and requirements
-├── FRONTEND_OVERVIEW.md       # Frontend architecture guide
-├── README.md                  # This file
-├── 🆕 MIGRATION_GUIDE.md      # Legacy cleanup migration guide
-└── ...
+└── docs/                        # Documentation
+    ├── ARCHITECTURE_OVERVIEW.md # System architecture
+    ├── DESIGN_REQUIREMENTS.md   # Design principles
+    └── SYSTEM_FLOW_WALKTHROUGH.md # System flow guide
 ```
 
-## Setup Instructions
+## 🚀 **Quick Start**
 
 ### Prerequisites
 
-- Python 3.11+ (Required for modern asyncio features)
-- Node.js 16+
-- OpenAI API key
+- **Python 3.11+** (Required for modern asyncio features)
+- **Node.js 18+** (For frontend development)
+- **OpenAI API Key** (For AI capabilities)
 
 ### Backend Setup
 
-1. Clone repo: `git clone [repo-url] && cd success_agents/agent-server`
-2. Create virtual environment: `python -m venv venv`
-3. Activate environment: 
-   - **Mac/Linux**: `source venv/bin/activate`
-   - **Windows**: `venv\Scripts\activate`
-4. Install dependencies: `pip install -r requirements.txt`
-5. Create `.env` from `.env.example` and add your `OPENAI_API_KEY`
-6. Run server: `python3 -m uvicorn main:app --host 0.0.0.0 --port 8000 --reload`
+1. **Clone and navigate to the project:**
+   ```bash
+   git clone [your-repo-url]
+   cd agentflow
+   ```
 
-**Server runs on** `http://localhost:8000`
+2. **Create and activate virtual environment:**
+   ```bash
+   python -m venv .venv
+   
+   # On macOS/Linux:
+   source .venv/bin/activate
+   
+   # On Windows:
+   .venv\Scripts\activate
+   ```
+
+3. **Install dependencies:**
+   ```bash
+   pip install -r requirements.txt
+   ```
+
+4. **Set up environment variables:**
+   ```bash
+   cp .env.example .env
+   # Edit .env and add your OPENAI_API_KEY
+   ```
+
+5. **Run the backend server:**
+   ```bash
+   cd agentflow
+   python3 -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+   ```
+
+**Backend runs on** `http://localhost:8000`
 
 ### Frontend Setup
 
-1. Navigate to frontend: `cd ../web-app`
-2. Install dependencies: `npm install`
-3. Run development server: `npm run dev`
+1. **Navigate to frontend directory:**
+   ```bash
+   cd agentflow-ui
+   ```
+
+2. **Install dependencies:**
+   ```bash
+   npm install
+   ```
+
+3. **Run development server:**
+   ```bash
+   npm run dev
+   ```
 
 **Frontend runs on** `http://localhost:5173`
 
-## 🛠️ **Creating Custom Tools (Simplified)**
+## 🛠️ **Creating Custom Tools**
 
-Tools now use clean modular imports:
+Tools are the building blocks of agent capabilities. Here's how to create a custom tool:
 
 ```python
-# File: agent-server/tools/example_tool.py
-from framework.decorators import tool
-from framework.models.tool_models import RetryConfig, RetryStrategy
-from framework.models.enums import ChunkType
-from core.config import master_agent
+# File: tools/my_custom_tool.py
+from framework.tools.decorators import tool
+from framework.models.enums import ToolRole
 
 @tool(
-    name="example_tool",
-    description="An example tool demonstrating the clean modular architecture",
-    agent=master_agent,
-    tags=["example", "demo"],
-    group="Examples",
-    retry_config=RetryConfig(strategy=RetryStrategy.EXPONENTIAL_BACKOFF)
+    name="my_custom_tool",
+    description="A custom tool that processes data and returns results",
+    role=ToolRole.UTILITY,
+    tags=["custom", "utility"],
+    group="Custom Tools"
 )
-async def example_tool(query: str) -> dict:
+async def my_custom_tool(input_data: str, options: dict = None) -> dict:
     """
-    Example tool that processes a query and returns structured data.
+    Process input data and return structured results.
     
     Args:
-        query: The input query to process
+        input_data: The data to process
+        options: Optional configuration parameters
         
     Returns:
-        A dictionary with processed results
+        Dictionary containing processed results
     """
-    # Tool logic here
-    return {"result": f"Processed: {query}"}
+    # Your tool logic here
+    processed_data = f"Processed: {input_data}"
+    
+    return {
+        "result": processed_data,
+        "status": "success",
+        "metadata": options or {}
+    }
 ```
 
-## 🤖 **Creating Custom Agents (Enhanced)**
+## 🤖 **Creating Custom Agents**
 
-Agents now use clean modular imports:
+Agents orchestrate multiple tools to accomplish complex tasks:
 
 ```python
-# File: agent-server/agents/example_agent.py
-from framework.decorators import agent, register_agent
-from framework.base_agent import BaseAgent
-from framework.models.agent_models import AgentConfig, PlanningConfig
-from framework.models.enums import MessageRole
-from core.config import master_agent
+# File: agents/my_custom_agent.py
+from framework.agents.agent import Agent
+from framework.models.agent_models import AgentConfig
 
-@register_agent(master_agent)
-@agent(
-    name="ExampleAgent",
-    description="An example agent using clean modular architecture",
-    llm_config={"model": "gpt-4o-mini"},
+# Create agent configuration
+config = AgentConfig(
+    name="MyCustomAgent",
+    description="An agent specialized in custom task processing",
+    llm_config={
+        "model": "gpt-4o-mini",
+        "temperature": 0.7,
+        "max_tokens": 1500
+    },
     enable_planning=True,
-    planning_config=PlanningConfig(
-        llm_config={"model": "gpt-4o", "temperature": 0.1}
-    )
+    enable_reasoning=True,
+    enable_reflection=True,
+    enable_retrieval=True,
+    max_turns=10
 )
-class ExampleAgent(BaseAgent):
-    def __init__(self, **kwargs):
-        super().__init__(**kwargs)
-        # Clean modular imports ensure clarity and maintainability
+
+# Create agent instance
+my_agent = Agent(config=config)
+
+# Register tools with the agent
+from tools.my_custom_tool import my_custom_tool
+my_agent.register_tool(my_custom_tool)
+
+# The agent is now ready to use!
 ```
 
-## 📊 **Universal Chunk Types**
+## 📊 **Knowledge Base Integration**
 
-| Chunk Type | Purpose | Usage |
-|------------|---------|-------|
-| `stage_start` | Begin any stage | Planning, thinking, reflection start |
-| `stage_data` | Streaming content | Live text from any stage |
-| `stage_end` | Complete stage | Final content + completion |
-| `progress` | Universal progress | Progress updates from any stage |
-| `content` | Final content | Assistant message content |
-| `error` | Error occurred | Error handling for any stage |
+AgentFlow includes a powerful knowledge base system for semantic search and retrieval:
 
-## 🎯 **Registry-Driven Extensibility**
+```python
+from framework.knowledge.knowledge_base import KnowledgeBase
 
-### **Adding New Stage Types**
+# Create knowledge base
+kb = KnowledgeBase(
+    kb_id="my_knowledge_base",
+    name="My Knowledge Base",
+    description="Custom knowledge base for specialized information"
+)
 
-1. **Add to `STAGE_TYPES` enum**:
-```typescript
-export const STAGE_TYPES = {
-  // ... existing types
-  NEW_STAGE: 'new_stage' as const,
-}
+# Add documents
+await kb.add_document(
+    content="Your document content here",
+    metadata={"source": "document.pdf", "category": "technical"}
+)
+
+# Search the knowledge base
+results = await kb.search(
+    query="What is the process for...",
+    limit=5,
+    threshold=0.7
+)
 ```
 
-2. **Add registry entry**:
-```typescript
-export const UNIFIED_STAGE_REGISTRY = {
-  // ... existing entries
-  [STAGE_TYPES.NEW_STAGE]: {
-    type: STAGE_TYPES.NEW_STAGE,
-    universalStageType: 'new_stage',
-    displayComponent: NewStageDisplay,
-    parseContent: parseNewStageContent,
-    icon: NewStageIcon,
-    displayName: {
-      streaming: 'Processing...',
-      completed: 'Processed'
-    }
-  }
-}
+## 🌊 **Streaming and Real-time Updates**
+
+AgentFlow provides real-time streaming for responsive user experiences:
+
+```python
+# Stream agent responses
+async def stream_agent_response(agent, user_input):
+    async for event in agent.run(user_input, stream=True):
+        # Process streaming events
+        if event.type == "content":
+            print(f"Agent: {event.content}")
+        elif event.type == "progress":
+            print(f"Progress: {event.content}")
+        elif event.type == "tool_call":
+            print(f"Using tool: {event.content}")
 ```
 
-**That's it!** Zero changes needed in any other components.
+## 🔧 **Configuration**
 
-## API Endpoints
+### Environment Variables
 
-- `GET /tools`: List all available tools and their metadata
-- `POST /agent`: Interact with agents using universal chunk streaming
-- `GET /health`: Health check endpoint
+Create a `.env` file in the project root:
 
-## 📈 **Performance Improvements**
+```env
+# OpenAI Configuration
+OPENAI_API_KEY=your_openai_api_key_here
 
-### **Network Efficiency**
-- **60% fewer chunks** transmitted to frontend
-- **Eliminated duplicate data** (no more resultChunks)
-- **Optimized streaming** with universal chunk processing
+# Logging Configuration
+LOG_LEVEL=INFO
+LOG_FILE_PATH=logs/agentflow.log
 
-### **Development Efficiency**
-- **95% less code** for new features
-- **2-file changes only** for new stage types
-- **Registry-driven automation** eliminates boilerplate
-- **🆕 Zero legacy overhead** (eliminated backward compatibility)
+# Database Configuration (if needed)
+DATABASE_URL=sqlite:///agentflow.db
 
-### **Maintainability**
-- **Single source of truth** for all stage behavior
-- **Clean separation** of frontend/backend concerns
-- **Type-safe interfaces** throughout the system
-- **🆕 Direct import paths** (no backward compatibility layer)
+# Frontend Configuration
+FRONTEND_URL=http://localhost:5173
+```
 
-## Testing
+### Agent Configuration
 
-Comprehensive test suite with `pytest`:
+Agents can be configured with various parameters:
+
+```python
+from framework.models.agent_models import AgentConfig
+
+config = AgentConfig(
+    name="ExampleAgent",
+    description="Example agent configuration",
+    llm_config={
+        "model": "gpt-4o",
+        "temperature": 0.3,
+        "max_tokens": 2000
+    },
+    system_prompt="You are a helpful assistant...",
+    enable_planning=True,
+    enable_reasoning=True,
+    enable_reflection=False,
+    enable_retrieval=True,
+    max_turns=15,
+    max_reflection_attempts=3
+)
+```
+
+## 🧪 **Testing**
+
+Run the comprehensive test suite:
 
 ```bash
-cd agent-server
-python -m pytest -xvs
+# Run all tests
+python -m pytest
+
+# Run specific test categories
+python -m pytest tests/unit/              # Unit tests
+python -m pytest tests/integration/       # Integration tests
+python -m pytest tests/e2e/              # End-to-end tests
+
+# Run with coverage
+python -m pytest --cov=framework tests/
+
+# Run frontend tests
+cd agentflow-ui
+npm test
 ```
 
-Frontend testing:
-```bash
-cd web-app
-npm run test
-npm run build  # TypeScript type checking included
+## 📚 **API Reference**
+
+### Core Endpoints
+
+- `GET /health` - Health check
+- `GET /agents` - List all agents
+- `POST /agents/{agent_id}/run` - Run agent with streaming
+- `POST /agents/{agent_id}/chat` - Chat with agent
+- `GET /agents/{agent_id}/tools` - List agent tools
+- `POST /agents/{agent_id}/tools/{tool_name}/run` - Run specific tool
+
+### Knowledge Base Endpoints
+
+- `GET /knowledge-bases` - List knowledge bases
+- `POST /knowledge-bases` - Create knowledge base
+- `POST /knowledge-bases/{kb_id}/documents` - Add document
+- `POST /knowledge-bases/{kb_id}/search` - Search knowledge base
+
+## 🔍 **Debugging and Monitoring**
+
+### Logging
+
+AgentFlow uses structured JSON logging:
+
+```python
+from framework.logging.enhanced_logger import get_logger
+
+logger = get_logger(__name__)
+
+# Log with context
+logger.info("Processing user request", extra={
+    "user_id": "user123",
+    "request_type": "chat",
+    "agent_name": "ExampleAgent"
+})
 ```
 
-## Development Features
+### Performance Monitoring
 
-- **Backend**: FastAPI with universal chunk streaming
-- **Frontend**: Vue.js with autonomous content parsing
-- **AI Integration**: OpenAI's Chat Completions API
-- **Architecture**: Registry-driven extensibility
-- **Streaming**: Real-time SSE with universal chunks
-- **Type Safety**: Full TypeScript/Python type coverage
-- **🆕 Clean Imports**: Direct modular structure, zero legacy code
+Monitor agent performance and tool usage:
 
-## 📚 **Documentation**
+```python
+# Built-in performance tracking
+from framework.streaming.call_tracker import CallTracker
 
-- **[ARCHITECTURE_OVERVIEW.md](ARCHITECTURE_OVERVIEW.md)**: Complete system architecture
-- **[IMPROVEMENT_PROPOSALS.md](IMPROVEMENT_PROPOSALS.md)**: Transformation details and metrics
-- **[DESIGN_REQUIREMENTS.md](DESIGN_REQUIREMENTS.md)**: Design principles and requirements
-- **[FRONTEND_OVERVIEW.md](FRONTEND_OVERVIEW.md)**: Frontend architecture guide
-- **🆕 [MIGRATION_GUIDE.md](MIGRATION_GUIDE.md)**: Legacy cleanup and modular architecture guide
+tracker = CallTracker()
+# Performance metrics are automatically collected during agent execution
+```
 
-## 🚀 **Recent Updates**
+## 🔄 **Development Workflow**
 
-### **Legacy Code Elimination (Latest)**
-- **✅ Removed all backward compatibility** (models.py eliminated)
-- **✅ Clean modular imports** (direct, predictable paths)
-- **✅ Frontend API types refactored** (modular structure)
-- **✅ Zero legacy overhead** (dramatically simplified codebase)
-- **✅ Maintained 100% functionality** (zero degradation during cleanup)
+1. **Add new tools** in the `tools/` directory
+2. **Create agents** in the `agents/` directory
+3. **Update models** in `framework/models/` if needed
+4. **Add tests** in the `tests/` directory
+5. **Update documentation** as needed
 
-### **Key Benefits Achieved**
-- **Simplicity**: Zero backward compatibility overhead
-- **Performance**: Faster builds, smaller bundle sizes  
-- **Developer Experience**: Clear, predictable structure
-- **Future-Proof**: Easy to extend, modify, and maintain
+## 🚀 **Deployment**
 
-## License
+### Production Setup
 
-This software is proprietary and confidential. Unauthorized copying, transfer, or reproduction of the contents of this software, via any medium, is strictly prohibited.
+1. **Set production environment variables**
+2. **Use production-grade ASGI server:**
+   ```bash
+   gunicorn app.main:app -w 4 -k uvicorn.workers.UvicornWorker
+   ```
+3. **Build frontend for production:**
+   ```bash
+   cd agentflow-ui
+   npm run build
+   ```
 
-## 🖼️ Backend-Driven Rendering Stack (New)
-| Layer | File / Module | Role |
-|-------|---------------|------|
-| Backend helper | `framework/models/display_config.py` | Create `DisplayConfig` objects (e.g. `create_api_tool_display_config`) |
-| Backend chunk helper | `framework/streaming/tool_execution_chunks.py` | Wrap DisplayConfig in universal chunks |
-| Dispatcher | `GenericComponentRegistry.vue` | Chooses Vue component via `component_type` |
-| Styling wrapper | `UniversalDisplay` (planned) | Applies icons / colors / priority |
-| Components | `ToolExecutionComponent.vue`, `ApiToolComponent.vue`, etc. | Render content |
-| Fallback | `GenericFallbackComponent.vue` | Renders unknown types safely |
+### Docker Deployment
 
-> Note  `utils/unifiedRegistry.ts` remains as a *transitional compatibility layer* for classic stage-type components until those imports are fully migrated to DisplayConfig. 
+```dockerfile
+# Dockerfile example
+FROM python:3.11-slim
+
+WORKDIR /app
+COPY requirements.txt .
+RUN pip install -r requirements.txt
+
+COPY . .
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+```
+
+## 📖 **Documentation**
+
+- **[Architecture Overview](docs/ARCHITECTURE_OVERVIEW.md)** - Detailed system architecture
+- **[Design Requirements](docs/DESIGN_REQUIREMENTS.md)** - Design principles and patterns
+- **[System Flow Walkthrough](docs/SYSTEM_FLOW_WALKTHROUGH.md)** - Complete system flow guide
+
+## 🤝 **Contributing**
+
+1. Fork the repository
+2. Create a feature branch
+3. Make your changes
+4. Add tests for new functionality
+5. Ensure all tests pass
+6. Submit a pull request
+
+## 📄 **License**
+
+This project is proprietary and confidential. All rights reserved.
+
+## 🆘 **Support**
+
+For support and questions:
+- Check the documentation in the `docs/` directory
+- Review the test examples in `tests/`
+- Examine the example implementations in `agents/` and `tools/`
+
+---
+
+**AgentFlow** - Building the future of AI agent interactions, one tool at a time. 🚀 

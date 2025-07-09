@@ -31,7 +31,7 @@ except ImportError:
             self.detail = detail
             super().__init__(detail)
 
-from framework.streaming.enhanced_logger import get_logger
+from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 

@@ -9,7 +9,7 @@ import mimetypes
 from pathlib import Path as PathLib
 
 from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.streaming.enhanced_logger import get_logger
+from framework.logging.enhanced_logger import get_logger
 from framework.utils.file_utils import (
     get_file_metadata, validate_uploaded_files, save_uploaded_files, 
     determine_source_type, cleanup_kb_data, SUPPORTED_FILE_TYPES,

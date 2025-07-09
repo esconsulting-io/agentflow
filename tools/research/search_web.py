@@ -7,7 +7,7 @@ from pydantic import BaseModel
 
 from config.error_handling import ToolError
 from framework import tool
-from framework.streaming.enhanced_logger import get_logger
+from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 

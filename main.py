@@ -11,7 +11,7 @@ from typing import List, Union, Dict, Any, Optional
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 # Import core components
-from core.config import MASTER_AGENT_NAME, GLOBAL_KNOWLEDGE_BASES
+from config.settings import MASTER_AGENT_NAME, GLOBAL_KNOWLEDGE_BASES
 
 # Import framework components
 from fastapi import FastAPI, HTTPException, Path
@@ -19,7 +19,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse as FastAPIStreamingResponse
 
 # Import the enhanced logger
-from framework.streaming.enhanced_logger import (
+from framework.logging.enhanced_logger import (
     LogEventType, 
     get_logger, 
     conversation_id_var, 

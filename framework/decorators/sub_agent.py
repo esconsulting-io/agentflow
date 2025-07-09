@@ -21,7 +21,7 @@ import uuid
 
 from pydantic import BaseModel, Field, create_model
 
-from ..streaming.enhanced_logger import get_logger
+from ..logging.enhanced_logger import get_logger
 from ..models.executable import ExecutionContext
 from ..models.enums import ExecutionType
 

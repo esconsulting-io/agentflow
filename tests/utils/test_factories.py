@@ -1,64 +1,50 @@
 """
-Test object factories and builders for creating test data and objects.
-
-This module provides factories for creating agents, tools, and test data
-in a consistent and reusable way.
+Test factories for creating test agents, services, and components.
 """
 
-import uuid
+import asyncio
 from typing import Dict, List, Any, Optional
 from framework.agents.agent import Agent
 from framework.services import ServiceRegistry
 from framework.tools.tool import Tool
-from .mock_services import MockLLMService, MockCallTracker, NoOpStreamHandler
+from .mock_services import MockLLMService, NoOpStreamHandler
 
 
 class TestServiceFactory:
-    """Factory for creating test services and components."""
+    """Factory for creating test services and agents."""
     
     @staticmethod
     def setup_test_environment():
-        """Initialize all required services for testing."""
+        """Set up clean test environment."""
         # Clear any existing services
         ServiceRegistry.clear()
         
-        # Clear agent registry for clean state
-        from framework.registry import agent_registry
-        agent_registry.clear()
-        
-        # Register required services
+        # Create mock services
         mock_llm = TestServiceFactory.create_mock_llm_service()
+        
+        # Register mock services
         ServiceRegistry.register('llm_service', mock_llm)
         
-        mock_call_tracker = TestServiceFactory.create_mock_call_tracker()
-        ServiceRegistry.register('call_tracker', mock_call_tracker)
-        
         return {
-            'llm_service': mock_llm,
-            'call_tracker': mock_call_tracker
+            'llm_service': mock_llm
         }
-    
+
     @staticmethod
     def create_mock_llm_service(responses=None, tool_calls_responses=None, errors=None):
-        """Create a properly structured mock LLM service."""
+        """Create mock LLM service."""
         return MockLLMService(responses, tool_calls_responses, errors)
-    
-    @staticmethod
-    def create_mock_call_tracker():
-        """Create a mock call tracker."""
-        return MockCallTracker()
-    
+
     @staticmethod
     def create_no_op_stream_handler():
-        """Create a no-op stream handler for testing."""
+        """Create no-op stream handler."""
         return NoOpStreamHandler()
-    
+
     @staticmethod
     def create_test_agent(name="TestAgent", enable_planning=False, enable_reasoning=False, 
                          enable_reflection=False, enable_retrieval=False, 
-                         llm_service=None, call_tracker=None, tools=None, **config_overrides):
+                         llm_service=None, tools=None, **config_overrides):
         """
-        Create an agent for testing with configurable capabilities and tools.
+        Create a test agent with mock services.
         
         Args:
             name: Agent name
@@ -67,43 +53,33 @@ class TestServiceFactory:
             enable_reflection: Enable reflection capability
             enable_retrieval: Enable retrieval capability
             llm_service: Mock LLM service (creates default if None)
-            call_tracker: Mock call tracker (creates default if None)
-            tools: List of tool instances to register with agent
-            **config_overrides: Additional configuration overrides
-        
+            tools: List of tools to register (creates mock tools if None)
+            **config_overrides: Additional config overrides
+            
         Returns:
-            Agent: Configured test agent
+            Configured test agent
         """
-        # Service setup
+        # Create mock LLM service if not provided
         if llm_service is None:
             llm_service = TestServiceFactory.create_mock_llm_service()
         
-        if call_tracker is None:
-            call_tracker = TestServiceFactory.create_mock_call_tracker()
-        
-        # Register services in test environment
-        TestServiceFactory.setup_test_environment()
-        
+        # Register services for agent to use
         ServiceRegistry.register("llm_service", llm_service)
-        ServiceRegistry.register("call_tracker", call_tracker)
         
-        # Build agent config with capabilities
-        agent_config = {
-            "name": name,
-            "enable_planning": enable_planning,
-            "enable_reasoning": enable_reasoning,
-            "enable_reflection": enable_reflection,
-            "enable_retrieval": enable_retrieval,
+        # Create agent with test configuration
+        agent = Agent(
+            name=name,
+            llm_service=llm_service,
+            enable_planning=enable_planning,
+            enable_reasoning=enable_reasoning,
+            enable_reflection=enable_reflection,
+            enable_retrieval=enable_retrieval,
             **config_overrides
-        }
+        )
         
-        # Create agent
-        agent = Agent(**agent_config)
-        
-        # Register tools if provided
+        # Register mock tools if provided
         if tools:
-            for tool in tools:
-                agent.register_tool(tool)
+            TestServiceFactory._register_capability_tools(agent, tools)
         
         return agent
     

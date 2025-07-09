@@ -19,7 +19,7 @@
 # from fastapi.responses import StreamingResponse as FastAPIStreamingResponse  # type: ignore
 # 
 # # Import the enhanced logger
-# from framework.streaming.enhanced_logger import (
+# from framework.logging.enhanced_logger import (
 #     LogEventType, 
 #     get_logger, 
 #     conversation_id_var, 

@@ -28,7 +28,7 @@ from .agent import Agent
 from ..models.executable import Event, EventType, ExecutionContext, EventMetadata
 from ..models.enums import ExecutionType, MessageRole
 from ..models.agent_models import AgentConfig
-from ..streaming.enhanced_logger import get_logger
+from ..logging.enhanced_logger import get_logger
 
 logger = get_logger()
 
