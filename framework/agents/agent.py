@@ -1155,25 +1155,30 @@ class Agent(Executable):
             planning_result = None
             async for event in self.plan(input, context.conversation_history[-10:], call_id=planning_call_id):
                 yield event
-                # Capture planning result for early termination check
-                if (event.type == EventType.DELTA and 
+                # Capture planning result from END event (aggregated content)
+                if (event.type == EventType.END and 
                     event.call_id == planning_call_id and
-                    isinstance(event.content, dict)):
-                    planning_result = event.content
+                    event.content and
+                    isinstance(event.content, dict) and
+                    'result' in event.content):
+                    # Get the aggregated content
+                    planning_result = event.content['result']
             
             # Check for early termination
-            if planning_result and not planning_result.get("requires_plan", True):
-                # Planning says no plan needed, return direct answer
-                direct_answer = planning_result.get("answer", "")
-                if direct_answer:
+            if planning_result and isinstance(planning_result, str):
+                # Check if planning content contains step patterns (indicating a plan)
+                import re
+                step_pattern = r'Step\s+\d+:'
+                if not re.search(step_pattern, planning_result, re.IGNORECASE):
+                    # No steps found, this is a direct answer - return it immediately
                     yield Event.delta(
                         call_id=context.call_id,
-                        content=direct_answer,
+                        content=planning_result,
                         parent_call_id=context.parent_call_id,
                         root_call_id=context.root_call_id,
                         metadata=context.metadata
                     )
-                return
+                    return
         
         # 2. MAIN CONVERSATION LOOP
         while turn < max_turns:

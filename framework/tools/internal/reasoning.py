@@ -6,6 +6,7 @@ Uses @tool decorator and new progress() helper for clean progress tracking.
 
 import json
 import uuid
+import re
 from typing import Optional, List, Dict, Any, AsyncGenerator
 
 from framework import tool
@@ -98,37 +99,79 @@ async def reasoning(
         stream=True
     )
     
-    # Stream and collect response
+    # Stream and collect response with intelligent content extraction
     response_content = ""
+    scenario_detected = False
+    has_reasoning_steps = None
+    streamed_content = ""
+    
     try:
-        if completion_stream:
-            async for chunk in completion_stream:
+        if completion_stream is not None:
+            async for chunk in completion_stream:  # type: ignore
                 if chunk.choices and chunk.choices[0].delta.content:
-                    response_content += chunk.choices[0].delta.content
+                    chunk_content = chunk.choices[0].delta.content
+                    response_content += chunk_content
+                    
+                    # Try to detect scenario if not already detected
+                    if not scenario_detected:
+                        # Look for reasoning_steps field in the accumulated JSON
+                        if '"reasoning_steps"' in response_content:
+                            has_reasoning_steps = True
+                            scenario_detected = True
+                            logger.debug(f"Reasoning scenario detected: has_reasoning_steps={has_reasoning_steps}")
+                        elif '"conclusions"' in response_content and '"reasoning_steps"' not in response_content:
+                            has_reasoning_steps = False
+                            scenario_detected = True
+                            logger.debug(f"Reasoning scenario detected: direct conclusions only")
+                    
+                    # If scenario detected, extract and stream relevant content
+                    if scenario_detected:
+                        if has_reasoning_steps:
+                            # For reasoning scenario, stream reasoning content as it arrives
+                            if '"reasoning_steps"' in response_content:
+                                # Try to extract current reasoning content, even if incomplete
+                                steps_start = response_content.find('"reasoning_steps"')
+                                if steps_start != -1:
+                                    # Find the start of the array
+                                    array_start = response_content.find('[', steps_start)
+                                    if array_start != -1:
+                                        # Extract everything after the opening bracket
+                                        current_reasoning_content = response_content[array_start + 1:]
+                                        # Clean up by removing quotes and JSON formatting
+                                        cleaned_content = current_reasoning_content.replace('"', '').replace('\\n', '\n')
+                                        # Remove JSON closing elements if they exist
+                                        cleaned_content = re.sub(r'\]\s*,\s*"key_insights".*', '', cleaned_content)
+                                        cleaned_content = re.sub(r'\]\s*,?\s*"?\w*"?\s*:\s*[}\]]*$', '', cleaned_content)
+                                        cleaned_content = cleaned_content.strip()
+                                        
+                                        # Stream only the new part
+                                        if len(cleaned_content) > len(streamed_content):
+                                            new_content = cleaned_content[len(streamed_content):]
+                                            streamed_content = cleaned_content
+                                            if new_content.strip():
+                                                # Yield the streaming content
+                                                yield new_content
+                        else:
+                            # Extract conclusions content as it streams in
+                            conclusions_match = re.search(r'"conclusions":\s*"((?:[^"\\]|\\.)*)(?:"|\Z)', response_content, re.DOTALL)
+                            if conclusions_match:
+                                full_conclusions_content = conclusions_match.group(1)
+                                # Clean up escape sequences
+                                cleaned_conclusions = full_conclusions_content.replace('\\"', '"').replace('\\n', '\n').strip()
+                                
+                                # Stream only the new part
+                                if len(cleaned_conclusions) > len(streamed_content):
+                                    new_content = cleaned_conclusions[len(streamed_content):]
+                                    streamed_content = cleaned_conclusions
+                                    if new_content.strip():
+                                        # Yield the streaming content
+                                        yield new_content
+                    # Note: We don't stream raw chunks before scenario detection
+                    
     except Exception as e:
         logger.error(f"Error streaming reasoning response: {e}")
         response_content = ""
     
-    # Parse and validate response
-    fallback_result = {
-        "reasoning_steps": [],
-        "key_insights": [],
-        "conclusions": "Failed to parse reasoning response",
-        "confidence_level": 0.0,
-        "error": "JSON parsing failed"
-    }
-    
-    reasoning_data = safe_json_loads(response_content, fallback=fallback_result, context="reasoning_response")
-    
-    if isinstance(reasoning_data, dict) and not reasoning_data.get("error"):
-        result = {
-            "reasoning_steps": reasoning_data.get("reasoning_steps", []),
-            "key_insights": reasoning_data.get("key_insights", []),
-            "conclusions": reasoning_data.get("conclusions", ""),
-            "confidence_level": reasoning_data.get("confidence_level", 0.0)
-        }
-    else:
-        result = reasoning_data  # Use the fallback result
-    
-    
-    yield result
+    # Don't yield the structured result - let executable.py aggregate the streamed content
+    # Agent will analyze the END event content to extract decision logic
+    # This prevents double-emission of the same data

@@ -6,6 +6,7 @@ Uses @tool decorator and new progress() helper for clean progress tracking.
 
 import json
 import uuid
+import re
 from typing import Optional, List, Dict, Any, AsyncGenerator
 
 from framework import tool
@@ -51,7 +52,7 @@ async def planning(
     
     # Get planning configuration
     planning_config = agent.config.planning_config
-    llm_config = planning_config.llm_config if planning_config else {}
+    llm_config = planning_config.llm_config if planning_config else agent.llm_config
     
     # Apply LLM config override from tool context if provided
     llm_config_override = kwargs.get('_context', {}).get('llm_config_override')
@@ -94,45 +95,73 @@ async def planning(
         stream=True
     )
     
-    # Stream and collect response
+    # Stream and collect response with intelligent content extraction
     response_content = ""
+    scenario_detected = False
+    requires_plan = None
+    streamed_content = ""
+    
     try:
-        if completion_stream:
-            async for chunk in completion_stream:
+        if completion_stream is not None:
+            async for chunk in completion_stream:  # type: ignore
                 if chunk.choices and chunk.choices[0].delta.content:
-                    response_content += chunk.choices[0].delta.content
+                    chunk_content = chunk.choices[0].delta.content
+                    response_content += chunk_content
+                    
+                    # Try to detect scenario if not already detected
+                    if not scenario_detected:
+                        # Look for requires_plan field in the accumulated JSON
+                        requires_plan_match = re.search(r'"requires_plan":\s*(true|false)', response_content)
+                        if requires_plan_match:
+                            requires_plan = requires_plan_match.group(1) == 'true'
+                            scenario_detected = True
+                            logger.debug(f"Planning scenario detected: requires_plan={requires_plan}")
+                    
+                    # If scenario detected, extract and stream relevant content
+                    if scenario_detected:
+                        if requires_plan:
+                            # For plan scenario, stream plan content as it arrives
+                            if '"plan_steps"' in response_content:
+                                # Try to extract current plan content, even if incomplete
+                                plan_start = response_content.find('"plan_steps"')
+                                if plan_start != -1:
+                                    # Find the start of the array
+                                    array_start = response_content.find('[', plan_start)
+                                    if array_start != -1:
+                                        # Extract everything after the opening bracket
+                                        current_plan_content = response_content[array_start + 1:]
+                                        # Clean up by removing quotes and JSON formatting
+                                        cleaned_content = current_plan_content.replace('"', '').replace('\\n', '\n')
+                                        # Remove JSON closing elements if they exist
+                                        cleaned_content = re.sub(r'\]\s*,\s*"answer".*', '', cleaned_content)
+                                        cleaned_content = re.sub(r'\]\s*,?\s*"?\w*"?\s*:\s*[}\]]*$', '', cleaned_content)
+                                        cleaned_content = cleaned_content.strip()
+                                        
+                                        # Stream only the new part
+                                        if len(cleaned_content) > len(streamed_content):
+                                            new_content = cleaned_content[len(streamed_content):]
+                                            streamed_content = cleaned_content
+                                            if new_content.strip():
+                                                # Yield the streaming content - Tool class will wrap in Event.delta()
+                                                yield new_content
+                        else:
+                            # Extract answer content as it streams in
+                            answer_match = re.search(r'"answer":\s*"((?:[^"\\]|\\.)*)(?:"|\Z)', response_content, re.DOTALL)
+                            if answer_match:
+                                full_answer_content = answer_match.group(1)
+                                # Clean up escape sequences
+                                cleaned_answer = full_answer_content.replace('\\"', '"').replace('\\n', '\n').strip()
+                                
+                                # Stream only the new part
+                                if len(cleaned_answer) > len(streamed_content):
+                                    new_content = cleaned_answer[len(streamed_content):]
+                                    streamed_content = cleaned_answer
+                                    if new_content.strip():
+                                        # Yield the streaming content - Tool class will wrap in Event.delta()
+                                        yield new_content
+                    # Note: We don't stream raw chunks before scenario detection
+                    # This prevents exposing JSON structure to the UI
+                    
     except Exception as e:
         logger.error(f"Error streaming planning response: {e}")
         response_content = ""
-    
-    # Parse and validate response
-    logger.debug(f"Planning tool received response_content: '{response_content}'")
-    
-    # Use safe JSON parsing with fallback
-    fallback_result = {
-        "requires_plan": False,
-        "plan_steps": [],
-        "answer": f"Failed to parse planning response",
-        "error": "JSON parsing failed"
-    }
-    
-    plan_data = safe_json_loads(response_content, fallback=fallback_result, context="planning_response")
-    
-    if isinstance(plan_data, dict) and not plan_data.get("error"):
-        result = {
-            "requires_plan": plan_data.get("requires_plan", True),
-            "plan_steps": plan_data.get("plan_steps", []),
-            "answer": plan_data.get("answer", "")
-        }
-    else:
-        result = plan_data  # Use the fallback result
-    
-    # Optimize plan steps (ensure they're properly formatted)
-    if result["plan_steps"]:
-        result["plan_steps"] = [
-            step if isinstance(step, str) else str(step)
-            for step in result["plan_steps"]
-        ]
-
-    # Yield the complete result as the final item for ToolExecutor
-    yield result
