@@ -484,8 +484,8 @@ async def remove_tool(
             found = any(tool.name == tool_name for tool in tools)
             if not found:
                 raise HTTPException(status_code=404, detail=f"Tool '{tool_name}' not found")
-            # Would need to implement removal logic here
-            logger.warning(f"Tool removal not implemented for {tool_name}")
+            # Raise error instead of logging warning - never suppress errors in production
+            raise HTTPException(status_code=501, detail=f"Tool removal not implemented for {tool_name}. This is a system limitation that must be addressed.")
     except HTTPException:
         raise
     except Exception as e:
