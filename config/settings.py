@@ -146,6 +146,13 @@ DEFAULT_RESEARCH_SYNTHESIS_LLM_CONFIG: Dict[str, Any] = {
 import os
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+# Load .env file explicitly
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass  # dotenv not available, continue without it
+
 # Only import logger AFTER constants are defined
 from framework.logging.enhanced_logger import get_logger
 
