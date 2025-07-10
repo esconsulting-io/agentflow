@@ -79,6 +79,9 @@ class Agent(Executable):
                  enable_reasoning: bool = DEFAULT_ENABLE_REASONING,
                  enable_reflection: bool = DEFAULT_ENABLE_REFLECTION,
                  max_reflection_attempts: int = DEFAULT_MAX_REFLECTION_ATTEMPTS,
+                 max_conversation_messages: int = 50,
+                 target_conversation_messages: int = 30,
+                 preserve_recent_turns: int = 10,
                  **config_overrides):
         """
         Initialize the Agent.
@@ -94,6 +97,9 @@ class Agent(Executable):
             enable_planning: Enable planning capabilities
             enable_reasoning: Enable reasoning capabilities
             enable_reflection: Enable reflection capabilities
+            max_conversation_messages: Maximum total messages before pruning (default: 50)
+            target_conversation_messages: Target number of messages after pruning (default: 30)
+            preserve_recent_turns: Always preserve this many recent complete turns (default: 10)
             **config_overrides: Additional configuration overrides
         """
         # Get configuration from decorator if not provided
@@ -125,6 +131,9 @@ class Agent(Executable):
             'enable_reasoning': enable_reasoning,
             'enable_reflection': enable_reflection,
             'max_reflection_attempts': max_reflection_attempts,
+            'max_conversation_messages': max_conversation_messages,
+            'target_conversation_messages': target_conversation_messages,
+            'preserve_recent_turns': preserve_recent_turns,
             **config_overrides
         }
         
@@ -795,7 +804,8 @@ class Agent(Executable):
                 temperature=llm_config["temperature"],
                 stream=True,
                 tools=tools,
-                tool_choice="auto" if tools else "none"
+                tool_choice="auto" if tools else "none",
+                context=context
             ),
             timeout=self._llm_timeout
         )
@@ -1075,10 +1085,21 @@ class Agent(Executable):
                     "content": content_for_history
                 })
         
-        # Slice conversation history to last 10 messages AFTER adding all messages
-        # This ensures assistant messages with tool_calls and their corresponding tool results stay together
-        if len(context.conversation_history) > 20:
-            context.conversation_history = context.conversation_history[-10:]
+        # Use sophisticated memory management instead of simple slicing
+        from .conversation_memory import ConversationMemoryManager, MemoryConfig
+        
+        # Initialize memory manager with configurable limits
+        memory_config = MemoryConfig(
+            max_total_messages=getattr(self.config, 'max_conversation_messages', 50),
+            target_messages=getattr(self.config, 'target_conversation_messages', 30),
+            preserve_recent_turns=getattr(self.config, 'preserve_recent_turns', 10),
+            preserve_system_messages=True,
+            preserve_tool_call_context=True,
+            max_consecutive_tool_calls=5
+        )
+        
+        memory_manager = ConversationMemoryManager(memory_config)
+        context.conversation_history = memory_manager.manage_conversation_history(context.conversation_history)
     
     async def _do(self, 
                  input: str, 
@@ -1130,6 +1151,16 @@ class Agent(Executable):
             "role": MessageRole.USER,
             "content": input
         })
+        
+        # Apply conversation memory management
+        from .conversation_memory import ConversationMemoryManager, MemoryConfig
+        memory_config = MemoryConfig(
+            max_total_messages=self.config.max_conversation_messages,
+            target_messages=self.config.target_conversation_messages,
+            preserve_recent_turns=self.config.preserve_recent_turns
+        )
+        memory_manager = ConversationMemoryManager(memory_config)
+        context.conversation_history = memory_manager.manage_conversation_history(context.conversation_history)
         
         # Configuration
         max_turns = max_turns or self.config.max_turns

@@ -8,6 +8,7 @@ A powerful, production-ready AI agent framework that integrates OpenAI's GPT mod
 - **🛠️ Extensible Tool System**: Add new tools using simple decorators and automatic registration
 - **🔄 Advanced Streaming**: Real-time chunk streaming via Server-Sent Events (SSE)
 - **📊 Knowledge Base Integration**: Built-in knowledge base system with semantic search
+- **🧠 Enhanced Memory Management**: Smart conversation memory with token-based limits, summarization, and context preservation
 - **🎨 Modern UI**: Clean Vue.js frontend with real-time timeline visualization
 - **🔧 Robust Architecture**: Clean separation of concerns with comprehensive error handling
 - **📝 Structured Logging**: Centralized logging with automatic context injection
@@ -24,6 +25,33 @@ A powerful, production-ready AI agent framework that integrates OpenAI's GPT mod
 │  ├── Real-time Timeline               │  ├── Streaming Engine                    │
 │  └── Settings & Configuration         │  └── Knowledge Base API                  │
 └─────────────────────────────────────────────────────────────────────────────────┘
+```
+
+## 🧠 **Enhanced Memory Management**
+
+AgentFlow features a sophisticated memory management system that intelligently handles conversation history:
+
+- **🎯 Token-Based Limits**: Precise memory management using token counting instead of simple message limits
+- **📝 LLM-Based Summarization**: Intelligent conversation summarization to preserve context while reducing memory usage
+- **🔄 Smart Context Preservation**: Maintains tool call integrity and recent conversation turns
+- **⚡ Async Support**: Modern async/await patterns for memory operations
+- **🛠️ Hybrid Strategies**: Multiple memory management approaches for different use cases
+- **🔧 Backward Compatible**: All existing code continues to work without modification
+
+**Usage Examples:**
+```python
+# Basic usage (unchanged)
+memory_manager = ConversationMemoryManager()
+pruned_messages = memory_manager.prune_conversation(messages)
+
+# Enhanced usage with token limits and summarization
+config = MemoryConfig(
+    max_token_limit=4000,
+    target_tokens=2500,
+    enable_summarization=True
+)
+memory_manager = ConversationMemoryManager(config=config)
+pruned_messages = await memory_manager.aprune_conversation(messages)
 ```
 
 ## 📁 **Project Structure**
@@ -45,6 +73,7 @@ agentflow/
 │   ├── agents/                  # Agent implementations
 │   │   ├── agent.py             # Main agent class
 │   │   ├── sub_agent.py         # Sub-agent implementation
+│   │   ├── conversation_memory.py # Enhanced conversation memory management
 │   │   └── capabilities/        # Agent capabilities (moved to framework/knowledge/)
 │   ├── knowledge/               # Knowledge base system
 │   │   ├── knowledge_base.py    # Main knowledge base class

@@ -113,6 +113,11 @@ class AgentConfig(BaseAgentInfo):
     
     # Knowledge base configuration
     knowledge_bases: Optional[List[str]] = None
+    
+    # Memory management configuration
+    max_conversation_messages: int = 50  # Maximum total messages before pruning
+    target_conversation_messages: int = 30  # Target number of messages after pruning
+    preserve_recent_turns: int = 10  # Always preserve this many recent complete turns
 
     class Config:
         extra = "allow"

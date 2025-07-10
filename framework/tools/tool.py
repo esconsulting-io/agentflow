@@ -343,7 +343,7 @@ class Tool(Executable):
         """Tools have TOOL role."""
         return ExecutionType.TOOL
     
-    async def _execute_with_retry(self, validated_args: Dict[str, Any]) -> Any:
+    async def _execute_with_retry(self, validated_args: Dict[str, Any], context: ExecutionContext) -> Any:
         """Execute the function with retry logic."""
         async def execute_function():
             # Check function signature to see if it accepts parameters
@@ -451,7 +451,7 @@ class Tool(Executable):
         
         # Execute function with retry logic
         try:
-            result = await self._execute_with_retry(validated_args)
+            result = await self._execute_with_retry(validated_args, context)
         except Exception as e:
             logger.error(f"Tool '{self.name}' execution failed: {e}")
             # Re-raise the exception to let the caller handle it

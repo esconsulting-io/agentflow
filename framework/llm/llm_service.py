@@ -13,6 +13,7 @@ from typing import (
     runtime_checkable,
     Optional,
     Dict,
+    Any,
 )
 
 from openai import APIConnectionError, APITimeoutError, AsyncOpenAI
@@ -25,6 +26,8 @@ from tenacity import (
 
 from framework.models.core_models import LLMParams
 from framework.logging.enhanced_logger import get_logger
+from .token_counter import TokenCounter, default_token_counter
+from .cost_calculator import CostCalculator, default_cost_calculator
 
 logger = get_logger()
 
@@ -51,13 +54,14 @@ class LLMService(Protocol):
         tools: list[dict] | None = None,
         tool_choice: str = "auto",
         response_format: Optional[Dict[str, str]] = None,
-    ):
+        context: Optional[Any] = None,
+    ) -> Any:
         """Create a chat completion (streaming or non-streaming based on stream parameter)."""
         pass
 
 
 class OpenAICompletionService:
-    """Implementation of LLMService using the OpenAI API."""
+    """Implementation of LLMService using the OpenAI API with token counting and cost tracking."""
     
     # Class-level constants
     DEFAULT_RETRY_ATTEMPTS = 3
@@ -72,6 +76,11 @@ class OpenAICompletionService:
         retry_multiplier: int = DEFAULT_RETRY_MULTIPLIER,
         retry_min: int = DEFAULT_RETRY_MIN,
         retry_max: int = DEFAULT_RETRY_MAX,
+        # New parameters for token counting and cost tracking
+        enable_token_counting: bool = True,
+        enable_cost_tracking: bool = True,
+        token_counter: Optional[TokenCounter] = None,
+        cost_calculator: Optional[CostCalculator] = None
     ):
         if not isinstance(client, AsyncOpenAI):
             raise TypeError("OpenAICompletionService requires an instance of openai.AsyncOpenAI")
@@ -87,7 +96,19 @@ class OpenAICompletionService:
             retry=retry_if_exception_type((APIConnectionError, APITimeoutError)),
             reraise=True,
         )
-        logger.info("OpenAICompletionService initialized with custom retry configuration")
+        
+        # Token counting and cost tracking
+        self.enable_token_counting = enable_token_counting
+        self.enable_cost_tracking = enable_cost_tracking
+        self.token_counter = token_counter or default_token_counter
+        self.cost_calculator = cost_calculator or default_cost_calculator
+        
+        # Statistics tracking
+        self.total_requests = 0
+        self.total_tokens = 0
+        self.total_cost = 0.0
+        
+        logger.info(f"OpenAICompletionService initialized with token counting: {enable_token_counting}, cost tracking: {enable_cost_tracking}")
 
     def _prepare_llm_params(
         self,
@@ -117,6 +138,82 @@ class OpenAICompletionService:
             extra={"operation": operation, "error_type": type(error).__name__}
         )
         raise
+    
+    def _calculate_usage_metrics(
+        self, 
+        messages: list, 
+        response_tokens: int, 
+        model: str
+    ) -> Dict[str, Any]:
+        """Calculate token usage and cost metrics."""
+        metrics = {
+            "input_tokens": 0,
+            "output_tokens": response_tokens,
+            "total_tokens": response_tokens,
+            "cost": 0.0,
+            "model": model
+        }
+        
+        if self.enable_token_counting:
+            input_tokens = self.token_counter.count_message_tokens(messages, model)
+            metrics["input_tokens"] = input_tokens
+            metrics["total_tokens"] = input_tokens + response_tokens
+            
+            if self.enable_cost_tracking:
+                cost = self.cost_calculator.calculate_cost(input_tokens, response_tokens, model)
+                metrics["cost"] = cost
+                
+                # Update running totals
+                self.total_tokens += metrics["total_tokens"]
+                self.total_cost += cost
+        
+        self.total_requests += 1
+        return metrics
+    
+    def get_usage_stats(self) -> Dict[str, Any]:
+        """Get usage statistics for this service instance."""
+        return {
+            "total_requests": self.total_requests,
+            "total_tokens": self.total_tokens,
+            "total_cost": self.total_cost,
+            "avg_tokens_per_request": self.total_tokens / self.total_requests if self.total_requests > 0 else 0,
+            "avg_cost_per_request": self.total_cost / self.total_requests if self.total_requests > 0 else 0.0,
+            "token_counting_enabled": self.enable_token_counting,
+            "cost_tracking_enabled": self.enable_cost_tracking
+        }
+    
+    def reset_usage_stats(self):
+        """Reset usage statistics."""
+        self.total_requests = 0
+        self.total_tokens = 0
+        self.total_cost = 0.0
+        logger.info("Usage statistics reset")
+    
+    async def _wrap_stream_with_metrics(self, stream_generator, messages, model, context):
+        """Wrap streaming response to calculate metrics and add to context."""
+        output_tokens = 0
+        
+        # Wrap the generator to count tokens
+        async for chunk in stream_generator:
+            yield chunk
+            
+            # Count tokens in the chunk
+            if chunk.choices:
+                choice = chunk.choices[0]
+                if choice.delta and choice.delta.content:
+                    # Estimate tokens from content (for streaming we can't get exact count)
+                    token_count = self.token_counter.count_tokens(choice.delta.content, model)
+                    output_tokens += token_count
+        
+        # Calculate and add final metrics to context
+        if self.enable_token_counting:
+            input_tokens = self.token_counter.count_message_tokens(messages, model)
+            
+            if self.enable_cost_tracking:
+                cost = self.cost_calculator.calculate_cost(input_tokens, output_tokens, model)
+                context.add_llm_metrics(input_tokens, output_tokens, cost, model)
+            else:
+                context.add_llm_metrics(input_tokens, output_tokens, 0.0, model)
 
     @retry_decorator
     async def create_chat_completion(
@@ -128,7 +225,8 @@ class OpenAICompletionService:
         tools: Optional[list[dict]] = None,
         tool_choice: str = "auto",
         response_format: Optional[Dict[str, str]] = None,
-    ):
+        context: Optional[Any] = None,
+    ) -> Any:
         """Create chat completions (streaming or non-streaming based on stream parameter)."""
         # OpenAI safely ignores extra parameters like _context fields
         params = self._prepare_llm_params(
@@ -153,6 +251,20 @@ class OpenAICompletionService:
         try:
             result = await self.client.chat.completions.create(**api_call_params)
             logger.debug(f"Successfully created {operation_type}")
+            
+            # Add metrics to context if available
+            if context and hasattr(context, 'add_llm_metrics'):
+                # For streaming, we need to wrap the result to count tokens
+                if stream:
+                    return self._wrap_stream_with_metrics(result, messages, model, context)
+                else:
+                    # For non-streaming, calculate metrics immediately
+                    if result.usage:
+                        input_tokens = result.usage.prompt_tokens
+                        output_tokens = result.usage.completion_tokens
+                        cost = self.cost_calculator.calculate_cost(input_tokens, output_tokens, model)
+                        context.add_llm_metrics(input_tokens, output_tokens, cost, model)
+            
             return result
         except (APIConnectionError, APITimeoutError) as e:
             self._handle_llm_error(f"create_{operation_type}", e)

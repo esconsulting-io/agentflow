@@ -3,6 +3,12 @@ Executable Protocol and Event System
 
 This module provides the foundational `Executable` base class and `Event` system that serve as
 the universal interface for tools, agents, and sub-agents.
+
+This module focuses solely on execution lifecycle management and event streaming,
+with other concerns handled by dedicated modules:
+- LLM features: framework.llm.token_counter, framework.llm.cost_calculator
+- Reliability patterns: framework.reliability.*
+- Monitoring: framework.reliability.health_monitor
 """
 
 import uuid
@@ -14,7 +20,6 @@ from enum import Enum
 
 from .enums import ExecutionType
 
-
 class EventType(str, Enum):
     """Core event types for execution streaming."""
     START = "start"
@@ -22,9 +27,8 @@ class EventType(str, Enum):
     END = "end"
     ERROR = "error"
 
-
 class EventMetadata:
-    """Simplified metadata for events."""
+    """Metadata for events."""
     
     def __init__(self, icon: Optional[str] = None, display_name: Optional[str] = None, 
                  type: Optional[str] = None, description: Optional[str] = None):
@@ -33,9 +37,8 @@ class EventMetadata:
         self.type = type
         self.description = description
 
-
 class ExecutionContext:
-    """Context object containing all execution-related information."""
+    """Context object containing all execution-related information and metrics collection."""
     
     def __init__(self, call_id: str, parent_call_id: Optional[str] = None, 
                  root_call_id: Optional[str] = None, stream: bool = True, 
@@ -51,15 +54,98 @@ class ExecutionContext:
         self.conversation_id = conversation_id
         self.message_id = message_id
         self.conversation_history = conversation_history or []
+        
+        # Metrics collector for the entire execution tree
+        self.metrics_collector = {
+            "total_tokens": 0,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "total_cost": 0.0,
+            "llm_calls": 0,
+            "models_used": set()
+        }
+    
+    def add_llm_metrics(self, input_tokens: int, output_tokens: int, cost: float, model: str):
+        """Add LLM usage metrics to the execution context."""
+        self.metrics_collector["input_tokens"] += input_tokens
+        self.metrics_collector["output_tokens"] += output_tokens
+        self.metrics_collector["total_tokens"] += input_tokens + output_tokens
+        self.metrics_collector["total_cost"] += cost
+        self.metrics_collector["llm_calls"] += 1
+        self.metrics_collector["models_used"].add(model)
+    
+    def get_llm_metrics(self) -> Dict[str, Any]:
+        """Get aggregated LLM metrics from the execution context."""
+        return {
+            "total_tokens": self.metrics_collector["total_tokens"],
+            "input_tokens": self.metrics_collector["input_tokens"],
+            "output_tokens": self.metrics_collector["output_tokens"],
+            "total_cost": self.metrics_collector["total_cost"],
+            "llm_calls": self.metrics_collector["llm_calls"],
+            "models_used": list(self.metrics_collector["models_used"])
+        }
 
+class ExecutionMetrics:
+    """Comprehensive metrics for execution performance and LLM usage."""
+    
+    def __init__(
+        self,
+        duration: Optional[float] = None,
+        success: bool = True,
+        error_type: Optional[str] = None,
+        error_message: Optional[str] = None,
+        # LLM metrics
+        total_tokens: Optional[int] = None,
+        input_tokens: Optional[int] = None,
+        output_tokens: Optional[int] = None,
+        total_cost: Optional[float] = None,
+        llm_calls: Optional[int] = None,
+        models_used: Optional[List[str]] = None,
+        # Custom metrics
+        custom_metrics: Optional[Dict[str, Any]] = None
+    ):
+        self.duration = duration
+        self.success = success
+        self.error_type = error_type
+        self.error_message = error_message
+        
+        # LLM metrics
+        self.total_tokens = total_tokens or 0
+        self.input_tokens = input_tokens or 0
+        self.output_tokens = output_tokens or 0
+        self.total_cost = total_cost or 0.0
+        self.llm_calls = llm_calls or 0
+        self.models_used = models_used or []
+        
+        # Custom metrics
+        self.custom_metrics = custom_metrics or {}
+        self.timestamp = datetime.utcnow()
+    
+    def add_custom_metric(self, key: str, value: Any):
+        """Add a custom metric."""
+        self.custom_metrics[key] = value
+    
+    def to_dict(self) -> Dict[str, Any]:
+        """Convert to dictionary for event content."""
+        return {
+            "duration": self.duration,
+            "success": self.success,
+            "error_type": self.error_type,
+            "error_message": self.error_message,
+            # LLM metrics
+            "total_tokens": self.total_tokens,
+            "input_tokens": self.input_tokens,
+            "output_tokens": self.output_tokens,
+            "total_cost": self.total_cost,
+            "llm_calls": self.llm_calls,
+            "models_used": self.models_used,
+            # Custom metrics
+            "custom_metrics": self.custom_metrics,
+            "timestamp": self.timestamp.isoformat()
+        }
 
 class Event:
-    """
-    Universal event object for streaming execution results.
-    
-    Events are the fundamental unit of communication in the streaming system.
-    They represent discrete updates during execution.
-    """
+    """Universal event object for streaming execution results."""
     
     def __init__(self, type: EventType, call_id: str, parent_call_id: Optional[str] = None,
                  root_call_id: Optional[str] = None, content: Optional[Any] = None,
@@ -121,21 +207,23 @@ class Event:
         cls, 
         call_id: str,
         result: Any = None,
-        duration: Optional[float] = None,
+        metrics: Optional[ExecutionMetrics] = None,
         parent_call_id: Optional[str] = None,
         root_call_id: Optional[str] = None,
         metadata: Optional[EventMetadata] = None
     ) -> "Event":
-        """Create an end event with final result and duration."""
+        """Create an end event with final result and metrics."""
+        content = {"result": result}
+        
+        if metrics:
+            content.update(metrics.to_dict())
+            
         return cls(
             type=EventType.END,
             call_id=call_id,
             parent_call_id=parent_call_id,
             root_call_id=root_call_id,
-            content={
-                "result": result,
-                "duration": duration
-            },
+            content=content,
             metadata=metadata
         )
     
@@ -162,16 +250,21 @@ class Event:
             metadata=metadata
         )
 
-
 class Executable(ABC):
     """
-    Base class for executable components with built-in streaming lifecycle.
+    Clean, focused base class for executable components.
     
-    This class provides ONLY the shared functionality that all executables need:
+    This class provides ONLY the core execution functionality:
     - Basic metadata (name, description, icon)
     - Execution lifecycle management (run method)
     - Event streaming infrastructure
-    - Verbose logging and timeout settings
+    - Simple performance metrics
+    
+    Production features are handled by separate modules:
+    - LLM token counting/cost: framework.llm.*
+    - Rate limiting: framework.reliability.rate_limiter
+    - Circuit breakers: framework.reliability.circuit_breaker
+    - Health monitoring: framework.reliability.health_monitor
     """
     
     def __init__(
@@ -181,18 +274,20 @@ class Executable(ABC):
         icon: Optional[str] = None,
         verbose: bool = False,
         timeout: Optional[float] = None,
+        enable_metrics: bool = True,
         **kwargs
     ):
         """
-        Initialize an Executable with shared functionality only.
+        Initialize an Executable with core functionality.
         
         Args:
             name: Name of the executable
             description: Description of what it does
             icon: Icon for UI display
             verbose: Enable verbose logging
-            timeout: Execution timeout
-            **kwargs: Additional arguments (ignored)
+            timeout: Execution timeout in seconds
+            enable_metrics: Enable basic metrics collection
+            **kwargs: Additional arguments (for backward compatibility)
         """
         self.name = name or getattr(self, 'name', self.__class__.__name__)
         self.description = description or getattr(self, 'description', f"Executable: {self.name}")
@@ -202,14 +297,20 @@ class Executable(ABC):
         
         self.verbose = verbose
         self.timeout = timeout or 300  # 5 minutes default
+        self.enable_metrics = enable_metrics
+        
+        # Simple metrics tracking
+        self.request_count = 0
+        self.total_duration = 0.0
+        self.success_count = 0
+        self.error_count = 0
     
     @property
     def role(self) -> ExecutionType:
         """
         Return the execution type/role of this executable.
         
-        This is a default implementation that subclasses should override.
-        Each subclass (Agent, Tool, SubAgent) should define its own role.
+        Subclasses should override this to define their specific role.
         """
         # Try to get role from class attribute first
         class_role = getattr(self.__class__, '_role', None)
@@ -241,13 +342,6 @@ class Executable(ABC):
         This method provides the unified execution interface for all executable types.
         It handles START/END events automatically and delegates business logic to _do().
         
-        Streaming Control:
-        - stream=True: Emit DELTA events for real-time updates
-        - stream=False: Skip DELTA events, only show final result
-        - verbose=True: Emit START events for execution lifecycle  
-        - verbose=False: Skip START events for minimal output
-        - END events: Always emitted (required for completion)
-        
         Args:
             input: Input to process
             stream: Whether to emit DELTA events (incremental updates)
@@ -258,10 +352,10 @@ class Executable(ABC):
             metadata: Additional metadata
             conversation_id: Conversation context ID
             message_id: Message context ID
-            conversation_history: Thread-safe conversation history for agents
+            conversation_history: Thread-safe conversation history
             
         Yields:
-            Event: Stream of execution events based on stream/verbose settings
+            Event: Stream of execution events
         """
         # Generate unique call ID if not provided
         if call_id is None:
@@ -301,48 +395,39 @@ class Executable(ABC):
             )
         
         start_time = time.time()
+        success = True
         
         try:
-            # Execute business logic and collect all delta content
+            # Execute business logic and collect all content
             full_result = []
-            async_iter = self._do(input, context)
-            async for event in async_iter:
+            
+            async for event in self._do(input, context):
                 # Control event emission based on stream and verbose parameters
                 if event.type == EventType.DELTA:
-                    # Only emit delta events if streaming is enabled
                     if stream:
                         yield event
                 elif event.type == EventType.START:
-                    # Only emit start events if verbose is enabled
                     if verbose:
                         yield event
                 elif event.type == EventType.END:
-                    # Emit END events based on stream and verbose settings
-                    if stream:
-                        # When streaming, emit all END events
-                        yield event
-                    elif verbose:
-                        # When verbose=True but not streaming, emit all END events
-                        yield event
-                    elif event.call_id == call_id:
-                        # When not streaming and not verbose, only emit top-level END event
+                    if stream or verbose or event.call_id == call_id:
                         yield event
                 elif event.type == EventType.ERROR:
-                    # Always emit ERROR events
+                    yield event
+                else:
+                    # Pass through other event types
                     yield event
                 
-                # Only collect delta content from this execution (not nested calls)
+                # Collect delta content from this execution (not nested calls)
                 if (event.type == EventType.DELTA and 
                     event.content is not None and 
                     event.call_id == call_id):
                     full_result.append(event.content)
             
-            # Concatenate all delta content into final result
+            # Process final result
             if full_result:
-                # If all content is strings, join them
                 if all(isinstance(content, str) for content in full_result):
                     final_result = "".join(full_result)
-                # If mixed types, return as list
                 elif len(full_result) == 1:
                     final_result = full_result[0]
                 else:
@@ -350,18 +435,14 @@ class Executable(ABC):
             else:
                 final_result = None
             
-            # Always emit END event with full accumulated result
-            duration = time.time() - start_time
-            yield Event.end(
-                call_id=call_id,
-                result=final_result,
-                duration=duration,
-                parent_call_id=parent_call_id,
-                root_call_id=root_call_id,
-                metadata=context.metadata
-            )
+            # Update metrics
+            self.success_count += 1
             
         except Exception as e:
+            success = False
+            final_result = None
+            self.error_count += 1
+            
             # Emit ERROR event
             yield Event.error(
                 call_id=call_id,
@@ -372,10 +453,63 @@ class Executable(ABC):
                 metadata=context.metadata
             )
             
-            if verbose:
-                print(f"Error in {self.name}: {e}")
-            
             raise
+        
+        finally:
+            # Always update basic metrics
+            duration = time.time() - start_time
+            self.request_count += 1
+            self.total_duration += duration
+            
+            if success:
+                # Create comprehensive metrics from context
+                if self.enable_metrics:
+                    llm_metrics = context.get_llm_metrics()
+                    metrics = ExecutionMetrics(
+                        duration=duration,
+                        success=True,
+                        # Include LLM metrics from context
+                        total_tokens=llm_metrics["total_tokens"],
+                        input_tokens=llm_metrics["input_tokens"],
+                        output_tokens=llm_metrics["output_tokens"],
+                        total_cost=llm_metrics["total_cost"],
+                        llm_calls=llm_metrics["llm_calls"],
+                        models_used=llm_metrics["models_used"]
+                    )
+                else:
+                    metrics = None
+                
+                # Always emit END event
+                yield Event.end(
+                    call_id=call_id,
+                    result=final_result,
+                    metrics=metrics,
+                    parent_call_id=parent_call_id,
+                    root_call_id=root_call_id,
+                    metadata=context.metadata
+                )
+    
+    def get_performance_stats(self) -> Dict[str, Any]:
+        """Get basic performance statistics."""
+        avg_duration = self.total_duration / self.request_count if self.request_count > 0 else 0.0
+        success_rate = self.success_count / self.request_count if self.request_count > 0 else 0.0
+        
+        return {
+            "name": self.name,
+            "total_requests": self.request_count,
+            "success_count": self.success_count,
+            "error_count": self.error_count,
+            "success_rate": success_rate,
+            "total_duration": self.total_duration,
+            "avg_duration": avg_duration
+        }
+    
+    def reset_stats(self):
+        """Reset performance statistics."""
+        self.request_count = 0
+        self.total_duration = 0.0
+        self.success_count = 0
+        self.error_count = 0
     
     @abstractmethod
     async def _do(
@@ -402,16 +536,27 @@ class Executable(ABC):
     def __repr__(self) -> str:
         return f"{self.__class__.__name__}(name={self.name})"
 
-
+# Utility functions
 def is_executable(obj: Any) -> bool:
     """Check if an object is an Executable."""
     return isinstance(obj, Executable)
-
 
 def get_executable_role(obj: Any) -> ExecutionType:
     """Get the role of an executable object."""
     if is_executable(obj):
         return obj.role
     raise ValueError(f"Object {obj} is not an Executable")
+
+# Export core classes
+__all__ = [
+    'EventType',
+    'EventMetadata', 
+    'ExecutionContext',
+    'ExecutionMetrics',
+    'Event',
+    'Executable',
+    'is_executable',
+    'get_executable_role'
+]
 
 
