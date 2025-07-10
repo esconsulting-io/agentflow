@@ -138,6 +138,132 @@ def enhanced_mock_llm_service():
             """Async version of generate_response."""
             return self.generate_response(messages, **kwargs)
         
+        async def create_chat_completion(
+            self,
+            messages: list[dict],
+            model: str,
+            temperature: float,
+            stream: bool = True,
+            tools: list[dict] | None = None,
+            tool_choice: str = "auto",
+            response_format: Optional[Dict[str, str]] = None,
+            context: Optional[Any] = None,
+        ):
+            """Mock implementation of create_chat_completion that returns a stream generator."""
+            from types import SimpleNamespace
+            import json
+            import random
+            
+            self.call_count += 1
+            start_time = time.time()
+            
+            # Simulate processing delay
+            delay = random.uniform(0.1, 0.3)
+            await asyncio.sleep(delay)
+            
+            # Extract last message content
+            last_message = messages[-1] if messages else {"content": ""}
+            content = last_message.get("content", "")
+            
+            # Generate appropriate response based on content
+            if "calculate" in content.lower() or "math" in content.lower():
+                # Math-related response - return tool call
+                if tools:
+                    # Create a mock tool call response
+                    
+                    # Find a calculator tool if available
+                    calculator_tool = None
+                    for tool in tools:
+                        tool_name = tool.get("function", {}).get("name", "")
+                        if "calculator" in tool_name.lower() or "math" in tool_name.lower():
+                            calculator_tool = tool
+                            break
+                    
+                    if calculator_tool:
+                        # Return tool call
+                        tool_call = SimpleNamespace(
+                            id=f"call_calculator_{self.call_count}",
+                            function=SimpleNamespace(
+                                name=calculator_tool["function"]["name"],
+                                arguments=json.dumps({"operation": "add", "a": 5, "b": 3})
+                            )
+                        )
+                        
+                        # Create streaming response with tool call
+                        async def tool_call_stream():
+                            # First chunk with tool call
+                            delta = SimpleNamespace()
+                            delta.content = None  # Always set content attribute
+                            delta.tool_calls = [tool_call]
+                            
+                            choice = SimpleNamespace()
+                            choice.delta = delta
+                            choice.finish_reason = None
+                            
+                            chunk = SimpleNamespace()
+                            chunk.choices = [choice]
+                            
+                            yield chunk
+                            
+                            # Final chunk
+                            final_delta = SimpleNamespace()
+                            final_delta.content = None
+                            final_delta.tool_calls = None
+                            
+                            final_choice = SimpleNamespace()
+                            final_choice.delta = final_delta
+                            final_choice.finish_reason = "tool_calls"
+                            
+                            final_chunk = SimpleNamespace()
+                            final_chunk.choices = [final_choice]
+                            
+                            yield final_chunk
+                        
+                        return tool_call_stream()
+            
+            # Default text response
+            response_text = f"I understand you're asking about: {content[:100]}..."
+            
+            # Create streaming response
+            async def text_stream():
+                # Stream the response character by character
+                for i, char in enumerate(response_text):
+                    # Create proper mock objects with the right structure
+                    delta = SimpleNamespace()
+                    delta.content = char
+                    delta.tool_calls = None  # Always set tool_calls attribute
+                    
+                    choice = SimpleNamespace()
+                    choice.delta = delta
+                    choice.finish_reason = None
+                    
+                    chunk = SimpleNamespace()
+                    chunk.choices = [choice]
+                    
+                    yield chunk
+                    
+                    # Small delay between characters
+                    await asyncio.sleep(0.01)
+                
+                # Final chunk
+                final_delta = SimpleNamespace()
+                final_delta.content = None
+                final_delta.tool_calls = None
+                
+                final_choice = SimpleNamespace()
+                final_choice.delta = final_delta
+                final_choice.finish_reason = "stop"
+                
+                final_chunk = SimpleNamespace()
+                final_chunk.choices = [final_choice]
+                
+                yield final_chunk
+            
+            execution_time = time.time() - start_time
+            self.response_times.append(execution_time)
+            
+            return text_stream()
+        
         def get_stats(self):
             """Get service statistics."""
             return {
@@ -148,7 +274,7 @@ def enhanced_mock_llm_service():
             }
     
     service = EnhancedMockLLMService()
-    ServiceRegistry.register("llm", service)
+    ServiceRegistry.register("llm_service", service)
     
     yield service
     
