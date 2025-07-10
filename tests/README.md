@@ -56,7 +56,7 @@ tests/
 - **Purpose**: Test core framework functionality
 - **Speed**: Fast to Medium
 - **Dependencies**: Framework components only
-- **Examples**: Knowledge base operations, agent creation
+- **Examples**: Knowledge base operations, agent creation, error handling & validation, production readiness
 
 ### 📚 Examples (`tests/examples/`)
 - **Purpose**: End-to-end workflow demonstrations
@@ -112,6 +112,8 @@ pip install -r config/requirements.txt
 ```
 
 ## 📊 Test Categories Explained
+
+
 
 ### 🌐 API Tests
 **What they test:**

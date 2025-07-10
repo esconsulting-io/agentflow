@@ -40,6 +40,14 @@ def extract_rich_type_information(param_type: Any, param_name: str) -> Dict[str,
     origin = get_origin(param_type)
     args = get_args(param_type)
     
+    # Handle Any type specially - should allow any type
+    if param_type is Any or str(param_type) == "typing.Any":
+        info.update({
+            "base_type": "any",  # Special marker for Any type
+            "format_hints": ["Accepts any type of value"]
+        })
+        return info
+    
     # Basic type mapping
     if param_type in (str, int, float, bool):
         type_map = {str: "string", int: "integer", float: "number", bool: "boolean"}
@@ -65,27 +73,52 @@ def extract_rich_type_information(param_type: Any, param_name: str) -> Dict[str,
         info["constraints"]["enum"] = list(args)
         info["format_hints"].append(f"Must be one of: {', '.join(map(str, args))}")
         
-    # Handle List types
+    # Handle List types - FIXED: More flexible for OpenAI reality
     elif origin is list:
         info["base_type"] = "array"
         if args:
             item_info = extract_rich_type_information(args[0], f"{param_name}_item")
-            info["items"] = {
-                "type": item_info["base_type"],
-                **item_info["constraints"]
-            }
-            if item_info["enum_values"]:
-                info["items"]["enum"] = item_info["enum_values"]
-                
-    # Handle Dict types  
+            
+            # CRITICAL FIX: Handle the List[Dict[str, Any]] vs primitive array mismatch
+            if item_info["base_type"] == "object":
+                # OpenAI often sends primitive arrays instead of object arrays
+                # Make the schema flexible to accept both
+                info["items"] = {
+                    "oneOf": [
+                        {"type": "object", "additionalProperties": True},  # Accept objects
+                        {"type": "string"},    # Accept strings
+                        {"type": "number"},    # Accept numbers  
+                        {"type": "integer"},   # Accept integers
+                        {"type": "boolean"},   # Accept booleans
+                        {"type": "null"}       # Accept null
+                    ]
+                }
+                info["format_hints"].append("Accepts arrays of mixed types (objects, primitives, etc.)")
+            else:
+                # For non-object types, use the original logic but be more permissive
+                info["items"] = {
+                    "type": item_info["base_type"],
+                    **item_info.get("constraints", {})
+                }
+                # Still include additionalProperties if present
+                if "additionalProperties" in item_info:
+                    info["items"]["additionalProperties"] = item_info["additionalProperties"]
+                if item_info["enum_values"]:
+                    info["items"]["enum"] = item_info["enum_values"]
+                    
+    # Handle Dict types - FIXED: More flexible for OpenAI reality
     elif origin is dict:
         info["base_type"] = "object"
+        # Always allow flexible object structure since OpenAI is unpredictable
+        info["additionalProperties"] = True
+        
+        # Add helpful description but don't enforce strict typing
         if len(args) >= 2:
             value_info = extract_rich_type_information(args[1], f"{param_name}_value")
-            info["additionalProperties"] = {
-                "type": value_info["base_type"],
-                **value_info["constraints"]
-            }
+            if value_info["base_type"] != "any":
+                info["format_hints"].append(f"Expected value type: {value_info['base_type']}, but accepts any type")
+        
+        info["format_hints"].append("Flexible object structure - accepts any key-value pairs")
             
     # Handle Enum types
     elif inspect.isclass(param_type) and issubclass(param_type, Enum):

@@ -110,22 +110,23 @@ class Tool(Executable):
     
     def _generate_enhanced_schema(self) -> Optional[Type]:
         """
-        Generate enhanced Pydantic schema using the schema utilities.
+        Generate schema using AISuite-style simple validation.
         
-        This uses the enhanced schema generation that includes rich type information,
-        constraints, enum handling, and better descriptions.
+        This uses clean, simple schema generation following AISuite patterns.
         """
         if not self.func:
             return None
             
         try:
-            return create_enhanced_pydantic_model_from_signature(
+            from .clean_validation import create_model_from_signature
+            
+            return create_model_from_signature(
                 func=self.func,
                 func_name=self.func.__name__,
                 param_descriptions=self.param_descriptions
             )
         except Exception as e:
-            logger.warning(f"Failed to generate enhanced schema for tool '{self.name}': {e}")
+            logger.warning(f"Failed to generate schema for tool '{self.name}': {e}")
             # Fallback to basic schema generation
             return self._generate_basic_schema()
     
@@ -184,7 +185,7 @@ class Tool(Executable):
     
     def validate_parameters(self, args: Dict[str, Any]) -> Dict[str, Any]:
         """
-        Validate tool parameters against the generated schema.
+        Validate tool parameters using AISuite-style clean validation.
         
         Args:
             args: Dictionary of arguments to validate
@@ -193,62 +194,52 @@ class Tool(Executable):
             Dict of validated and parsed arguments
             
         Raises:
-            ValueError: If validation fails with detailed error message
+            ToolValidationError: If validation fails with LLM-friendly error message
         """
         if not self.args_schema:
             logger.warning(f"Tool '{self.name}' has no schema for validation")
             return args
         
         try:
-            # Validate and parse arguments using Pydantic schema
-            validated_model = self.args_schema(**args)
-            return validated_model.model_dump()
+            from .clean_validation import validate_parameters_clean
+            
+            return validate_parameters_clean(
+                args=args,
+                param_model=self.args_schema,
+                tool_name=self.name
+            )
+            
         except Exception as validation_error:
-            # Create detailed error message with enhanced context
-            error_context = {
+            # Enhance error with context for LLM recovery
+            from config.error_handling import enhance_tool_error_for_llm
+            
+            # Get available tools for suggestions (if we have access to agent)
+            available_tools = getattr(self, '_available_tools', None)
+            
+            enhanced_error = enhance_tool_error_for_llm(
+                error=validation_error,
+                tool_name=self.name,
+                inputs=args,
+                execution_id=f"validate_{self.name}",
+                available_tools=available_tools
+            )
+            
+            logger.error(f"Parameter validation failed for tool '{self.name}'", extra={
                 "tool_name": self.name,
-                "function_name": self.func.__name__ if self.func else "unknown",
                 "provided_args": args,
-                "validation_error": str(validation_error)
-            }
+                "error_type": type(validation_error).__name__,
+                "error_message": str(validation_error)
+            })
             
-            if "missing" in str(validation_error).lower():
-                required_fields = [
-                    name for name, field in self.args_schema.model_fields.items() 
-                    if field.is_required()
-                ]
-                provided_fields = list(args.keys())
-                missing_fields = [f for f in required_fields if f not in provided_fields]
-                error_context.update({
-                    "error_type": "missing_parameters",
-                    "missing_fields": missing_fields,
-                    "required_fields": required_fields,
-                    "provided_fields": provided_fields
-                })
-                error_details = f"Missing required parameters: {missing_fields}. Required: {required_fields}, Provided: {provided_fields}"
-                
-            elif "extra" in str(validation_error).lower():
-                allowed_fields = list(self.args_schema.model_fields.keys())
-                provided_fields = list(args.keys())
-                extra_fields = [f for f in provided_fields if f not in allowed_fields]
-                error_context.update({
-                    "error_type": "unexpected_parameters", 
-                    "extra_fields": extra_fields,
-                    "allowed_fields": allowed_fields,
-                    "provided_fields": provided_fields
-                })
-                error_details = f"Unexpected parameters: {extra_fields}. Allowed: {allowed_fields}, Provided: {provided_fields}"
-                
-            else:
-                error_context["error_type"] = "validation_error"
-                error_details = str(validation_error)
-            
-            # Create enhanced error with context
-            enhanced_error = ValueError(f"Parameter validation failed for tool '{self.name}': {error_details}")
-            enhanced_error.error_context = error_context  # type: ignore
-            
-            logger.error(f"Parameter validation failed for tool '{self.name}'", extra=error_context)
             raise enhanced_error
+    
+    def set_available_tools(self, available_tools: List[str]) -> None:
+        """
+        Set the list of available tools for error context.
+        
+        This is used by the error propagation system to suggest alternative tools.
+        """
+        self._available_tools = available_tools
     
     def get_parameter_info(self) -> Dict[str, Any]:
         """
@@ -290,29 +281,13 @@ class Tool(Executable):
         """
         Return the tool definition in OpenAI function calling format.
         
-        This is tool-specific functionality for OpenAI integration.
+        This uses AISuite-style clean schema generation.
         """
         try:
-            # Convert Pydantic schema to OpenAI format
             if self.args_schema:
-                # Try to use enhanced schema if available
-                if hasattr(self.args_schema, '__enhanced_openai_schema__'):
-                    parameters = self.args_schema.__enhanced_openai_schema__
-                else:
-                    # Fallback to standard schema conversion
-                    schema_dict = self.args_schema.model_json_schema()
-                    properties = schema_dict.get("properties", {})
-                    required = schema_dict.get("required", [])
-                    
-                    # Remove Pydantic-specific fields
-                    for prop_name, prop_def in properties.items():
-                        prop_def.pop("title", None)
-                    
-                    parameters = {
-                        "type": "object",
-                        "properties": properties,
-                        "required": required
-                    }
+                from .clean_validation import get_parameter_schema_clean
+                
+                parameters = get_parameter_schema_clean(self.args_schema)
             else:
                 parameters = {
                     "type": "object",
@@ -395,19 +370,41 @@ class Tool(Executable):
                     self._retry_config
                 )
             except Exception as e:
-                # Enhance error with tool context
-                error_context = {
+                # Enhance error with context for LLM recovery
+                from config.error_handling import enhance_tool_error_for_llm, ToolExecutionError
+                
+                available_tools = getattr(self, '_available_tools', None)
+                
+                # Create or enhance the error
+                if not isinstance(e, ToolExecutionError):
+                    execution_error = ToolExecutionError(
+                        message=str(e),
+                        tool_name=self.name,
+                        inputs=validated_args,
+                        execution_id=f"execute_{self.name}",
+                        is_retryable=False
+                    )
+                    execution_error.__cause__ = e
+                else:
+                    execution_error = e
+                
+                enhanced_error = enhance_tool_error_for_llm(
+                    error=execution_error,
+                    tool_name=self.name,
+                    inputs=validated_args,
+                    execution_id=f"execute_{self.name}",
+                    available_tools=available_tools
+                )
+                
+                logger.error(f"Tool '{self.name}' failed after retries", extra={
                     "tool_name": self.name,
                     "function_name": self.func.__name__ if self.func else "unknown",
                     "retry_attempts": self._retry_config.get("max_attempts", 1) - 1,
-                    "retry_strategy": self.retry_strategy.value if self.retry_strategy else "none"
-                }
+                    "retry_strategy": self.retry_strategy.value if self.retry_strategy else "none",
+                    "error_type": type(e).__name__,
+                    "error_message": str(e)
+                })
                 
-                enhanced_error = type(e)(f"Tool '{self.name}' failed after retries: {str(e)}")
-                enhanced_error.error_context = error_context  # type: ignore
-                enhanced_error.__cause__ = e
-                
-                logger.error(f"Tool '{self.name}' failed after retries", extra=error_context)
                 raise enhanced_error
         else:
             return await execute_function()
