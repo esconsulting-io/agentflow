@@ -204,9 +204,9 @@ async def browse_kb_content(
         
         # Get chunks using a direct vector DB query (simplified approach)
         try:
-            # Use empty query to get all documents
+            # Use a flag to indicate we want all documents instead of empty query
             all_docs = await kb.search(
-                query="",
+                query="*",  # Use wildcard instead of empty string for better performance
                 top_k=10000,  # Large number to get all
                 similarity_threshold=0.0  # Very low threshold
             )

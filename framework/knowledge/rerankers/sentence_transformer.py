@@ -3,6 +3,7 @@ import os
 from typing import List
 from flashrank import Ranker, RerankRequest
 from ..base import BaseReranker, Document
+from framework.utils.timeout_utils import run_with_timeout
 
 class SentenceTransformerReranker(BaseReranker):
     """
@@ -23,9 +24,8 @@ class SentenceTransformerReranker(BaseReranker):
         print(f"FlashRank reranker initialized successfully!")
 
     async def _run_in_executor(self, func, *args):
-        """Helper to run a synchronous function in a thread pool."""
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(None, func, *args)
+        """Helper to run a synchronous function in a thread pool with timeout."""
+        return await run_with_timeout(func, timeout_type='knowledge_reranking', *args)
 
     async def rerank(self, query: str, documents: List[Document]) -> List[Document]:
         """

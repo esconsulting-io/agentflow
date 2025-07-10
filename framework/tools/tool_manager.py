@@ -7,6 +7,7 @@ from typing import Any
 # Framework imports
 from .tool import Tool
 from framework.logging.enhanced_logger import get_logger
+from config.error_handling import ToolError
 
 logger = get_logger()
 
@@ -120,22 +121,35 @@ class ToolManager:
             
         Returns:
             True if tool was removed, False if tool was not found
+            
+        Raises:
+            ToolError: If tool removal fails for any reason
         """
-        if tool_name in self._tools:
-            removed_tool = self._tools.pop(tool_name)
-            self.logger.debug(
-                f"Tool '{tool_name}' removed from agent '{self.agent_name}'",
-                agent=self.agent_name,
-                tool=tool_name
+        try:
+            if tool_name in self._tools:
+                removed_tool = self._tools.pop(tool_name)
+                self.logger.debug(
+                    f"Tool '{tool_name}' removed from agent '{self.agent_name}'",
+                    agent=self.agent_name,
+                    tool=tool_name
+                )
+                return True
+            else:
+                raise ToolError(
+                    tool_name="tool_manager",
+                    message=f"Tool '{tool_name}' not found in agent '{self.agent_name}'",
+                    error_type="TOOL_NOT_FOUND",
+                    inputs={"tool_name": tool_name, "agent_name": self.agent_name}
+                )
+        except Exception as e:
+            if isinstance(e, ToolError):
+                raise
+            raise ToolError(
+                tool_name="tool_manager",
+                message=f"Failed to remove tool '{tool_name}': {str(e)}",
+                error_type="EXECUTION_ERROR",
+                inputs={"tool_name": tool_name, "agent_name": self.agent_name}
             )
-            return True
-        else:
-            self.logger.warning(
-                f"Attempted to remove non-existent tool '{tool_name}' from agent '{self.agent_name}'",
-                agent=self.agent_name,
-                tool=tool_name
-            )
-            return False
 
     @property
     def tools(self) -> dict[str, Tool]:
