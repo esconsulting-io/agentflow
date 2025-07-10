@@ -1,0 +1,358 @@
+"""
+Pytest Configuration and Fixtures
+
+This module provides pytest fixtures and configuration for the agentic framework test suite.
+It ensures proper test isolation and provides shared setup/teardown functionality.
+
+Key Features:
+- Test isolation with function-scoped fixtures
+- Mock service setup and teardown
+- Performance monitoring
+- Error detection and reporting
+- Shared test utilities
+"""
+
+import pytest
+import asyncio
+import os
+import sys
+import time
+from typing import Dict, Any, List, Optional
+from unittest.mock import Mock, patch
+
+# Add parent directory to path for imports
+current_dir = os.path.dirname(os.path.abspath(__file__))
+parent_dir = os.path.dirname(current_dir)
+if parent_dir not in sys.path:
+    sys.path.insert(0, parent_dir)
+
+# Framework imports
+from framework.services import ServiceRegistry
+from framework.models.executable import Event, EventType
+from tests.utils.enhanced_test_validators import TestAssertionHelper
+from tests.utils.mock_services import MockLLMService
+
+
+@pytest.fixture(scope="function")
+def isolated_service_registry():
+    """
+    Provides an isolated service registry for each test.
+    
+    This fixture ensures that each test gets a fresh service registry
+    without interference from other tests.
+    """
+    # Clear any existing registry
+    ServiceRegistry.clear()
+    
+    # Create fresh registry for this test
+    registry = ServiceRegistry()
+    
+    yield registry
+    
+    # Clean up after test
+    ServiceRegistry.clear()
+
+
+@pytest.fixture(scope="function")
+def mock_llm_service():
+    """
+    Provides a mock LLM service with realistic behavior.
+    
+    This fixture creates a mock LLM service that simulates realistic
+    response patterns without requiring actual API calls.
+    """
+    service = MockLLMService()
+    
+    # Register the mock service
+    ServiceRegistry.register("llm", service)
+    
+    yield service
+    
+    # Clean up - clear all services to ensure clean state
+    ServiceRegistry.clear()
+
+
+@pytest.fixture(scope="function")
+def enhanced_mock_llm_service():
+    """
+    Provides an enhanced mock LLM service with advanced features.
+    
+    This fixture creates a more sophisticated mock that includes:
+    - Realistic response delays
+    - Parameter validation
+    - Error simulation
+    - Performance metrics
+    """
+    class EnhancedMockLLMService:
+        def __init__(self):
+            self.call_count = 0
+            self.total_tokens = 0
+            self.response_times = []
+            self.errors_simulated = []
+        
+        def generate_response(self, messages, **kwargs):
+            """Generate mock response with realistic behavior."""
+            self.call_count += 1
+            start_time = time.time()
+            
+            # Simulate processing delay
+            import random
+            delay = random.uniform(0.1, 0.5)
+            time.sleep(delay)
+            
+            # Extract last message content
+            last_message = messages[-1] if messages else {"content": ""}
+            content = last_message.get("content", "")
+            
+            # Generate appropriate response based on content
+            if "calculate" in content.lower() or "math" in content.lower():
+                # Math-related response
+                if "5 + 3" in content:
+                    response = "The calculation 5 + 3 equals 8."
+                elif "10 * 4" in content:
+                    response = "The calculation 10 * 4 equals 40."
+                else:
+                    response = "I can help with mathematical calculations."
+            elif "weather" in content.lower():
+                response = "I can help you check the weather for any city."
+            elif "error" in content.lower():
+                # Simulate error response
+                response = "I encountered an error processing your request."
+            else:
+                response = f"I understand you're asking about: {content[:100]}..."
+            
+            execution_time = time.time() - start_time
+            self.response_times.append(execution_time)
+            
+            return {
+                "content": response,
+                "status": "success",
+                "metadata": {
+                    "model": "mock-gpt-4",
+                    "tokens_used": len(response.split()),
+                    "execution_time": execution_time
+                }
+            }
+        
+        async def agenerate_response(self, messages, **kwargs):
+            """Async version of generate_response."""
+            return self.generate_response(messages, **kwargs)
+        
+        def get_stats(self):
+            """Get service statistics."""
+            return {
+                "call_count": self.call_count,
+                "total_tokens": self.total_tokens,
+                "avg_response_time": sum(self.response_times) / len(self.response_times) if self.response_times else 0,
+                "errors_simulated": len(self.errors_simulated)
+            }
+    
+    service = EnhancedMockLLMService()
+    ServiceRegistry.register("llm", service)
+    
+    yield service
+    
+    # Clean up - clear all services to ensure clean state
+    ServiceRegistry.clear()
+
+
+@pytest.fixture(scope="function")
+def test_assertion_helper():
+    """
+    Provides the enhanced test assertion helper.
+    
+    This fixture provides access to the enhanced validation utilities
+    for stronger test assertions.
+    """
+    return TestAssertionHelper()
+
+
+@pytest.fixture(scope="function")
+def performance_monitor():
+    """
+    Provides performance monitoring for tests.
+    
+    This fixture tracks test execution times and resource usage.
+    """
+    class PerformanceMonitor:
+        def __init__(self):
+            self.start_time = None
+            self.end_time = None
+            self.metrics = {}
+        
+        def start(self):
+            """Start performance monitoring."""
+            self.start_time = time.time()
+        
+        def stop(self):
+            """Stop performance monitoring."""
+            self.end_time = time.time()
+            if self.start_time is not None:
+                self.metrics["execution_time"] = self.end_time - self.start_time
+        
+        def get_execution_time(self):
+            """Get execution time in seconds."""
+            return self.metrics.get("execution_time", 0)
+        
+        def assert_performance(self, max_time: float = 30.0):
+            """Assert that performance is within acceptable bounds."""
+            execution_time = self.get_execution_time()
+            assert execution_time <= max_time, f"Test took too long: {execution_time}s > {max_time}s"
+    
+    monitor = PerformanceMonitor()
+    monitor.start()
+    
+    yield monitor
+    
+    monitor.stop()
+
+
+@pytest.fixture(scope="function")
+def event_collector():
+    """
+    Provides event collection utilities for testing.
+    
+    This fixture helps collect and validate event sequences during tests.
+    """
+    class EventCollector:
+        def __init__(self):
+            self.events = []
+        
+        async def collect_events(self, async_iterator):
+            """Collect events from async iterator."""
+            self.events.clear()
+            async for event in async_iterator:
+                self.events.append(event)
+            return self.events
+        
+        def get_events(self):
+            """Get collected events."""
+            return self.events
+        
+        def get_events_by_type(self, event_type: str):
+            """Get events filtered by type."""
+            return [e for e in self.events if getattr(e, 'type', None) == event_type]
+        
+        def assert_event_sequence(self, expected_types: List[str]):
+            """Assert that events match expected sequence."""
+            actual_types = [getattr(e, 'type', 'unknown') for e in self.events]
+            assert actual_types == expected_types, f"Event sequence mismatch: {actual_types} != {expected_types}"
+    
+    return EventCollector()
+
+
+@pytest.fixture(scope="function")
+def temp_test_files(tmp_path):
+    """
+    Provides temporary test files for file-based tests.
+    
+    This fixture creates temporary files that are automatically cleaned up.
+    """
+    test_files = {}
+    
+    # Create sample test files
+    test_files["sample.txt"] = tmp_path / "sample.txt"
+    test_files["sample.txt"].write_text("This is a sample text file for testing.")
+    
+    test_files["data.json"] = tmp_path / "data.json"
+    test_files["data.json"].write_text('{"key": "value", "number": 42}')
+    
+    yield test_files
+    
+    # Files are automatically cleaned up by tmp_path
+
+
+@pytest.fixture(scope="session")
+def test_config():
+    """
+    Provides test configuration settings.
+    
+    This fixture provides configuration settings that are shared across tests.
+    """
+    return {
+        "timeout": 30.0,
+        "max_retries": 3,
+        "performance_threshold": 10.0,
+        "mock_delays": True,
+        "verbose_logging": False,
+        "enable_performance_monitoring": True
+    }
+
+
+# Pytest hooks for enhanced test reporting
+def pytest_runtest_setup(item):
+    """Setup hook called before each test."""
+    # Clear any global state
+    if hasattr(item, 'function'):
+        print(f"\n🧪 Starting test: {item.function.__name__}")
+
+
+def pytest_runtest_teardown(item, nextitem):
+    """Teardown hook called after each test."""
+    # Clean up any remaining state
+    ServiceRegistry.clear()
+    
+    if hasattr(item, 'function'):
+        print(f"✅ Completed test: {item.function.__name__}")
+
+
+# Custom pytest markers are defined in pytest_configure function below
+
+
+# Pytest configuration
+def pytest_configure(config):
+    """Configure pytest with custom markers."""
+    config.addinivalue_line("markers", "slow: marks tests as slow (deselect with '-m \"not slow\"')")
+    config.addinivalue_line("markers", "integration: marks tests as integration tests")
+    config.addinivalue_line("markers", "unit: marks tests as unit tests")
+    config.addinivalue_line("markers", "performance: marks tests as performance tests")
+
+
+# Async test utilities
+@pytest.fixture(scope="function")
+def event_loop():
+    """Create an event loop for async tests."""
+    loop = asyncio.new_event_loop()
+    yield loop
+    loop.close()
+
+
+# Error handling fixtures
+@pytest.fixture(scope="function")
+def error_tracker():
+    """
+    Provides error tracking for tests.
+    
+    This fixture helps track and validate errors during test execution.
+    """
+    class ErrorTracker:
+        def __init__(self):
+            self.errors = []
+            self.warnings = []
+        
+        def add_error(self, error: Exception, context: str = ""):
+            """Add an error to the tracker."""
+            self.errors.append({"error": error, "context": context})
+        
+        def add_warning(self, warning: str, context: str = ""):
+            """Add a warning to the tracker."""
+            self.warnings.append({"warning": warning, "context": context})
+        
+        def assert_no_errors(self):
+            """Assert that no errors were tracked."""
+            assert len(self.errors) == 0, f"Unexpected errors: {self.errors}"
+        
+        def assert_expected_errors(self, expected_count: int):
+            """Assert that expected number of errors were tracked."""
+            assert len(self.errors) == expected_count, f"Expected {expected_count} errors, got {len(self.errors)}"
+        
+        def get_error_summary(self):
+            """Get summary of tracked errors."""
+            return {
+                "error_count": len(self.errors),
+                "warning_count": len(self.warnings),
+                "errors": self.errors,
+                "warnings": self.warnings
+            }
+    
+    return ErrorTracker() 
