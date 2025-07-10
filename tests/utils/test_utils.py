@@ -76,15 +76,54 @@ class MockLLMService:
         if not tools:
             return None
             
-        # Check if the requested tool is available
-        tool_found = False
+        # Find the tool and extract its schema
+        tool_schema = None
         for tool in tools:
             if tool.get("function", {}).get("name") == tool_name:
-                tool_found = True
+                tool_schema = tool
                 break
         
-        if not tool_found:
+        if not tool_schema:
             return None
+            
+        # Generate appropriate arguments based on tool schema
+        if tool_name == "error_tool":
+            # Generate valid arguments for error_tool (expects x parameter)
+            arguments = {"x": 42}
+        elif tool_name == "validation_test_tool":
+            # Generate valid arguments for validation_test_tool
+            arguments = {"name": "John", "age": 30, "email": "john@example.com"}
+        elif tool_name == "context_error_tool":
+            # Generate valid arguments for context_error_tool
+            arguments = {"value": 5, "operation": "add"}
+        elif tool_name == "strict_validation_tool":
+            # Generate valid arguments for strict_validation_tool
+            arguments = {"name": "Alice", "age": 25, "email": "alice@example.com"}
+        else:
+            # Try to extract parameters from the schema
+            try:
+                properties = tool_schema.get("function", {}).get("parameters", {}).get("properties", {})
+                if properties:
+                    # Generate sample values based on parameter types
+                    for param_name, param_info in properties.items():
+                        param_type = param_info.get("type", "string")
+                        if param_type == "string":
+                            arguments[param_name] = f"test_{param_name}"
+                        elif param_type == "integer":
+                            arguments[param_name] = 42
+                        elif param_type == "number":
+                            arguments[param_name] = 3.14
+                        elif param_type == "boolean":
+                            arguments[param_name] = True
+                        elif param_type == "array":
+                            arguments[param_name] = []
+                        elif param_type == "object":
+                            arguments[param_name] = {}
+                        else:
+                            arguments[param_name] = f"test_{param_name}"
+            except Exception:
+                # Fallback to original arguments if schema parsing fails
+                pass
             
         # Create tool call response
         import json
@@ -103,6 +142,24 @@ class MockLLMService:
         """Get intelligent response based on conversation context."""
         if not messages:
             return self.default_responses[0], None
+        
+        # Check if there are tool results in recent messages to prevent infinite loops
+        for msg in reversed(messages):
+            if msg.get("role") == "tool":
+                tool_name = msg.get("name", "")
+                tool_content = msg.get("content", "")
+                
+                # Return definitive completion responses after tool calls
+                if "simple_calculator" in tool_name or "calculator" in tool_name:
+                    return f"Perfect! I've calculated the result: {tool_content}. The calculation is complete and I have provided the final answer.", None
+                elif "weather" in tool_name:
+                    return f"Here's the weather information: {tool_content}. The weather lookup is complete.", None
+                elif "MathHelper" in tool_name:
+                    return f"The math helper has completed the task: {tool_content}. The mathematical analysis is finished.", None
+                elif "DataAnalyzer" in tool_name:
+                    return f"Data analysis complete: {tool_content}. The analysis task is finished.", None
+                else:
+                    return f"I've successfully executed the {tool_name} tool. Result: {tool_content}. The task is complete.", None
             
         # Get the last user message
         last_message = None
@@ -140,6 +197,7 @@ class MockLLMService:
         tools: list[dict] | None = None,
         tool_choice: str = "auto",
         response_format: dict[str, str] | None = None,
+        context: Optional[Any] = None,
     ):
         """Create a mock completion response - INTERFACE MATCHES REAL SERVICE EXACTLY."""
         # Record the call with proper parameters (not a single params object)
@@ -155,7 +213,7 @@ class MockLLMService:
         
         # If streaming is requested, delegate to stream method
         if stream:
-            return self.create_stream(messages, model, temperature, tools, tool_choice, response_format)
+            return self.create_stream(messages, model, temperature, tools, tool_choice, response_format, context)
         
         # Check if we should raise an error
         if self.call_count < len(self.errors) and self.errors[self.call_count]:
@@ -199,6 +257,7 @@ class MockLLMService:
         tools: list[dict] | None = None,
         tool_choice: str = "auto",
         response_format: dict[str, str] | None = None,
+        context: Optional[Any] = None,
     ):
         """Create a mock streaming response - INTERFACE MATCHES REAL SERVICE EXACTLY."""
         # Record the call with proper parameters

@@ -70,3 +70,9 @@ known-first-party = ["agent-server"] # Help ruff identify your own modules
 
 # You might need to exclude generated files or vendored code
 # exclude = ["path/to/vendored/code"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+python_files = ["test_*.py", "*_test.py"]
+addopts = "-v --tb=short"
