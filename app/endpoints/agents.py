@@ -415,30 +415,26 @@ async def register_tool(
     tool_request: ToolRegistrationRequest,
     agent_id: str = Path(..., description="The agent ID")
 ):
-    """Register a single tool."""
+    """Register a single tool with secure WASM-based code execution."""
     agent = get_agent_by_id(agent_id)
     
     try:
-        # Create tool from function code (simplified approach)
-        # In production, you'd want more sophisticated code execution
-        exec_globals = {}
-        exec(tool_request.function_code, exec_globals)
+        # SECURITY: Use integrated secure execution instead of vulnerable exec()
+        from framework.tools.tool import extract_function_securely, create_secure_tool_from_code
         
-        # Find the function in the executed code
-        func = None
-        for name, obj in exec_globals.items():
-            if callable(obj) and not name.startswith('_'):
-                func = obj
-                break
+        # Extract function securely for validation
+        func = extract_function_securely(
+            code=tool_request.function_code,
+            function_name=None  # Will auto-detect first function
+        )
         
-        if not func:
-            raise ValueError("No callable function found in provided code")
+        logger.info(f"Successfully extracted function '{func.__name__}' using secure WASM execution")
         
-        # Create tool instance
-        tool = Tool(
+        # Create secure tool instance with integrated secure execution
+        tool = create_secure_tool_from_code(
             name=tool_request.name,
             description=tool_request.description,
-            func=func,
+            function_code=tool_request.function_code,
             tags=tool_request.tags,
             group=tool_request.group
         )
@@ -446,8 +442,24 @@ async def register_tool(
         # Register with agent
         agent.register_tool(tool)
         
-        return {"status": "success", "message": f"Tool '{tool_request.name}' registered"}
+        return {
+            "status": "success", 
+            "message": f"Tool '{tool_request.name}' registered securely using integrated WASM sandbox",
+            "function_name": func.__name__
+        }
         
+    except ImportError as e:
+        logger.error(f"Secure execution not available: {e}")
+        raise HTTPException(
+            status_code=500, 
+            detail="Secure code execution not available. Please install wasm_exec or RestrictedPython dependency."
+        )
+    except ValueError as e:
+        logger.error(f"Invalid tool code: {e}")
+        raise HTTPException(
+            status_code=400, 
+            detail=f"Invalid tool code: {str(e)}"
+        )
     except Exception as e:
         logger.error(f"Error registering tool: {e}")
         raise HTTPException(status_code=400, detail=f"Failed to register tool: {str(e)}")

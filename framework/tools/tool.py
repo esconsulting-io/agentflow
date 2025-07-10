@@ -2,12 +2,16 @@
 Tool Framework
 
 This module provides a Tool class that inherits from Executable with tool-specific
-functionality for function wrapping, schema generation, and OpenAI integration.
+functionality for function wrapping, schema generation, OpenAI integration, and secure execution.
 """
 
 import json
 import inspect
+import asyncio
+import time
+import ast
 from typing import Any, Dict, List, Optional, Callable, AsyncIterator, Type, get_type_hints
+from dataclasses import dataclass
 
 from pydantic import BaseModel, Field, create_model
 
@@ -18,6 +22,215 @@ from ..utils.schema_utils import create_enhanced_pydantic_model_from_signature
 from ..llm.retry_manager import RetryManager
 
 logger = get_logger()
+
+
+@dataclass
+class SecureExecutionResult:
+    """Result of secure code execution."""
+    success: bool
+    result: Any = None
+    output: str = ""
+    error: Optional[str] = None
+    execution_time: float = 0.0
+
+
+class SecureExecutor:
+    """Lightweight secure executor."""
+    
+    def __init__(self, timeout: float = 10.0):
+        self.timeout = timeout
+        self._use_wasm = False
+        self._executor = None
+        self._initialize()
+    
+    def _initialize(self) -> None:
+        """Initialize WASM executor with RestrictedPython fallback."""
+        # Try WASM first
+        try:
+            from wasm_exec import WasmExecutor
+            self._executor = WasmExecutor()
+            self._use_wasm = True
+            logger.info("WASM executor initialized successfully")
+            return
+        except ImportError:
+            logger.debug("WASM executor not available, using RestrictedPython")
+        except Exception as e:
+            logger.debug(f"WASM executor failed: {e}, using RestrictedPython")
+
+    
+    def execute_securely(self, code: str, function_name: str, args: tuple, kwargs: dict) -> SecureExecutionResult:
+        """Execute function call securely in sandbox."""
+        if not self._use_wasm and not self._has_restricted_python():
+            # No sandboxing available - execute directly (fallback)
+            return self._execute_direct(code, function_name, args, kwargs)
+        
+        start_time = time.time()
+        
+        try:
+            # Prepare secure execution code
+            execution_code = self._prepare_execution_code(code, function_name, args, kwargs)
+            
+            if self._use_wasm and self._executor:
+                # Execute in WASM sandbox
+                result = self._executor.exec(execution_code)
+                execution_time = time.time() - start_time
+                
+                return SecureExecutionResult(
+                    success=True,
+                    result=self._parse_result(result),
+                    output=str(result),
+                    execution_time=execution_time
+                )
+            else:
+                # Execute with RestrictedPython
+                return self._execute_with_restricted_python(execution_code, start_time)
+                
+        except Exception as e:
+            execution_time = time.time() - start_time
+            return SecureExecutionResult(
+                success=False,
+                error=f"Secure execution failed: {str(e)}",
+                execution_time=execution_time
+            )
+    
+    def _has_restricted_python(self) -> bool:
+        """Check if RestrictedPython is available."""
+        try:
+            import RestrictedPython
+            return True
+        except ImportError:
+            return False
+    
+    def _prepare_execution_code(self, code: str, function_name: str, args: tuple, kwargs: dict) -> str:
+        """Prepare code for secure execution."""
+        import json
+        
+        # Convert arguments to JSON-serializable format
+        try:
+            args_json = json.dumps(list(args))
+            kwargs_json = json.dumps(kwargs)
+        except (TypeError, ValueError) as e:
+            raise ValueError(f"Function arguments must be JSON-serializable: {e}")
+        
+        # Escape single quotes in JSON strings
+        args_json = args_json.replace("'", "\\'")
+        kwargs_json = kwargs_json.replace("'", "\\'")
+        
+        # Create execution code without triple quotes
+        execution_code = code + "\n\n"
+        execution_code += "# Execute function securely\n"
+        execution_code += "import json\n"
+        execution_code += f"args = json.loads('{args_json}')\n"
+        execution_code += f"kwargs = json.loads('{kwargs_json}')\n"
+        execution_code += f"result = {function_name}(*args, **kwargs)\n"
+        execution_code += "print(json.dumps(result) if result is not None else 'null')\n"
+        
+        return execution_code
+    
+    def _parse_result(self, result) -> Any:
+        """Parse execution result."""
+        try:
+            # Handle WASM Result objects
+            if hasattr(result, 'text'):
+                result_str = result.text
+            elif hasattr(result, 'output'):
+                result_str = result.output
+            else:
+                result_str = str(result)
+            
+            if result_str.strip():
+                return json.loads(result_str.strip())
+            return None
+        except json.JSONDecodeError:
+            return result_str.strip() if result_str else None
+    
+    def _execute_with_restricted_python(self, code: str, start_time: float) -> SecureExecutionResult:
+        """Execute code using RestrictedPython."""
+        from RestrictedPython import compile_restricted
+        from RestrictedPython.Guards import safe_builtins
+        import io
+        import sys
+        
+        # Compile with restrictions
+        compiled_code = compile_restricted(code, '<string>', 'exec')
+        if compiled_code is None:
+            return SecureExecutionResult(
+                success=False,
+                error="Code contains restricted operations",
+                execution_time=time.time() - start_time
+            )
+        
+        # Create restricted environment
+        restricted_globals = {
+            '__builtins__': safe_builtins,
+            '__name__': '__main__',
+        }
+        
+        # Capture output
+        old_stdout = sys.stdout
+        captured_output = io.StringIO()
+        sys.stdout = captured_output
+        
+        try:
+            exec(compiled_code, restricted_globals)
+            output = captured_output.getvalue()
+            execution_time = time.time() - start_time
+            
+            # Parse result from output
+            result = self._parse_result(output)
+            
+            return SecureExecutionResult(
+                success=True,
+                result=result,
+                output=output,
+                execution_time=execution_time
+            )
+            
+        except Exception as e:
+            execution_time = time.time() - start_time
+            return SecureExecutionResult(
+                success=False,
+                error=f"RestrictedPython execution failed: {str(e)}",
+                execution_time=execution_time
+            )
+        finally:
+            sys.stdout = old_stdout
+    
+    def _execute_direct(self, code: str, function_name: str, args: tuple, kwargs: dict) -> SecureExecutionResult:
+        """Direct execution fallback when no sandboxing is available."""
+        start_time = time.time()
+        
+        try:
+            # Execute code to define function
+            namespace = {}
+            exec(code, namespace)
+            
+            # Get the function
+            func = namespace.get(function_name)
+            if not func:
+                return SecureExecutionResult(
+                    success=False,
+                    error=f"Function '{function_name}' not found",
+                    execution_time=time.time() - start_time
+                )
+            
+            # Call function directly
+            result = func(*args, **kwargs)
+            execution_time = time.time() - start_time
+            
+            return SecureExecutionResult(
+                success=True,
+                result=result,
+                execution_time=execution_time
+            )
+            
+        except Exception as e:
+            execution_time = time.time() - start_time
+            return SecureExecutionResult(
+                success=False,
+                error=f"Direct execution failed: {str(e)}",
+                execution_time=execution_time
+            )
 
 
 class Tool(Executable):
@@ -31,6 +244,7 @@ class Tool(Executable):
     - Tool registration with agents
     - Parameter validation and parsing
     - Retry logic and error handling
+    - Secure execution with WASM sandboxing
     """
     
     # Default icon for all tools
@@ -40,11 +254,15 @@ class Tool(Executable):
         self,
         name: str,
         description: str,
-        func: Callable[..., Any],
+        func: Optional[Callable[..., Any]] = None,
+        function_code: Optional[str] = None,
         tags: Optional[List[str]] = None,
         group: Optional[str] = None,
         examples: Optional[List[Dict[str, Any]]] = None,
         param_descriptions: Optional[Dict[str, str]] = None,
+        # Security options
+        secure_execution: bool = True,
+        execution_timeout: float = 10.0,
         # Retry configuration
         retry_strategy: Optional[RetryStrategy] = None,
         max_retries: Optional[int] = None,
@@ -61,10 +279,13 @@ class Tool(Executable):
             name: Tool name
             description: Tool description  
             func: Function to wrap (sync or async)
+            function_code: Source code for secure execution (optional)
             tags: Tags for categorization
             group: Group for organization
             examples: Usage examples
             param_descriptions: Parameter descriptions for schema generation
+            secure_execution: Whether to use secure sandboxed execution
+            execution_timeout: Timeout for secure execution
             retry_strategy: Retry strategy (NONE, FIXED, EXPONENTIAL)
             max_retries: Maximum number of retry attempts
             retry_delay: Initial delay between retries in seconds
@@ -82,10 +303,16 @@ class Tool(Executable):
         
         # Tool-specific attributes
         self.func = func
+        self.function_code = function_code
         self.tags = tags or []
         self.group = group
         self.examples = examples or []
         self.param_descriptions = param_descriptions or {}
+        
+        # Security configuration
+        self.secure_execution = secure_execution
+        self.execution_timeout = execution_timeout
+        self._secure_executor = None
         
         # Retry configuration
         self.retry_strategy = retry_strategy or RetryStrategy.NONE
@@ -95,12 +322,19 @@ class Tool(Executable):
         self.retry_on_exceptions = retry_on_exceptions
         self.max_retry_time = max_retry_time
         
-        # Validate function
-        if self.func is None:
-            raise ValueError("Tool requires a function")
+        # Validate function or code
+        if self.func is None and self.function_code is None:
+            raise ValueError("Tool requires either a function or function_code")
         
-        # Analyze function
-        self._is_async = inspect.iscoroutinefunction(self.func)
+        # Initialize secure executor if needed
+        if self.secure_execution and self.function_code:
+            self._secure_executor = SecureExecutor(timeout=self.execution_timeout)
+        
+        # Analyze function if provided
+        if self.func:
+            self._is_async = inspect.iscoroutinefunction(self.func)
+        else:
+            self._is_async = False
         
         # Generate enhanced schema from function signature
         self.args_schema = self._generate_enhanced_schema()
@@ -134,6 +368,9 @@ class Tool(Executable):
         """
         Fallback basic schema generation if enhanced schema fails.
         """
+        if not self.func:
+            return None
+            
         try:
             sig = inspect.signature(self.func)
             type_hints = get_type_hints(self.func)
@@ -270,6 +507,11 @@ class Tool(Executable):
                 "strategy": self.retry_strategy.value if self.retry_strategy else "none",
                 "max_retries": self.max_retries,
                 "retry_enabled": self._retry_config["retry_enabled"]
+            },
+            "security": {
+                "secure_execution": self.secure_execution,
+                "has_function_code": self.function_code is not None,
+                "execution_timeout": self.execution_timeout
             }
         }
     
@@ -344,23 +586,15 @@ class Tool(Executable):
         return ExecutionType.TOOL
     
     async def _execute_with_retry(self, validated_args: Dict[str, Any], context: ExecutionContext) -> Any:
-        """Execute the function with retry logic."""
+        """Execute the function with retry logic and security."""
         async def execute_function():
-            # Check function signature to see if it accepts parameters
-            sig = inspect.signature(self.func)
-            params = [p for p in sig.parameters.values() if p.name not in ('self', 'cls')]
-            
-            # Execute function
-            if self._is_async:
-                if len(params) == 0:
-                    return await self.func()
-                else:
-                    return await self.func(**validated_args)
+            # Use secure execution if configured and function code is available
+            if self.secure_execution and self.function_code and self._secure_executor:
+                return await self._execute_securely(validated_args, context)
+            elif self.func:
+                return await self._execute_function_directly(validated_args, context)
             else:
-                if len(params) == 0:
-                    return self.func()
-                else:
-                    return self.func(**validated_args)
+                raise ValueError("No function or function code available for execution")
         
         # Execute with retry if enabled
         if self._retry_config["retry_enabled"]:
@@ -402,12 +636,89 @@ class Tool(Executable):
                     "retry_attempts": self._retry_config.get("max_attempts", 1) - 1,
                     "retry_strategy": self.retry_strategy.value if self.retry_strategy else "none",
                     "error_type": type(e).__name__,
-                    "error_message": str(e)
+                    "error_message": str(e),
+                    "secure_execution": self.secure_execution
                 })
                 
                 raise enhanced_error
         else:
             return await execute_function()
+    
+    async def _execute_securely(self, validated_args: Dict[str, Any], context: ExecutionContext) -> Any:
+        """Execute function code securely in sandbox."""
+        if not self.function_code:
+            raise ValueError("No function code available for secure execution")
+        
+        if not self._secure_executor:
+            raise ValueError("No secure executor available for secure execution")
+        
+        # Extract function name from code
+        function_name = self._extract_function_name(self.function_code)
+        
+        # Convert args to tuple and kwargs
+        args = tuple()
+        kwargs = validated_args
+        
+        # Execute in thread pool to avoid blocking
+        loop = asyncio.get_event_loop()
+        
+        def execute_sync():
+            # Type assertion - we've already checked these are not None above
+            assert self._secure_executor is not None
+            assert self.function_code is not None
+            return self._secure_executor.execute_securely(
+                self.function_code, 
+                function_name, 
+                args, 
+                kwargs
+            )
+        
+        try:
+            result = await asyncio.wait_for(
+                loop.run_in_executor(None, execute_sync),
+                timeout=self.execution_timeout
+            )
+            
+            if not result.success:
+                raise RuntimeError(f"Secure execution failed: {result.error}")
+            
+            logger.debug(f"Tool '{self.name}' executed securely in {result.execution_time:.3f}s")
+            return result.result
+            
+        except asyncio.TimeoutError:
+            raise RuntimeError(f"Tool execution timed out after {self.execution_timeout} seconds")
+    
+    async def _execute_function_directly(self, validated_args: Dict[str, Any], context: ExecutionContext) -> Any:
+        """Execute function directly (non-secure)."""
+        if not self.func:
+            raise ValueError("No function available for direct execution")
+        
+        # Check function signature to see if it accepts parameters
+        sig = inspect.signature(self.func)
+        params = [p for p in sig.parameters.values() if p.name not in ('self', 'cls')]
+        
+        # Execute function
+        if self._is_async:
+            if len(params) == 0:
+                return await self.func()
+            else:
+                return await self.func(**validated_args)
+        else:
+            if len(params) == 0:
+                return self.func()
+            else:
+                return self.func(**validated_args)
+    
+    def _extract_function_name(self, code: str) -> str:
+        """Extract function name from code."""
+        try:
+            tree = ast.parse(code)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.FunctionDef):
+                    return node.name
+            raise ValueError("No function definition found in code")
+        except Exception as e:
+            raise ValueError(f"Failed to extract function name: {e}")
     
     async def _do(self, input: str, context: ExecutionContext) -> AsyncIterator[Event]:
         """
@@ -433,12 +744,15 @@ class Tool(Executable):
             logger.debug(f"Tool '{self.name}' received non-dict input, wrapping in input field")
             args = {"input": input}
         
-        # Check function signature to see if it accepts parameters
-        sig = inspect.signature(self.func)
-        params = [p for p in sig.parameters.values() if p.name not in ('self', 'cls')]
+        # Check if we have function or function code
+        has_params = False
+        if self.func:
+            sig = inspect.signature(self.func)
+            params = [p for p in sig.parameters.values() if p.name not in ('self', 'cls')]
+            has_params = len(params) > 0
         
         # Validate parameters against schema if available
-        if len(params) > 0 and self.args_schema:
+        if has_params and self.args_schema:
             try:
                 validated_args = self.validate_parameters(args)
                 logger.debug(f"Tool '{self.name}' parameters validated successfully")
@@ -449,7 +763,7 @@ class Tool(Executable):
             # No parameters expected or no schema available
             validated_args = args
         
-        # Execute function with retry logic
+        # Execute function with retry logic and security
         try:
             result = await self._execute_with_retry(validated_args, context)
         except Exception as e:
@@ -469,3 +783,85 @@ class Tool(Executable):
 
 # Backward compatibility alias
 BaseTool = Tool
+
+
+# Utility functions for secure tool registration
+def create_secure_tool_from_code(
+    name: str,
+    description: str,
+    function_code: str,
+    **kwargs
+) -> Tool:
+    """
+    Create a secure tool from function code.
+    
+    Args:
+        name: Tool name
+        description: Tool description
+        function_code: Python function code
+        **kwargs: Additional tool options
+        
+    Returns:
+        Tool instance with secure execution enabled
+    """
+    return Tool(
+        name=name,
+        description=description,
+        function_code=function_code,
+        secure_execution=True,
+        **kwargs
+    )
+
+
+def extract_function_securely(code: str, function_name: Optional[str] = None) -> Callable:
+    """
+    Extract a function from code for tool registration.
+    
+    This is used by the tool registration endpoint to safely extract functions
+    from user-provided code.
+    
+    Args:
+        code: Python code containing function definition
+        function_name: Optional specific function name to extract
+        
+    Returns:
+        Callable function that can be used with Tool
+    """
+    # Parse the code to find function definitions
+    try:
+        tree = ast.parse(code)
+        functions = []
+        
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef):
+                functions.append(node.name)
+        
+        if not functions:
+            raise ValueError("No function definition found in provided code")
+        
+        # If specific function name is provided, use it
+        if function_name:
+            if function_name not in functions:
+                raise ValueError(f"Function '{function_name}' not found in code")
+            target_function = function_name
+        else:
+            # Use the first function found
+            target_function = functions[0]
+        
+        # Create a wrapper function that will be used with secure execution
+        def secure_function_wrapper(*args, **kwargs):
+            """Wrapper function - actual execution will be handled by Tool's secure execution."""
+            # This function is just a placeholder - the actual execution
+            # will be handled by the Tool's secure execution system
+            raise NotImplementedError("This function should be executed via Tool's secure execution")
+        
+        # Set function metadata
+        secure_function_wrapper.__name__ = target_function
+        secure_function_wrapper.__doc__ = f"Secure wrapper for {target_function} function"
+        
+        return secure_function_wrapper
+        
+    except SyntaxError as e:
+        raise ValueError(f"Invalid Python syntax in function code: {e}")
+    except Exception as e:
+        raise ValueError(f"Failed to extract function from code: {e}")

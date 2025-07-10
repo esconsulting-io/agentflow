@@ -22,3 +22,6 @@ chromadb
 faiss-cpu
 rank-bm25
 tiktoken>=0.5.0
+wasm_exec>=0.1.9
+wasmtime>=9.0.0,<10.0.0
+RestrictedPython>=8.0

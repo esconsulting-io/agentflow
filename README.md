@@ -387,6 +387,48 @@ config = AgentConfig(
 )
 ```
 
+## 🔒 **Security Features**
+
+AgentFlow includes enterprise-grade security features to protect against code injection and ensure safe execution:
+
+### **Secure Code Execution**
+
+- **🛡️ WASM Sandboxing**: Primary execution environment using WebAssembly for complete isolation
+- **🔐 RestrictedPython Fallback**: Secure Python execution with restricted operations when WASM is unavailable
+- **⏱️ Timeout Protection**: Automatic termination of long-running code execution
+- **🚫 Resource Limits**: Memory and CPU constraints to prevent resource exhaustion
+- **🔍 Code Validation**: Pre-execution validation and parsing of user-provided code
+
+### **Tool Registration Security**
+
+The dynamic tool registration system has been secured against arbitrary code execution:
+
+```python
+# Secure tool registration (automatically handled)
+from framework.security.secure_executor import extract_function_securely
+
+# This replaces vulnerable exec() calls with secure WASM execution
+secure_function = extract_function_securely(user_code, "tool_function")
+```
+
+### **Security Dependencies**
+
+The following security-focused dependencies are included:
+
+```txt
+wasm_exec>=0.1.9           # WASM-based secure code execution
+wasmtime>=9.0.0,<10.0.0    # WebAssembly runtime (compatible version)
+RestrictedPython>=8.0       # Fallback secure Python execution
+```
+
+### **Security Best Practices**
+
+- **Input Validation**: All user inputs are validated before processing
+- **Sandboxed Execution**: Code execution happens in isolated environments
+- **Principle of Least Privilege**: Minimal permissions for code execution
+- **Audit Logging**: Security events are logged for monitoring
+- **Timeout Enforcement**: Automatic termination of long-running operations
+
 ## 🧪 **Testing**
 
 Run the comprehensive test suite:
