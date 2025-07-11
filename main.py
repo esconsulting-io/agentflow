@@ -409,25 +409,18 @@ async def root():
     """Root endpoint to check if the server is running."""
     return {"status": "ok", "message": "Server is running"}
 
-@app.get("/agents", response_model=List[BaseAgentInfo])
+@app.get("/agents")
 async def list_agents():
-    """List all registered agents."""
+    """List all registered agents with full metadata including IDs."""
     response_agents = []
     
     for agent_id, agent in agent_registry.list_all():
         try:
-            tool_count = len(agent.list_tools())
-            sub_agent_count = len(agent.list_sub_agents())
-            
-            response_agents.append(
-                BaseAgentInfo(
-                    name=agent.name,
-                    description=agent.description,
-                    icon=agent.icon,
-                    tool_count=tool_count,
-                    sub_agent_count=sub_agent_count,
-                )
-            )
+            # Use the new to_dict method
+            agent_dict = agent.to_dict()
+            agent_dict["id"] = agent_id  # Add registry-specific info
+            agent_dict["status"] = "active"
+            response_agents.append(agent_dict)
         except Exception as e:
             logger.error(f"Error fetching info for agent '{agent.name}': {e}", exc_info=True)
     
@@ -460,16 +453,157 @@ async def create_agent(
         
         agent_id = agent_registry.register(agent)
         
-        return {
-            "id": agent_id,
-            "name": agent.name,
-            "description": agent.description,
-            "icon": agent.icon,
-            "status": "created"
-        }
+        # Use the new to_dict method
+        agent_dict = agent.to_dict()
+        agent_dict["id"] = agent_id
+        agent_dict["status"] = "created"
+        return agent_dict
     except Exception as e:
         logger.error(f"Error creating agent: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Failed to create agent: {str(e)}")
+
+@app.get("/tools")
+async def list_all_tools():
+    """List all tools across all agents."""
+    all_tools = []
+    
+    for agent_id, agent in agent_registry.list_all():
+        try:
+            agent_tools = agent.get_tools()
+            for tool in agent_tools:
+                # Use the new to_dict method
+                tool_dict = tool.to_dict()
+                tool_dict["agent_id"] = agent_id
+                tool_dict["agent_name"] = agent.name
+                all_tools.append(tool_dict)
+        except Exception as e:
+            logger.error(f"Error fetching tools for agent '{agent.name}': {e}", exc_info=True)
+    
+    logger.info(f"Returning {len(all_tools)} tools across all agents")
+    return all_tools
+
+@app.get("/system/info")
+async def get_system_info():
+    """Get comprehensive system information."""
+    try:
+        # Get agent registry stats
+        agent_count = len(agent_registry)
+        agents_info = []
+        
+        for agent_id, agent in agent_registry.list_all():
+            try:
+                # Use the new to_dict method for consistent structure
+                agent_dict = agent.to_dict()
+                agent_dict["id"] = agent_id
+                agent_dict["status"] = "active"
+                agents_info.append(agent_dict)
+            except Exception as e:
+                logger.warning(f"Error getting info for agent {agent_id}: {e}")
+        
+        # Get knowledge base stats
+        try:
+            from framework.knowledge.knowledge_base import KnowledgeBase
+            kb_count = len(KnowledgeBase.list())
+        except Exception as e:
+            logger.warning(f"Error getting KB count: {e}")
+            kb_count = 0
+        
+        return {
+            "status": "operational",
+            "version": "2.0.0",
+            "agents": {
+                "count": agent_count,
+                "details": agents_info
+            },
+            "knowledge_bases": {
+                "count": kb_count
+            },
+            "capabilities": {
+                "streaming": True,
+                "event_system": True,
+                "tool_calling": True,
+                "knowledge_retrieval": True,
+                "agent_management": True
+            },
+            "endpoints": {
+                "agents": "/agents",
+                "agent_chat": "/agent/{agent_id}/chat",
+                "agent_run": "/agent/{agent_id}/run",
+                "tools": "/tools",
+                "knowledge_bases": "/knowledge-bases",
+                "system_info": "/system/info"
+            }
+        }
+    except Exception as e:
+        logger.error(f"Error getting system info: {e}", exc_info=True)
+        return {
+            "status": "error",
+            "error": str(e)
+        }
+
+@app.get("/health")
+async def health_check():
+    """Comprehensive health check endpoint."""
+    try:
+        health_status = {
+            "status": "healthy",
+            "timestamp": time.time(),
+            "checks": {}
+        }
+        
+        # Check agent registry
+        try:
+            agent_count = len(agent_registry)
+            health_status["checks"]["agent_registry"] = {
+                "status": "healthy",
+                "agent_count": agent_count
+            }
+        except Exception as e:
+            health_status["checks"]["agent_registry"] = {
+                "status": "unhealthy",
+                "error": str(e)
+            }
+            health_status["status"] = "unhealthy"
+        
+        # Check knowledge bases
+        try:
+            from framework.knowledge.knowledge_base import KnowledgeBase
+            kb_count = len(KnowledgeBase.list())
+            health_status["checks"]["knowledge_bases"] = {
+                "status": "healthy",
+                "kb_count": kb_count
+            }
+        except Exception as e:
+            health_status["checks"]["knowledge_bases"] = {
+                "status": "unhealthy",
+                "error": str(e)
+            }
+            health_status["status"] = "degraded"
+        
+        # Check master agent
+        try:
+            master_agent_id, master_agent = get_master_agent()
+            health_status["checks"]["master_agent"] = {
+                "status": "healthy",
+                "agent_id": master_agent_id,
+                "agent_name": master_agent.name
+            }
+        except Exception as e:
+            health_status["checks"]["master_agent"] = {
+                "status": "unhealthy",
+                "error": str(e)
+            }
+            health_status["status"] = "unhealthy"
+        
+        return health_status
+        
+    except Exception as e:
+        logger.error(f"Error in health check: {e}", exc_info=True)
+        return {
+            "status": "unhealthy",
+            "error": str(e),
+            "timestamp": time.time()
+        }
 
 # =============================================================================
 # LEGACY CHAT ENDPOINT (for backward compatibility)

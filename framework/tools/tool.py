@@ -790,6 +790,47 @@ class Tool(Executable):
             metadata=context.metadata
         )
 
+    def to_dict(self) -> Dict[str, Any]:
+        """
+        Convert tool to dictionary with metadata.
+        
+        Returns:
+            Dictionary with tool information including parameters and configuration
+        """
+        base_dict = super().to_dict()
+        
+        # Get parameter schema information
+        parameters = {}
+        try:
+            if self.args_schema:
+                schema = self.args_schema.model_json_schema()
+                parameters = {
+                    "type": "object",
+                    "properties": schema.get("properties", {}),
+                    "required": schema.get("required", [])
+                }
+        except Exception:
+            parameters = {}
+        
+        # Get examples safely
+        examples = []
+        try:
+            examples = self.get_examples()
+        except Exception:
+            examples = []
+        
+        return {
+            **base_dict,
+            "parameters": parameters,
+            "group": getattr(self, 'group', None),
+            "tags": getattr(self, 'tags', []),
+            "examples": examples,
+            "secure_execution": getattr(self, 'secure_execution', False),
+            "execution_timeout": getattr(self, 'execution_timeout', 10.0),
+            "retry_strategy": getattr(self, 'retry_strategy', None),
+            "max_retries": getattr(self, 'max_retries', 3)
+        }
+
 
 # Backward compatibility alias
 BaseTool = Tool

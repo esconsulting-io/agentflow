@@ -15,7 +15,7 @@ from fastapi import APIRouter, HTTPException, Path
 
 from .shared import (
     RunRequest, ChatRequest, ToolCallRequest, SubAgentCallRequest,
-    get_agent_by_id, extract_client_ids, build_execution_kwargs,
+    get_agent_by_id, extract_client_ids, build_execution_kwargs, build_capability_overrides,
     create_event_stream_response, collect_events_to_json, logger
 )
 
@@ -38,10 +38,11 @@ async def run_agent(
         # Extract client IDs
         conversation_id, message_id = extract_client_ids(request)
         
-        # Build execution kwargs (exclude stream, verbose, conversation_history as we handle them separately)
+        # Build execution kwargs WITHOUT capability overrides (they need special handling)
         kwargs = build_execution_kwargs(
             request, 
             include_ids=False,  # We handle IDs separately
+            include_capabilities=False,  # We handle capabilities separately
             additional_overrides=['max_turns', 'max_reflection_attempts']
         )
         
@@ -50,16 +51,31 @@ async def run_agent(
         kwargs.pop('verbose', None)
         kwargs.pop('conversation_history', None)
         
-        # Execute the agent
-        event_generator = agent.run(
-            input=request.message,
-            stream=request.stream,
-            verbose=request.verbose,
-            conversation_id=conversation_id,
-            message_id=message_id,
-            conversation_history=request.conversation_history or [],
-            **kwargs
-        )
+        # Extract capability overrides and apply them temporarily
+        capability_overrides = build_capability_overrides(request)
+        original_config = {}
+        
+        # Temporarily override agent capabilities
+        for capability, value in capability_overrides.items():
+            if hasattr(agent.config, capability):
+                original_config[capability] = getattr(agent.config, capability)
+                setattr(agent.config, capability, value)
+        
+        try:
+            # Execute the agent
+            event_generator = agent.run(
+                input=request.message,
+                stream=request.stream,
+                verbose=request.verbose,
+                conversation_id=conversation_id,
+                message_id=message_id,
+                conversation_history=request.conversation_history or [],
+                **kwargs
+            )
+        finally:
+            # Restore original configuration
+            for capability, original_value in original_config.items():
+                setattr(agent.config, capability, original_value)
         
         # Return streaming or collected response
         if request.stream:
@@ -84,10 +100,11 @@ async def chat_with_agent(
         # Extract client IDs
         conversation_id, message_id = extract_client_ids(request)
         
-        # Build execution kwargs (exclude stream, verbose, conversation_history as we handle them separately)
+        # Build execution kwargs WITHOUT capability overrides (they need special handling)
         kwargs = build_execution_kwargs(
             request, 
             include_ids=False,  # We handle IDs separately
+            include_capabilities=False,  # We handle capabilities separately
             additional_overrides=['max_turns', 'max_reflection_attempts']
         )
         
@@ -96,19 +113,35 @@ async def chat_with_agent(
         kwargs.pop('verbose', None)
         kwargs.pop('conversation_history', None)
         
-        # Execute the agent
-        event_generator = agent.run(
-            input=request.message,
-            stream=True,
-            verbose=True,
-            conversation_id=conversation_id,
-            message_id=message_id,
-            conversation_history=request.conversation_history or [],
-            **kwargs
-        )
+        # Extract capability overrides and apply them temporarily
+        capability_overrides = build_capability_overrides(request)
+        original_config = {}
         
-        # Return streaming response
-        return create_event_stream_response(event_generator)
+        # Temporarily override agent capabilities
+        for capability, value in capability_overrides.items():
+            if hasattr(agent.config, capability):
+                original_config[capability] = getattr(agent.config, capability)
+                setattr(agent.config, capability, value)
+        
+        try:
+            # Execute the agent
+            event_generator = agent.run(
+                input=request.message,
+                stream=True,
+                verbose=True,
+                conversation_id=conversation_id,
+                message_id=message_id,
+                conversation_history=request.conversation_history or [],
+                **kwargs
+            )
+            
+            # Return streaming response
+            return create_event_stream_response(event_generator)
+            
+        finally:
+            # Restore original configuration
+            for capability, original_value in original_config.items():
+                setattr(agent.config, capability, original_value)
         
     except Exception as e:
         logger.error(f"Error chatting with agent: {e}")
@@ -126,10 +159,11 @@ async def async_chat_with_agent(
         # Extract client IDs
         conversation_id, message_id = extract_client_ids(request)
         
-        # Build execution kwargs (exclude stream, verbose, conversation_history as we handle them separately)
+        # Build execution kwargs WITHOUT capability overrides (they need special handling)
         kwargs = build_execution_kwargs(
             request, 
             include_ids=False,  # We handle IDs separately
+            include_capabilities=False,  # We handle capabilities separately
             additional_overrides=['max_turns', 'max_reflection_attempts']
         )
         
@@ -138,16 +172,31 @@ async def async_chat_with_agent(
         kwargs.pop('verbose', None)
         kwargs.pop('conversation_history', None)
         
-        # Execute the agent
-        event_generator = agent.run(
-            input=request.message,
-            stream=False,
-            verbose=False,
-            conversation_id=conversation_id,
-            message_id=message_id,
-            conversation_history=request.conversation_history or [],
-            **kwargs
-        )
+        # Extract capability overrides and apply them temporarily
+        capability_overrides = build_capability_overrides(request)
+        original_config = {}
+        
+        # Temporarily override agent capabilities
+        for capability, value in capability_overrides.items():
+            if hasattr(agent.config, capability):
+                original_config[capability] = getattr(agent.config, capability)
+                setattr(agent.config, capability, value)
+        
+        try:
+            # Execute the agent
+            event_generator = agent.run(
+                input=request.message,
+                stream=False,
+                verbose=False,
+                conversation_id=conversation_id,
+                message_id=message_id,
+                conversation_history=request.conversation_history or [],
+                **kwargs
+            )
+        finally:
+            # Restore original configuration
+            for capability, original_value in original_config.items():
+                setattr(agent.config, capability, original_value)
         
         # Collect and return events
         events = await collect_events_to_json(event_generator)
@@ -237,10 +286,11 @@ async def run_sub_agent_directly(
         # Extract client IDs
         conversation_id, message_id = extract_client_ids(request)
         
-        # Build execution kwargs for sub-agent (exclude stream, verbose, conversation_history as we handle them separately)
+        # Build execution kwargs for sub-agent WITHOUT capability overrides (they need special handling)
         kwargs = build_execution_kwargs(
             request, 
             include_ids=False,  # We handle IDs separately
+            include_capabilities=False,  # We handle capabilities separately
             additional_overrides=['max_turns', 'max_reflection_attempts']
         )
         
@@ -253,14 +303,29 @@ async def run_sub_agent_directly(
         if request.additional_context:
             kwargs['additional_context'] = request.additional_context
         
-        # Execute the sub-agent
-        event_generator = sub_agent.run(
-            input=request.message,
-            conversation_id=conversation_id,
-            message_id=message_id,
-            conversation_history=request.conversation_history or [],
-            **kwargs
-        )
+        # Extract capability overrides and apply them temporarily
+        capability_overrides = build_capability_overrides(request)
+        original_config = {}
+        
+        # Temporarily override sub-agent capabilities
+        for capability, value in capability_overrides.items():
+            if hasattr(sub_agent.config, capability):
+                original_config[capability] = getattr(sub_agent.config, capability)
+                setattr(sub_agent.config, capability, value)
+        
+        try:
+            # Execute the sub-agent
+            event_generator = sub_agent.run(
+                input=request.message,
+                conversation_id=conversation_id,
+                message_id=message_id,
+                conversation_history=request.conversation_history or [],
+                **kwargs
+            )
+        finally:
+            # Restore original configuration
+            for capability, original_value in original_config.items():
+                setattr(sub_agent.config, capability, original_value)
         
         # Return streaming response
         return create_event_stream_response(event_generator)

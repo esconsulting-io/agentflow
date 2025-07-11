@@ -512,6 +512,21 @@ class Executable(ABC):
         self.success_count = 0
         self.error_count = 0
     
+    def to_dict(self) -> Dict[str, Any]:
+        """
+        Convert to dictionary for API responses.
+        
+        Returns:
+            Dictionary with basic executable information
+        """
+        return {
+            "name": self.name,
+            "description": self.description,
+            "icon": self.icon,
+            "role": self.role.value,
+            "performance_stats": self.get_performance_stats()
+        }
+    
     @abstractmethod
     async def _do(
         self,

@@ -1316,9 +1316,54 @@ class Agent(Executable):
         if turn >= max_turns:
             raise ValueError(f"Maximum conversation turns ({max_turns}) reached")
 
-    
-
-
-
-
- 
+    def to_dict(self) -> Dict[str, Any]:
+        """
+        Convert agent to dictionary with full metadata.
+        
+        Returns:
+            Dictionary with agent information including capabilities and statistics
+        """
+        base_dict = super().to_dict()
+        
+        # Safely get counts
+        try:
+            tool_count = len(self.list_tools())
+        except Exception:
+            tool_count = 0
+            
+        try:
+            sub_agent_count = len(self.list_sub_agents())
+        except Exception:
+            sub_agent_count = 0
+            
+        try:
+            kb_count = len(self.list_knowledge_bases())
+        except Exception:
+            kb_count = 0
+        
+        # Get capabilities from config
+        capabilities = {}
+        try:
+            capabilities = {
+                "retrieval": getattr(self.config, 'enable_retrieval', False),
+                "planning": getattr(self.config, 'enable_planning', False),
+                "reasoning": getattr(self.config, 'enable_reasoning', False),
+                "reflection": getattr(self.config, 'enable_reflection', False)
+            }
+        except Exception:
+            capabilities = {
+                "retrieval": False,
+                "planning": False,
+                "reasoning": False,
+                "reflection": False
+            }
+        
+        return {
+            **base_dict,
+            "tool_count": tool_count,
+            "sub_agent_count": sub_agent_count,
+            "knowledge_base_count": kb_count,
+            "capabilities": capabilities,
+            "llm_config": getattr(self, '_config_overrides', {}).get('llm_config', {}),
+            "system_prompt": getattr(self, '_config_overrides', {}).get('system_prompt', None)
+        }

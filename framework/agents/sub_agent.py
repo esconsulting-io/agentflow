@@ -390,5 +390,36 @@ class SubAgent(Agent):
         """Get the registration metadata for this sub-agent."""
         return self._registration_metadata
     
+    def to_dict(self) -> Dict[str, Any]:
+        """
+        Convert sub-agent to dictionary with metadata.
+        
+        Returns:
+            Dictionary with sub-agent information including tool schema and master agent
+        """
+        base_dict = super().to_dict()
+        
+        # Get tool definition safely
+        tool_definition = {}
+        try:
+            tool_definition = self.get_tool_definition()
+        except Exception:
+            tool_definition = {}
+        
+        # Get registration metadata safely
+        registration_metadata = {}
+        try:
+            registration_metadata = self.get_registration_metadata() or {}
+        except Exception:
+            registration_metadata = {}
+        
+        return {
+            **base_dict,
+            "master_agent_name": self.master_agent_name,
+            "tool_definition": tool_definition,
+            "registration_metadata": registration_metadata,
+            "sub_agent_type": "sub_agent"
+        }
+
     def __repr__(self) -> str:
         return f"SubAgent(name={self.name}, master_agent={self.master_agent_name})" 

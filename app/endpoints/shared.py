@@ -22,7 +22,7 @@ from framework.models.executable import Event, EventType, EventMetadata
 from framework.models.enums import ExecutionType
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.logging.enhanced_logger import get_logger
-from framework.utils.kwargs_utils import extract_client_ids, build_execution_kwargs
+from framework.utils.kwargs_utils import extract_client_ids, build_execution_kwargs, build_capability_overrides
 
 # Import from parent app
 import sys
