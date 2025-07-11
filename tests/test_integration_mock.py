@@ -195,6 +195,22 @@ class TestErrorDetector:
                                       "field required" in error_lower):
             return True
         
+        # CRITICAL: Don't ignore framework errors even in mock tests
+        framework_critical_errors = [
+            "unboundlocalerror",
+            "task exception was never retrieved",
+            "attributeerror",
+            "nameerror",
+            "importerror",
+            "modulenotfounderror",
+            "syntaxerror",
+            "indentationerror",
+        ]
+        
+        # Never ignore critical framework errors
+        if any(critical in error_lower for critical in framework_critical_errors):
+            return False
+        
         return message_expected
     
     def _get_error_severity(self, category: str) -> ErrorSeverity:
@@ -209,6 +225,97 @@ class TestErrorDetector:
             "assertion_failures": ErrorSeverity.CRITICAL
         }
         return severity_map.get(category, ErrorSeverity.ERROR)
+
+    def validate_framework_health(self, events: List[Event], test_name: str) -> List[DetectedError]:
+        """Validate framework health from events."""
+        errors = []
+        
+        # Check for framework-specific issues in events
+        for event in events:
+            if event.type == EventType.ERROR:
+                error_content = str(event.content)
+                
+                # Check for critical framework errors
+                if "UnboundLocalError" in error_content:
+                    errors.append(DetectedError(
+                        severity=ErrorSeverity.CRITICAL,
+                        category="framework_error",
+                        message="UnboundLocalError detected in framework",
+                        location=test_name,
+                        details={"event_content": error_content}
+                    ))
+                
+                if "Task exception was never retrieved" in error_content:
+                    errors.append(DetectedError(
+                        severity=ErrorSeverity.CRITICAL,
+                        category="framework_error",
+                        message="Unhandled async task exception",
+                        location=test_name,
+                        details={"event_content": error_content}
+                    ))
+        
+        return errors
+    
+    def validate_business_logic(self, events: List[Event], test_name: str) -> List[DetectedError]:
+        """Validate business logic from events."""
+        errors = []
+        
+        # Check for mathematical correctness
+        if "calculator" in test_name.lower() or "math" in test_name.lower():
+            for event in events:
+                if event.type == EventType.DELTA and event.content:
+                    content_str = str(event.content)
+                    
+                    # Check for mathematical operations
+                    if "10 + 5" in content_str or "10+5" in content_str:
+                        if "15" not in content_str and "fifteen" not in content_str.lower():
+                            errors.append(DetectedError(
+                                severity=ErrorSeverity.ERROR,
+                                category="business_logic",
+                                message="Mathematical calculation incorrect: 10+5 should equal 15",
+                                location=test_name,
+                                details={"content": content_str}
+                            ))
+                    
+                    if "5 + 3" in content_str or "5+3" in content_str:
+                        if "8" not in content_str and "eight" not in content_str.lower():
+                            errors.append(DetectedError(
+                                severity=ErrorSeverity.ERROR,
+                                category="business_logic",
+                                message="Mathematical calculation incorrect: 5+3 should equal 8",
+                                location=test_name,
+                                details={"content": content_str}
+                            ))
+        
+        return errors
+    
+    def validate_mock_vs_real_consistency(self, events: List[Event], test_name: str) -> List[DetectedError]:
+        """Validate that mock responses are realistic and not just passing tests."""
+        errors = []
+        
+        # Check for suspiciously perfect responses
+        perfect_response_indicators = [
+            "Result: 15",  # Too exact for natural language
+            "Success: true",  # Too programmatic
+            "Status: OK",  # Too system-like
+        ]
+        
+        for event in events:
+            if event.type == EventType.DELTA and event.content:
+                content_str = str(event.content)
+                
+                # Check for overly programmatic responses
+                if any(indicator in content_str for indicator in perfect_response_indicators):
+                    # This might be a mock response that's too artificial
+                    errors.append(DetectedError(
+                        severity=ErrorSeverity.WARNING,
+                        category="mock_validation",
+                        message="Response appears artificially perfect - may not reflect real LLM behavior",
+                        location=test_name,
+                        details={"content": content_str}
+                    ))
+        
+        return errors
 
 # ========================================
 # TEST TOOLS AND AGENTS

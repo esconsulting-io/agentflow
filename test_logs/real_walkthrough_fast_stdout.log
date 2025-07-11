@@ -1,0 +1,79 @@
+🚀 Fast Real OpenAI Integration Tests
+════════════════════════════════════════════════════════════
+🎯 Optimized for speed while maintaining quality
+⚡ Expected execution time: 2-3 minutes
+🔧 Configuration: {'max_tokens': 150, 'temperature': 0.1, 'timeout': 30, 'max_events': 10, 'verbose_output': True}
+
+============================================================
+🧪 FAST REAL OPENAI INTEGRATION TESTS
+============================================================
+
+🚀 Running: Basic conversation handling
+
+🔍 Basic conversation handling
+   ✅ Basic conversation successful
+   ⏱️  test_fast_basic_conversation: 7.5s
+✅ Basic conversation handling - PASSED
+
+🚀 Running: Tool calling functionality
+
+🔍 Tool calling functionality
+   ✅ Tool calling successful
+   ⏱️  test_fast_tool_calling: 1.4s
+✅ Tool calling functionality - PASSED
+
+🚀 Running: Streaming functionality
+
+🔍 Streaming functionality
+   ✅ Streaming successful
+   ⏱️  test_fast_streaming: 1.5s
+✅ Streaming functionality - PASSED
+
+🚀 Running: Error handling
+
+🔍 Error handling
+   ✅ Error handling successful
+   ⏱️  test_fast_error_handling: 1.2s
+✅ Error handling - PASSED
+
+🚀 Running: Agent capabilities
+
+🔍 Agent capabilities
+   ✅ Capabilities successful
+   ⏱️  test_fast_capabilities: 1.5s
+✅ Agent capabilities - PASSED
+
+🚀 Running: Parameter validation
+
+🔍 Parameter validation
+   ✅ Parameter validation successful
+   ⏱️  test_fast_parameter_validation: 2.0s
+✅ Parameter validation - PASSED
+
+🚀 Running: Complex integration
+
+🔍 Complex integration
+   ✅ Integration successful
+   ⏱️  test_fast_integration: 2.7s
+✅ Complex integration - PASSED
+
+🚀 Running: Performance validation
+
+🔍 Performance validation
+   ✅ Performance successful: 0.6s
+   ⏱️  test_fast_performance: 0.6s
+✅ Performance validation - PASSED
+
+============================================================
+🧪 FAST TEST SUMMARY
+============================================================
+📊 Results:
+   Total Tests: 8
+   Passed: 8
+   Failed: 0
+   Success Rate: 100.0%
+   Total Time: 18.4s
+
+🎉 ALL FAST TESTS PASSED!
+   AgentFlow with Real OpenAI is working correctly
+   Core functionality validated in 18.4s

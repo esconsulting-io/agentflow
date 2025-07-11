@@ -396,6 +396,7 @@ class Executable(ABC):
         
         start_time = time.time()
         success = True
+        final_result = None  # Initialize final_result before try block to avoid UnboundLocalError
         
         try:
             # Execute business logic and collect all content
