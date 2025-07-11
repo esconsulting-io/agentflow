@@ -135,8 +135,8 @@ class TestRunner:
         print("✅ Backend server is running")
         
         api_tests = [
-            (current_dir / "api" / "test_config_endpoints.py", "Configuration Endpoints")
-            # Add more API tests here as they're created
+            (current_dir / "api" / "test_config_endpoints.py", "Configuration Endpoints"),
+            (current_dir / "api" / "test_api_comprehensive.py", "Comprehensive API Endpoints")
         ]
         
         passed = 0

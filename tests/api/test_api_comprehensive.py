@@ -1,0 +1,858 @@
+#!/usr/bin/env python3
+"""
+Comprehensive API Endpoints Test Suite
+
+This test suite validates all API endpoints in the AgentFlow framework, providing
+comprehensive coverage similar to the agent_walkthrough tests but focused on
+REST API functionality.
+
+Key Features Tested:
+1. Management endpoints (agents, tools, sub-agents)
+2. Execution endpoints (run, chat, call operations)
+3. Capability endpoints (retrieve, plan, reason, reflect)
+4. Knowledge base endpoints (list, search)
+5. Request/response validation
+6. Error handling and edge cases
+7. Authentication and authorization
+8. Performance and reliability
+9. Streaming responses
+10. Concurrent operations
+
+Architecture:
+- Tests actual HTTP endpoints with real server
+- Validates request/response schemas
+- Tests error scenarios and edge cases
+- Comprehensive coverage of all endpoint categories
+- Performance and reliability testing
+"""
+
+import asyncio
+import json
+import time
+import requests
+import pytest
+import uuid
+from typing import Dict, Any, List, Optional, Union
+from dataclasses import dataclass
+from enum import Enum
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
+
+# Test configuration
+TEST_CONFIG = {
+    "base_url": "http://localhost:8000",
+    "request_timeout": 30,
+    "verbose_output": True,
+    "test_timeouts": 60.0,
+    "max_concurrent_requests": 5,
+    "performance_threshold_ms": 5000,
+    "retry_attempts": 3,
+    "retry_delay": 1.0
+}
+
+print(f"🚀 Comprehensive API Endpoints Test Suite")
+print(f"═" * 80)
+print(f"🔧 Test Configuration:")
+print(f"   Base URL: {TEST_CONFIG['base_url']}")
+print(f"   Request Timeout: {TEST_CONFIG['request_timeout']}s")
+print(f"   Verbose Output: {'✅ Enabled' if TEST_CONFIG['verbose_output'] else '❌ Disabled'}")
+print(f"   Performance Threshold: {TEST_CONFIG['performance_threshold_ms']}ms")
+print(f"   Max Concurrent Requests: {TEST_CONFIG['max_concurrent_requests']}")
+
+# ========================================
+# TEST UTILITIES AND HELPERS
+# ========================================
+
+class APITestResult:
+    """Result of an API test."""
+    def __init__(self, success: bool, message: str, response_time: float = 0.0, 
+                 status_code: int = 0, response_data: Any = None):
+        self.success = success
+        self.message = message
+        self.response_time = response_time
+        self.status_code = status_code
+        self.response_data = response_data
+
+class APITestClient:
+    """HTTP client for API testing with enhanced features."""
+    
+    def __init__(self, base_url: str, timeout: int = 30):
+        self.base_url = base_url.rstrip('/')
+        self.timeout = timeout
+        self.session = requests.Session()
+        
+    def request(self, method: str, endpoint: str, **kwargs) -> APITestResult:
+        """Make HTTP request with comprehensive error handling."""
+        url = f"{self.base_url}{endpoint}"
+        start_time = time.time()
+        
+        try:
+            # Set default timeout if not provided
+            if 'timeout' not in kwargs:
+                kwargs['timeout'] = self.timeout
+            
+            response = self.session.request(method, url, **kwargs)
+            response_time = (time.time() - start_time) * 1000  # Convert to ms
+            
+            # Try to parse JSON response
+            try:
+                response_data = response.json()
+            except (json.JSONDecodeError, ValueError):
+                response_data = response.text
+            
+            success = 200 <= response.status_code < 300
+            message = f"{method} {endpoint} -> {response.status_code}"
+            
+            return APITestResult(
+                success=success,
+                message=message,
+                response_time=response_time,
+                status_code=response.status_code,
+                response_data=response_data
+            )
+            
+        except requests.exceptions.RequestException as e:
+            response_time = (time.time() - start_time) * 1000
+            return APITestResult(
+                success=False,
+                message=f"{method} {endpoint} -> Error: {str(e)}",
+                response_time=response_time,
+                status_code=-1,
+                response_data=None
+            )
+    
+    def get(self, endpoint: str, **kwargs) -> APITestResult:
+        """GET request."""
+        return self.request('GET', endpoint, **kwargs)
+    
+    def post(self, endpoint: str, **kwargs) -> APITestResult:
+        """POST request."""
+        return self.request('POST', endpoint, **kwargs)
+    
+    def put(self, endpoint: str, **kwargs) -> APITestResult:
+        """PUT request."""
+        return self.request('PUT', endpoint, **kwargs)
+    
+    def delete(self, endpoint: str, **kwargs) -> APITestResult:
+        """DELETE request."""
+        return self.request('DELETE', endpoint, **kwargs)
+
+def print_section(title: str, symbol: str = "="):
+    """Print a formatted section header."""
+    if TEST_CONFIG["verbose_output"]:
+        print(f"\n{symbol * 80}")
+        print(f"{title}")
+        print(f"{symbol * 80}")
+
+def print_test(test_name: str):
+    """Print a formatted test header."""
+    if TEST_CONFIG["verbose_output"]:
+        print(f"\n🧪 Testing: {test_name}")
+
+def print_result(result: APITestResult, details: str = ""):
+    """Print a formatted test result."""
+    if TEST_CONFIG["verbose_output"]:
+        symbol = "✅" if result.success else "❌"
+        time_str = f"({result.response_time:.0f}ms)" if result.response_time > 0 else ""
+        print(f"   {symbol} {result.message} {time_str}")
+        if details:
+            print(f"      {details}")
+
+def measure_time(func):
+    """Decorator to measure execution time."""
+    def wrapper(*args, **kwargs):
+        start_time = time.time()
+        result = func(*args, **kwargs)
+        end_time = time.time()
+        duration = end_time - start_time
+        if TEST_CONFIG["verbose_output"]:
+            print(f"   ⏱️  Total execution time: {duration:.2f} seconds")
+        return result
+    return wrapper
+
+# ========================================
+# CORE ENDPOINT TESTS
+# ========================================
+
+class ComprehensiveAPITests:
+    """Comprehensive API endpoint test suite."""
+    
+    def __init__(self):
+        self.client = APITestClient(TEST_CONFIG["base_url"], TEST_CONFIG["request_timeout"])
+        self.test_agent_id: Optional[str] = None
+        self.test_tool_name: Optional[str] = None
+        self.test_sub_agent_name: Optional[str] = None
+        self.test_kb_id: Optional[str] = None
+        self.passed_tests = 0
+        self.failed_tests = 0
+        self.total_response_time = 0.0
+    
+    def record_result(self, result: APITestResult):
+        """Record test result for statistics."""
+        if result.success:
+            self.passed_tests += 1
+        else:
+            self.failed_tests += 1
+        self.total_response_time += result.response_time
+    
+    # ========================================
+    # HEALTH AND BASIC CONNECTIVITY TESTS
+    # ========================================
+    
+    @measure_time
+    def test_health_check(self) -> bool:
+        """Test basic server health and connectivity."""
+        print_section("HEALTH CHECK AND CONNECTIVITY")
+        
+        print_test("Server health check")
+        result = self.client.get("/")
+        print_result(result)
+        self.record_result(result)
+        
+        if not result.success:
+            print("❌ Server is not running or not accessible!")
+            print("   Please start the server with: python3 -m uvicorn main:app --host 0.0.0.0 --port 8000 --reload")
+            return False
+        
+        # Test API documentation endpoint
+        print_test("API documentation endpoint")
+        result = self.client.get("/docs")
+        print_result(result, "OpenAPI documentation should be available")
+        self.record_result(result)
+        
+        return True
+    
+    # ========================================
+    # MANAGEMENT ENDPOINTS TESTS
+    # ========================================
+    
+    @measure_time
+    def test_management_endpoints(self) -> bool:
+        """Test all management endpoints (agents, tools, sub-agents)."""
+        print_section("MANAGEMENT ENDPOINTS")
+        
+        # Test 1: List all agents
+        print_test("List all agents")
+        result = self.client.get("/agents")
+        print_result(result)
+        self.record_result(result)
+        
+        if result.success and isinstance(result.response_data, list):
+            print(f"      Found {len(result.response_data)} existing agents")
+        
+        # Test 2: Create a new agent
+        print_test("Create new agent")
+        # Use timestamp to ensure unique names
+        unique_suffix = str(int(time.time() * 1000))[-6:]  # Last 6 digits of timestamp
+        agent_data = {
+            "name": f"ComprehensiveTestAgent_{unique_suffix}",
+            "description": "Agent for comprehensive API testing",
+            "enable_planning": True,
+            "enable_reasoning": True,
+            "enable_reflection": False,
+            "enable_retrieval": True
+        }
+        
+        result = self.client.post("/agents", params=agent_data)
+        print_result(result)
+        self.record_result(result)
+        
+        if result.success and result.response_data:
+            self.test_agent_id = result.response_data.get('id')
+            print(f"      Created agent with ID: {self.test_agent_id}")
+        
+        if not self.test_agent_id:
+            print("❌ Failed to create test agent - cannot continue with agent-specific tests")
+            return False
+        
+        # Test 3: Get agent details
+        print_test("Get agent details")
+        result = self.client.get(f"/agent/{self.test_agent_id}")
+        print_result(result)
+        self.record_result(result)
+        
+        if result.success and result.response_data:
+            agent_data = result.response_data
+            print(f"      Agent name: {agent_data.get('name')}")
+            print(f"      Agent description: {agent_data.get('description')}")
+        
+        # Test 4: Get agent configuration
+        print_test("Get agent configuration")
+        result = self.client.get(f"/agent/{self.test_agent_id}/config")
+        print_result(result)
+        self.record_result(result)
+        
+        if result.success and result.response_data:
+            config = result.response_data
+            print(f"      Configuration fields: {len(config)} fields")
+            print(f"      LLM model: {config.get('llm_config', {}).get('model')}")
+        
+        # Test 5: List agent tools
+        print_test("List agent tools")
+        result = self.client.get(f"/agent/{self.test_agent_id}/tools")
+        print_result(result)
+        self.record_result(result)
+        
+        if result.success and isinstance(result.response_data, list):
+            print(f"      Found {len(result.response_data)} tools")
+        
+        # Test 6: List agent sub-agents
+        print_test("List agent sub-agents")
+        result = self.client.get(f"/agent/{self.test_agent_id}/subagents")
+        print_result(result)
+        self.record_result(result)
+        
+        if result.success and isinstance(result.response_data, list):
+            print(f"      Found {len(result.response_data)} sub-agents")
+        
+        # Test 7: Create a sub-agent
+        print_test("Create sub-agent")
+        sub_agent_data = {
+            "name": f"TestSubAgent_{unique_suffix}",
+            "description": "Sub-agent for comprehensive API testing",
+            "enable_reasoning": True,
+            "enable_retrieval": True
+        }
+        
+        result = self.client.post(f"/agent/{self.test_agent_id}/subagents", json=sub_agent_data)
+        print_result(result)
+        self.record_result(result)
+        
+        if result.success:
+            self.test_sub_agent_name = f"TestSubAgent_{unique_suffix}"
+            print(f"      Created sub-agent: {self.test_sub_agent_name}")
+        
+        # Test 8: Get sub-agent information
+        if self.test_sub_agent_name:
+            print_test("Get sub-agent information")
+            result = self.client.get(f"/agent/{self.test_agent_id}/subagents/{self.test_sub_agent_name}")
+            print_result(result)
+            self.record_result(result)
+        
+        # Test 9: Get sub-agent tools
+        if self.test_sub_agent_name:
+            print_test("Get sub-agent tools")
+            result = self.client.get(f"/agent/{self.test_agent_id}/subagents/{self.test_sub_agent_name}/tools")
+            print_result(result)
+            self.record_result(result)
+            
+            if result.success and isinstance(result.response_data, list):
+                print(f"      Found {len(result.response_data)} sub-agent tools")
+        
+        return True
+    
+    # ========================================
+    # EXECUTION ENDPOINTS TESTS
+    # ========================================
+    
+    @measure_time
+    def test_execution_endpoints(self) -> bool:
+        """Test all execution endpoints (run, chat, call)."""
+        print_section("EXECUTION ENDPOINTS")
+        
+        if not self.test_agent_id:
+            print("❌ No test agent available - skipping execution tests")
+            return False
+        
+        # Test 1: Agent run (simple execution)
+        print_test("Agent run - simple execution")
+        run_data = {
+            "message": "Hello! Please respond with a brief greeting.",
+            "stream": False,
+            "verbose": False,
+            "conversation_id": str(uuid.uuid4()),
+            "message_id": str(uuid.uuid4())
+        }
+        
+        result = self.client.post(f"/agent/{self.test_agent_id}/run", json=run_data)
+        print_result(result)
+        self.record_result(result)
+        
+        if result.success and result.response_data:
+            events = result.response_data.get('events', [])
+            print(f"      Response events: {len(events)} events")
+        
+        # Test 2: Agent chat (conversation)
+        print_test("Agent chat - conversation")
+        chat_data = {
+            "message": "What is artificial intelligence?",
+            "stream": False,
+            "verbose": False,
+            "conversation_id": str(uuid.uuid4()),
+            "message_id": str(uuid.uuid4())
+        }
+        
+        result = self.client.post(f"/agent/{self.test_agent_id}/chat", json=chat_data)
+        print_result(result)
+        self.record_result(result)
+        
+        if result.success:
+            print("      Chat response received successfully")
+        
+        # Test 3: Streaming execution
+        print_test("Streaming execution")
+        stream_data = {
+            "message": "Tell me a short story about AI",
+            "stream": True,
+            "verbose": True,
+            "conversation_id": str(uuid.uuid4()),
+            "message_id": str(uuid.uuid4())
+        }
+        
+        result = self.client.post(f"/agent/{self.test_agent_id}/run", json=stream_data)
+        print_result(result)
+        self.record_result(result)
+        
+        if result.success:
+            print("      Streaming response received successfully")
+        
+        # Test 4: Sub-agent run
+        if self.test_sub_agent_name:
+            print_test("Sub-agent run")
+            sub_call_data = {
+                "message": "Please help with data analysis",
+                "stream": False,
+                "verbose": False,
+                "conversation_id": str(uuid.uuid4()),
+                "message_id": str(uuid.uuid4())
+            }
+            
+            result = self.client.post(f"/agent/{self.test_agent_id}/subagents/{self.test_sub_agent_name}/run", json=sub_call_data)
+            print_result(result)
+            self.record_result(result)
+        
+        return True
+    
+    # ========================================
+    # CAPABILITY ENDPOINTS TESTS
+    # ========================================
+    
+    @measure_time
+    def test_capability_endpoints(self) -> bool:
+        """Test all capability endpoints (retrieve, plan, reason, reflect)."""
+        print_section("CAPABILITY ENDPOINTS")
+        
+        if not self.test_agent_id:
+            print("❌ No test agent available - skipping capability tests")
+            return False
+        
+        # Test 1: Retrieve capability
+        print_test("Retrieve capability")
+        retrieve_data = {
+            "query": "artificial intelligence machine learning",
+            "call_id": str(uuid.uuid4())
+        }
+        
+        result = self.client.post(f"/agent/{self.test_agent_id}/capability/retrieve", json=retrieve_data)
+        print_result(result)
+        self.record_result(result)
+        
+        # Test 2: Plan capability
+        print_test("Plan capability")
+        plan_data = {
+            "query": "Create a plan for learning Python programming",
+            "call_id": str(uuid.uuid4())
+        }
+        
+        result = self.client.post(f"/agent/{self.test_agent_id}/capability/plan", json=plan_data)
+        print_result(result)
+        self.record_result(result)
+        
+        if result.success and result.response_data:
+            response_content = result.response_data.get('result', '')
+            print(f"      Plan length: {len(str(response_content))} characters")
+        
+        # Test 3: Reason capability
+        print_test("Reason capability")
+        reason_data = {
+            "query": "Why is Python a good programming language for beginners?",
+            "call_id": str(uuid.uuid4())
+        }
+        
+        result = self.client.post(f"/agent/{self.test_agent_id}/capability/reason", json=reason_data)
+        print_result(result)
+        self.record_result(result)
+        
+        if result.success and result.response_data:
+            response_content = result.response_data.get('result', '')
+            print(f"      Reasoning length: {len(str(response_content))} characters")
+        
+        # Test 4: Reflect capability
+        print_test("Reflect capability")
+        reflect_data = {
+            "query": "Reflect on this response",
+            "response": "Python is good for beginners because it has simple syntax and great documentation.",
+            "original_query": "Why is Python good for beginners?",
+            "call_id": str(uuid.uuid4())
+        }
+        
+        result = self.client.post(f"/agent/{self.test_agent_id}/capability/reflect", json=reflect_data)
+        print_result(result)
+        self.record_result(result)
+        
+        if result.success and result.response_data:
+            response_content = result.response_data.get('result', '')
+            print(f"      Reflection length: {len(str(response_content))} characters")
+        
+        return True
+    
+    # ========================================
+    # KNOWLEDGE BASE ENDPOINTS TESTS
+    # ========================================
+    
+    @measure_time
+    def test_knowledge_base_endpoints(self) -> bool:
+        """Test knowledge base endpoints."""
+        print_section("KNOWLEDGE BASE ENDPOINTS")
+        
+        # Test 1: List knowledge bases
+        print_test("List knowledge bases")
+        result = self.client.get("/knowledge-bases")
+        print_result(result)
+        self.record_result(result)
+        
+        if result.success and isinstance(result.response_data, list):
+            print(f"      Found {len(result.response_data)} knowledge bases")
+            if result.response_data:
+                self.test_kb_id = result.response_data[0].get('id')
+                print(f"      Using KB for testing: {self.test_kb_id}")
+        
+        # Test 2: Search knowledge base (if available)
+        if self.test_kb_id:
+            print_test("Search knowledge base")
+            search_data = {
+                "query": "artificial intelligence",
+                "limit": 5
+            }
+            
+            result = self.client.post(f"/knowledge-bases/{self.test_kb_id}/search", json=search_data)
+            print_result(result)
+            self.record_result(result)
+            
+            if result.success and result.response_data:
+                results = result.response_data.get('results', [])
+                print(f"      Found {len(results)} search results")
+        
+        # Test 3: List agent knowledge bases
+        print_test("List agent knowledge bases")
+        result = self.client.get(f"/agent/{self.test_agent_id}/kb")
+        print_result(result)
+        self.record_result(result)
+        
+        if result.success and isinstance(result.response_data, list):
+            print(f"      Found {len(result.response_data)} agent knowledge bases")
+        
+        return True
+    
+    # ========================================
+    # ERROR HANDLING TESTS
+    # ========================================
+    
+    @measure_time
+    def test_error_handling(self) -> bool:
+        """Test error handling and edge cases."""
+        print_section("ERROR HANDLING AND EDGE CASES")
+        
+        # Test 1: Invalid agent ID
+        print_test("Invalid agent ID")
+        result = self.client.get("/agent/invalid-agent-id")
+        print_result(result, "Should return 404 for invalid agent ID")
+        self.record_result(result)
+        
+        # Test 2: Invalid endpoint
+        print_test("Invalid endpoint")
+        result = self.client.get("/nonexistent-endpoint")
+        print_result(result, "Should return 404 for invalid endpoint")
+        self.record_result(result)
+        
+        # Test 3: Missing required parameters
+        print_test("Missing required parameters")
+        result = self.client.post("/agents", params={})  # Missing required fields
+        print_result(result, "Should return 400 for missing parameters")
+        self.record_result(result)
+        
+        # Test 4: Invalid JSON payload
+        print_test("Invalid JSON payload")
+        result = self.client.post("/agents", data="invalid json", headers={"Content-Type": "application/json"})
+        print_result(result, "Should return 400 for invalid JSON")
+        self.record_result(result)
+        
+        # Test 5: Large payload
+        print_test("Large payload handling")
+        large_data = {
+            "input": "x" * 10000,  # 10KB input
+            "stream": False,
+            "verbose": False
+        }
+        
+        if self.test_agent_id:
+            result = self.client.post(f"/agent/{self.test_agent_id}/run", json=large_data)
+            print_result(result, "Should handle large payloads appropriately")
+            self.record_result(result)
+        
+        return True
+    
+    # ========================================
+    # PERFORMANCE TESTS
+    # ========================================
+    
+    @measure_time
+    def test_performance(self) -> bool:
+        """Test performance characteristics."""
+        print_section("PERFORMANCE TESTS")
+        
+        if not self.test_agent_id:
+            print("❌ No test agent available - skipping performance tests")
+            return False
+        
+        # Test 1: Response time for simple requests
+        print_test("Response time - simple requests")
+        simple_data = {
+            "input": "Hello",
+            "stream": False,
+            "verbose": False
+        }
+        
+        response_times = []
+        for i in range(3):
+            result = self.client.post(f"/agent/{self.test_agent_id}/run", json=simple_data)
+            if result.success:
+                response_times.append(result.response_time)
+            self.record_result(result)
+        
+        if response_times:
+            avg_time = sum(response_times) / len(response_times)
+            print(f"      Average response time: {avg_time:.0f}ms")
+            
+            if avg_time > TEST_CONFIG["performance_threshold_ms"]:
+                print(f"      ⚠️  Response time exceeds threshold ({TEST_CONFIG['performance_threshold_ms']}ms)")
+            else:
+                print(f"      ✅ Response time within acceptable range")
+        
+        # Test 2: Concurrent requests
+        print_test("Concurrent requests")
+        
+        def make_concurrent_request(request_id: int) -> APITestResult:
+            """Make a single concurrent request."""
+            data = {
+                "input": f"Concurrent request {request_id}",
+                "stream": False,
+                "verbose": False
+            }
+            return self.client.post(f"/agent/{self.test_agent_id}/run", json=data)
+        
+        # Run concurrent requests
+        concurrent_results = []
+        with ThreadPoolExecutor(max_workers=TEST_CONFIG["max_concurrent_requests"]) as executor:
+            futures = [executor.submit(make_concurrent_request, i) for i in range(3)]
+            for future in as_completed(futures):
+                result = future.result()
+                concurrent_results.append(result)
+                self.record_result(result)
+        
+        successful_concurrent = sum(1 for r in concurrent_results if r.success)
+        print(f"      Concurrent requests: {successful_concurrent}/{len(concurrent_results)} successful")
+        
+        if concurrent_results:
+            avg_concurrent_time = sum(r.response_time for r in concurrent_results) / len(concurrent_results)
+            print(f"      Average concurrent response time: {avg_concurrent_time:.0f}ms")
+        
+        return True
+    
+    # ========================================
+    # SCHEMA VALIDATION TESTS
+    # ========================================
+    
+    @measure_time
+    def test_schema_validation(self) -> bool:
+        """Test request/response schema validation."""
+        print_section("SCHEMA VALIDATION")
+        
+        # Test 1: Valid schema for agent creation
+        print_test("Valid agent creation schema")
+        valid_agent_data = {
+            "name": "SchemaTestAgent",
+            "description": "Agent for schema validation testing",
+            "enable_planning": True,
+            "enable_reasoning": False,
+            "enable_reflection": False,
+            "enable_retrieval": True,
+            "llm_config": {
+                "model": "gpt-4o-mini",
+                "temperature": 0.5,
+                "max_tokens": 1000
+            }
+        }
+        
+        result = self.client.post("/agents", params=valid_agent_data)
+        print_result(result, "Should accept valid agent schema")
+        self.record_result(result)
+        
+        # Test 2: Invalid schema - missing required fields
+        print_test("Invalid schema - missing required fields")
+        invalid_agent_data = {
+            "description": "Agent missing name field"
+            # Missing required 'name' field
+        }
+        
+        result = self.client.post("/agents", params=invalid_agent_data)
+        print_result(result, "Should reject schema with missing required fields")
+        self.record_result(result)
+        
+        # Test 3: Invalid schema - wrong data types
+        print_test("Invalid schema - wrong data types")
+        wrong_type_data = {
+            "name": "TestAgent",
+            "description": "Test agent",
+            "enable_planning": "not_a_boolean",  # Should be boolean
+            "llm_config": {
+                "temperature": "not_a_number"  # Should be number
+            }
+        }
+        
+        result = self.client.post("/agents", params=wrong_type_data)
+        print_result(result, "Should reject schema with wrong data types")
+        self.record_result(result)
+        
+        # Test 4: Response schema validation
+        if self.test_agent_id:
+            print_test("Response schema validation")
+            result = self.client.get(f"/agent/{self.test_agent_id}/config")
+            
+            if result.success and result.response_data:
+                config = result.response_data
+                
+                # Check required fields in response
+                required_fields = ['name', 'description', 'llm_config', 'enable_planning', 'enable_reasoning']
+                missing_fields = [field for field in required_fields if field not in config]
+                
+                if missing_fields:
+                    print(f"      ⚠️  Missing fields in response: {missing_fields}")
+                    result.success = False
+                else:
+                    print(f"      ✅ All required fields present in response")
+            
+            print_result(result, "Response should contain all required fields")
+            self.record_result(result)
+        
+        return True
+    
+    # ========================================
+    # CLEANUP TESTS
+    # ========================================
+    
+    @measure_time
+    def test_cleanup(self) -> bool:
+        """Clean up test resources."""
+        print_section("CLEANUP")
+        
+        # Test 1: Delete test agent
+        if self.test_agent_id:
+            print_test("Delete test agent")
+            result = self.client.delete(f"/agent/{self.test_agent_id}")
+            print_result(result, "Should successfully delete test agent")
+            self.record_result(result)
+        
+        return True
+    
+    # ========================================
+    # MAIN TEST RUNNER
+    # ========================================
+    
+    def run_all_tests(self) -> bool:
+        """Run all comprehensive API tests."""
+        print_section("COMPREHENSIVE API ENDPOINTS TEST SUITE", "=")
+        
+        test_categories = [
+            ("Health Check and Connectivity", self.test_health_check),
+            ("Management Endpoints", self.test_management_endpoints),
+            ("Execution Endpoints", self.test_execution_endpoints),
+            ("Capability Endpoints", self.test_capability_endpoints),
+            ("Knowledge Base Endpoints", self.test_knowledge_base_endpoints),
+            ("Error Handling", self.test_error_handling),
+            ("Performance Tests", self.test_performance),
+            ("Schema Validation", self.test_schema_validation),
+            ("Cleanup", self.test_cleanup),
+        ]
+        
+        start_time = time.time()
+        category_results = []
+        
+        for category_name, test_func in test_categories:
+            print(f"\n🧪 Running: {category_name}")
+            try:
+                success = test_func()
+                category_results.append((category_name, success))
+                if success:
+                    print(f"✅ {category_name} - PASSED")
+                else:
+                    print(f"❌ {category_name} - FAILED")
+            except Exception as e:
+                print(f"💥 {category_name} - ERROR: {e}")
+                category_results.append((category_name, False))
+        
+        # Calculate summary statistics
+        total_duration = time.time() - start_time
+        successful_categories = sum(1 for _, success in category_results if success)
+        total_categories = len(category_results)
+        
+        avg_response_time = (self.total_response_time / (self.passed_tests + self.failed_tests)) if (self.passed_tests + self.failed_tests) > 0 else 0
+        
+        # Print comprehensive summary
+        print_section("COMPREHENSIVE API TEST SUMMARY", "=")
+        
+        print(f"📊 Test Results:")
+        print(f"   Total Categories: {total_categories}")
+        print(f"   Successful Categories: {successful_categories}")
+        print(f"   Failed Categories: {total_categories - successful_categories}")
+        print(f"   Category Success Rate: {(successful_categories/total_categories)*100:.1f}%")
+        print()
+        print(f"📈 Request Statistics:")
+        print(f"   Total Requests: {self.passed_tests + self.failed_tests}")
+        print(f"   Successful Requests: {self.passed_tests}")
+        print(f"   Failed Requests: {self.failed_tests}")
+        print(f"   Request Success Rate: {(self.passed_tests/(self.passed_tests + self.failed_tests))*100:.1f}%")
+        print(f"   Average Response Time: {avg_response_time:.0f}ms")
+        print()
+        print(f"⏱️  Total Execution Time: {total_duration:.2f} seconds")
+        
+        # Show category results
+        print(f"\n📋 Category Results:")
+        for category_name, success in category_results:
+            symbol = "✅" if success else "❌"
+            print(f"   {symbol} {category_name}")
+        
+        # Overall assessment
+        overall_success = successful_categories == total_categories and self.failed_tests == 0
+        
+        if overall_success:
+            print(f"\n🎉 ALL API TESTS PASSED!")
+            print(f"   The AgentFlow API is functioning correctly across all endpoints.")
+            print(f"   All {total_categories} test categories completed successfully.")
+            print(f"   {self.passed_tests} individual requests executed successfully.")
+        else:
+            print(f"\n⚠️  Some API tests failed.")
+            print(f"   {successful_categories}/{total_categories} categories passed.")
+            print(f"   {self.passed_tests}/{self.passed_tests + self.failed_tests} requests succeeded.")
+            print(f"   Please review the failed tests above and address any issues.")
+        
+        return overall_success
+
+# ========================================
+# MAIN EXECUTION
+# ========================================
+
+def main():
+    """Main test execution function."""
+    print("🚀 Starting Comprehensive API Endpoints Test Suite...")
+    print("=" * 80)
+    
+    # Create and run test suite
+    test_suite = ComprehensiveAPITests()
+    success = test_suite.run_all_tests()
+    
+    # Exit with appropriate code
+    exit(0 if success else 1)
+
+if __name__ == "__main__":
+    main() 

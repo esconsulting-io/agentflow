@@ -38,6 +38,9 @@ from framework.services import ServiceRegistry
 # Import API models
 from framework.models.core_models import AgentRequest, BaseAgentInfo, ToolInfoResponse
 
+# Import utilities
+from framework.utils.kwargs_utils import extract_client_ids, build_call_id
+
 # Import knowledge base endpoints
 try:
     from app.endpoints.knowledge_bases import router as kb_router, doc_router
@@ -48,7 +51,12 @@ except ImportError:
 
 # Import agent endpoints  
 try:
-    from app.endpoints.agents import router as agent_router
+    from app.endpoints import (
+        management_router, 
+        execution_router, 
+        capabilities_router, 
+        kb_router as agent_kb_router
+    )
 except ImportError:
     # For testing when run as standalone script, try relative import
     try:
@@ -58,9 +66,17 @@ except ImportError:
         current_dir = os.path.dirname(os.path.abspath(__file__))
         if current_dir not in sys.path:
             sys.path.insert(0, current_dir)
-        from app.endpoints.agents import router as agent_router
+        from app.endpoints import (
+            management_router, 
+            execution_router, 
+            capabilities_router, 
+            kb_router as agent_kb_router
+        )
     except ImportError:
-        agent_router = None
+        management_router = None
+        execution_router = None
+        capabilities_router = None
+        agent_kb_router = None
 
 # Get the enhanced logger
 logger = get_logger()
@@ -175,7 +191,7 @@ def create_sse_response(event_generator) -> FastAPIStreamingResponse:
             # Send error event
             error_event = {
                 "type": "error",
-                "call_id": f"error_{uuid.uuid4().hex[:8]}",
+                "call_id": build_call_id("error"),
                 "content": {
                     "error_message": str(e),
                     "error_type": type(e).__name__
@@ -373,8 +389,16 @@ if kb_router:
     app.include_router(kb_router)
 if doc_router:
     app.include_router(doc_router)
-if agent_router:
-    app.include_router(agent_router)
+
+# Include new agent endpoint routers
+if management_router:
+    app.include_router(management_router)
+if execution_router:
+    app.include_router(execution_router)
+if capabilities_router:
+    app.include_router(capabilities_router)
+if agent_kb_router:
+    app.include_router(agent_kb_router)
 
 # =============================================================================
 # CORE ENDPOINTS
@@ -461,8 +485,7 @@ async def chat(
     This endpoint maintains backward compatibility with the old system
     while using the new Event-based architecture internally.
     """
-    conversation_id = agent_request.conversation_id or f"conv_{uuid.uuid4().hex[:8]}"
-    message_id = agent_request.message_id or f"msg_{uuid.uuid4().hex[:8]}"
+    conversation_id, message_id = extract_client_ids(agent_request)
 
     # Set context variables for logging
     cv_token_conv = conversation_id_var.set(conversation_id)
@@ -539,7 +562,7 @@ async def chat(
         # Return error event
         error_event = {
             "type": "error",
-            "call_id": f"error_{uuid.uuid4().hex[:8]}",
+            "call_id": build_call_id("error"),
             "content": {
                 "error_message": str(e),
                 "error_type": type(e).__name__

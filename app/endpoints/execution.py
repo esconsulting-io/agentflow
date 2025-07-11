@@ -1,0 +1,281 @@
+"""
+Agent Execution Endpoints.
+
+This module contains endpoints for executing agents, tools, and sub-agents:
+- POST /run - Execute agents with streaming
+- POST /chat - Chat with agents  
+- POST /achat - Async chat with agents
+- POST /tools/{tool_name}/run - Execute tools directly
+- POST /subagents/{sub_name}/run - Execute sub-agents directly
+- POST /call_tool/{tool_name} - Call tools directly
+- POST /call_subagent/{sub_name} - Call sub-agents directly
+"""
+
+from fastapi import APIRouter, HTTPException, Path
+
+from .shared import (
+    RunRequest, ChatRequest, ToolCallRequest, SubAgentCallRequest,
+    get_agent_by_id, extract_client_ids, build_execution_kwargs,
+    create_event_stream_response, collect_events_to_json, logger
+)
+
+# Create router
+router = APIRouter(prefix="/agent", tags=["agent-execution"])
+
+# =============================================================================
+# AGENT EXECUTION
+# =============================================================================
+
+@router.post("/{agent_id}/run")
+async def run_agent(
+    request: RunRequest,
+    agent_id: str = Path(..., description="The agent ID")
+):
+    """Run an agent with the given message and return streaming events."""
+    try:
+        agent = get_agent_by_id(agent_id)
+        
+        # Extract client IDs
+        conversation_id, message_id = extract_client_ids(request)
+        
+        # Build execution kwargs (exclude stream, verbose, conversation_history as we handle them separately)
+        kwargs = build_execution_kwargs(
+            request, 
+            include_ids=False,  # We handle IDs separately
+            additional_overrides=['max_turns', 'max_reflection_attempts']
+        )
+        
+        # Remove parameters we handle separately to avoid conflicts
+        kwargs.pop('stream', None)
+        kwargs.pop('verbose', None)
+        kwargs.pop('conversation_history', None)
+        
+        # Execute the agent
+        event_generator = agent.run(
+            input=request.message,
+            stream=request.stream,
+            verbose=request.verbose,
+            conversation_id=conversation_id,
+            message_id=message_id,
+            conversation_history=request.conversation_history or [],
+            **kwargs
+        )
+        
+        # Return streaming or collected response
+        if request.stream:
+            return create_event_stream_response(event_generator)
+        else:
+            events = await collect_events_to_json(event_generator)
+            return {"events": events}
+            
+    except Exception as e:
+        logger.error(f"Error running agent: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@router.post("/{agent_id}/chat")
+async def chat_with_agent(
+    request: ChatRequest,
+    agent_id: str = Path(..., description="The agent ID")
+):
+    """Chat with an agent and return streaming events."""
+    try:
+        agent = get_agent_by_id(agent_id)
+        
+        # Extract client IDs
+        conversation_id, message_id = extract_client_ids(request)
+        
+        # Build execution kwargs (exclude stream, verbose, conversation_history as we handle them separately)
+        kwargs = build_execution_kwargs(
+            request, 
+            include_ids=False,  # We handle IDs separately
+            additional_overrides=['max_turns', 'max_reflection_attempts']
+        )
+        
+        # Remove parameters we handle separately to avoid conflicts
+        kwargs.pop('stream', None)
+        kwargs.pop('verbose', None)
+        kwargs.pop('conversation_history', None)
+        
+        # Execute the agent
+        event_generator = agent.run(
+            input=request.message,
+            stream=True,
+            verbose=True,
+            conversation_id=conversation_id,
+            message_id=message_id,
+            conversation_history=request.conversation_history or [],
+            **kwargs
+        )
+        
+        # Return streaming response
+        return create_event_stream_response(event_generator)
+        
+    except Exception as e:
+        logger.error(f"Error chatting with agent: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@router.post("/{agent_id}/achat")
+async def async_chat_with_agent(
+    request: ChatRequest,
+    agent_id: str = Path(..., description="The agent ID")
+):
+    """Async chat with an agent and return collected events."""
+    try:
+        agent = get_agent_by_id(agent_id)
+        
+        # Extract client IDs
+        conversation_id, message_id = extract_client_ids(request)
+        
+        # Build execution kwargs (exclude stream, verbose, conversation_history as we handle them separately)
+        kwargs = build_execution_kwargs(
+            request, 
+            include_ids=False,  # We handle IDs separately
+            additional_overrides=['max_turns', 'max_reflection_attempts']
+        )
+        
+        # Remove parameters we handle separately to avoid conflicts
+        kwargs.pop('stream', None)
+        kwargs.pop('verbose', None)
+        kwargs.pop('conversation_history', None)
+        
+        # Execute the agent
+        event_generator = agent.run(
+            input=request.message,
+            stream=False,
+            verbose=False,
+            conversation_id=conversation_id,
+            message_id=message_id,
+            conversation_history=request.conversation_history or [],
+            **kwargs
+        )
+        
+        # Collect and return events
+        events = await collect_events_to_json(event_generator)
+        return {"events": events}
+        
+    except Exception as e:
+        logger.error(f"Error in async chat: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+# =============================================================================
+# TOOL EXECUTION
+# =============================================================================
+
+@router.post("/{agent_id}/tools/{tool_name}/run")
+async def run_tool_directly(
+    request: ToolCallRequest,
+    agent_id: str = Path(..., description="The agent ID"),
+    tool_name: str = Path(..., description="The tool name")
+):
+    """Run a tool directly with the given arguments."""
+    try:
+        agent = get_agent_by_id(agent_id)
+        
+        # Find the tool
+        tool = None
+        agent_tools = agent.get_tools()
+        for t in agent_tools:
+            if t.name == tool_name:
+                tool = t
+                break
+        
+        if not tool:
+            raise HTTPException(status_code=404, detail=f"Tool '{tool_name}' not found")
+        
+        # Extract client IDs
+        conversation_id, message_id = extract_client_ids(request)
+        
+        # Execute the tool
+        result = await tool.execute(
+            arguments=request.arguments,
+            conversation_id=conversation_id,
+            message_id=message_id
+        )
+        
+        return {"result": result}
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error running tool: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@router.post("/{agent_id}/call_tool/{tool_name}")
+async def call_tool_directly(
+    request: ToolCallRequest,
+    agent_id: str = Path(..., description="The agent ID"),
+    tool_name: str = Path(..., description="The tool name")
+):
+    """Call a tool directly (alias for run_tool_directly)."""
+    return await run_tool_directly(request, agent_id, tool_name)
+
+# =============================================================================
+# SUB-AGENT EXECUTION
+# =============================================================================
+
+@router.post("/{agent_id}/subagents/{sub_name}/run")
+async def run_sub_agent_directly(
+    request: SubAgentCallRequest,
+    agent_id: str = Path(..., description="The agent ID"),
+    sub_name: str = Path(..., description="The sub-agent name")
+):
+    """Run a sub-agent directly with the given message."""
+    try:
+        agent = get_agent_by_id(agent_id)
+        
+        # Find the sub-agent
+        sub_agent = None
+        agent_sub_agents = agent.get_sub_agents()
+        for sa in agent_sub_agents:
+            if sa.name == sub_name:
+                sub_agent = sa
+                break
+        
+        if not sub_agent:
+            raise HTTPException(status_code=404, detail=f"Sub-agent '{sub_name}' not found")
+        
+        # Extract client IDs
+        conversation_id, message_id = extract_client_ids(request)
+        
+        # Build execution kwargs for sub-agent (exclude stream, verbose, conversation_history as we handle them separately)
+        kwargs = build_execution_kwargs(
+            request, 
+            include_ids=False,  # We handle IDs separately
+            additional_overrides=['max_turns', 'max_reflection_attempts']
+        )
+        
+        # Remove parameters we handle separately to avoid conflicts
+        kwargs.pop('stream', None)
+        kwargs.pop('verbose', None)
+        kwargs.pop('conversation_history', None)
+        
+        # Add additional context if provided
+        if request.additional_context:
+            kwargs['additional_context'] = request.additional_context
+        
+        # Execute the sub-agent
+        event_generator = sub_agent.run(
+            input=request.message,
+            conversation_id=conversation_id,
+            message_id=message_id,
+            conversation_history=request.conversation_history or [],
+            **kwargs
+        )
+        
+        # Return streaming response
+        return create_event_stream_response(event_generator)
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error running sub-agent: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@router.post("/{agent_id}/call_subagent/{sub_name}")
+async def call_sub_agent_directly(
+    request: SubAgentCallRequest,
+    agent_id: str = Path(..., description="The agent ID"),
+    sub_name: str = Path(..., description="The sub-agent name")
+):
+    """Call a sub-agent directly (alias for run_sub_agent_directly)."""
+    return await run_sub_agent_directly(request, agent_id, sub_name) 

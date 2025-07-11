@@ -23,6 +23,7 @@ class ConfigEndpointsTest:
     
     def __init__(self):
         self.test_agent_id: Optional[str] = None
+        self.test_subagent_name: Optional[str] = None
         self.passed = 0
         self.failed = 0
     
@@ -59,17 +60,15 @@ class ConfigEndpointsTest:
         """Create a test agent for configuration testing"""
         print("🧪 Testing: POST /agents - Create test agent")
         
+        # Use timestamp to ensure unique names
+        unique_suffix = str(int(time.time() * 1000))[-6:]
         agent_data = {
-            "name": "ConfigTestAgent",
+            "name": f"ConfigTestAgent_{unique_suffix}",
             "description": "Agent for testing configuration endpoints",
             "enable_planning": True,
             "enable_reasoning": True,
             "enable_reflection": False,
-            "enable_retrieval": True,
-            "llm_config": {
-                "model": "gpt-4o-mini",
-                "temperature": 0.7
-            }
+            "enable_retrieval": True
         }
         
         response = self.make_request('POST', f"{BASE_URL}/agents", params=agent_data)
@@ -136,21 +135,20 @@ class ConfigEndpointsTest:
             
         print(f"🧪 Testing: POST /agent/{self.test_agent_id}/subagents - Create sub-agent")
         
+        # Use same unique suffix for sub-agent
+        unique_suffix = str(int(time.time() * 1000))[-6:]
         subagent_data = {
-            "name": "TestSubAgent",
+            "name": f"TestSubAgent_{unique_suffix}",
             "description": "Test sub-agent for configuration endpoint testing",
             "enable_reasoning": True,
-            "enable_retrieval": True,
-            "llm_config": {
-                "model": "gpt-4o",
-                "temperature": 0.3
-            }
+            "enable_retrieval": True
         }
         
         response = self.make_request('POST', f"{BASE_URL}/agent/{self.test_agent_id}/subagents", json=subagent_data)
         
         if response['status_code'] == 200:
-            print("   ✅ Sub-agent created successfully")
+            self.test_subagent_name = f"TestSubAgent_{unique_suffix}"
+            print(f"   ✅ Sub-agent created successfully: {self.test_subagent_name}")
             return True
         else:
             print(f"   ❌ Failed to create sub-agent: {response}")
@@ -162,9 +160,9 @@ class ConfigEndpointsTest:
             print("   ❌ No test agent ID available")
             return False
             
-        print(f"🧪 Testing: GET /agent/{self.test_agent_id}/subagents/TestSubAgent/config - Get sub-agent configuration")
+        print(f"🧪 Testing: GET /agent/{self.test_agent_id}/subagents/{self.test_subagent_name}/config - Get sub-agent configuration")
         
-        response = self.make_request('GET', f"{BASE_URL}/agent/{self.test_agent_id}/subagents/TestSubAgent/config")
+        response = self.make_request('GET', f"{BASE_URL}/agent/{self.test_agent_id}/subagents/{self.test_subagent_name}/config")
         
         if response['status_code'] == 200 and response['data']:
             config = response['data']
@@ -186,9 +184,9 @@ class ConfigEndpointsTest:
             print("   ❌ No test agent ID available")
             return False
             
-        print(f"🧪 Testing: GET /agent/{self.test_agent_id}/subagents/TestSubAgent/tools - Get sub-agent tools")
+        print(f"🧪 Testing: GET /agent/{self.test_agent_id}/subagents/{self.test_subagent_name}/tools - Get sub-agent tools")
         
-        response = self.make_request('GET', f"{BASE_URL}/agent/{self.test_agent_id}/subagents/TestSubAgent/tools")
+        response = self.make_request('GET', f"{BASE_URL}/agent/{self.test_agent_id}/subagents/{self.test_subagent_name}/tools")
         
         if response['status_code'] == 200:
             tools = response['data'] or []

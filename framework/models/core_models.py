@@ -51,16 +51,12 @@ class HistoryMessage(BaseModel):
 class AgentRequest(BaseModel):
     """Request to an agent via API."""
     message: str
-    message_id: Optional[str] = Field(
-        default_factory=lambda: f"msg_{uuid.uuid4().hex[:8]}"
-    )
+    message_id: str  # Required for message tracking
     enabled_tools: List[str] = []
     history: List[HistoryMessage] = []
     stream: bool = True
     context: Optional[Dict[str, Any]] = None
-    conversation_id: Optional[str] = Field(
-        default_factory=lambda: f"conv_{uuid.uuid4().hex[:8]}"
-    )
+    conversation_id: str  # Required for conversation tracking
     error: Optional[Dict[str, Any]] = None
     
     # Capability overrides for master agent
@@ -149,7 +145,7 @@ class LLMParams(BaseModel):
         """
         return cls(
             model=config["model"],
-            temperature=config.get("temperature"),
+            temperature=config.get("temperature", 0.7),
             messages=messages,
             stream=stream,
             tools=config.get("tools"),

@@ -21,6 +21,7 @@ from framework.models.executable import Event, EventType, EventMetadata
 from framework.models.enums import ExecutionType
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.logging.enhanced_logger import get_logger
+from framework.utils.kwargs_utils import extract_client_ids, build_execution_kwargs
 
 # Import from parent app
 import sys
@@ -61,13 +62,11 @@ class SubAgentInfo(BaseModel):
     icon: Optional[str] = None
     tool_schema: Dict[str, Any] = Field(default_factory=dict)
 
-class RunRequest(BaseModel):
-    """Request model for running agents, tools, or sub-agents."""
+class BaseAgentRequest(BaseModel):
+    """Base request model for agent operations."""
     message: str
-    stream: bool = True
-    verbose: bool = False
-    conversation_id: Optional[str] = None
-    message_id: Optional[str] = None
+    conversation_id: str  # Required for conversation tracking
+    message_id: str       # Required for message tracking
     conversation_history: Optional[List[Dict[str, Any]]] = None
     
     # LLM overrides
@@ -82,48 +81,27 @@ class RunRequest(BaseModel):
     enable_reflection: Optional[bool] = None
     max_reflection_attempts: Optional[int] = None
 
-class ChatRequest(BaseModel):
+class RunRequest(BaseAgentRequest):
+    """Request model for running agents, tools, or sub-agents."""
+    stream: bool = True
+    verbose: bool = False
+
+class ChatRequest(BaseAgentRequest):
     """Request model for chat endpoints."""
-    message: str
-    conversation_id: Optional[str] = None
-    message_id: Optional[str] = None
-    conversation_history: Optional[List[Dict[str, Any]]] = None
-    
-    # LLM overrides
-    model_override: Optional[str] = None
-    temperature_override: Optional[float] = None
-    max_turns: Optional[int] = None
-    
-    # Capability overrides
-    enable_retrieval: Optional[bool] = None
-    enable_planning: Optional[bool] = None
-    enable_reasoning: Optional[bool] = None
-    enable_reflection: Optional[bool] = None
-    max_reflection_attempts: Optional[int] = None
+    pass  # Inherits all fields from BaseAgentRequest
 
 class ToolCallRequest(BaseModel):
     """Request model for calling tools directly."""
     arguments: Dict[str, Any]
-    conversation_id: Optional[str] = None
-    message_id: Optional[str] = None
+    conversation_id: str  # Required for conversation tracking
+    message_id: str       # Required for message tracking
 
-class SubAgentCallRequest(BaseModel):
+class SubAgentCallRequest(BaseAgentRequest):
     """Request model for calling sub-agents directly."""
-    message: str
     additional_context: str = ""
-    conversation_id: Optional[str] = None
-    message_id: Optional[str] = None
-    conversation_history: Optional[List[Dict[str, Any]]] = None
-    
-    # LLM overrides
-    model_override: Optional[str] = None
-    temperature_override: Optional[float] = None
-    
-    # Capability overrides
-    enable_retrieval: Optional[bool] = None
-    enable_planning: Optional[bool] = None
-    enable_reasoning: Optional[bool] = None
-    enable_reflection: Optional[bool] = None
+    # Note: Inherits all common fields from BaseAgentRequest
+    # Only overrides max_reflection_attempts since sub-agents don't support max_turns
+    max_turns: Optional[int] = None  # Not used for sub-agents
 
 class CapabilityRequest(BaseModel):
     """Request model for capability endpoints."""
@@ -253,20 +231,31 @@ def get_agent_registry():
     """Get the agent registry from the main app."""
     # Try different ways to import the registry depending on how the app is run
     try:
-        from main import agent_registry
-        return agent_registry
+        # Try importing from the main module
+        import main  # type: ignore
+        return main.agent_registry  # type: ignore
     except ImportError:
         try:
-            from __main__ import agent_registry
-            return agent_registry
+            # Try importing from __main__ (when run as script)
+            import __main__
+            if hasattr(__main__, 'agent_registry'):
+                return __main__.agent_registry
         except ImportError:
-            # If running via uvicorn, try to get from globals
-            import sys
-            main_module = sys.modules.get('__main__')
-            if main_module and hasattr(main_module, 'agent_registry'):
-                return main_module.agent_registry
-            # Final fallback - this should not happen in normal operation
-            raise ImportError("Could not import agent_registry from main module")
+            pass
+        
+        # Try to get from sys.modules
+        import sys
+        main_module = sys.modules.get('__main__')
+        if main_module and hasattr(main_module, 'agent_registry'):
+            return main_module.agent_registry
+        
+        # Try to get from main module if imported
+        main_module = sys.modules.get('main')
+        if main_module and hasattr(main_module, 'agent_registry'):
+            return main_module.agent_registry
+        
+        # Final fallback - this should not happen in normal operation
+        raise ImportError("Could not import agent_registry from main module")
 
 def get_agent_by_id(agent_id: str) -> Agent:
     """Get agent by ID or raise HTTPException."""
@@ -280,20 +269,31 @@ def create_event_stream_response(event_generator):
     """Create streaming response from Event generator."""
     # Try different ways to import the function depending on how the app is run
     try:
-        from main import create_sse_response
-        return create_sse_response(event_generator)
+        # Try importing from the main module
+        import main  # type: ignore
+        return main.create_sse_response(event_generator)  # type: ignore
     except ImportError:
         try:
-            from __main__ import create_sse_response
-            return create_sse_response(event_generator)
+            # Try importing from __main__ (when run as script)
+            import __main__  # type: ignore
+            if hasattr(__main__, 'create_sse_response'):
+                return __main__.create_sse_response(event_generator)  # type: ignore
         except ImportError:
-            # If running via uvicorn, try to get from globals
-            import sys
-            main_module = sys.modules.get('__main__')
-            if main_module and hasattr(main_module, 'create_sse_response'):
-                return main_module.create_sse_response(event_generator)
-            # Final fallback - this should not happen in normal operation
-            raise ImportError("Could not import create_sse_response from main module")
+            pass
+        
+        # Try to get from sys.modules
+        import sys
+        main_module = sys.modules.get('__main__')
+        if main_module and hasattr(main_module, 'create_sse_response'):
+            return main_module.create_sse_response(event_generator)
+        
+        # Try to get from main module if imported
+        main_module = sys.modules.get('main')
+        if main_module and hasattr(main_module, 'create_sse_response'):
+            return main_module.create_sse_response(event_generator)
+        
+        # Final fallback - this should not happen in normal operation
+        raise ImportError("Could not import create_sse_response from main module")
 
 def collect_events_to_json(event_generator):
     """Collect all events and return as JSON."""
@@ -613,28 +613,13 @@ async def run_agent(
     """Run full agent (message-based)."""
     agent = get_agent_by_id(agent_id)
     
-    # Generate IDs if not provided
-    conversation_id = request.conversation_id or f"conv_{uuid.uuid4().hex[:8]}"
-    message_id = request.message_id or f"msg_{uuid.uuid4().hex[:8]}"
-    
-    # Build kwargs
-    kwargs = {}
-    if request.model_override:
-        kwargs['model_override'] = request.model_override
-    if request.temperature_override is not None:
-        kwargs['temperature_override'] = request.temperature_override
-    if request.max_turns is not None:
-        kwargs['max_turns'] = request.max_turns
-    if request.enable_retrieval is not None:
-        kwargs['enable_retrieval'] = request.enable_retrieval
-    if request.enable_planning is not None:
-        kwargs['enable_planning'] = request.enable_planning
-    if request.enable_reasoning is not None:
-        kwargs['enable_reasoning'] = request.enable_reasoning
-    if request.enable_reflection is not None:
-        kwargs['enable_reflection'] = request.enable_reflection
-    if request.max_reflection_attempts is not None:
-        kwargs['max_reflection_attempts'] = request.max_reflection_attempts
+    # Build execution parameters using centralized utilities
+    conversation_id, message_id = extract_client_ids(request)
+    kwargs = build_execution_kwargs(
+        request, 
+        include_ids=False,  # We handle IDs separately
+        additional_overrides=['max_turns', 'max_reflection_attempts']
+    )
     
     # Create event generator
     event_generator = agent.run(
@@ -660,28 +645,13 @@ async def chat_with_agent(
     """Blocking response (chat-style)."""
     agent = get_agent_by_id(agent_id)
     
-    # Generate IDs if not provided
-    conversation_id = request.conversation_id or f"conv_{uuid.uuid4().hex[:8]}"
-    message_id = request.message_id or f"msg_{uuid.uuid4().hex[:8]}"
-    
-    # Build kwargs
-    kwargs = {}
-    if request.model_override:
-        kwargs['model_override'] = request.model_override
-    if request.temperature_override is not None:
-        kwargs['temperature_override'] = request.temperature_override
-    if request.max_turns is not None:
-        kwargs['max_turns'] = request.max_turns
-    if request.enable_retrieval is not None:
-        kwargs['enable_retrieval'] = request.enable_retrieval
-    if request.enable_planning is not None:
-        kwargs['enable_planning'] = request.enable_planning
-    if request.enable_reasoning is not None:
-        kwargs['enable_reasoning'] = request.enable_reasoning
-    if request.enable_reflection is not None:
-        kwargs['enable_reflection'] = request.enable_reflection
-    if request.max_reflection_attempts is not None:
-        kwargs['max_reflection_attempts'] = request.max_reflection_attempts
+    # Build execution parameters using centralized utilities
+    conversation_id, message_id = extract_client_ids(request)
+    kwargs = build_execution_kwargs(
+        request, 
+        include_ids=False,  # We handle IDs separately
+        additional_overrides=['max_turns', 'max_reflection_attempts']
+    )
     
     # Create event generator (non-streaming)
     event_generator = agent.run(
@@ -704,28 +674,13 @@ async def async_chat_with_agent(
     """Async token-level stream."""
     agent = get_agent_by_id(agent_id)
     
-    # Generate IDs if not provided
-    conversation_id = request.conversation_id or f"conv_{uuid.uuid4().hex[:8]}"
-    message_id = request.message_id or f"msg_{uuid.uuid4().hex[:8]}"
-    
-    # Build kwargs
-    kwargs = {}
-    if request.model_override:
-        kwargs['model_override'] = request.model_override
-    if request.temperature_override is not None:
-        kwargs['temperature_override'] = request.temperature_override
-    if request.max_turns is not None:
-        kwargs['max_turns'] = request.max_turns
-    if request.enable_retrieval is not None:
-        kwargs['enable_retrieval'] = request.enable_retrieval
-    if request.enable_planning is not None:
-        kwargs['enable_planning'] = request.enable_planning
-    if request.enable_reasoning is not None:
-        kwargs['enable_reasoning'] = request.enable_reasoning
-    if request.enable_reflection is not None:
-        kwargs['enable_reflection'] = request.enable_reflection
-    if request.max_reflection_attempts is not None:
-        kwargs['max_reflection_attempts'] = request.max_reflection_attempts
+    # Build execution parameters using centralized utilities
+    conversation_id, message_id = extract_client_ids(request)
+    kwargs = build_execution_kwargs(
+        request, 
+        include_ids=False,  # We handle IDs separately
+        additional_overrides=['max_turns', 'max_reflection_attempts']
+    )
     
     # Create event generator (streaming)
     event_generator = agent.run(
@@ -749,9 +704,8 @@ async def run_tool_directly(
     """Run tool directly."""
     agent = get_agent_by_id(agent_id)
     
-    # Generate IDs if not provided
-    conversation_id = request.conversation_id or f"conv_{uuid.uuid4().hex[:8]}"
-    message_id = request.message_id or f"msg_{uuid.uuid4().hex[:8]}"
+    # Extract IDs from request (client-provided)
+    conversation_id, message_id = extract_client_ids(request)
     
     try:
         # Call the tool directly
@@ -776,9 +730,8 @@ async def run_sub_agent_directly(
     """Run sub-agent directly."""
     agent = get_agent_by_id(agent_id)
     
-    # Generate IDs if not provided
-    conversation_id = request.conversation_id or f"conv_{uuid.uuid4().hex[:8]}"
-    message_id = request.message_id or f"msg_{uuid.uuid4().hex[:8]}"
+    # Extract IDs from request (client-provided)
+    conversation_id, message_id = extract_client_ids(request)
     
     try:
         # Get the sub-agent
@@ -787,20 +740,12 @@ async def run_sub_agent_directly(
         
         sub_agent = agent._sub_agents[sub_name]
         
-        # Build kwargs
-        kwargs = {}
-        if request.model_override:
-            kwargs['model_override'] = request.model_override
-        if request.temperature_override is not None:
-            kwargs['temperature_override'] = request.temperature_override
-        if request.enable_retrieval is not None:
-            kwargs['enable_retrieval'] = request.enable_retrieval
-        if request.enable_planning is not None:
-            kwargs['enable_planning'] = request.enable_planning
-        if request.enable_reasoning is not None:
-            kwargs['enable_reasoning'] = request.enable_reasoning
-        if request.enable_reflection is not None:
-            kwargs['enable_reflection'] = request.enable_reflection
+        # Build kwargs using centralized utilities
+        kwargs = build_execution_kwargs(
+            request, 
+            include_ids=False,  # We handle IDs separately
+            additional_overrides=[]  # Sub-agents don't support max_turns/max_reflection_attempts
+        )
         
         # Call the sub-agent directly using its run method
         event_generator = sub_agent.run(

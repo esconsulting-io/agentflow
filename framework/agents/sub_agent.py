@@ -29,6 +29,7 @@ from ..models.executable import Event, EventType, ExecutionContext, EventMetadat
 from ..models.enums import ExecutionType, MessageRole
 from ..models.agent_models import AgentConfig
 from ..logging.enhanced_logger import get_logger
+from ..utils.kwargs_utils import build_call_id, build_llm_overrides_simple, build_capability_overrides_simple
 
 logger = get_logger()
 
@@ -313,36 +314,33 @@ class SubAgent(Agent):
             Events from sub-agent execution
         """
         # Create call ID for this sub-agent call
-        call_id = f"sub_agent_{uuid.uuid4().hex[:8]}"
+        call_id = build_call_id("sub_agent")
         
         # Prepare the message for the sub-agent
         request = message
         if additional_context.strip():
             request = f"{message}\n\n{additional_context}"
         
+        # Build overrides using centralized utilities
+        llm_overrides = build_llm_overrides_simple(model=model, temperature=temperature)
+        capability_overrides = build_capability_overrides_simple(
+            enable_retrieval=enable_retrieval,
+            enable_planning=enable_planning,
+            enable_reasoning=enable_reasoning,
+            enable_reflection=enable_reflection
+        )
+        
         # Temporarily override configuration if provided
         original_config = {}
-        if model is not None:
-            original_config['model'] = self.config.llm_config.get('model')
-            self.config.llm_config['model'] = model
-        if temperature is not None:
-            original_config['temperature'] = self.config.llm_config.get('temperature')
-            self.config.llm_config['temperature'] = temperature
+        for key, value in llm_overrides.items():
+            original_config[key] = self.config.llm_config.get(key)
+            self.config.llm_config[key] = value
         
         # Override capability settings if provided
-        capability_overrides = {}
-        if enable_retrieval is not None:
-            capability_overrides['enable_retrieval'] = self.config.enable_retrieval
-            self.config.enable_retrieval = enable_retrieval
-        if enable_planning is not None:
-            capability_overrides['enable_planning'] = self.config.enable_planning
-            self.config.enable_planning = enable_planning
-        if enable_reasoning is not None:
-            capability_overrides['enable_reasoning'] = self.config.enable_reasoning
-            self.config.enable_reasoning = enable_reasoning
-        if enable_reflection is not None:
-            capability_overrides['enable_reflection'] = self.config.enable_reflection
-            self.config.enable_reflection = enable_reflection
+        original_capabilities = {}
+        for key, value in capability_overrides.items():
+            original_capabilities[key] = getattr(self.config, key)
+            setattr(self.config, key, value)
         
         try:
             # Run sub-agent and yield all its events
@@ -360,13 +358,11 @@ class SubAgent(Agent):
                 yield event
         finally:
             # Restore original configuration
-            if 'model' in original_config:
-                self.config.llm_config['model'] = original_config['model']
-            if 'temperature' in original_config:
-                self.config.llm_config['temperature'] = original_config['temperature']
+            for key, value in original_config.items():
+                self.config.llm_config[key] = value
             
             # Restore capability settings
-            for capability, original_value in capability_overrides.items():
+            for capability, original_value in original_capabilities.items():
                 setattr(self.config, capability, original_value)
     
     def register_with_master_agent(self, master_agent_name: str) -> None:

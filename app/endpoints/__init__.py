@@ -1,1 +1,14 @@
 # Endpoints module 
+
+from .management import router as management_router
+from .execution import router as execution_router
+from .capabilities import router as capabilities_router
+from .kb import router as kb_router
+
+# Export all routers
+__all__ = [
+    "management_router",
+    "execution_router", 
+    "capabilities_router",
+    "kb_router"
+] 

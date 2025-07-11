@@ -33,6 +33,7 @@ from ..services import ServiceRegistry
 from ..logging.enhanced_logger import get_logger
 from ..utils.tool_utils import build_tool_call
 from ..utils.serialization import serialize_tool_result, json_serialize_fallback
+from ..utils.kwargs_utils import build_call_id, build_overrides, build_capability_overrides
 
 from config.settings import (
     DEFAULT_AGENT_LLM_CONFIG, 
@@ -503,13 +504,13 @@ class Agent(Executable):
         
         # Execute the planning tool
         context = ExecutionContext(
-            call_id=call_id or f"planning_{uuid.uuid4().hex[:8]}",
+            call_id=call_id or build_call_id("planning"),
             parent_call_id=None,
             root_call_id=None,
             stream=True,
             verbose=False,
-            conversation_id=f"planning_{uuid.uuid4().hex[:8]}",
-            message_id=f"planning_{uuid.uuid4().hex[:8]}",
+            conversation_id=f"planning_{uuid.uuid4().hex[:8]}",  # Internal capability call
+            message_id=f"planning_{uuid.uuid4().hex[:8]}",       # Internal capability call
             conversation_history=conversation_history or []
         )
         
@@ -548,13 +549,13 @@ class Agent(Executable):
         
         # Execute the retrieval tool
         context = ExecutionContext(
-            call_id=call_id or f"retrieval_{uuid.uuid4().hex[:8]}",
+            call_id=call_id or build_call_id("retrieval"),
             parent_call_id=None,
             root_call_id=None,
             stream=True,
             verbose=False,
-            conversation_id=f"retrieval_{uuid.uuid4().hex[:8]}",
-            message_id=f"retrieval_{uuid.uuid4().hex[:8]}",
+            conversation_id=f"retrieval_{uuid.uuid4().hex[:8]}",  # Internal capability call
+            message_id=f"retrieval_{uuid.uuid4().hex[:8]}",       # Internal capability call
             conversation_history=conversation_history or []
         )
         
@@ -593,13 +594,13 @@ class Agent(Executable):
         
         # Execute the reasoning tool
         context = ExecutionContext(
-            call_id=call_id or f"reasoning_{uuid.uuid4().hex[:8]}",
+            call_id=call_id or build_call_id("reasoning"),
             parent_call_id=None,
             root_call_id=None,
             stream=True,
             verbose=False,
-            conversation_id=f"reasoning_{uuid.uuid4().hex[:8]}",
-            message_id=f"reasoning_{uuid.uuid4().hex[:8]}",
+            conversation_id=build_call_id("reasoning"),
+            message_id=build_call_id("reasoning"),
             conversation_history=conversation_history or []
         )
         
@@ -640,13 +641,13 @@ class Agent(Executable):
         
         # Execute the reflection tool
         context = ExecutionContext(
-            call_id=call_id or f"reflection_{uuid.uuid4().hex[:8]}",
+            call_id=call_id or build_call_id("reflection"),
             parent_call_id=None,
             root_call_id=None,
             stream=True,
             verbose=False,
-            conversation_id=f"reflection_{uuid.uuid4().hex[:8]}",
-            message_id=f"reflection_{uuid.uuid4().hex[:8]}",
+            conversation_id=build_call_id("reflection"),
+            message_id=build_call_id("reflection"),
             conversation_history=conversation_history or []
         )
         
@@ -697,20 +698,20 @@ class Agent(Executable):
         # Create minimal context if not provided
         if context is None:
             context = ExecutionContext(
-                call_id=f"tool_{uuid.uuid4().hex[:8]}",
+                call_id=build_call_id("tool"),
                 parent_call_id=None,
                 root_call_id=None,
                 stream=True,
                 verbose=False,
-                conversation_id=f"tool_{uuid.uuid4().hex[:8]}",
-                message_id=f"tool_{uuid.uuid4().hex[:8]}",
+                conversation_id=build_call_id("tool"),
+                message_id=build_call_id("tool"),
                 conversation_history=[]
             )
         
         # Call the tool directly via run() - let errors bubble up
         async for event in tool.run(
             input=json.dumps(arguments, default=json_serialize_fallback),
-            call_id=f"tool_{tool_name}_{uuid.uuid4().hex[:8]}",
+            call_id=build_call_id(f"tool_{tool_name}"),
             parent_call_id=context.call_id,
             root_call_id=context.root_call_id,
             stream=context.stream,
@@ -748,7 +749,7 @@ class Agent(Executable):
         # Call the sub-agent directly via run() - let errors bubble up
         async for event in sub_agent.run(
             input=message,
-            call_id=f"subagent_{uuid.uuid4().hex[:8]}",
+            call_id=build_call_id("subagent"),
             parent_call_id=context.call_id,
             root_call_id=context.root_call_id,
             stream=context.stream,
@@ -1175,7 +1176,7 @@ class Agent(Executable):
         # Execute retrieval if enabled
         if self.config.enable_retrieval:
             # Create call ID for retrieval capability
-            retrieval_call_id = f"retrieval_{uuid.uuid4().hex[:8]}"
+            retrieval_call_id = build_call_id("retrieval")
             # Use the new developer API method
             async for event in self.retrieve(input, context.conversation_history[-10:], call_id=retrieval_call_id):
                 yield event
@@ -1183,7 +1184,7 @@ class Agent(Executable):
         # Execute planning if enabled  
         if self.config.enable_planning:
             # Create call ID for planning capability
-            planning_call_id = f"planning_{uuid.uuid4().hex[:8]}"
+            planning_call_id = build_call_id("planning")
             # Use the new developer API method
             planning_result = None
             async for event in self.plan(input, context.conversation_history[-10:], call_id=planning_call_id):
@@ -1259,7 +1260,7 @@ class Agent(Executable):
                     
                     if non_capability_tools:
                         # Create call ID for reasoning capability
-                        reasoning_call_id = f"reasoning_{uuid.uuid4().hex[:8]}"
+                        reasoning_call_id = build_call_id("reasoning")
                         # Use the new developer API method
                         async for event in self.reason(input, context.conversation_history[-10:], call_id=reasoning_call_id):
                             yield event
@@ -1280,7 +1281,7 @@ class Agent(Executable):
                     reflection_attempts += 1
                     
                     # Create call ID for reflection capability
-                    reflection_call_id = f"reflection_{uuid.uuid4().hex[:8]}"
+                    reflection_call_id = build_call_id("reflection")
                     # Use the new developer API method
                     async for event in self.reflect(content_buffer, input, context.conversation_history[-10:], call_id=reflection_call_id):
                         yield event  # Always return reflection response to client

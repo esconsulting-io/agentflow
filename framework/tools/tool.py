@@ -673,9 +673,12 @@ class Tool(Executable):
                 kwargs
             )
         
+        # Execute in thread pool with proper cleanup
+        executor_task = None
         try:
+            executor_task = loop.run_in_executor(None, execute_sync)
             result = await asyncio.wait_for(
-                loop.run_in_executor(None, execute_sync),
+                executor_task,
                 timeout=self.execution_timeout
             )
             
@@ -686,7 +689,14 @@ class Tool(Executable):
             return result.result
             
         except asyncio.TimeoutError:
+            # Cancel the executor task to prevent thread leaks
+            if executor_task and not executor_task.done():
+                executor_task.cancel()
             raise RuntimeError(f"Tool execution timed out after {self.execution_timeout} seconds")
+        finally:
+            # Ensure task is cleaned up
+            if executor_task and not executor_task.done():
+                executor_task.cancel()
     
     async def _execute_function_directly(self, validated_args: Dict[str, Any], context: ExecutionContext) -> Any:
         """Execute function directly (non-secure)."""
