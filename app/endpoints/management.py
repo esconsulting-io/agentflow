@@ -127,15 +127,17 @@ async def list_tools(
     try:
         agent = get_agent_by_id(agent_id)
         
+        # Use the internal format to get complete tool information
+        tools_internal = agent.tool_manager.list_tools(format="internal")
+        
         tools = []
-        agent_tools = agent.get_tools()
-        for tool in agent_tools:
+        for tool_dict in tools_internal:
             tools.append(ToolInfo(
-                name=tool.name,
-                description=getattr(tool, 'description', None),
-                parameters=getattr(tool, 'parameters', {}),
-                group=getattr(tool, 'group', None),
-                tags=getattr(tool, 'tags', [])
+                name=tool_dict.get("name", ""),
+                description=tool_dict.get("description", ""),
+                parameters=tool_dict.get("input_schema_openai", {}),
+                group=tool_dict.get("group", None),
+                tags=tool_dict.get("tags", [])
             ))
         
         return tools
@@ -152,129 +154,28 @@ async def get_tool_info(
     try:
         agent = get_agent_by_id(agent_id)
         
-        # Find the tool
-        tool = None
-        tools = agent.get_tools()
-        for t in tools:
-            if t.name == tool_name:
-                tool = t
-                break
+        # Get the tool object directly
+        tool = agent.tool_manager.get_tool(tool_name)
         
         if not tool:
             raise HTTPException(status_code=404, detail=f"Tool '{tool_name}' not found")
         
+        # Get the tool definition which contains the parameters
+        tool_definition = tool.get_tool_definition()
+        parameters = tool_definition.get("function", {}).get("parameters", {})
+        
         return ToolInfoResponse(
             name=tool.name,
-            description=getattr(tool, 'description', None),
-            parameters=getattr(tool, 'parameters', {}),
+            description=tool.description or "",
+            parameters=parameters,
             group=getattr(tool, 'group', None),
             tags=getattr(tool, 'tags', []),
-            examples=getattr(tool, 'examples', [])
+            examples=tool.get_examples()
         )
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Error getting tool info: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
-
-@router.post("/{agent_id}/tools")
-async def register_tool(
-    tool_request: ToolRegistrationRequest,
-    agent_id: str = Path(..., description="The agent ID")
-):
-    """Register a new tool with an agent."""
-    try:
-        agent = get_agent_by_id(agent_id)
-        
-        # Check if tool already exists
-        existing_tools = agent.get_tools()
-        for tool in existing_tools:
-            if tool.name == tool_request.name:
-                raise HTTPException(
-                    status_code=400, 
-                    detail=f"Tool '{tool_request.name}' already exists"
-                )
-        
-        # Create tool from function code
-        # Note: This is a simplified version - in production you'd want 
-        # proper sandboxing and validation
-        try:
-            # Create a namespace for the tool function
-            namespace = {}
-            exec(tool_request.function_code, namespace)
-            
-            # Find the function (assume it's the first non-builtin function)
-            func = None
-            for name, obj in namespace.items():
-                if callable(obj) and not name.startswith('__'):
-                    func = obj
-                    break
-            
-            if not func:
-                raise ValueError("No callable function found in code")
-            
-            # Create tool instance
-            from framework.tools.tool import Tool
-            tool = Tool(
-                name=tool_request.name,
-                description=tool_request.description,
-                function=func,
-                parameters=tool_request.parameters,
-                tags=tool_request.tags,
-                group=tool_request.group
-            )
-            
-            # Add to agent using the tool manager
-            agent.register_tool(tool)
-            
-            return {"message": f"Tool '{tool_request.name}' registered successfully"}
-            
-        except Exception as e:
-            raise HTTPException(
-                status_code=400, 
-                detail=f"Error creating tool from code: {str(e)}"
-            )
-            
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error registering tool: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
-
-@router.delete("/{agent_id}/tools/{tool_name}")
-async def remove_tool(
-    agent_id: str = Path(..., description="The agent ID"),
-    tool_name: str = Path(..., description="The tool name")
-):
-    """Remove a tool from an agent."""
-    try:
-        agent = get_agent_by_id(agent_id)
-        
-        # Remove from tool manager
-        try:
-            if hasattr(agent.tool_manager, 'remove_tool'):
-                success = agent.tool_manager.remove_tool(tool_name)
-                if not success:
-                    raise HTTPException(status_code=404, detail=f"Tool '{tool_name}' not found")
-            else:
-                # Check if tool exists first
-                tools = agent.get_tools()
-                found = any(tool.name == tool_name for tool in tools)
-                if not found:
-                    raise HTTPException(status_code=404, detail=f"Tool '{tool_name}' not found")
-                raise HTTPException(status_code=501, detail=f"Tool removal not implemented for {tool_name}")
-        except HTTPException:
-            raise
-        except Exception as e:
-            logger.error(f"Error removing tool: {e}")
-            raise HTTPException(status_code=500, detail=f"Failed to remove tool: {str(e)}")
-        
-        return {"message": f"Tool '{tool_name}' removed successfully"}
-            
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error removing tool: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 # =============================================================================
@@ -292,11 +193,20 @@ async def list_sub_agents(
         sub_agents = []
         agent_sub_agents = agent.get_sub_agents()
         for sub_agent in agent_sub_agents:
+            # Get tool schema from sub-agent if available
+            tool_schema = {}
+            if hasattr(sub_agent, 'get_tool_definition'):
+                try:
+                    tool_definition = sub_agent.get_tool_definition()
+                    tool_schema = tool_definition.get("function", {}).get("parameters", {})
+                except Exception:
+                    tool_schema = {}
+            
             sub_agents.append(SubAgentInfo(
                 name=sub_agent.name,
                 description=getattr(sub_agent, 'description', None),
                 icon=getattr(sub_agent, 'icon', None),
-                tool_schema=getattr(sub_agent, 'tool_schema', {})
+                tool_schema=tool_schema
             ))
         
         return sub_agents
@@ -324,11 +234,20 @@ async def get_sub_agent_info(
         if not sub_agent:
             raise HTTPException(status_code=404, detail=f"Sub-agent '{sub_name}' not found")
         
+        # Get tool schema from sub-agent if available
+        tool_schema = {}
+        if hasattr(sub_agent, 'get_tool_definition'):
+            try:
+                tool_definition = sub_agent.get_tool_definition()
+                tool_schema = tool_definition.get("function", {}).get("parameters", {})
+            except Exception:
+                tool_schema = {}
+        
         return SubAgentInfoResponse(
             name=sub_agent.name,
             description=getattr(sub_agent, 'description', None),
             icon=getattr(sub_agent, 'icon', None),
-            tool_schema=getattr(sub_agent, 'tool_schema', {})
+            tool_schema=tool_schema
         )
     except HTTPException:
         raise
@@ -336,42 +255,86 @@ async def get_sub_agent_info(
         logger.error(f"Error getting sub-agent info: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
+# =============================================================================
+# TOOL REGISTRATION
+# =============================================================================
+
+@router.post("/{agent_id}/tools")
+async def register_tool(
+    request: ToolRegistrationRequest,
+    agent_id: str = Path(..., description="The agent ID")
+):
+    """Register a new tool with an agent."""
+    try:
+        agent = get_agent_by_id(agent_id)
+        
+        # Import Tool class
+        from framework.tools.tool import Tool
+        
+        # Create tool instance
+        tool = Tool(
+            name=request.name,
+            description=request.description,
+            function_code=request.function_code,
+            tags=request.tags,
+            group=request.group
+        )
+        
+        # Register with agent
+        agent.register_tool(tool)
+        
+        return {"message": f"Tool '{request.name}' registered successfully with agent '{agent_id}'"}
+    except Exception as e:
+        logger.error(f"Error registering tool: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@router.delete("/{agent_id}/tools/{tool_name}")
+async def unregister_tool(
+    agent_id: str = Path(..., description="The agent ID"),
+    tool_name: str = Path(..., description="The tool name")
+):
+    """Unregister a tool from an agent."""
+    try:
+        agent = get_agent_by_id(agent_id)
+        
+        # Remove tool from agent
+        success = agent.tool_manager.remove_tool(tool_name)
+        
+        if success:
+            return {"message": f"Tool '{tool_name}' unregistered successfully from agent '{agent_id}'"}
+        else:
+            raise HTTPException(status_code=404, detail=f"Tool '{tool_name}' not found")
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error unregistering tool: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+# =============================================================================
+# SUB-AGENT REGISTRATION
+# =============================================================================
+
 @router.post("/{agent_id}/subagents")
 async def register_sub_agent(
-    sub_agent_request: SubAgentRegistrationRequest,
+    request: SubAgentRegistrationRequest,
     agent_id: str = Path(..., description="The agent ID")
 ):
     """Register a new sub-agent with an agent."""
     try:
         agent = get_agent_by_id(agent_id)
         
-        # Check if sub-agent already exists
-        existing_sub_agents = agent.get_sub_agents()
-        for sub_agent in existing_sub_agents:
-            if sub_agent.name == sub_agent_request.name:
-                raise HTTPException(
-                    status_code=400, 
-                    detail=f"Sub-agent '{sub_agent_request.name}' already exists"
-                )
+        # Import registry to get the sub-agent
+        from framework.registry import agent_registry
         
-        # Create sub-agent instance
-        from framework.agents.sub_agent import SubAgent
-        sub_agent = SubAgent(
-            name=sub_agent_request.name,
-            description=sub_agent_request.description,
-            icon=sub_agent_request.icon,
-            llm_config=sub_agent_request.llm_config,
-            enable_retrieval=sub_agent_request.enable_retrieval,
-            enable_planning=sub_agent_request.enable_planning,
-            enable_reasoning=sub_agent_request.enable_reasoning,
-            enable_reflection=sub_agent_request.enable_reflection
-        )
+        # Get the sub-agent from registry
+        sub_agent = agent_registry.get(request.name)
+        if not sub_agent:
+            raise HTTPException(status_code=404, detail=f"Sub-agent '{request.name}' not found in registry")
         
         # Register with agent
         agent.register_sub_agent(sub_agent)
         
-        return {"message": f"Sub-agent '{sub_agent_request.name}' registered successfully"}
-        
+        return {"message": f"Sub-agent '{request.name}' registered successfully with agent '{agent_id}'"}
     except HTTPException:
         raise
     except Exception as e:
@@ -379,44 +342,24 @@ async def register_sub_agent(
         raise HTTPException(status_code=500, detail=str(e))
 
 @router.delete("/{agent_id}/subagents/{sub_name}")
-async def remove_sub_agent(
+async def unregister_sub_agent(
     agent_id: str = Path(..., description="The agent ID"),
     sub_name: str = Path(..., description="The sub-agent name")
 ):
-    """Remove a sub-agent from an agent."""
+    """Unregister a sub-agent from an agent."""
     try:
         agent = get_agent_by_id(agent_id)
         
-        # Check if sub-agent exists first
-        sub_agent_found = False
-        agent_sub_agents = agent.get_sub_agents()
-        for sa in agent_sub_agents:
-            if sa.name == sub_name:
-                sub_agent_found = True
-                break
-        
-        if not sub_agent_found:
-            raise HTTPException(status_code=404, detail=f"Sub-agent '{sub_name}' not found")
-        
-        # Remove from internal registry (since Agent class doesn't expose a remove method)
-        if hasattr(agent, '_sub_agents') and sub_name in agent._sub_agents:
+        # Remove sub-agent from agent
+        if sub_name in agent._sub_agents:
             del agent._sub_agents[sub_name]
-            
-            # Also remove from tool manager if it was registered as a tool
-            try:
-                if hasattr(agent.tool_manager, 'remove_tool'):
-                    agent.tool_manager.remove_tool(sub_name)
-            except Exception as e:
-                logger.warning(f"Could not remove sub-agent tool: {e}")
-            
-            return {"message": f"Sub-agent '{sub_name}' removed successfully"}
+            return {"message": f"Sub-agent '{sub_name}' unregistered successfully from agent '{agent_id}'"}
         else:
             raise HTTPException(status_code=404, detail=f"Sub-agent '{sub_name}' not found")
-            
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error removing sub-agent: {e}")
+        logger.error(f"Error unregistering sub-agent: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 @router.get("/{agent_id}/subagents/{subagent_name}/tools")
@@ -435,18 +378,19 @@ async def get_subagent_tools(agent_id: str, subagent_name: str) -> List[ToolInfo
     if not sub_agent:
         raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_name}' not found")
     
-    # Get tools from sub-agent
+    # Get tools from sub-agent using the internal format
     tools = []
-    sub_agent_tools = sub_agent.get_tools() if hasattr(sub_agent, 'get_tools') else []
-    for tool in sub_agent_tools:
-        tools.append(ToolInfoResponse(
-            name=tool.name,
-            description=getattr(tool, 'description', None),
-            parameters=getattr(tool, 'parameters', {}),
-            group=getattr(tool, 'group', None),
-            tags=getattr(tool, 'tags', []),
-            examples=getattr(tool, 'examples', [])
-        ))
+    if hasattr(sub_agent, 'tool_manager'):
+        tools_internal = sub_agent.tool_manager.list_tools(format="internal")
+        for tool_dict in tools_internal:
+            tools.append(ToolInfoResponse(
+                name=tool_dict.get("name", ""),
+                description=tool_dict.get("description", ""),
+                parameters=tool_dict.get("input_schema_openai", {}),
+                group=tool_dict.get("group", None),
+                tags=tool_dict.get("tags", []),
+                examples=[]
+            ))
     
     return tools
 
