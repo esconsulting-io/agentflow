@@ -15,6 +15,7 @@ class WeatherInput(BaseModel):
 
 
 @tool(
+    agent="MasterAgent",
     icon="weather", # <-- Add weather icon identifier
     tags=["weather", "location", "environment", "forecast", "temperature"],
     group="Weather & Environment",

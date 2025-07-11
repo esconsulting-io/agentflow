@@ -261,6 +261,7 @@ async def calculate_square_root(n: float) -> Dict[str, Any]:
          raise ToolError(message=str(e), tool_name="calculator_square_root", error_type="EXECUTION_ERROR", inputs={"n":n})
 
 @tool(
+    agent=TARGET_AGENT_FOR_CALCULATOR_TOOLS,
     name="calculator",
     description="Perform basic mathematical calculations including addition, subtraction, multiplication, division, and percentage calculations",
     tags=["math", "basic", "calculation"],
