@@ -1,12 +1,10 @@
 import asyncio
-import random
 from datetime import datetime
 from typing import Dict, Any
 
-# Remove direct import of master_agent
-# from core import master_agent
-from framework import tool
 from pydantic import BaseModel
+
+from framework import tool
 
 
 class WeatherInput(BaseModel):
@@ -31,6 +29,9 @@ async def get_weather(location: str, units: str = "celsius") -> dict:
     Returns:
         dict: Weather information
     """
+    # Import random only when needed to avoid unnecessary imports
+    import random
+    
     # Mock weather data
     conditions = ["sunny", "cloudy", "rainy", "snowy", "partly cloudy"]
     temperature = (

@@ -191,3 +191,28 @@ class BaseToolInput(BaseModel):
     def validate_input(self) -> None:
         """Validate input values. Override in subclasses for custom validation."""
         pass
+
+class StandardErrorResponse(BaseModel):
+    """Standard error response format for all API endpoints."""
+    error: str
+    error_code: str
+    details: Optional[Dict[str, Any]] = None
+    timestamp: datetime
+    request_id: Optional[str] = None
+    
+    @classmethod
+    def create(
+        cls,
+        error: str,
+        error_code: str = "GENERAL_ERROR",
+        details: Optional[Dict[str, Any]] = None,
+        request_id: Optional[str] = None
+    ) -> "StandardErrorResponse":
+        """Create a standard error response."""
+        return cls(
+            error=error,
+            error_code=error_code,
+            details=details,
+            timestamp=datetime.now(),
+            request_id=request_id
+        )

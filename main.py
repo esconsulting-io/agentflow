@@ -1,11 +1,15 @@
 import asyncio
 import logging
+import os
+import sys
 import time
 import uuid
-import sys
-import os
 from contextlib import asynccontextmanager
 from typing import List, Union, Dict, Any, Optional
+
+from fastapi import FastAPI, HTTPException, Path
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse as FastAPIStreamingResponse
 
 # Add parent directory to Python path for relative imports
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -14,19 +18,12 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from config.settings import MASTER_AGENT_NAME, GLOBAL_KNOWLEDGE_BASES
 
 # Import framework components
-from fastapi import FastAPI, HTTPException, Path
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse as FastAPIStreamingResponse
-
-# Import the enhanced logger
 from framework.logging.enhanced_logger import (
     LogEventType, 
     get_logger, 
     conversation_id_var, 
     message_id_var, 
 )
-
-# Import new architecture components
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.tools.tool import Tool
@@ -34,11 +31,7 @@ from framework.models.executable import Event, EventType, EventMetadata
 from framework.models.enums import ExecutionType
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.services import ServiceRegistry
-
-# Import API models
 from framework.models.core_models import AgentRequest, BaseAgentInfo, ToolInfoResponse
-
-# Import utilities
 from framework.utils.kwargs_utils import extract_client_ids, build_call_id
 
 # Import knowledge base endpoints
