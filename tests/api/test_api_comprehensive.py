@@ -194,7 +194,9 @@ class ComprehensiveAPITests:
         self.client = APITestClient(TEST_CONFIG["base_url"], TEST_CONFIG["request_timeout"])
         self.test_agent_id: Optional[str] = None
         self.test_tool_name: Optional[str] = None
+        self.test_tool_id: Optional[str] = None
         self.test_sub_agent_name: Optional[str] = None
+        self.test_sub_agent_id: Optional[str] = None
         self.test_kb_id: Optional[str] = None
         self.passed_tests = 0
         self.failed_tests = 0
@@ -317,6 +319,12 @@ class ComprehensiveAPITests:
         
         if result.success and isinstance(result.response_data, list):
             print(f"      Found {len(result.response_data)} tools")
+            # Extract first tool for future tests
+            if result.response_data:
+                first_tool = result.response_data[0]
+                self.test_tool_name = first_tool.get('name')
+                self.test_tool_id = first_tool.get('id')
+                print(f"      First tool: {self.test_tool_name} (ID: {self.test_tool_id})")
         
         # Test 6: List agent sub-agents
         print_test("List agent sub-agents")
@@ -350,6 +358,11 @@ class ComprehensiveAPITests:
             result = self.client.get(f"/agent/{self.test_agent_id}/subagents/{self.test_sub_agent_name}")
             print_result(result)
             self.record_result(result)
+            
+            # Extract sub-agent ID for future tests
+            if result.success and result.response_data:
+                self.test_sub_agent_id = result.response_data.get('id')
+                print(f"      Sub-agent ID: {self.test_sub_agent_id}")
         
         # Test 9: Get sub-agent tools
         if self.test_sub_agent_name:
@@ -360,6 +373,12 @@ class ComprehensiveAPITests:
             
             if result.success and isinstance(result.response_data, list):
                 print(f"      Found {len(result.response_data)} sub-agent tools")
+                # Extract first sub-agent tool for future tests if we don't have one yet
+                if result.response_data and not self.test_tool_id:
+                    first_tool = result.response_data[0]
+                    self.test_tool_name = first_tool.get('name')
+                    self.test_tool_id = first_tool.get('id')
+                    print(f"      First sub-agent tool: {self.test_tool_name} (ID: {self.test_tool_id})")
         
         return True
     

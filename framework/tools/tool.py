@@ -10,6 +10,7 @@ import inspect
 import asyncio
 import time
 import ast
+import uuid
 from typing import Any, Dict, List, Optional, Callable, AsyncIterator, Type, get_type_hints
 from dataclasses import dataclass
 
@@ -301,6 +302,9 @@ class Tool(Executable):
             **kwargs
         )
         
+        # Generate unique ID for this tool
+        self._id = str(uuid.uuid4())
+        
         # Tool-specific attributes
         self.func = func
         self.function_code = function_code
@@ -581,6 +585,11 @@ class Tool(Executable):
             self.register_with_agent(agent)
     
     @property
+    def id(self) -> str:
+        """Get the unique identifier for this tool."""
+        return self._id
+    
+    @property
     def role(self) -> ExecutionType:
         """Tools have TOOL role."""
         return ExecutionType.TOOL
@@ -821,6 +830,7 @@ class Tool(Executable):
         
         return {
             **base_dict,
+            "id": self.id,
             "parameters": parameters,
             "group": getattr(self, 'group', None),
             "tags": getattr(self, 'tags', []),

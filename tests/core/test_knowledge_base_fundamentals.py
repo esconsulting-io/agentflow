@@ -394,15 +394,16 @@ async def test_stats_metadata(results: TestResults, kb_search):
             
             assert isinstance(kb_dict, dict)
             
-            expected_keys = ['name', 'description', 'tags', 'group', 'capabilities', 'defaults', 'configuration']
+            expected_keys = ['name', 'description', 'tags', 'group', 'capabilities', 'search_type', 'top_k', 'similarity_threshold']
             for key in expected_keys:
                 assert key in kb_dict, f"Missing key: {key}"
             
             assert kb_dict['name'] == "test_search_final"
             assert kb_dict['description'] == "Test search functionality"
             assert isinstance(kb_dict['capabilities'], dict)
-            assert isinstance(kb_dict['defaults'], dict)
-            assert isinstance(kb_dict['configuration'], dict)
+            assert kb_dict['search_type'] == "semantic"
+            assert kb_dict['top_k'] == 3
+            assert kb_dict['similarity_threshold'] == 0.3
             
             results.test_passed("KB metadata via to_dict()")
             

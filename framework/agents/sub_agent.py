@@ -75,6 +75,9 @@ class SubAgent(Agent):
             **config_overrides
         )
         
+        # Generate unique ID for this sub-agent
+        self._id = str(uuid.uuid4())
+        
         # Sub-agent specific attributes
         self.master_agent_name = master_agent_name
         
@@ -101,6 +104,11 @@ class SubAgent(Agent):
         }
         
         logger.debug(f"Auto-configured SubAgent '{self.name}' as tool")
+    
+    @property
+    def id(self) -> str:
+        """Get the unique identifier for this sub-agent."""
+        return self._id
     
     @property
     def role(self) -> ExecutionType:
@@ -415,6 +423,7 @@ class SubAgent(Agent):
         
         return {
             **base_dict,
+            "id": self.id,
             "master_agent_name": self.master_agent_name,
             "tool_definition": tool_definition,
             "registration_metadata": registration_metadata,

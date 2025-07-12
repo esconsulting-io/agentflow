@@ -97,6 +97,7 @@ class AgentInfo(BaseModel):
 
 class ToolInfo(BaseModel):
     """Tool information response model."""
+    id: str
     name: str
     description: Optional[str] = None
     parameters: Dict[str, Any] = Field(default_factory=dict)
@@ -105,6 +106,7 @@ class ToolInfo(BaseModel):
 
 class SubAgentInfo(BaseModel):
     """Sub-agent information response model."""
+    id: str
     name: str
     description: Optional[str] = None
     icon: Optional[str] = None
@@ -200,6 +202,7 @@ class AgentInfoResponse(BaseModel):
 
 class ToolInfoResponse(BaseModel):
     """Response model for tool information."""
+    id: str
     name: str
     description: Optional[str] = None
     parameters: Dict[str, Any] = Field(default_factory=dict)
@@ -209,6 +212,7 @@ class ToolInfoResponse(BaseModel):
 
 class SubAgentInfoResponse(BaseModel):
     """Response model for sub-agent information."""
+    id: str
     name: str
     description: Optional[str] = None
     icon: Optional[str] = None

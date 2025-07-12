@@ -42,7 +42,7 @@ from unittest.mock import Mock, patch
 
 # Add parent directory to path for imports
 current_dir = os.path.dirname(os.path.abspath(__file__))
-parent_dir = os.path.dirname(os.path.dirname(current_dir))  # Go up two levels to reach agentflow
+parent_dir = os.path.dirname(current_dir)  # Go up one level to reach agentflow root
 if parent_dir not in sys.path:
     sys.path.insert(0, parent_dir)
 

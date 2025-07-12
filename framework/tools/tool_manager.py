@@ -62,6 +62,7 @@ class ToolManager:
         elif format == "internal":
             return [
                 {
+                    "id": tool.id,
                     "name": tool.name,
                     "description": tool.description,
                     "input_schema_openai": tool.input_schema_openai,
@@ -107,6 +108,32 @@ class ToolManager:
     def get_tool(self, tool_name: str) -> Tool | None:
         """Retrieves a registered tool instance by name."""
         return self._tools.get(tool_name)
+    
+    def get_tool_by_id(self, tool_id: str) -> Tool | None:
+        """Retrieves a registered tool instance by ID."""
+        for tool in self._tools.values():
+            if tool.id == tool_id:
+                return tool
+        return None
+    
+    def get_tool_by_identifier(self, identifier: str) -> Tool | None:
+        """
+        Retrieves a tool by either ID or name for backward compatibility.
+        
+        Args:
+            identifier: Either a tool ID (UUID) or tool name
+            
+        Returns:
+            Tool instance if found, None otherwise
+        """
+        # Try ID first (UUIDs are longer and more specific)
+        if len(identifier) > 30:  # UUIDs are 36 characters
+            tool = self.get_tool_by_id(identifier)
+            if tool:
+                return tool
+        
+        # Fallback to name lookup
+        return self.get_tool(identifier)
 
     def get_openai_tools(self) -> list[dict[str, Any]]:
         """Returns the list of tools formatted for OpenAI API."""

@@ -136,6 +136,7 @@ async def list_tools(
         tools = []
         for tool_dict in tools_internal:
             tools.append(ToolInfo(
+                id=tool_dict.get("id", tool_dict.get("name", "")),  # Use ID if available, fallback to name
                 name=tool_dict.get("name", ""),
                 description=tool_dict.get("description", ""),
                 parameters=tool_dict.get("input_schema_openai", {}),
@@ -148,26 +149,27 @@ async def list_tools(
         logger.error(f"Error listing tools: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
-@router.get("/{agent_id}/tools/{tool_name}")
+@router.get("/{agent_id}/tools/{tool_identifier}")
 async def get_tool_info(
     agent_id: str = Path(..., description="The agent ID"),
-    tool_name: str = Path(..., description="The tool name")
+    tool_identifier: str = Path(..., description="The tool ID or name")
 ):
     """Get detailed information about a specific tool."""
     try:
         agent = get_agent_by_id(agent_id)
         
-        # Get the tool object directly
-        tool = agent.tool_manager.get_tool(tool_name)
+        # Get the tool object using either ID or name
+        tool = agent.tool_manager.get_tool_by_identifier(tool_identifier)
         
         if not tool:
-            raise HTTPException(status_code=404, detail=f"Tool '{tool_name}' not found")
+            raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
         
         # Get the tool definition which contains the parameters
         tool_definition = tool.get_tool_definition()
         parameters = tool_definition.get("function", {}).get("parameters", {})
         
         return ToolInfoResponse(
+            id=getattr(tool, 'id', tool.name),  # Use ID if available, fallback to name
             name=tool.name,
             description=tool.description or "",
             parameters=parameters,
@@ -207,6 +209,7 @@ async def list_sub_agents(
                     tool_schema = {}
             
             sub_agents.append(SubAgentInfo(
+                id=getattr(sub_agent, 'id', sub_agent.name),  # Fallback to name for backward compatibility
                 name=sub_agent.name,
                 description=getattr(sub_agent, 'description', None),
                 icon=getattr(sub_agent, 'icon', None),
@@ -221,36 +224,32 @@ async def list_sub_agents(
         logger.error(f"Error listing sub-agents: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
-@router.get("/{agent_id}/subagents/{subagent_name}")
+@router.get("/{agent_id}/subagents/{subagent_identifier}")
 async def get_sub_agent_info(
     agent_id: str = Path(..., description="The agent ID"),
-    subagent_name: str = Path(..., description="The sub-agent name")
+    subagent_identifier: str = Path(..., description="The sub-agent ID or name")
 ):
     """Get detailed information about a specific sub-agent."""
     try:
         agent = get_agent_by_id(agent_id)
         
-        # Find the sub-agent
-        sub_agent = None
-        agent_sub_agents = agent.get_sub_agents()
-        for sa in agent_sub_agents:
-            if sa.name == subagent_name:
-                sub_agent = sa
-                break
+        # Find the sub-agent using either ID or name
+        sub_agent = agent.get_sub_agent_by_identifier(subagent_identifier)
         
         if not sub_agent:
-            raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_name}' not found")
+            raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_identifier}' not found")
         
         # Get tool schema from sub-agent if available
         tool_schema = {}
         if hasattr(sub_agent, 'get_tool_definition'):
             try:
-                tool_definition = sub_agent.get_tool_definition()
+                tool_definition = getattr(sub_agent, 'get_tool_definition')()
                 tool_schema = tool_definition.get("function", {}).get("parameters", {})
             except Exception:
                 tool_schema = {}
         
         return SubAgentInfoResponse(
+            id=getattr(sub_agent, 'id', sub_agent.name),  # Fallback to name for backward compatibility
             name=sub_agent.name,
             description=getattr(sub_agent, 'description', None),
             icon=getattr(sub_agent, 'icon', None),
@@ -295,22 +294,27 @@ async def register_tool(
         logger.error(f"Error registering tool: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
-@router.delete("/{agent_id}/tools/{tool_name}")
+@router.delete("/{agent_id}/tools/{tool_identifier}")
 async def unregister_tool(
     agent_id: str = Path(..., description="The agent ID"),
-    tool_name: str = Path(..., description="The tool name")
+    tool_identifier: str = Path(..., description="The tool ID or name")
 ):
     """Unregister a tool from an agent."""
     try:
         agent = get_agent_by_id(agent_id)
         
-        # Remove tool from agent
-        success = agent.tool_manager.remove_tool(tool_name)
+        # Get the tool first to find its name for removal
+        tool = agent.tool_manager.get_tool_by_identifier(tool_identifier)
+        if not tool:
+            raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
+        
+        # Remove tool from agent using its name (internal storage key)
+        success = agent.tool_manager.remove_tool(tool.name)
         
         if success:
-            return {"message": f"Tool '{tool_name}' unregistered successfully from agent '{agent_id}'"}
+            return {"message": f"Tool '{tool.name}' unregistered successfully from agent '{agent_id}'"}
         else:
-            raise HTTPException(status_code=404, detail=f"Tool '{tool_name}' not found")
+            raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
     except HTTPException:
         raise
     except Exception as e:
@@ -348,42 +352,42 @@ async def register_sub_agent(
         logger.error(f"Error registering sub-agent: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
-@router.delete("/{agent_id}/subagents/{subagent_name}")
+@router.delete("/{agent_id}/subagents/{subagent_identifier}")
 async def unregister_sub_agent(
     agent_id: str = Path(..., description="The agent ID"),
-    subagent_name: str = Path(..., description="The sub-agent name")
+    subagent_identifier: str = Path(..., description="The sub-agent ID or name")
 ):
     """Unregister a sub-agent from an agent."""
     try:
         agent = get_agent_by_id(agent_id)
         
-        # Remove sub-agent from agent
-        if subagent_name in agent._sub_agents:
-            del agent._sub_agents[subagent_name]
-            return {"message": f"Sub-agent '{subagent_name}' unregistered successfully from agent '{agent_id}'"}
+        # Find the sub-agent first
+        sub_agent = agent.get_sub_agent_by_identifier(subagent_identifier)
+        if not sub_agent:
+            raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_identifier}' not found")
+        
+        # Remove sub-agent from agent using its name (internal storage key)
+        if sub_agent.name in agent._sub_agents:
+            del agent._sub_agents[sub_agent.name]
+            return {"message": f"Sub-agent '{sub_agent.name}' unregistered successfully from agent '{agent_id}'"}
         else:
-            raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_name}' not found")
+            raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_identifier}' not found")
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Error unregistering sub-agent: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
-@router.get("/{agent_id}/subagents/{subagent_name}/tools")
-async def get_subagent_tools(agent_id: str, subagent_name: str) -> List[ToolInfoResponse]:
+@router.get("/{agent_id}/subagents/{subagent_identifier}/tools")
+async def get_subagent_tools(agent_id: str, subagent_identifier: str) -> List[ToolInfoResponse]:
     """Get tools available to a specific sub-agent."""
     agent = get_agent_by_id(agent_id)
     
-    # Find the sub-agent
-    sub_agent = None
-    agent_sub_agents = agent.get_sub_agents()
-    for sa in agent_sub_agents:
-        if sa.name == subagent_name:
-            sub_agent = sa
-            break
+    # Find the sub-agent using either ID or name
+    sub_agent = agent.get_sub_agent_by_identifier(subagent_identifier)
     
     if not sub_agent:
-        raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_name}' not found")
+        raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_identifier}' not found")
     
     # Get tools from sub-agent using the internal format
     tools = []
@@ -391,6 +395,7 @@ async def get_subagent_tools(agent_id: str, subagent_name: str) -> List[ToolInfo
         tools_internal = sub_agent.tool_manager.list_tools(format="internal")
         for tool_dict in tools_internal:
             tools.append(ToolInfoResponse(
+                id=tool_dict.get("id", tool_dict.get("name", "")),  # Use ID if available, fallback to name
                 name=tool_dict.get("name", ""),
                 description=tool_dict.get("description", ""),
                 parameters=tool_dict.get("input_schema_openai", {}),
@@ -401,8 +406,8 @@ async def get_subagent_tools(agent_id: str, subagent_name: str) -> List[ToolInfo
     
     return tools
 
-@router.get("/{agent_id}/subagents/{subagent_name}/config", response_model=SubAgentConfigResponse)
-async def get_subagent_config(agent_id: str, subagent_name: str) -> SubAgentConfigResponse:
+@router.get("/{agent_id}/subagents/{subagent_identifier}/config", response_model=SubAgentConfigResponse)
+async def get_subagent_config(agent_id: str, subagent_identifier: str) -> SubAgentConfigResponse:
     """Get complete sub-agent configuration."""
     agent = get_agent_by_id(agent_id)
     
@@ -415,16 +420,11 @@ async def get_subagent_config(agent_id: str, subagent_name: str) -> SubAgentConf
         else:
             return {}
     
-    # Find the sub-agent
-    sub_agent = None
-    agent_sub_agents = agent.get_sub_agents()
-    for sa in agent_sub_agents:
-        if sa.name == subagent_name:
-            sub_agent = sa
-            break
+    # Find the sub-agent using either ID or name
+    sub_agent = agent.get_sub_agent_by_identifier(subagent_identifier)
     
     if not sub_agent:
-        raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_name}' not found")
+        raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_identifier}' not found")
     
     return SubAgentConfigResponse(
         name=sub_agent.name,
@@ -446,6 +446,6 @@ async def get_subagent_config(agent_id: str, subagent_name: str) -> SubAgentConf
         reflection_config=config_to_dict(getattr(sub_agent, 'reflection_config', {})),
         retrieval_config=config_to_dict(getattr(sub_agent, 'retrieval_config', {})),
         knowledge_bases=getattr(sub_agent, 'knowledge_bases', None),
-        tool_count=len(sub_agent.tools) if hasattr(sub_agent, 'tools') else 0,
+        tool_count=len(sub_agent.tool_manager.list_tools()) if hasattr(sub_agent, 'tool_manager') else 0,
         sub_agent_count=0  # Sub-agents don't have nested sub-agents
     ) 

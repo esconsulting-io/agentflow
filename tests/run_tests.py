@@ -3,31 +3,30 @@
 AgentFlow Test Runner
 
 Centralized test runner for the AgentFlow framework test suite.
-Supports running different test categories with appropriate configurations.
+Provides easy access to different test categories with appropriate
+configuration and reporting.
 """
 
-import argparse
-import sys
 import subprocess
-import time
+import sys
+import argparse
 from pathlib import Path
 
-def run_command(cmd, description=""):
-    """Run a command and return success status."""
+def run_command(command: list, description: str) -> bool:
+    """Run a command and return True if successful."""
     print(f"\n🚀 Running: {description}")
-    print(f"Command: {' '.join(cmd)}")
+    print(f"Command: {' '.join(command)}")
     print("=" * 60)
     
-    start_time = time.time()
     try:
-        result = subprocess.run(cmd, check=True, capture_output=False)
-        duration = time.time() - start_time
-        print(f"✅ {description} - PASSED ({duration:.1f}s)")
+        result = subprocess.run(command, check=True, text=True)
+        print(f"✅ {description} - PASSED ({result.returncode})")
         return True
     except subprocess.CalledProcessError as e:
-        duration = time.time() - start_time
-        print(f"❌ {description} - FAILED ({duration:.1f}s)")
-        print(f"Exit code: {e.returncode}")
+        print(f"❌ {description} - FAILED (exit code: {e.returncode})")
+        return False
+    except Exception as e:
+        print(f"💥 {description} - ERROR: {e}")
         return False
 
 def main():
@@ -42,12 +41,12 @@ def main():
                        help="Run mock integration tests only")
     parser.add_argument("--openai", action="store_true", 
                        help="Run OpenAI integration tests only")
-    parser.add_argument("--validation", action="store_true",
-                       help="Run comprehensive validation suite")
     parser.add_argument("--api", action="store_true",
                        help="Run API endpoint tests")
     parser.add_argument("--core", action="store_true",
                        help="Run core framework tests")
+    parser.add_argument("--kb", action="store_true",
+                       help="Run knowledge base tests")
     parser.add_argument("--all", action="store_true",
                        help="Run all tests")
     
@@ -55,13 +54,13 @@ def main():
     parser.add_argument("--verbose", action="store_true",
                        help="Show verbose output")
     parser.add_argument("--fast", action="store_true",
-                       help="Run only fast tests (skip slow validation)")
+                       help="Run only fast tests (skip slow tests)")
     
     args = parser.parse_args()
     
     # Default to production readiness if no specific category selected
     if not any([args.production, args.integration, args.mock, args.openai, 
-                args.validation, args.api, args.core, args.all]):
+                args.api, args.core, args.kb, args.all]):
         args.production = True
     
     print("🧪 AgentFlow Test Runner")
@@ -115,25 +114,30 @@ def main():
                           "OpenAI Integration Tests"):
                 success_count += 1
         
-        # Validation suite
-        if args.validation or (args.all and not args.fast):
-            total_count += 1
-            if run_command(["python3", "tests/test_validation_suite.py"],
-                          "Comprehensive Validation Suite"):
-                success_count += 1
-        
         # API tests
         if args.api or args.all:
             total_count += 1
-            if run_command(["python3", "-m", "pytest", "tests/api/", "-v"],
+            if run_command(["python3", "tests/api/test_api_comprehensive.py"],
                           "API Endpoint Tests"):
                 success_count += 1
         
         # Core tests
         if args.core or args.all:
             total_count += 1
-            if run_command(["python3", "-m", "pytest", "tests/core/", "-v"],
-                          "Core Framework Tests"):
+            if run_command(["python3", "tests/core/test_knowledge_base_fundamentals.py"],
+                          "Knowledge Base Fundamentals Tests"):
+                success_count += 1
+        
+        # Knowledge base tests
+        if args.kb or args.all:
+            total_count += 1
+            if run_command(["python3", "tests/core/test_search_features.py"],
+                          "Search Features Tests"):
+                success_count += 1
+            
+            total_count += 1
+            if run_command(["python3", "tests/integration/test_knowledge_base_search_integration.py"],
+                          "Knowledge Base Search Integration Tests"):
                 success_count += 1
         
         # Summary

@@ -1,2 +1,0 @@
-{"timestamp": "2025-07-11T01:27:21.076583+00:00", "level": "INFO", "logger": "agent_framework", "message": "Settings loaded successfully"}
-{"timestamp": "2025-07-11T01:27:28.595472+00:00", "level": "INFO", "logger": "agent_framework", "message": "OpenAICompletionService initialized with token counting: True, cost tracking: True"}
