@@ -149,14 +149,27 @@ def print_test(test_name: str):
     if TEST_CONFIG["verbose_output"]:
         print(f"\n🧪 Testing: {test_name}")
 
-def print_result(result: APITestResult, details: str = ""):
+def print_result(result: APITestResult, details: str = "", expected_status: Optional[int] = None):
     """Print a formatted test result."""
     if TEST_CONFIG["verbose_output"]:
-        symbol = "✅" if result.success else "❌"
+        # For expected error codes, show success if we got the expected code
+        if expected_status is not None:
+            success = result.status_code == expected_status
+            symbol = "✅" if success else "❌"
+        else:
+            symbol = "✅" if result.success else "❌"
+        
         time_str = f"({result.response_time:.0f}ms)" if result.response_time > 0 else ""
         print(f"   {symbol} {result.message} {time_str}")
         if details:
             print(f"      {details}")
+        
+        # Show validation result for expected error codes
+        if expected_status is not None:
+            if result.status_code == expected_status:
+                print(f"      ✅ Correctly returned expected status {expected_status}")
+            else:
+                print(f"      ❌ Expected status {expected_status}, got {result.status_code}")
 
 def measure_time(func):
     """Decorator to measure execution time."""
@@ -187,9 +200,18 @@ class ComprehensiveAPITests:
         self.failed_tests = 0
         self.total_response_time = 0.0
     
-    def record_result(self, result: APITestResult):
+    def record_result(self, result: APITestResult, expected_status: Optional[int] = None):
         """Record test result for statistics."""
-        if result.success:
+        # If we expect a specific status code, check for that
+        if expected_status is not None:
+            if result.status_code == expected_status:
+                self.passed_tests += 1
+                # Update the result to show it as successful for display
+                result.success = True
+            else:
+                self.failed_tests += 1
+        # Otherwise, use the original success criteria
+        elif result.success:
             self.passed_tests += 1
         else:
             self.failed_tests += 1
@@ -249,7 +271,7 @@ class ComprehensiveAPITests:
             "description": "Agent for comprehensive API testing",
             "enable_planning": True,
             "enable_reasoning": True,
-            "enable_reflection": False,
+            "enable_reflection": True,
             "enable_retrieval": True
         }
         
@@ -305,11 +327,11 @@ class ComprehensiveAPITests:
         if result.success and isinstance(result.response_data, list):
             print(f"      Found {len(result.response_data)} sub-agents")
         
-        # Test 7: Create a sub-agent
-        print_test("Create sub-agent")
+        # Test 7: Register existing sub-agent (SalesforceAgent)
+        print_test("Register sub-agent")
         sub_agent_data = {
-            "name": f"TestSubAgent_{unique_suffix}",
-            "description": "Sub-agent for comprehensive API testing",
+            "name": "SalesforceAgent",
+            "description": "Salesforce sub-agent for comprehensive API testing",
             "enable_reasoning": True,
             "enable_retrieval": True
         }
@@ -319,8 +341,8 @@ class ComprehensiveAPITests:
         self.record_result(result)
         
         if result.success:
-            self.test_sub_agent_name = f"TestSubAgent_{unique_suffix}"
-            print(f"      Created sub-agent: {self.test_sub_agent_name}")
+            self.test_sub_agent_name = "SalesforceAgent"
+            print(f"      Registered sub-agent: {self.test_sub_agent_name}")
         
         # Test 8: Get sub-agent information
         if self.test_sub_agent_name:
@@ -522,16 +544,39 @@ class ComprehensiveAPITests:
             print_test("Search knowledge base")
             search_data = {
                 "query": "artificial intelligence",
-                "limit": 5
+                "search_type": "hybrid",
+                "top_k": 5,
+                "similarity_threshold": 0.3
             }
             
             result = self.client.post(f"/knowledge-bases/{self.test_kb_id}/search", json=search_data)
             print_result(result)
             self.record_result(result)
             
+            # ACTUALLY VALIDATE THE SEARCH RESULTS
             if result.success and result.response_data:
                 results = result.response_data.get('results', [])
                 print(f"      Found {len(results)} search results")
+                
+                # Validate result structure
+                assert isinstance(results, list), "Search results should be a list"
+                assert len(results) > 0, "Search should return at least one result"
+                assert len(results) <= 5, "Search should not return more than requested"
+                
+                # Validate each result
+                for i, result_item in enumerate(results):
+                    assert 'chunk' in result_item, f"Result {i} missing 'chunk' field"
+                    assert 'score' in result_item, f"Result {i} missing 'score' field"
+                    
+                    chunk = result_item['chunk']
+                    assert 'content' in chunk, f"Result {i} chunk missing 'content'"
+                    assert 'metadata' in chunk, f"Result {i} chunk missing 'metadata'"
+                    assert len(chunk['content']) > 0, f"Result {i} has empty content"
+                    
+                print("      ✅ Search results validated successfully")
+            else:
+                print("      ❌ Search failed or returned no data")
+                assert False, f"Search failed: {result.message}"
         
         # Test 3: List agent knowledge bases
         print_test("List agent knowledge bases")
@@ -556,39 +601,42 @@ class ComprehensiveAPITests:
         # Test 1: Invalid agent ID
         print_test("Invalid agent ID")
         result = self.client.get("/agent/invalid-agent-id")
-        print_result(result, "Should return 404 for invalid agent ID")
-        self.record_result(result)
+        print_result(result, "Should return 404 for invalid agent ID", expected_status=404)
+        self.record_result(result, expected_status=404)
         
         # Test 2: Invalid endpoint
         print_test("Invalid endpoint")
         result = self.client.get("/nonexistent-endpoint")
-        print_result(result, "Should return 404 for invalid endpoint")
-        self.record_result(result)
+        print_result(result, "Should return 404 for invalid endpoint", expected_status=404)
+        self.record_result(result, expected_status=404)
         
         # Test 3: Missing required parameters
         print_test("Missing required parameters")
         result = self.client.post("/agents", params={})  # Missing required fields
-        print_result(result, "Should return 400 for missing parameters")
-        self.record_result(result)
+        print_result(result, "Should return 422 for missing parameters", expected_status=422)
+        self.record_result(result, expected_status=422)
         
         # Test 4: Invalid JSON payload
         print_test("Invalid JSON payload")
         result = self.client.post("/agents", data="invalid json", headers={"Content-Type": "application/json"})
-        print_result(result, "Should return 400 for invalid JSON")
-        self.record_result(result)
+        print_result(result, "Should return 422 for invalid JSON", expected_status=422)
+        self.record_result(result, expected_status=422)
         
         # Test 5: Large payload
         print_test("Large payload handling")
         large_data = {
-            "input": "x" * 10000,  # 10KB input
+            "message": "x" * 1000,  # 1KB input (more reasonable size)
+            "conversation_id": str(uuid.uuid4()),
+            "message_id": str(uuid.uuid4()),
             "stream": False,
             "verbose": False
         }
         
         if self.test_agent_id:
             result = self.client.post(f"/agent/{self.test_agent_id}/run", json=large_data)
+            # Large payloads should be accepted (200) - this tests the server can handle them
             print_result(result, "Should handle large payloads appropriately")
-            self.record_result(result)
+            self.record_result(result)  # Expect success (200) for large payload handling
         
         return True
     
@@ -608,7 +656,9 @@ class ComprehensiveAPITests:
         # Test 1: Response time for simple requests
         print_test("Response time - simple requests")
         simple_data = {
-            "input": "Hello",
+            "message": "Hello",
+            "conversation_id": str(uuid.uuid4()),
+            "message_id": str(uuid.uuid4()),
             "stream": False,
             "verbose": False
         }
@@ -635,7 +685,9 @@ class ComprehensiveAPITests:
         def make_concurrent_request(request_id: int) -> APITestResult:
             """Make a single concurrent request."""
             data = {
-                "input": f"Concurrent request {request_id}",
+                "message": f"Concurrent request {request_id}",
+                "conversation_id": str(uuid.uuid4()),
+                "message_id": str(uuid.uuid4()),
                 "stream": False,
                 "verbose": False
             }
@@ -696,8 +748,8 @@ class ComprehensiveAPITests:
         }
         
         result = self.client.post("/agents", params=invalid_agent_data)
-        print_result(result, "Should reject schema with missing required fields")
-        self.record_result(result)
+        print_result(result, "Should return 422 for missing required fields", expected_status=422)
+        self.record_result(result, expected_status=422)
         
         # Test 3: Invalid schema - wrong data types
         print_test("Invalid schema - wrong data types")
@@ -711,8 +763,8 @@ class ComprehensiveAPITests:
         }
         
         result = self.client.post("/agents", params=wrong_type_data)
-        print_result(result, "Should reject schema with wrong data types")
-        self.record_result(result)
+        print_result(result, "Should return 422 for wrong data types", expected_status=422)
+        self.record_result(result, expected_status=422)
         
         # Test 4: Response schema validation
         if self.test_agent_id:

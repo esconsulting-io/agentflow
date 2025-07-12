@@ -31,7 +31,7 @@ async def call_retrieval_capability(
         agent = get_agent_by_id(agent_id)
         
         # Check if agent has retrieval capability
-        if not getattr(agent, 'enable_retrieval', False):
+        if not getattr(agent.config, 'enable_retrieval', False):
             raise HTTPException(
                 status_code=400, 
                 detail="Agent does not have retrieval capability enabled"
@@ -40,14 +40,20 @@ async def call_retrieval_capability(
         # Use internal call ID for capability calls
         call_id = request.call_id or f"retrieve_{agent_id}"
         
-        # Call the retrieval capability
-        result = await agent.retrieve(
+        # Call the retrieval capability and collect results
+        result_content = ""
+        async for event in agent.retrieve(
             query=request.query,
             conversation_history=request.conversation_history or [],
             call_id=call_id
-        )
+        ):
+            if event.type.value == "delta" and event.content:
+                if isinstance(event.content, str):
+                    result_content += event.content
+                elif isinstance(event.content, dict) and "result" in event.content:
+                    result_content = event.content["result"]
         
-        return {"result": result}
+        return {"result": result_content}
         
     except HTTPException:
         raise
@@ -65,7 +71,7 @@ async def call_planning_capability(
         agent = get_agent_by_id(agent_id)
         
         # Check if agent has planning capability
-        if not getattr(agent, 'enable_planning', False):
+        if not getattr(agent.config, 'enable_planning', False):
             raise HTTPException(
                 status_code=400, 
                 detail="Agent does not have planning capability enabled"
@@ -74,14 +80,20 @@ async def call_planning_capability(
         # Use internal call ID for capability calls
         call_id = request.call_id or f"plan_{agent_id}"
         
-        # Call the planning capability
-        result = await agent.plan(
+        # Call the planning capability and collect results
+        result_content = ""
+        async for event in agent.plan(
             query=request.query,
             conversation_history=request.conversation_history or [],
             call_id=call_id
-        )
+        ):
+            if event.type.value == "delta" and event.content:
+                if isinstance(event.content, str):
+                    result_content += event.content
+                elif isinstance(event.content, dict) and "result" in event.content:
+                    result_content = event.content["result"]
         
-        return {"result": result}
+        return {"result": result_content}
         
     except HTTPException:
         raise
@@ -99,7 +111,7 @@ async def call_reasoning_capability(
         agent = get_agent_by_id(agent_id)
         
         # Check if agent has reasoning capability
-        if not getattr(agent, 'enable_reasoning', False):
+        if not getattr(agent.config, 'enable_reasoning', False):
             raise HTTPException(
                 status_code=400, 
                 detail="Agent does not have reasoning capability enabled"
@@ -108,14 +120,20 @@ async def call_reasoning_capability(
         # Use internal call ID for capability calls
         call_id = request.call_id or f"reason_{agent_id}"
         
-        # Call the reasoning capability
-        result = await agent.reason(
+        # Call the reasoning capability and collect results
+        result_content = ""
+        async for event in agent.reason(
             query=request.query,
             conversation_history=request.conversation_history or [],
             call_id=call_id
-        )
+        ):
+            if event.type.value == "delta" and event.content:
+                if isinstance(event.content, str):
+                    result_content += event.content
+                elif isinstance(event.content, dict) and "result" in event.content:
+                    result_content = event.content["result"]
         
-        return {"result": result}
+        return {"result": result_content}
         
     except HTTPException:
         raise
@@ -133,7 +151,7 @@ async def call_reflection_capability(
         agent = get_agent_by_id(agent_id)
         
         # Check if agent has reflection capability
-        if not getattr(agent, 'enable_reflection', False):
+        if not getattr(agent.config, 'enable_reflection', False):
             raise HTTPException(
                 status_code=400, 
                 detail="Agent does not have reflection capability enabled"
@@ -150,15 +168,21 @@ async def call_reflection_capability(
                 detail="Reflection requires both original_query and response"
             )
         
-        result = await agent.reflect(
-            original_query=request.original_query,
+        # Call the reflection capability and collect results
+        result_content = ""
+        async for event in agent.reflect(
             response=request.response,
-            query=request.query,
+            original_query=request.original_query,
             conversation_history=request.conversation_history or [],
             call_id=call_id
-        )
+        ):
+            if event.type.value == "delta" and event.content:
+                if isinstance(event.content, str):
+                    result_content += event.content
+                elif isinstance(event.content, dict) and "result" in event.content:
+                    result_content = event.content["result"]
         
-        return {"result": result}
+        return {"result": result_content}
         
     except HTTPException:
         raise

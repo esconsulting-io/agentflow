@@ -1,0 +1,145 @@
+# AgentFlow API Endpoints Documentation
+
+## Endpoint Naming Conventions
+
+### Standardized Patterns
+- **Agents**: Use `{agent_id}` for unique agent identification
+- **Tools**: Use `{tool_name}` for tool identification (tools are identified by name)
+- **Sub-agents**: Use `{subagent_name}` for sub-agent identification (sub-agents are identified by name)
+- **Knowledge Bases**: Use `{kb_id}` for knowledge base identification
+
+### Rationale
+- **agent_id**: Agents have unique IDs generated at creation time
+- **tool_name**: Tools are identified by their unique names within an agent's context
+- **subagent_name**: Sub-agents are identified by their unique names within an agent's context
+- **kb_id**: Knowledge bases have unique IDs for global identification
+
+## Complete API Endpoints
+
+### Agent Management
+```
+GET    /agents                                    # List all agents
+POST   /agents                                    # Create new agent
+GET    /agent/{agent_id}                          # Get agent details
+DELETE /agent/{agent_id}                          # Delete agent
+GET    /agent/{agent_id}/config                   # Get agent configuration
+```
+
+### Tool Management
+```
+GET    /agent/{agent_id}/tools                    # List agent tools
+POST   /agent/{agent_id}/tools                    # Register new tool
+GET    /agent/{agent_id}/tools/{tool_name}        # Get tool details
+DELETE /agent/{agent_id}/tools/{tool_name}        # Unregister tool
+```
+
+### Sub-agent Management
+```
+GET    /agent/{agent_id}/subagents                        # List sub-agents
+POST   /agent/{agent_id}/subagents                        # Register sub-agent
+GET    /agent/{agent_id}/subagents/{subagent_name}        # Get sub-agent details
+DELETE /agent/{agent_id}/subagents/{subagent_name}        # Unregister sub-agent
+GET    /agent/{agent_id}/subagents/{subagent_name}/tools  # Get sub-agent tools
+GET    /agent/{agent_id}/subagents/{subagent_name}/config # Get sub-agent config
+```
+
+### Execution Endpoints
+```
+POST   /agent/{agent_id}/run                              # Run agent
+POST   /agent/{agent_id}/chat                             # Chat with agent
+POST   /agent/{agent_id}/achat                            # Async chat with agent
+POST   /agent/{agent_id}/tools/{tool_name}/run           # Run tool directly
+POST   /agent/{agent_id}/call_tool/{tool_name}           # Call tool directly
+POST   /agent/{agent_id}/subagents/{subagent_name}/run   # Run sub-agent directly
+POST   /agent/{agent_id}/call_subagent/{subagent_name}   # Call sub-agent directly
+```
+
+### Capability Endpoints
+```
+POST   /agent/{agent_id}/capability/retrieve             # Use retrieval capability
+POST   /agent/{agent_id}/capability/plan                 # Use planning capability
+POST   /agent/{agent_id}/capability/reason               # Use reasoning capability
+POST   /agent/{agent_id}/capability/reflect              # Use reflection capability
+```
+
+### Knowledge Base Endpoints
+```
+GET    /knowledge-bases                                   # List all knowledge bases
+POST   /knowledge-bases                                   # Create knowledge base
+GET    /knowledge-bases/{kb_id}                           # Get knowledge base details
+DELETE /knowledge-bases/{kb_id}                           # Delete knowledge base
+POST   /knowledge-bases/{kb_id}/search                    # Search knowledge base
+GET    /knowledge-bases/{kb_id}/content                   # Browse KB content
+GET    /knowledge-bases/{kb_id}/summary                   # Get KB summary
+GET    /agent/{agent_id}/kb                               # List agent knowledge bases
+POST   /agent/{agent_id}/kb/{kb_id}/search               # Search agent KB
+```
+
+## Consistency Rules
+
+### ✅ Consistent Patterns
+1. All agent-scoped endpoints start with `/agent/{agent_id}`
+2. Sub-agent endpoints use consistent `{subagent_name}` parameter
+3. Tool endpoints use consistent `{tool_name}` parameter
+4. Knowledge base endpoints use consistent `{kb_id}` parameter
+
+### ❌ Previous Inconsistencies (Fixed)
+- Mixed `{sub_name}` and `{subagent_name}` parameters
+- Inconsistent naming conventions across different endpoint files
+
+## HTTP Status Codes
+
+### Success Codes
+- `200 OK` - Successful operation
+- `201 Created` - Resource created successfully
+
+### Error Codes
+- `400 Bad Request` - Invalid request parameters
+- `404 Not Found` - Resource not found
+- `422 Unprocessable Entity` - Validation error
+- `500 Internal Server Error` - Server error
+
+## Best Practices
+
+1. **Use descriptive parameter names** that clearly indicate what resource is being accessed
+2. **Maintain consistency** across all endpoints in the same resource hierarchy
+3. **Use appropriate HTTP methods** (GET for retrieval, POST for creation, DELETE for removal)
+4. **Include proper error handling** with meaningful error messages
+5. **Document parameter requirements** clearly in endpoint descriptions
+
+## Migration Notes
+
+### Changes Made
+- Standardized all sub-agent endpoints to use `{subagent_name}` instead of mixed naming
+- Updated parameter names in both management and execution endpoints
+- Maintained backward compatibility where possible
+
+### Breaking Changes
+- Sub-agent endpoints now consistently use `{subagent_name}` parameter
+- This affects URL structure for sub-agent operations
+
+## Examples
+
+### Working with Sub-agents
+```bash
+# List sub-agents
+GET /agent/123e4567-e89b-12d3-a456-426614174000/subagents
+
+# Get specific sub-agent
+GET /agent/123e4567-e89b-12d3-a456-426614174000/subagents/SalesforceAgent
+
+# Run sub-agent
+POST /agent/123e4567-e89b-12d3-a456-426614174000/subagents/SalesforceAgent/run
+```
+
+### Working with Tools
+```bash
+# List tools
+GET /agent/123e4567-e89b-12d3-a456-426614174000/tools
+
+# Get specific tool
+GET /agent/123e4567-e89b-12d3-a456-426614174000/tools/calculator
+
+# Run tool
+POST /agent/123e4567-e89b-12d3-a456-426614174000/tools/calculator/run
+``` 

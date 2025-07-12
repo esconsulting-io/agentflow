@@ -41,8 +41,9 @@ class SentenceTransformerReranker(BaseReranker):
         rerank_request = RerankRequest(query=query, passages=passages)
         
         # Rerank using the synchronous flashrank library in an executor
+        # Use a lambda to avoid issues with RerankRequest object serialization
         reranked_results = await self._run_in_executor(
-            self.ranker.rerank, rerank_request
+            lambda: self.ranker.rerank(rerank_request)
         )
 
         # Reconstruct the list of Document objects in the new, reranked order

@@ -265,36 +265,49 @@ async def browse_kb_content(
         if not kb._initialized:
             await kb.initialize()
         
-        # Get chunks using a direct vector DB query (simplified approach)
+        # Get chunks using the vector DB directly
         try:
-            # Use a flag to indicate we want all documents instead of empty query
-            all_docs = await kb.search(
-                query="*",  # Use wildcard instead of empty string for better performance
-                top_k=10000,  # Large number to get all
-                similarity_threshold=0.0  # Very low threshold
-            )
+            # Access the vector DB directly to get all chunks
+            if hasattr(kb, 'vector_db') and kb.vector_db and hasattr(kb.vector_db, 'doc_map'):
+                # Get all documents from FAISS doc_map
+                all_docs = [(doc, 1.0) for doc in kb.vector_db.doc_map.values()]
+            else:
+                # Fallback: try a very broad search
+                all_docs = await kb.search(
+                    query="document text content",  # Generic query that should match most content
+                    top_k=10000,  # Large number to get all
+                    similarity_threshold=0.0  # Very low threshold
+                )
+            
+            # Handle the search results format (list of tuples)
+            if all_docs and isinstance(all_docs[0], tuple):
+                # Extract documents from (doc, score) tuples
+                documents = [doc for doc, score in all_docs]
+            else:
+                # Direct list of documents
+                documents = all_docs
             
             # Filter by source file if specified
             if source_file:
                 filtered_docs = []
-                for doc in all_docs:
+                for doc in documents:
                     doc_source = doc.metadata.get('source_file', '')
                     if source_file in doc_source or doc_source.endswith(source_file):
                         filtered_docs.append(doc)
-                all_docs = filtered_docs
+                documents = filtered_docs
             
             # Sort for consistent pagination
-            all_docs.sort(key=lambda d: (
+            documents.sort(key=lambda d: (
                 d.metadata.get('source_file', ''),
                 d.metadata.get('chunk_number', 0)
             ))
             
-            total_count = len(all_docs)
+            total_count = len(documents)
             
             # Apply pagination
             start_idx = (page - 1) * page_size
             end_idx = start_idx + page_size
-            paginated_chunks = all_docs[start_idx:end_idx]
+            paginated_chunks = documents[start_idx:end_idx]
             
             content_result = {
                 "chunks": [

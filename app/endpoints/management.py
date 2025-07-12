@@ -53,6 +53,9 @@ async def get_agent_info(
             sub_agent_count=sub_agent_count,
             capabilities=capabilities
         )
+    except HTTPException:
+        # Re-raise HTTPExceptions (like 404) without wrapping
+        raise
     except Exception as e:
         logger.error(f"Error getting agent info: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -173,6 +176,7 @@ async def get_tool_info(
             examples=tool.get_examples()
         )
     except HTTPException:
+        # Re-raise HTTPExceptions (like 404) without wrapping
         raise
     except Exception as e:
         logger.error(f"Error getting tool info: {e}")
@@ -210,14 +214,17 @@ async def list_sub_agents(
             ))
         
         return sub_agents
+    except HTTPException:
+        # Re-raise HTTPExceptions (like 404) without wrapping
+        raise
     except Exception as e:
         logger.error(f"Error listing sub-agents: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
-@router.get("/{agent_id}/subagents/{sub_name}")
+@router.get("/{agent_id}/subagents/{subagent_name}")
 async def get_sub_agent_info(
     agent_id: str = Path(..., description="The agent ID"),
-    sub_name: str = Path(..., description="The sub-agent name")
+    subagent_name: str = Path(..., description="The sub-agent name")
 ):
     """Get detailed information about a specific sub-agent."""
     try:
@@ -227,12 +234,12 @@ async def get_sub_agent_info(
         sub_agent = None
         agent_sub_agents = agent.get_sub_agents()
         for sa in agent_sub_agents:
-            if sa.name == sub_name:
+            if sa.name == subagent_name:
                 sub_agent = sa
                 break
         
         if not sub_agent:
-            raise HTTPException(status_code=404, detail=f"Sub-agent '{sub_name}' not found")
+            raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_name}' not found")
         
         # Get tool schema from sub-agent if available
         tool_schema = {}
@@ -341,21 +348,21 @@ async def register_sub_agent(
         logger.error(f"Error registering sub-agent: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
-@router.delete("/{agent_id}/subagents/{sub_name}")
+@router.delete("/{agent_id}/subagents/{subagent_name}")
 async def unregister_sub_agent(
     agent_id: str = Path(..., description="The agent ID"),
-    sub_name: str = Path(..., description="The sub-agent name")
+    subagent_name: str = Path(..., description="The sub-agent name")
 ):
     """Unregister a sub-agent from an agent."""
     try:
         agent = get_agent_by_id(agent_id)
         
         # Remove sub-agent from agent
-        if sub_name in agent._sub_agents:
-            del agent._sub_agents[sub_name]
-            return {"message": f"Sub-agent '{sub_name}' unregistered successfully from agent '{agent_id}'"}
+        if subagent_name in agent._sub_agents:
+            del agent._sub_agents[subagent_name]
+            return {"message": f"Sub-agent '{subagent_name}' unregistered successfully from agent '{agent_id}'"}
         else:
-            raise HTTPException(status_code=404, detail=f"Sub-agent '{sub_name}' not found")
+            raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_name}' not found")
     except HTTPException:
         raise
     except Exception as e:

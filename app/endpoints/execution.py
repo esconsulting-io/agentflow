@@ -262,11 +262,11 @@ async def call_tool_directly(
 # SUB-AGENT EXECUTION
 # =============================================================================
 
-@router.post("/{agent_id}/subagents/{sub_name}/run")
+@router.post("/{agent_id}/subagents/{subagent_name}/run")
 async def run_sub_agent_directly(
     request: SubAgentCallRequest,
     agent_id: str = Path(..., description="The agent ID"),
-    sub_name: str = Path(..., description="The sub-agent name")
+    subagent_name: str = Path(..., description="The sub-agent name")
 ):
     """Run a sub-agent directly with the given message."""
     try:
@@ -276,12 +276,12 @@ async def run_sub_agent_directly(
         sub_agent = None
         agent_sub_agents = agent.get_sub_agents()
         for sa in agent_sub_agents:
-            if sa.name == sub_name:
+            if sa.name == subagent_name:
                 sub_agent = sa
                 break
         
         if not sub_agent:
-            raise HTTPException(status_code=404, detail=f"Sub-agent '{sub_name}' not found")
+            raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_name}' not found")
         
         # Extract client IDs
         conversation_id, message_id = extract_client_ids(request)
@@ -336,11 +336,11 @@ async def run_sub_agent_directly(
         logger.error(f"Error running sub-agent: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
-@router.post("/{agent_id}/call_subagent/{sub_name}")
+@router.post("/{agent_id}/call_subagent/{subagent_name}")
 async def call_sub_agent_directly(
     request: SubAgentCallRequest,
     agent_id: str = Path(..., description="The agent ID"),
-    sub_name: str = Path(..., description="The sub-agent name")
+    subagent_name: str = Path(..., description="The sub-agent name")
 ):
     """Call a sub-agent directly (alias for run_sub_agent_directly)."""
-    return await run_sub_agent_directly(request, agent_id, sub_name) 
+    return await run_sub_agent_directly(request, agent_id, subagent_name) 

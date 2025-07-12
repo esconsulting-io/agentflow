@@ -69,7 +69,7 @@ GLOBAL_KNOWLEDGE_BASES: List[Dict[str, Any]] = [
         # Advanced features (initialization time)
         "enable_reranking": True,  # Enable result reranking
         "enable_query_rewriting": False,  # Enable query rewriting with LLM
-        "reranker_model": "sentence-transformers/all-MiniLM-L6-v2",
+        "reranker_model": "ms-marco-TinyBERT-L-2-v2",  # FlashRank model name
         "reranker_top_n": 5,
         
         # UI configuration

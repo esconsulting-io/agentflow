@@ -9,6 +9,7 @@ import asyncio
 import json
 import uuid
 from typing import Dict, Any, List, Optional, Union
+import inspect
 
 from fastapi import HTTPException, Path
 from fastapi.responses import StreamingResponse
@@ -30,6 +31,55 @@ import os
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 logger = get_logger()
+
+# =============================================================================
+# CUSTOM JSON SERIALIZATION
+# =============================================================================
+
+def safe_json_serialize(obj):
+    """
+    Safely serialize objects to JSON, handling problematic types.
+    
+    Args:
+        obj: Object to serialize
+        
+    Returns:
+        JSON-serializable representation of the object
+    """
+    if obj is None:
+        return None
+    
+    # Handle async generators and other async objects
+    if inspect.isasyncgen(obj):
+        return f"<async_generator: {type(obj).__name__}>"
+    elif inspect.iscoroutine(obj):
+        return f"<coroutine: {type(obj).__name__}>"
+    elif inspect.isgenerator(obj):
+        return f"<generator: {type(obj).__name__}>"
+    elif callable(obj):
+        return f"<callable: {type(obj).__name__}>"
+    
+    # Handle complex objects
+    if hasattr(obj, '__dict__'):
+        try:
+            # Try to convert to dict
+            return {k: safe_json_serialize(v) for k, v in obj.__dict__.items()}
+        except:
+            return f"<object: {type(obj).__name__}>"
+    
+    # Handle iterables (but not strings)
+    if hasattr(obj, '__iter__') and not isinstance(obj, (str, bytes)):
+        try:
+            return [safe_json_serialize(item) for item in obj]
+        except:
+            return f"<iterable: {type(obj).__name__}>"
+    
+    # Try standard JSON serialization
+    try:
+        json.dumps(obj)
+        return obj
+    except (TypeError, ValueError):
+        return str(obj)
 
 # =============================================================================
 # PYDANTIC MODELS
@@ -263,13 +313,13 @@ def create_event_stream_response(event_generator):
         try:
             async for event in event_generator:
                 if isinstance(event, Event):
-                    # Convert Event to dict for JSON serialization
+                    # Convert Event to dict for JSON serialization with safe handling
                     event_dict = {
                         "type": event.type.value,
                         "call_id": event.call_id,
                         "parent_call_id": event.parent_call_id,
                         "root_call_id": event.root_call_id,
-                        "content": event.content,
+                        "content": safe_json_serialize(event.content),
                         "timestamp": event.timestamp.isoformat(),
                         "metadata": {
                             "icon": event.metadata.icon if event.metadata else None,
@@ -280,8 +330,9 @@ def create_event_stream_response(event_generator):
                     }
                     yield f"data: {json.dumps(event_dict)}\n\n"
                 else:
-                    # Handle non-Event objects
-                    yield f"data: {json.dumps(str(event))}\n\n"
+                    # Handle non-Event objects with safe serialization
+                    safe_event = safe_json_serialize(event)
+                    yield f"data: {json.dumps(safe_event)}\n\n"
         except Exception as e:
             logger.error(f"Error in event stream: {e}")
             error_event = {
@@ -305,7 +356,7 @@ async def collect_events_to_json(event_generator):
                         "call_id": event.call_id,
                         "parent_call_id": event.parent_call_id,
                         "root_call_id": event.root_call_id,
-                        "content": event.content,
+                        "content": safe_json_serialize(event.content),
                         "timestamp": event.timestamp.isoformat(),
                         "metadata": {
                             "icon": event.metadata.icon if event.metadata else None,
@@ -315,8 +366,8 @@ async def collect_events_to_json(event_generator):
                         } if event.metadata else None
                     })
                 else:
-                    # Handle non-Event objects
-                    events.append({"content": str(event)})
+                    # Handle non-Event objects with safe serialization
+                    events.append({"content": safe_json_serialize(event)})
         except Exception as e:
             logger.error(f"Error collecting events: {e}")
             events.append({
