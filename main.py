@@ -78,6 +78,13 @@ except ImportError:
         capabilities_router = None
         agent_kb_router = None
 
+# Import enhanced documentation
+try:
+    from docs.api_docs import add_documentation_routes
+    documentation_available = True
+except ImportError:
+    documentation_available = False
+
 # Get the enhanced logger
 logger = get_logger()
 
@@ -372,8 +379,96 @@ except ValueError as e:
     logger.set_verbosity(logging.INFO)
     logger.warning(f"Invalid LOG_LEVEL '{log_level}': {e}. Defaulting to INFO.")
 
-# Initialize FastAPI app
-app = FastAPI(lifespan=lifespan)
+# Initialize FastAPI app with enhanced documentation
+app = FastAPI(
+    title="AgentFlow API",
+    description="""
+    **AgentFlow** is a comprehensive AI agent framework for building production-ready AI applications.
+    
+    ## Features
+    
+    * **Agent Management**: Create, configure, and manage AI agents with different capabilities
+    * **Knowledge Bases**: Upload documents and create searchable knowledge bases
+    * **Tool Integration**: Register and use custom tools with agents
+    * **Sub-Agent Support**: Create hierarchical agent structures
+    * **Streaming Support**: Real-time streaming responses for interactive experiences
+    * **Production Ready**: Built-in monitoring, logging, and error handling
+    
+    ## Quick Start
+    
+    1. **List Agents**: `GET /agents` - See all available agents
+    2. **Create Agent**: `POST /agents` - Create a new agent with specific capabilities
+    3. **Chat**: `POST /chat` - Interact with agents using natural language
+    4. **Knowledge Bases**: `POST /knowledge-bases` - Upload documents for agent knowledge
+    
+    ## Authentication
+    
+    Currently, the API is open for development. Authentication will be added in future versions.
+    
+    ## Rate Limits
+    
+    No rate limits are currently enforced, but they may be added in production deployments.
+    """,
+    version="1.0.0",
+    contact={
+        "name": "AgentFlow Team",
+        "url": "https://github.com/SynclyUS/agentflow",
+        "email": "support@syncly.us"
+    },
+    license_info={
+        "name": "MIT License",
+        "url": "https://github.com/SynclyUS/agentflow/blob/main/LICENSE"
+    },
+    openapi_tags=[
+        {
+            "name": "agents",
+            "description": "Agent management operations - create, list, and configure AI agents"
+        },
+        {
+            "name": "agent-management", 
+            "description": "Advanced agent management - tools, sub-agents, and configuration"
+        },
+        {
+            "name": "agent-execution",
+            "description": "Agent execution endpoints - run agents, tools, and sub-agents"
+        },
+        {
+            "name": "agent-capabilities",
+            "description": "Agent capability endpoints - retrieval, planning, reasoning, reflection"
+        },
+        {
+            "name": "agent-knowledge",
+            "description": "Agent knowledge base integration and search"
+        },
+        {
+            "name": "knowledge-bases",
+            "description": "Knowledge base operations - upload, search, and manage documents"
+        },
+        {
+            "name": "knowledge-documents",
+            "description": "Legacy knowledge document endpoints (deprecated)"
+        },
+        {
+            "name": "tools",
+            "description": "Tool management and execution"
+        },
+        {
+            "name": "system",
+            "description": "System information and health checks"
+        }
+    ],
+    servers=[
+        {
+            "url": "http://localhost:8000",
+            "description": "Development server"
+        },
+        {
+            "url": "https://api.agentflow.dev",
+            "description": "Production server (when available)"
+        }
+    ],
+    lifespan=lifespan
+)
 
 # Add CORS middleware
 app.add_middleware(
@@ -400,18 +495,64 @@ if capabilities_router:
 if agent_kb_router:
     app.include_router(agent_kb_router)
 
+# Add enhanced documentation routes
+if documentation_available:
+    add_documentation_routes(app)
+    logger.info("Enhanced documentation routes added successfully")
+else:
+    logger.warning("Enhanced documentation not available - using default FastAPI docs only")
+
 # =============================================================================
 # CORE ENDPOINTS
 # =============================================================================
 
-@app.get("/")
+@app.get("/", 
+         tags=["system"],
+         summary="Health Check",
+         description="Check if the AgentFlow API server is running and responsive.",
+         response_description="Server status and welcome message")
 async def root():
-    """Root endpoint to check if the server is running."""
-    return {"status": "ok", "message": "Server is running"}
+    """
+    Root endpoint to check if the server is running.
+    
+    This endpoint provides a simple health check to verify that the AgentFlow API
+    is operational and ready to handle requests.
+    
+    Returns:
+        dict: Status information including server state and welcome message
+    """
+    return {
+        "status": "ok", 
+        "message": "AgentFlow API is running",
+        "version": "1.0.0",
+        "docs_url": "/docs",
+        "redoc_url": "/redoc"
+    }
 
-@app.get("/agents")
+@app.get("/agents",
+         tags=["agents"],
+         summary="List All Agents",
+         description="Retrieve a list of all registered AI agents with their capabilities and metadata.",
+         response_description="Array of agent information objects with IDs and status")
 async def list_agents():
-    """List all registered agents with full metadata including IDs."""
+    """
+    List all registered agents with full metadata including IDs.
+    
+    This endpoint returns comprehensive information about all agents currently
+    registered in the AgentFlow system, including their capabilities, configurations,
+    and current status.
+    
+    Returns:
+        List[Dict]: Array of agent information objects containing:
+            - id: Unique agent identifier (UUID)
+            - name: Agent name
+            - description: Agent description
+            - icon: Agent icon URL or identifier
+            - capabilities: Agent capabilities (retrieval, planning, etc.)
+            - tool_count: Number of tools available to the agent
+            - sub_agent_count: Number of sub-agents registered
+            - status: Current agent status
+    """
     response_agents = []
     
     for agent_id, agent in agent_registry.list_all():

@@ -1,76 +1,301 @@
-# AgentFlow Documentation
+# AgentFlow API Documentation System
 
-This directory contains comprehensive documentation for the AgentFlow AI agent framework.
+This directory contains the comprehensive documentation system for the AgentFlow API, featuring multiple documentation interfaces and automated generation workflows.
 
-## 📚 **Documentation Index**
+## 🎯 Features
 
-### 🏗️ **Architecture & Design**
-- **[DESIGN_REQUIREMENTS.md](./DESIGN_REQUIREMENTS.md)** - Core functional requirements, design philosophy, and system principles
-- **[FRONTEND_OVERVIEW.md](./FRONTEND_OVERVIEW.md)** - Complete Vue.js frontend architecture and component system
+- **📚 Multiple Documentation Interfaces**: Swagger UI, ReDoc, Scalar, Elements, RapiDoc
+- **🤖 Automated Generation**: Automatic OpenAPI spec generation from FastAPI code
+- **🔄 CI/CD Integration**: GitHub Actions workflow for automatic deployment
+- **📝 Static Documentation**: MkDocs-powered comprehensive documentation site
+- **📋 Export Formats**: JSON, Markdown, Postman Collection, HTML
+- **🎨 Customizable Themes**: Multiple styling options for different preferences
 
-### 🔮 **Planning & Roadmap**
-- **[FUTURE_TODOS.md](./FUTURE_TODOS.md)** - Enhancement roadmap and unimplemented features with priorities and implementation details
+## 📁 Directory Structure
 
-### 🛠️ **Development Guidelines**
-- **[PYTHON_BEST_PRACTICES.md](./PYTHON_BEST_PRACTICES.md)** - Comprehensive Python coding standards, patterns, and framework-specific guidelines
-
-### 🐳 **Deployment & Operations**
-- **[DOCKER_README.md](./DOCKER_README.md)** - Docker containerization guide and deployment instructions
-
-## 🧪 **Testing Documentation**
-
-The AgentFlow framework includes a comprehensive test suite that validates actual functionality:
-
-### **Test Categories**
-- **Production Readiness**: 7 critical checks ensuring framework is production-ready
-- **Integration Tests**: Both mock and real OpenAI API integration validation  
-- **API Tests**: Complete validation of all 38 REST endpoints
-- **Core Framework**: Knowledge base, search, and framework component tests
-- **End-to-End**: Complete workflow validation including search pipeline
-
-### **Quick Test Commands**
-```bash
-# Production readiness check (recommended)
-python3 tests/test_production_readiness.py
-
-# Fast development feedback
-python3 tests/test_integration_mock.py
-
-# Complete test suite
-python3 tests/run_tests.py --all
+```
+docs/
+├── README.md                    # This file
+├── api_docs.py                  # Enhanced documentation routes
+├── generated/                   # Auto-generated documentation files
+│   ├── index.html              # Documentation overview page
+│   ├── openapi.json            # OpenAPI specification
+│   ├── api_documentation.md    # Comprehensive Markdown docs
+│   ├── postman_collection.json # Postman collection for testing
+│   ├── swagger.html            # Static Swagger UI
+│   ├── redoc.html              # Static ReDoc
+│   ├── scalar.html             # Static Scalar
+│   ├── elements.html           # Static Elements
+│   └── rapidoc.html            # Static RapiDoc
+├── api/                        # API reference documentation
+├── getting-started/            # Getting started guides
+├── guides/                     # Comprehensive guides
+├── examples/                   # Code examples
+├── sdks/                       # SDK documentation
+├── stylesheets/                # Custom CSS
+├── javascripts/                # Custom JavaScript
+└── overrides/                  # MkDocs theme overrides
 ```
 
-**Current Status**: ✅ All tests passing - Framework ready for production
+## 🚀 Quick Start
 
-See **[tests/README.md](../tests/README.md)** for complete testing documentation.
+### 1. Setup Documentation System
 
-## 🎯 **Quick Start**
+```bash
+# Run the setup script (installs dependencies and creates structure)
+python scripts/setup_docs.py
+```
 
-For new developers:
-1. Start with **[DESIGN_REQUIREMENTS.md](./DESIGN_REQUIREMENTS.md)** to understand the system philosophy
-2. Read **[FRONTEND_OVERVIEW.md](./FRONTEND_OVERVIEW.md)** for UI architecture  
-3. Follow **[PYTHON_BEST_PRACTICES.md](./PYTHON_BEST_PRACTICES.md)** for coding standards
-4. Run **`python3 tests/test_production_readiness.py`** to verify your environment
-5. Check **[FUTURE_TODOS.md](./FUTURE_TODOS.md)** for enhancement opportunities
+### 2. Start the FastAPI Server
 
-## 📋 **Documentation Standards**
+```bash
+# Start the server to access interactive documentation
+python main.py
+```
 
-All documentation in this directory follows these principles:
-- **Current & Accurate**: Reflects actual implementation, not aspirational features
-- **Comprehensive**: Covers both high-level concepts and implementation details  
-- **Actionable**: Provides clear guidance for developers
-- **Maintained**: Updated with major system changes
-- **Tested**: Documentation examples are validated by the test suite
+### 3. Access Documentation
 
-## 🔄 **Maintenance**
+Once the server is running, visit:
 
-- **Regular Reviews**: Documentation reviewed after major feature additions
-- **Accuracy Checks**: Implementation changes trigger documentation updates
-- **Version Alignment**: Documentation versioned with codebase changes
-- **Test Validation**: All code examples and commands are validated by tests
+- **[Overview Page](http://localhost:8000/docs/overview)** - All documentation options
+- **[Swagger UI](http://localhost:8000/docs)** - Default interactive documentation
+- **[Enhanced Swagger](http://localhost:8000/docs/swagger)** - Customized Swagger UI
+- **[ReDoc](http://localhost:8000/docs/redoc)** - Clean, responsive documentation
+- **[Scalar](http://localhost:8000/docs/scalar)** - Modern, beautiful interface
+- **[Elements](http://localhost:8000/docs/elements)** - Comprehensive platform
+- **[RapiDoc](http://localhost:8000/docs/rapidoc)** - Feature-rich documentation
 
----
+### 4. Generate Static Documentation
 
-**Framework Status**: ✅ Production Ready  
-**Last Updated**: Current  
-**Test Coverage**: All core functionality validated 
+```bash
+# Generate all documentation formats
+python scripts/generate_docs.py
+
+# Generated files will be in docs/generated/
+```
+
+### 5. Start MkDocs Development Server
+
+```bash
+# Start comprehensive documentation site
+mkdocs serve
+
+# Visit http://localhost:8001
+```
+
+## 📚 Documentation Interfaces
+
+### Swagger UI (Default)
+- **URL**: `/docs`
+- **Features**: Interactive testing, request/response examples, schema validation
+- **Best for**: API testing and exploration
+
+### Enhanced Swagger UI
+- **URL**: `/docs/swagger`
+- **Features**: Customized UI, better organization, enhanced features
+- **Best for**: Professional API documentation
+
+### ReDoc
+- **URL**: `/docs/redoc`
+- **Features**: Clean interface, excellent navigation, print-friendly
+- **Best for**: Reference documentation and offline reading
+
+### Scalar
+- **URL**: `/docs/scalar`
+- **Features**: Modern design, fast performance, mobile responsive
+- **Best for**: Modern web applications and mobile users
+
+### Elements (Stoplight)
+- **URL**: `/docs/elements`
+- **Features**: Rich content support, advanced theming, mock servers
+- **Best for**: Comprehensive API portals and enterprise use
+
+### RapiDoc
+- **URL**: `/docs/rapidoc`
+- **Features**: Highly customizable, multiple themes, advanced filtering
+- **Best for**: Customized documentation experiences
+
+## 🔧 Customization
+
+### Adding Custom Styles
+
+1. Add CSS files to `docs/stylesheets/`
+2. Update `mkdocs.yml` to include new stylesheets
+3. Modify `docs/api_docs.py` for FastAPI route customization
+
+### Modifying Documentation Content
+
+1. Edit Markdown files in `docs/` subdirectories
+2. Update `mkdocs.yml` navigation structure
+3. Regenerate documentation with `python scripts/generate_docs.py`
+
+### Custom Documentation Routes
+
+Edit `docs/api_docs.py` to add new documentation interfaces or modify existing ones:
+
+```python
+@app.get("/docs/custom", response_class=HTMLResponse, include_in_schema=False)
+async def get_custom_docs(request: Request):
+    # Your custom documentation implementation
+    pass
+```
+
+## 🤖 Automation
+
+### GitHub Actions Workflow
+
+The documentation system includes automated GitHub Actions workflows:
+
+- **Trigger**: Push to main/agent-refactor branches or PR creation
+- **Actions**: 
+  - Generate all documentation formats
+  - Validate OpenAPI specification
+  - Deploy to GitHub Pages (on main branch)
+  - Comment on PRs with documentation links
+
+### Local Automation
+
+```bash
+# Generate all documentation
+python scripts/generate_docs.py
+
+# Setup complete system
+python scripts/setup_docs.py
+
+# Start development servers
+python main.py &          # FastAPI server
+mkdocs serve &           # MkDocs server
+```
+
+## 📋 Available Formats
+
+### Interactive Documentation
+- **Swagger UI**: Interactive API testing interface
+- **ReDoc**: Clean, responsive documentation
+- **Scalar**: Modern, beautiful API docs
+- **Elements**: Comprehensive documentation platform
+- **RapiDoc**: Feature-rich customizable docs
+
+### Static Documentation
+- **HTML Files**: Standalone documentation files
+- **Markdown**: Comprehensive API documentation
+- **JSON**: OpenAPI specification
+- **Postman Collection**: Import for API testing
+
+### Export Options
+- **PDF**: Generate from MkDocs (requires plugins)
+- **Word**: Convert from Markdown
+- **Confluence**: Import Markdown files
+- **GitHub Wiki**: Direct Markdown upload
+
+## 🔍 Validation and Testing
+
+The documentation system includes comprehensive validation:
+
+### OpenAPI Specification Validation
+```bash
+# Automatic validation in generate_docs.py
+python -c "
+import json
+with open('docs/generated/openapi.json', 'r') as f:
+    spec = json.load(f)
+# Validation logic here
+"
+```
+
+### Documentation Accessibility Testing
+```bash
+# HTML validation and accessibility checks
+# Included in GitHub Actions workflow
+```
+
+### Link Checking
+```bash
+# Check for broken links (can be added to CI/CD)
+mkdocs build --strict
+```
+
+## 🚀 Deployment
+
+### GitHub Pages (Automatic)
+- Documentation automatically deployed to GitHub Pages on push to main
+- Available at: `https://docs.agentflow.dev/api-docs/`
+
+### Manual Deployment
+```bash
+# Build static site
+mkdocs build
+
+# Deploy to custom hosting
+# Copy site/ directory to your web server
+```
+
+### Docker Deployment
+```dockerfile
+# Add to your Dockerfile
+COPY docs/ /app/docs/
+COPY mkdocs.yml /app/
+RUN mkdocs build
+```
+
+## 🛠️ Troubleshooting
+
+### Common Issues
+
+1. **Missing Dependencies**
+   ```bash
+   pip install openapipages fastapi-code-samples mkdocs mkdocs-material mkdocs-swagger-ui-tag
+   ```
+
+2. **Import Errors**
+   ```bash
+   # Ensure you're in the correct directory
+   cd agentflow
+   python scripts/setup_docs.py
+   ```
+
+3. **Port Conflicts**
+   ```bash
+   # Change ports in mkdocs.yml or main.py if needed
+   mkdocs serve --dev-addr 127.0.0.1:8002
+   ```
+
+4. **OpenAPI Generation Issues**
+   ```bash
+   # Check FastAPI app imports
+   python -c "from main import app; print(app.openapi())"
+   ```
+
+### Debug Mode
+
+Enable debug logging:
+```bash
+export LOG_LEVEL=DEBUG
+python main.py
+```
+
+## 📞 Support
+
+- **GitHub Issues**: [Report bugs or request features](https://github.com/SynclyUS/agentflow/issues)
+- **Discussions**: [Community discussions](https://github.com/SynclyUS/agentflow/discussions)
+- **Documentation**: [Full documentation site](https://docs.agentflow.dev)
+
+## 🤝 Contributing
+
+1. Fork the repository
+2. Create a feature branch
+3. Make your changes to documentation
+4. Test with `python scripts/setup_docs.py`
+5. Submit a pull request
+
+### Documentation Standards
+
+- Use clear, concise language
+- Include code examples for all endpoints
+- Provide both success and error response examples
+- Keep OpenAPI descriptions under 200 characters
+- Use consistent terminology throughout
+
+## 📄 License
+
+This documentation system is part of AgentFlow and is released under the MIT License. 
