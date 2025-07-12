@@ -78,16 +78,47 @@ async def list_knowledge_bases():
         for kb in all_kbs:
             # Start with KB's to_dict() and add API-specific fields
             kb_info = kb.to_dict()
-            
-            # Add API-specific fields
-            kb_info["id"] = kb.id
             kb_stats = kb.get_stats()
+            
+            # Find which agents are using this knowledge base
+            agents_using = []
+            agent_access = []
+            try:
+                from framework.registry import agent_registry
+                for agent_id, agent in agent_registry.items():
+                    # Check if agent has knowledge_bases attribute and the KB is in it
+                    if hasattr(agent, 'knowledge_bases') and getattr(agent, 'knowledge_bases', None):
+                        kb_list = getattr(agent, 'knowledge_bases', [])
+                        if kb.name in kb_list:
+                            agents_using.append(agent.name)
+                            agent_access.append(agent.name)
+            except Exception as e:
+                logger.warning(f"Could not determine agent usage for KB '{kb.name}': {e}")
+            
+            # Add API-specific fields with frontend-expected structure
             kb_info.update({
+                "id": kb.id,
                 "file_count": len(kb.source_paths),
                 "chunk_count": kb_stats.get("total_chunks", 0),
                 "created_at": kb_stats.get("created_at", "2024-01-01T00:00:00Z"),
                 "updated_at": kb_stats.get("updated_at", "2024-01-01T00:00:00Z"),
+                # Core search configuration at top level
+                "search_type": kb.search_type.value if hasattr(kb.search_type, 'value') else kb.search_type,
+                "top_k": kb.top_k,
+                "similarity_threshold": kb.similarity_threshold,
+                # Agent usage information
+                "agents_using": agents_using,
+                "agent_access": agent_access,
+                # Advanced feature flags for frontend
+                "enable_query_rewrite": kb.enable_query_rewriting,
+                "enable_query_expansion": True,  # Always available
+                "enable_hyde": True,  # Always available
+                "enable_surrounding_chunks": True  # Always available
             })
+            
+            # Remove legacy 'defaults' object - no longer needed
+            if "defaults" in kb_info:
+                del kb_info["defaults"]
             
             kb_info_list.append(kb_info)
         
@@ -124,21 +155,53 @@ async def get_knowledge_base(id: str = Path(...)):
         
         total_chunks = kb_stats.get("total_chunks", 0)
         
-        # Add API-specific fields
+        # Find which agents are using this knowledge base
+        agents_using = []
+        agent_access = []
+        try:
+            from framework.registry import agent_registry
+            for agent_id, agent in agent_registry.items():
+                # Check if agent has knowledge_bases attribute and the KB is in it
+                if hasattr(agent, 'knowledge_bases') and getattr(agent, 'knowledge_bases', None):
+                    kb_list = getattr(agent, 'knowledge_bases', [])
+                    if kb.name in kb_list:
+                        agents_using.append(agent.name)
+                        agent_access.append(agent.name)
+        except Exception as e:
+            logger.warning(f"Could not determine agent usage for KB '{id}': {e}")
+        
+        # Add API-specific fields with frontend-expected structure
         kb_info.update({
             "id": kb.id,
             "file_count": len(files_data),
             "chunk_count": total_chunks,
             "created_at": kb_stats.get("created_at", "2024-01-01T00:00:00Z"),
             "updated_at": kb_stats.get("updated_at", "2024-01-01T00:00:00Z"),
+            # Core search configuration at top level
+            "search_type": kb.search_type.value if hasattr(kb.search_type, 'value') else kb.search_type,
+            "top_k": kb.top_k,
+            "similarity_threshold": kb.similarity_threshold,
+            # Agent usage information
+            "agents_using": agents_using,
+            "agent_access": agent_access,
+            # Processing stats
             "processing_stats": {
                 "total_files": len(files_data),
                 "total_chunks": total_chunks,
                 "total_characters": total_size,
                 "total_words": total_size // 5,  # Rough word count estimate
                 "avg_chunk_size": kb_stats.get("avg_chunk_size", 500)
-            }
+            },
+            # Advanced feature flags for frontend
+            "enable_query_rewrite": kb.enable_query_rewriting,
+            "enable_query_expansion": True,  # Always available
+            "enable_hyde": True,  # Always available
+            "enable_surrounding_chunks": True  # Always available
         })
+        
+        # Remove legacy 'defaults' object - no longer needed
+        if "defaults" in kb_info:
+            del kb_info["defaults"]
         
         return kb_info
         
@@ -311,7 +374,7 @@ async def search_knowledge_base(
                 "word_count": len(doc.content.split())
             }
             
-            score = doc.score if hasattr(doc, 'score') and doc.score is not None else 0.0
+            score = getattr(doc, 'score', 0.0) if hasattr(doc, 'score') else 0.0
             formatted_results.append({
                 "chunk": chunk,
                 "score": score

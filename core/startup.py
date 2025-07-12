@@ -98,9 +98,22 @@ def process_deferred_registrations(services: Dict[str, Any]) -> None:
         import tools.internal
         import tools.basic
         import tools.research
+        import tools.salesforce
         
         # Scan for functions with _tool attribute (created by new @tool decorator)
-        for module_name in ['tools.internal', 'tools.basic', 'tools.research']:
+        # Need to check sys.modules for all loaded modules since load_modules loads them
+        import sys
+        modules_to_scan = []
+        
+        # Add base modules
+        modules_to_scan.extend(['tools.internal', 'tools.basic', 'tools.research', 'tools.salesforce'])
+        
+        # Add any loaded salesforce sub-modules
+        for module_name in sys.modules.keys():
+            if module_name.startswith('tools.salesforce.') and sys.modules[module_name] is not None:
+                modules_to_scan.append(module_name)
+        
+        for module_name in modules_to_scan:
             try:
                 module = __import__(module_name, fromlist=['*'])
                 for attr_name in dir(module):
@@ -197,7 +210,22 @@ def process_deferred_registrations(services: Dict[str, Any]) -> None:
             target_agent.register_tool(tool_instance)
             logger.debug(f"Registered tool '{tool_name}' with agent '{target_agent_name}'.")
 
-    # --- PASS 3: NEW TOOL REGISTRATION ---
+    # --- PASS 3: SUB-AGENT AUTO-REGISTRATION ---
+    logger.info("Processing sub-agent auto-registrations...")
+    discover_and_register_sub_agents()
+    auto_register_sub_agents()
+    
+    # Add sub-agents to agent_registry so they can be found by tools
+    # Create a copy of the registry items to avoid "dictionary changed size during iteration" error
+    agent_registry_items = list(agent_registry.items())
+    for agent_name, agent_instance in agent_registry_items:
+        if hasattr(agent_instance, '_sub_agents'):
+            for sub_agent_name, sub_agent_instance in agent_instance._sub_agents.items():
+                if sub_agent_name not in agent_registry:
+                    agent_registry[sub_agent_name] = sub_agent_instance
+                    logger.info(f"Added sub-agent '{sub_agent_name}' to agent_registry")
+
+    # --- PASS 4: NEW TOOL REGISTRATION ---
     new_tools = collect_new_tools()
     if new_tools:
         logger.info(f"Processing {len(new_tools)} tools from new decorator system...")
@@ -209,19 +237,20 @@ def process_deferred_registrations(services: Dict[str, Any]) -> None:
                 logger.warning(f"Target agent '{target_agent_name}' not found for new tool '{tool_info['tool_instance'].name}'. Skipping.")
                 continue
             
+            # Check for duplicate tools before registering
+            existing_tools = target_agent.tool_manager.list_tools(format="names")
+            if tool_info['tool_instance'].name in existing_tools:
+                logger.info(f"Skipping duplicate tool '{tool_info['tool_instance'].name}' for agent '{target_agent_name}'")
+                continue
+            
             target_agent.register_tool(tool_info['tool_instance'])
-            logger.debug(f"Registered new tool '{tool_info['tool_instance'].name}' with agent '{target_agent_name}'.")
+            logger.info(f"Registered tool '{tool_info['tool_instance'].name}' with agent '{target_agent_name}'")
     
     # Log final tool counts for each agent
     logger.info("Final tool registration summary:")
     for agent_name, agent_instance in agent_registry.items():
         tool_count = len(agent_instance.tool_manager.list_tools())
         logger.info(f"Agent '{agent_name}' has {tool_count} tools.")
-
-    # --- PASS 4: SUB-AGENT AUTO-REGISTRATION ---
-    logger.info("Processing sub-agent auto-registrations...")
-    discover_and_register_sub_agents()
-    auto_register_sub_agents()
     
     # Log final sub-agent counts for each agent
     logger.info("Final sub-agent registration summary:")
@@ -249,6 +278,7 @@ async def initialize_app() -> Dict[str, Any]:
     load_modules("agents")
     load_modules("tools")
     load_modules("tools.internal")
+    load_modules("tools.salesforce")
     
     # Process deferred registrations
     process_deferred_registrations(services)

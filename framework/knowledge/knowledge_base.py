@@ -640,6 +640,16 @@ class KnowledgeBase:
             "icon": self.icon,
             "icon_variant": self.icon_variant,
             "icon_color": self.icon_color,
+            # Core search configuration at top level
+            "search_type": self.search_type.value,
+            "top_k": self.top_k,
+            "similarity_threshold": self.similarity_threshold,
+            # Source configuration at top level
+            "source_type": self.source_type,
+            "vector_db_type": self.vector_db_type,
+            "chunk_size": self.chunk_size,
+            "chunk_overlap": self.chunk_overlap,
+            # Capabilities for frontend
             "capabilities": {
                 "search_types": ["semantic", "keyword", "hybrid"],
                 "features": {
@@ -649,17 +659,6 @@ class KnowledgeBase:
                     "hyde": True,
                     "surrounding_chunks": True
                 }
-            },
-            "defaults": {
-                "top_k": self.top_k,
-                "similarity_threshold": self.similarity_threshold,
-                "search_type": self.search_type.value
-            },
-            "configuration": {
-                "source_type": self.source_type,
-                "vector_db_type": self.vector_db_type,
-                "chunk_size": self.chunk_size,
-                "chunk_overlap": self.chunk_overlap
             },
         }
     

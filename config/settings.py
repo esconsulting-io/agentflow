@@ -55,7 +55,7 @@ GLOBAL_KNOWLEDGE_BASES: List[Dict[str, Any]] = [
         "name": "playbook",
         "description": "Company playbook and procedures knowledge base",
         "source_type": "file",
-        "source_paths": ["knowledge_docs/mock_playbook.txt"],
+        "source_paths": ["tests/fixtures/mock_playbook.txt"],
         "vector_db_type": "faiss",
         "collection_name": "playbook_collection",  # Optional, defaults to name if not provided
         "search_type": "hybrid",  # semantic, keyword, hybrid
