@@ -267,6 +267,16 @@ class TestKnowledgeBaseSearchIntegration:
         assert playbook_config['reranker_model'] == "ms-marco-TinyBERT-L-2-v2"
         assert playbook_config['search_type'] == "hybrid"
         
+        # Manually register the global KB since the test doesn't run the full startup process
+        try:
+            # Create and register the KB from the global config
+            kb = KnowledgeBase(**playbook_config)
+            await kb.initialize()
+            await KnowledgeBase.register(kb)
+        except Exception as e:
+            # KB might already be registered, which is fine
+            pass
+        
         # Verify the KB was actually created with these settings
         kb = KnowledgeBase.get('playbook')
         assert kb is not None, "Playbook KB not registered"

@@ -110,6 +110,7 @@ async def list_knowledge_bases():
                 "agents_using": agents_using,
                 "agent_access": agent_access,
                 # Advanced feature flags for frontend
+                "enable_reranking": kb.enable_reranking,
                 "enable_query_rewrite": kb.enable_query_rewriting,
                 "enable_query_expansion": True,  # Always available
                 "enable_hyde": True,  # Always available
@@ -193,6 +194,7 @@ async def get_knowledge_base(id: str = Path(...)):
                 "avg_chunk_size": kb_stats.get("avg_chunk_size", 500)
             },
             # Advanced feature flags for frontend
+            "enable_reranking": kb.enable_reranking,
             "enable_query_rewrite": kb.enable_query_rewriting,
             "enable_query_expansion": True,  # Always available
             "enable_hyde": True,  # Always available

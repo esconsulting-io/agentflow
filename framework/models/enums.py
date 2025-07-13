@@ -18,44 +18,6 @@ class MessageRole(str, Enum):
     TOOL = "tool"
 
 
-# === THREE-FIELD STATUS SYSTEM ===
-
-class ChunkStage(str, Enum):
-    """
-    FIELD 1: Execution Phase - "What phase of execution is this?"
-    Always present on every chunk.
-    """
-    START = "start"        # Beginning execution
-    INPUT = "input"        # Processing input parameters
-    PROGRESS = "progress"  # Working on the task (with updates)
-    RESULT = "result"      # Producing output/response
-    END = "end"           # Wrapping up execution
-
-
-class ChunkState(str, Enum):
-    """
-    FIELD 2: Execution State - "Is it still running?"
-    Always present on every chunk.
-    """
-    PENDING = "pending"      # Waiting to start
-    ACTIVE = "active"        # Currently running
-    COMPLETE = "complete"    # Finished (success or failure)
-    CANCELLED = "cancelled"  # Stopped early by user
-    TIMEOUT = "timeout"      # Ran too long and stopped
-
-
-class ChunkStatus(str, Enum):
-    """
-    FIELD 3: Result Quality - "How did it go?"
-    Only set when there's something to assess.
-    """
-    SUCCESS = "success"      # Worked perfectly
-    WARNING = "warning"      # Worked but had issues
-    ERROR = "error"          # Failed to work
-    PARTIAL = "partial"      # Some parts worked, others didn't
-    NEUTRAL = "neutral"      # No quality assessment yet
-
-
 # === CALL TRACKING ===
 
 class ExecutionType(str, Enum):

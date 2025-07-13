@@ -36,7 +36,6 @@ __all__ = [
     'AgentRequest',
     'ToolRequest',
     'ToolResponse',
-    'AgentInfoResponse',
     'ToolInfoResponse',
     
     # Stream Models - commented out, using Event system
@@ -57,9 +56,6 @@ __all__ = [
     # Enums  
     'MessageRole',
     'ExecutionType', 
-    'ChunkStage',
-    'ChunkState',
-    'ChunkStatus',
     'VisualTreatment',
     'IconVariant',
     'IconColor',

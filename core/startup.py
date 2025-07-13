@@ -3,9 +3,14 @@ Application startup and service initialization.
 """
 import asyncio
 import importlib
+import os
 import pkgutil
 from typing import Dict, Any
 from openai import AsyncOpenAI
+
+# Set tokenizers parallelism before any imports that might use tokenizers
+# This prevents the warning about forking after parallelism has been used
+os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
 from framework.registry import agent_registry, deferred_agent_registrations, deferred_tool_registrations
 from framework.registry import auto_register_sub_agents, discover_and_register_sub_agents

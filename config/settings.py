@@ -146,6 +146,10 @@ DEFAULT_RESEARCH_SYNTHESIS_LLM_CONFIG: Dict[str, Any] = {
 import os
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+# Set tokenizers parallelism before any imports that might use tokenizers
+# This prevents the warning about forking after parallelism has been used
+os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+
 # Load .env file explicitly
 try:
     from dotenv import load_dotenv

@@ -481,4 +481,204 @@ def error_tracker():
                 "warnings": self.warnings
             }
     
-    return ErrorTracker() 
+    return ErrorTracker()
+
+
+@pytest.fixture(scope="function")
+def results():
+    """
+    Provides a unified TestResults fixture for knowledge base tests.
+    
+    This fixture creates a TestResults instance that tracks test progress
+    and results for both fundamental and search feature tests.
+    """
+    import time
+    import logging
+    from typing import Optional
+    
+    class TestResults:
+        """Track test results with logging support and optional performance monitoring"""
+        
+        def __init__(self, logger: logging.Logger):
+            self.passed = 0
+            self.failed = 0
+            self.errors = []
+            self.start_time = time.time()
+            self.current_section = ""
+            self.search_times = []  # For search tests
+            self.logger = logger
+        
+        def start_section(self, section_name: str):
+            self.current_section = section_name
+            self.logger.info(f"\n{'='*60}")
+            self.logger.info(f"🔍 {section_name}")
+            self.logger.info(f"{'='*60}")
+        
+        def test_passed(self, test_name: str, duration: Optional[float] = None):
+            self.passed += 1
+            duration_str = f" ({duration:.3f}s)" if duration else ""
+            self.logger.info(f"✅ {test_name}{duration_str}")
+        
+        def test_failed(self, test_name: str, error: str):
+            self.failed += 1
+            error_msg = f"{self.current_section} - {test_name}: {error}"
+            self.errors.append(error_msg)
+            self.logger.error(f"❌ {test_name}: {error}")
+        
+        def record_search_time(self, search_type: str, duration: float):
+            """Record search performance for search tests"""
+            self.search_times.append((search_type, duration))
+        
+        def summary(self) -> bool:
+            duration = time.time() - self.start_time
+            self.logger.info(f"\n{'='*70}")
+            self.logger.info(f"📊 Knowledge Base Test Summary")
+            self.logger.info(f"{'='*70}")
+            self.logger.info(f"✅ Passed: {self.passed}")
+            self.logger.info(f"❌ Failed: {self.failed}")
+            self.logger.info(f"⏱️  Duration: {duration:.2f}s")
+            self.logger.info(f"📈 Success Rate: {(self.passed/(self.passed+self.failed)*100):.1f}%")
+            
+            if self.search_times:
+                self.logger.info(f"\n⚡ Search Performance:")
+                for search_type, search_duration in self.search_times:
+                    self.logger.info(f"   {search_type}: {search_duration:.3f}s")
+            
+            if self.errors:
+                self.logger.error(f"\n🔍 Errors:")
+                for error in self.errors:
+                    self.logger.error(f"  - {error}")
+            
+            return self.failed == 0
+    
+    # Create logger for the test results
+    logger = logging.getLogger("test_results")
+    logger.setLevel(logging.INFO)
+    
+    # Create console handler if it doesn't exist
+    if not logger.handlers:
+        handler = logging.StreamHandler()
+        formatter = logging.Formatter('%(message)s')
+        handler.setFormatter(formatter)
+        logger.addHandler(handler)
+    
+    return TestResults(logger)
+
+
+@pytest.fixture(scope="function")
+def sample_files():
+    """
+    Provides sample files for knowledge base tests.
+    
+    This fixture returns a list of sample file paths for testing
+    knowledge base functionality.
+    """
+    from pathlib import Path
+    
+    # Test data paths
+    TEST_FILES_DIR = Path(__file__).parent / "fixtures" / "sample_documents"
+    SAMPLE_FILES = ["sample1.txt", "sample2.md", "sample3.txt"]
+    
+    file_paths = []
+    for filename in SAMPLE_FILES:
+        file_path = TEST_FILES_DIR / filename
+        if file_path.exists():
+            file_paths.append(str(file_path.absolute()))
+        else:
+            # Create a minimal sample file if it doesn't exist
+            file_path.parent.mkdir(parents=True, exist_ok=True)
+            file_path.write_text(f"Sample content for {filename}\n\nThis is test content for knowledge base testing.")
+            file_paths.append(str(file_path.absolute()))
+    
+    return file_paths
+
+
+
+
+
+@pytest.fixture(scope="function")
+async def test_kbs(sample_files):
+    """
+    Creates test knowledge bases for search feature testing.
+    
+    This fixture creates semantic, keyword, and hybrid knowledge bases
+    using the sample files for comprehensive search testing.
+    """
+    from agentflow.framework.knowledge.knowledge_base import KnowledgeBase
+    
+    # Create different types of knowledge bases
+    kbs = {}
+    
+    # Semantic search KB
+    kbs["semantic"] = KnowledgeBase(
+        name="test_semantic_search",
+        description="Test semantic search functionality",
+        source_paths=sample_files,
+        search_type="semantic",
+        top_k=5,
+        similarity_threshold=0.3
+    )
+    
+    # Keyword search KB
+    kbs["keyword"] = KnowledgeBase(
+        name="test_keyword_search", 
+        description="Test keyword search functionality",
+        source_paths=sample_files,
+        search_type="keyword",
+        top_k=5,
+        similarity_threshold=0.3
+    )
+    
+    # Hybrid search KB
+    kbs["hybrid"] = KnowledgeBase(
+        name="test_hybrid_search",
+        description="Test hybrid search functionality", 
+        source_paths=sample_files,
+        search_type="hybrid",
+        top_k=5,
+        similarity_threshold=0.3
+    )
+    
+    # Initialize all knowledge bases
+    for kb_type, kb in kbs.items():
+        await kb.initialize()
+    
+    yield kbs
+    
+    # Cleanup
+    try:
+        KnowledgeBase.clear()
+    except:
+        pass
+
+
+@pytest.fixture(scope="function")
+async def kb_search(sample_files):
+    """
+    Creates a specific knowledge base for stats and metadata testing.
+    
+    This fixture creates the exact knowledge base expected by test_stats_metadata
+    with the specific configuration it expects.
+    """
+    from agentflow.framework.knowledge.knowledge_base import KnowledgeBase
+    
+    # Create the specific KB that test_stats_metadata expects
+    kb = KnowledgeBase(
+        name="test_search_final",
+        description="Test search functionality",
+        source_paths=sample_files,
+        search_type="semantic",
+        top_k=3,
+        similarity_threshold=0.3
+    )
+    
+    # Initialize the knowledge base
+    await kb.initialize()
+    
+    yield kb
+    
+    # Cleanup
+    try:
+        KnowledgeBase.clear()
+    except:
+        pass

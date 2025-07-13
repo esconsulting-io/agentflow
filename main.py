@@ -7,6 +7,10 @@ import uuid
 from contextlib import asynccontextmanager
 from typing import List, Union, Dict, Any, Optional
 
+# Set tokenizers parallelism before any imports that might use tokenizers
+# This prevents the warning about forking after parallelism has been used
+os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+
 from fastapi import FastAPI, HTTPException, Path
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse as FastAPIStreamingResponse
