@@ -87,23 +87,46 @@ class ProductionReadinessValidator:
     def __init__(self):
         self.checks: List[ReadinessCheck] = []
         self.start_time = time.time()
+        self.created_agents: List[str] = []  # Track created agents for cleanup
         
         # Setup logging
         logging.basicConfig(level=logging.INFO)
         self.logger = logging.getLogger(__name__)
     
+    def cleanup_test_agents(self):
+        """Clean up agents created during testing to prevent interference with other tests."""
+        try:
+            from framework.registry import agent_registry
+            
+            # Clear the entire registry to ensure clean state
+            agent_registry.clear()
+            
+            # Also clear any services that might have been registered
+            from framework.services import ServiceRegistry
+            ServiceRegistry.clear()
+            
+            self.logger.info(f"Cleaned up test environment - cleared agent registry and services")
+            
+        except Exception as e:
+            self.logger.warning(f"Error during cleanup: {e}")
+    
     async def run_all_checks(self) -> ReadinessReport:
         """Run all production readiness checks."""
         self.logger.info("Starting production readiness validation")
         
-        # Core framework checks
-        await self._check_framework_health()
-        await self._check_core_functionality()
-        await self._check_business_logic()
-        await self._check_error_handling()
-        await self._check_performance()
-        await self._check_integration()
-        await self._check_production_scenarios()
+        try:
+            # Core framework checks
+            await self._check_framework_health()
+            await self._check_core_functionality()
+            await self._check_business_logic()
+            await self._check_error_handling()
+            await self._check_performance()
+            await self._check_integration()
+            await self._check_production_scenarios()
+            
+        finally:
+            # Always clean up after tests, even if they fail
+            self.cleanup_test_agents()
         
         # Generate report
         return self._generate_report()

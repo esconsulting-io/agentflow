@@ -9,7 +9,7 @@ from typing import Dict, Any, Optional, List
 # These can be imported by decorators.py without causing circular imports
 DEFAULT_AGENT_LLM_MODEL = "gpt-4o"
 DEFAULT_AGENT_LLM_TEMPERATURE = 0.1
-# DEFAULT_AGENT_MAX_TOKENS = 2048 # Example: Add if you want a default max_tokens
+DEFAULT_AGENT_MAX_TOKENS = 2048  # Add default max_tokens support
 
 # Timeout and retry configurations
 DEFAULT_TOOL_TIMEOUT = 300  # 5 minutes
@@ -22,12 +22,12 @@ DEFAULT_ENABLE_REFLECTION = False
 DEFAULT_REFLECTION_LLM_MODEL = "gpt-4o"
 DEFAULT_REFLECTION_LLM_TEMPERATURE = 0.0
 DEFAULT_MAX_REFLECTION_ATTEMPTS = 1
-# DEFAULT_REFLECTION_MAX_TOKENS = 1024
+DEFAULT_REFLECTION_MAX_TOKENS = 1024  # Enable reflection max_tokens
 
 DEFAULT_ENABLE_PLANNING = False
 DEFAULT_PLANNING_LLM_MODEL = "gpt-4o"
 DEFAULT_PLANNING_LLM_TEMPERATURE = 0.5
-# DEFAULT_PLANNING_MAX_TOKENS = 768
+DEFAULT_PLANNING_MAX_TOKENS = 768  # Enable planning max_tokens
 
 DEFAULT_ENABLE_REASONING = False
 DEFAULT_REASONING_LLM_MODEL = "gpt-4o"
@@ -85,19 +85,19 @@ GLOBAL_KNOWLEDGE_BASES: List[Dict[str, Any]] = [
 DEFAULT_AGENT_LLM_CONFIG: Dict[str, Any] = { # Added type hint
     "model": DEFAULT_AGENT_LLM_MODEL,
     "temperature": DEFAULT_AGENT_LLM_TEMPERATURE,
-    # "max_tokens": DEFAULT_AGENT_MAX_TOKENS, # Uncomment if using
+    "max_tokens": DEFAULT_AGENT_MAX_TOKENS,  # Include max_tokens support
 }
 
 DEFAULT_REFLECTION_LLM_CONFIG: Dict[str, Any] = { # Added type hint
     "model": DEFAULT_REFLECTION_LLM_MODEL,
     "temperature": DEFAULT_REFLECTION_LLM_TEMPERATURE,
-    # "max_tokens": DEFAULT_REFLECTION_MAX_TOKENS, # Uncomment if using
+    "max_tokens": DEFAULT_REFLECTION_MAX_TOKENS,  # Include max_tokens support
 }
 
 DEFAULT_PLANNING_LLM_CONFIG: Dict[str, Any] = { # Added type hint
     "model": DEFAULT_PLANNING_LLM_MODEL,
     "temperature": DEFAULT_PLANNING_LLM_TEMPERATURE,
-    # "max_tokens": DEFAULT_PLANNING_MAX_TOKENS, # Uncomment if using
+    "max_tokens": DEFAULT_PLANNING_MAX_TOKENS,  # Include max_tokens support
 }
 
 DEFAULT_REASONING_LLM_CONFIG: Dict[str, Any] = {

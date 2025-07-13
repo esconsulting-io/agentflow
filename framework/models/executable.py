@@ -31,10 +31,9 @@ class EventMetadata:
     """Metadata for events."""
     
     def __init__(self, icon: Optional[str] = None, display_name: Optional[str] = None, 
-                 type: Optional[str] = None, description: Optional[str] = None):
+                 description: Optional[str] = None):
         self.icon = icon
         self.display_name = display_name
-        self.type = type
         self.description = description
 
 class ExecutionContext:
@@ -374,7 +373,6 @@ class Executable(ABC):
             metadata=metadata or EventMetadata(
                 icon=self.icon,
                 display_name=self.name,
-                type=self.role.value,
                 description=self.description
             ),
             conversation_id=conversation_id,

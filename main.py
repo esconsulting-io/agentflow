@@ -6,6 +6,7 @@ import time
 import uuid
 from contextlib import asynccontextmanager
 from typing import List, Union, Dict, Any, Optional
+from pydantic import BaseModel, Field
 
 # Set tokenizers parallelism before any imports that might use tokenizers
 # This prevents the warning about forking after parallelism has been used
@@ -84,6 +85,21 @@ except ImportError:
 
 # Get the enhanced logger
 logger = get_logger()
+
+# =============================================================================
+# PYDANTIC MODELS
+# =============================================================================
+
+class AgentCreationRequest(BaseModel):
+    """Request model for creating new agents."""
+    name: str
+    description: Optional[str] = None
+    icon: Optional[str] = None
+    llm_config: Optional[Dict[str, Any]] = None
+    enable_retrieval: bool = True
+    enable_planning: bool = True
+    enable_reasoning: bool = True
+    enable_reflection: bool = True
 
 # =============================================================================
 # AGENT REGISTRY WITH UUID SUPPORT
@@ -178,7 +194,6 @@ def create_sse_response(event_generator) -> FastAPIStreamingResponse:
                         "metadata": {
                             "icon": event.metadata.icon if event.metadata else None,
                             "display_name": event.metadata.display_name if event.metadata else None,
-                            "type": event.metadata.type if event.metadata else None,
                             "description": event.metadata.description if event.metadata else None,
                         } if event.metadata else None
                     }
@@ -567,26 +582,19 @@ async def list_agents():
 
 @app.post("/agents")
 async def create_agent(
-    name: str,
-    description: Optional[str] = None,
-    icon: Optional[str] = None,
-    llm_config: Optional[Dict[str, Any]] = None,
-    enable_retrieval: bool = True,
-    enable_planning: bool = True,
-    enable_reasoning: bool = True,
-    enable_reflection: bool = True,
+    agent_request: AgentCreationRequest,
 ):
     """Create a new agent."""
     try:
         agent = Agent(
-            name=name,
-            description=description,
-            icon=icon,
-            llm_config=llm_config,
-            enable_retrieval=enable_retrieval,
-            enable_planning=enable_planning,
-            enable_reasoning=enable_reasoning,
-            enable_reflection=enable_reflection,
+            name=agent_request.name,
+            description=agent_request.description,
+            icon=agent_request.icon,
+            llm_config=agent_request.llm_config,
+            enable_retrieval=agent_request.enable_retrieval,
+            enable_planning=agent_request.enable_planning,
+            enable_reasoning=agent_request.enable_reasoning,
+            enable_reflection=agent_request.enable_reflection,
         )
         
         agent_id = agent_registry.register(agent)
@@ -820,7 +828,6 @@ async def chat(
                         "metadata": {
                             "icon": event.metadata.icon if event.metadata else None,
                             "display_name": event.metadata.display_name if event.metadata else None,
-                            "type": event.metadata.type if event.metadata else None,
                             "description": event.metadata.description if event.metadata else None,
                         } if event.metadata else None
                     })

@@ -217,6 +217,37 @@ Our comprehensive test suite validates that AgentFlow is ready for production us
 
 ## 🛠️ **Development Workflow**
 
+### **Enhanced Test Runner Features**
+The test runner now provides comprehensive failure analysis and debugging capabilities:
+
+#### **Detailed Failure Reporting**
+```bash
+# Run tests with enhanced error reporting
+python3 tests/run_tests.py --api --verbose
+
+# Output includes:
+# - Exact test method and file that failed
+# - Specific error messages and status codes
+# - Duration and performance metrics
+# - Instructions for rerunning failed tests
+```
+
+#### **Individual Test Rerun Capability**
+```bash
+# Rerun specific failed tests
+python3 tests/run_tests.py --api            # API endpoint tests only
+python3 tests/run_tests.py --salesforce     # Salesforce integration only
+python3 tests/run_tests.py --api --salesforce  # Multiple specific categories
+
+# The runner automatically provides rerun commands for failed tests
+```
+
+#### **Test Isolation & Cleanup**
+- **Automatic Cleanup**: All tests now properly clean up after themselves
+- **No State Interference**: Tests run independently without affecting each other
+- **Unique Identifiers**: Tests use timestamps to avoid naming conflicts
+- **Registry Management**: Agent and service registries are properly cleared between tests
+
 ### **Test Runner Options**
 ```bash
 # Run specific test categories
@@ -225,7 +256,14 @@ python3 tests/run_tests.py --mock           # Mock integration tests
 python3 tests/run_tests.py --openai         # OpenAI integration tests  
 python3 tests/run_tests.py --salesforce     # Salesforce delegation tests
 python3 tests/run_tests.py --api            # API endpoint tests
+python3 tests/run_tests.py --core           # Knowledge base fundamentals
+python3 tests/run_tests.py --search         # Search features tests
+python3 tests/run_tests.py --kb             # Knowledge base integration
 python3 tests/run_tests.py --all            # All test categories
+
+# Enhanced options
+python3 tests/run_tests.py --verbose        # Detailed output
+python3 tests/run_tests.py --save-results   # Save results to JSON file
 ```
 
 ### **Daily Development**
@@ -235,14 +273,44 @@ python3 tests/test_integration_mock.py        # Fast feedback (~20s)
 
 # Validate with real API before commits  
 python3 tests/test_production_readiness.py    # Production check (~35s)
+
+# Test specific functionality
+python3 tests/run_tests.py --api            # API validation (~20s)
 ```
 
 ### **Pre-Deployment Validation**
 ```bash
 # Complete validation suite
-python3 tests/run_tests.py --all              # All tests (~5min)
+python3 tests/run_tests.py --all              # All tests (~3min)
 
-# Expected: All tests passing
+# Expected: All tests passing with detailed summary
+```
+
+### **Debugging Failed Tests**
+When tests fail, the enhanced runner provides:
+
+1. **Exact Failure Location**: File, test method, and line number
+2. **Detailed Error Information**: Status codes, error messages, and context
+3. **Rerun Instructions**: Specific commands to rerun only the failed tests
+4. **Performance Metrics**: Duration and timing information
+
+Example failure output:
+```
+🔍 DETAILED FAILURE ANALYSIS
+================================================================================
+1. API Endpoint Tests
+   Category: api
+   Command: python3 tests/api/test_api_comprehensive.py
+   Exit Code: 1
+   Duration: 19.7s
+   Specific Failures:
+      1. POST /agents -> 500 (7ms)
+         Expected: Success (200)
+         Actual: Status 500
+
+🔄 TO RERUN FAILED TESTS:
+================================================================================
+   python tests/run_tests.py --api
 ```
 
 ### **Adding New Tests**
@@ -251,14 +319,7 @@ python3 tests/run_tests.py --all              # All tests (~5min)
 3. **Integration scenarios**: Add to appropriate integration test file
 4. **Production checks**: Add to `test_production_readiness.py`
 
-### **Debugging Failed Tests**
-```bash
-# Run specific test with verbose output
-python3 tests/test_integration_openai.py --verbose
-
-# Check server logs for API test failures
-tail -f server.log
-```
+**Important**: All new tests must include proper cleanup logic to prevent interference with other tests.
 
 ## 📈 **Performance & Optimization**
 

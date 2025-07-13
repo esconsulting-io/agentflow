@@ -658,6 +658,26 @@ async def main():
         print(f"   Core functionality validated in {total_duration:.1f}s")
         return True
 
+def cleanup_test_environment():
+    """Clean up test environment to prevent interference with other tests."""
+    try:
+        # Clear services
+        from framework.services import ServiceRegistry
+        ServiceRegistry.clear()
+        
+        # Clear agent registry
+        from framework.registry import agent_registry
+        agent_registry.clear()
+        
+        print("🧹 Test environment cleaned up successfully")
+        
+    except Exception as e:
+        print(f"⚠️  Warning during cleanup: {e}")
+
 if __name__ == "__main__":
-    success = asyncio.run(main())
+    try:
+        success = asyncio.run(main())
+    finally:
+        # Always clean up, even if tests fail
+        cleanup_test_environment()
     exit(0 if success else 1) 

@@ -1089,5 +1089,25 @@ async def main():
     print("   • Streaming modes ✅")
     print("\n🎉 Mock functionality tests completed!")
 
+def cleanup_test_environment():
+    """Clean up test environment to prevent interference with other tests."""
+    try:
+        # Clear services
+        from framework.services import ServiceRegistry
+        ServiceRegistry.clear()
+        
+        # Clear agent registry
+        from framework.registry import agent_registry
+        agent_registry.clear()
+        
+        print("🧹 Test environment cleaned up successfully")
+        
+    except Exception as e:
+        print(f"⚠️  Warning during cleanup: {e}")
+
 if __name__ == "__main__":
-    asyncio.run(main()) 
+    try:
+        asyncio.run(main())
+    finally:
+        # Always clean up, even if tests fail
+        cleanup_test_environment() 

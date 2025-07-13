@@ -328,7 +328,6 @@ def create_event_stream_response(event_generator):
                         "metadata": {
                             "icon": event.metadata.icon if event.metadata else None,
                             "display_name": event.metadata.display_name if event.metadata else None,
-                            "type": event.metadata.type if event.metadata else None,
                             "description": event.metadata.description if event.metadata else None,
                         } if event.metadata else None
                     }
@@ -365,7 +364,6 @@ async def collect_events_to_json(event_generator):
                         "metadata": {
                             "icon": event.metadata.icon if event.metadata else None,
                             "display_name": event.metadata.display_name if event.metadata else None,
-                            "type": event.metadata.type if event.metadata else None,
                             "description": event.metadata.description if event.metadata else None,
                         } if event.metadata else None
                     })

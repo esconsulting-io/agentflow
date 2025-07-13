@@ -277,7 +277,7 @@ class ComprehensiveAPITests:
             "enable_retrieval": True
         }
         
-        result = self.client.post("/agents", params=agent_data)
+        result = self.client.post("/agents", json=agent_data)
         print_result(result)
         self.record_result(result)
         
@@ -631,7 +631,7 @@ class ComprehensiveAPITests:
         
         # Test 3: Missing required parameters
         print_test("Missing required parameters")
-        result = self.client.post("/agents", params={})  # Missing required fields
+        result = self.client.post("/agents", json={})  # Missing required fields
         print_result(result, "Should return 422 for missing parameters", expected_status=422)
         self.record_result(result, expected_status=422)
         
@@ -741,8 +741,10 @@ class ComprehensiveAPITests:
         
         # Test 1: Valid schema for agent creation
         print_test("Valid agent creation schema")
+        # Use timestamp to ensure unique names
+        unique_suffix = str(int(time.time() * 1000))[-6:]  # Last 6 digits of timestamp
         valid_agent_data = {
-            "name": "SchemaTestAgent",
+            "name": f"SchemaTestAgent_{unique_suffix}",
             "description": "Agent for schema validation testing",
             "enable_planning": True,
             "enable_reasoning": False,
@@ -755,33 +757,30 @@ class ComprehensiveAPITests:
             }
         }
         
-        result = self.client.post("/agents", params=valid_agent_data)
+        result = self.client.post("/agents", json=valid_agent_data)
         print_result(result, "Should accept valid agent schema")
         self.record_result(result)
         
+        # Store the created agent ID for cleanup
+        schema_test_agent_id = None
+        if result.success and result.response_data:
+            schema_test_agent_id = result.response_data.get('id')
+        
         # Test 2: Invalid schema - missing required fields
         print_test("Invalid schema - missing required fields")
-        invalid_agent_data = {
-            "description": "Agent missing name field"
-            # Missing required 'name' field
-        }
-        
-        result = self.client.post("/agents", params=invalid_agent_data)
+        result = self.client.post("/agents", json={})  # Missing required fields
         print_result(result, "Should return 422 for missing required fields", expected_status=422)
         self.record_result(result, expected_status=422)
         
         # Test 3: Invalid schema - wrong data types
         print_test("Invalid schema - wrong data types")
         wrong_type_data = {
-            "name": "TestAgent",
-            "description": "Test agent",
-            "enable_planning": "not_a_boolean",  # Should be boolean
-            "llm_config": {
-                "temperature": "not_a_number"  # Should be number
-            }
+            "name": 123,  # Should be string
+            "description": ["invalid", "type"],  # Should be string
+            "enable_planning": "not_boolean"  # Should be boolean
         }
         
-        result = self.client.post("/agents", params=wrong_type_data)
+        result = self.client.post("/agents", json=wrong_type_data)
         print_result(result, "Should return 422 for wrong data types", expected_status=422)
         self.record_result(result, expected_status=422)
         
@@ -805,6 +804,13 @@ class ComprehensiveAPITests:
             
             print_result(result, "Response should contain all required fields")
             self.record_result(result)
+        
+        # Clean up the schema test agent
+        if schema_test_agent_id:
+            print_test("Cleanup schema test agent")
+            cleanup_result = self.client.delete(f"/agent/{schema_test_agent_id}")
+            print_result(cleanup_result, "Should successfully delete schema test agent")
+            # Don't record this result in stats as it's cleanup
         
         return True
     
