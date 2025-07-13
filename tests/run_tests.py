@@ -41,6 +41,8 @@ def main():
                        help="Run mock integration tests only")
     parser.add_argument("--openai", action="store_true", 
                        help="Run OpenAI integration tests only")
+    parser.add_argument("--salesforce", action="store_true",
+                       help="Run Salesforce integration tests")
     parser.add_argument("--api", action="store_true",
                        help="Run API endpoint tests")
     parser.add_argument("--core", action="store_true",
@@ -112,6 +114,13 @@ def main():
             total_count += 1
             if run_command(["python3", "tests/test_integration_openai.py"],
                           "OpenAI Integration Tests"):
+                success_count += 1
+        
+        # Salesforce integration tests
+        if args.salesforce or args.all:
+            total_count += 1
+            if run_command(["python3", "-m", "pytest", "tests/test_salesforce_integration.py", "-v"],
+                          "Salesforce Integration Tests"):
                 success_count += 1
         
         # API tests

@@ -22,7 +22,8 @@ class ToolManager:
         Args:
             agent_name: The name of the agent this manager belongs to (for logging).
         """
-        self._tools: dict[str, Tool] = {}
+        self._tools_by_id: dict[str, Tool] = {}  # Primary storage by ID
+        self._tools_by_name: dict[str, Tool] = {}  # Secondary index by name for backward compatibility
         self.agent_name = agent_name
         self.logger = logger
 
@@ -38,11 +39,18 @@ class ToolManager:
             raise TypeError(f"Expected a Tool instance, got {type(tool_instance)}")
 
         tool_name = tool_instance.name
+        tool_id = tool_instance.id
 
         try:
-            self._tools[tool_name] = tool_instance
+            # Store by ID (primary storage)
+            self._tools_by_id[tool_id] = tool_instance
+            
+            # Store by name (secondary index - may overwrite if same name)
+            # This maintains backward compatibility for name-based lookups
+            self._tools_by_name[tool_name] = tool_instance
+            
             self.logger.debug(
-                f"Tool '{tool_name}' ({tool_instance.role}) registered with agent '{self.agent_name}'. Schema: {tool_instance.args_schema.__name__ if tool_instance.args_schema else 'None'}",
+                f"Tool '{tool_name}' (ID: {tool_id}, Role: {tool_instance.role}) registered with agent '{self.agent_name}'. Schema: {tool_instance.args_schema.__name__ if tool_instance.args_schema else 'None'}",
                 agent=self.agent_name,
                 tool=tool_name
             )
@@ -71,12 +79,12 @@ class ToolManager:
                     "group": tool.group,
                     "icon": tool.icon,
                 }
-                for tool in self._tools.values()
+                for tool in self._tools_by_id.values()
             ]
         elif format == "names":
-            return list(self._tools.keys())
+            return list(self._tools_by_name.keys())
         elif format == "objects":
-            return list(self._tools.values())
+            return list(self._tools_by_id.values())
         else:
             raise ValueError(f"Unsupported format for list_tools: {format}")
 
@@ -107,14 +115,15 @@ class ToolManager:
 
     def get_tool(self, tool_name: str) -> Tool | None:
         """Retrieves a registered tool instance by name."""
-        return self._tools.get(tool_name)
+        return self._tools_by_name.get(tool_name)
     
     def get_tool_by_id(self, tool_id: str) -> Tool | None:
         """Retrieves a registered tool instance by ID."""
-        for tool in self._tools.values():
-            if tool.id == tool_id:
-                return tool
-        return None
+        return self._tools_by_id.get(tool_id)
+    
+    def has_tool_id(self, tool_id: str) -> bool:
+        """Check if a tool with the given ID is already registered."""
+        return self.get_tool_by_id(tool_id) is not None
     
     def get_tool_by_identifier(self, identifier: str) -> Tool | None:
         """
@@ -137,7 +146,7 @@ class ToolManager:
 
     def get_openai_tools(self) -> list[dict[str, Any]]:
         """Returns the list of tools formatted for OpenAI API."""
-        return [tool.get_tool_definition() for tool in self._tools.values()]
+        return [tool.get_tool_definition() for tool in self._tools_by_id.values()]
 
     def remove_tool(self, tool_name: str) -> bool:
         """
@@ -153,8 +162,10 @@ class ToolManager:
             ToolError: If tool removal fails for any reason
         """
         try:
-            if tool_name in self._tools:
-                removed_tool = self._tools.pop(tool_name)
+            if tool_name in self._tools_by_name:
+                removed_tool = self._tools_by_name.pop(tool_name)
+                # Also remove from ID-based storage
+                self._tools_by_id.pop(removed_tool.id, None)
                 self.logger.debug(
                     f"Tool '{tool_name}' removed from agent '{self.agent_name}'",
                     agent=self.agent_name,
@@ -180,5 +191,5 @@ class ToolManager:
 
     @property
     def tools(self) -> dict[str, Tool]:
-        """Returns the dictionary of registered tools."""
-        return self._tools
+        """Returns the dictionary of registered tools (by name for backward compatibility)."""
+        return self._tools_by_name

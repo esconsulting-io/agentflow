@@ -242,10 +242,10 @@ def process_deferred_registrations(services: Dict[str, Any]) -> None:
                 logger.warning(f"Target agent '{target_agent_name}' not found for new tool '{tool_info['tool_instance'].name}'. Skipping.")
                 continue
             
-            # Check for duplicate tools before registering
-            existing_tools = target_agent.tool_manager.list_tools(format="names")
-            if tool_info['tool_instance'].name in existing_tools:
-                logger.info(f"Skipping duplicate tool '{tool_info['tool_instance'].name}' for agent '{target_agent_name}'")
+            # Check for duplicate tools before registering (using tool ID)
+            tool_instance = tool_info['tool_instance']
+            if target_agent.tool_manager.has_tool_id(tool_instance.id):
+                logger.info(f"Skipping duplicate tool '{tool_instance.name}' (ID: {tool_instance.id}) for agent '{target_agent_name}'")
                 continue
             
             target_agent.register_tool(tool_info['tool_instance'])

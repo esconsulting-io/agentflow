@@ -331,9 +331,12 @@ class Agent(Executable):
         if not hasattr(tool, 'name') or not tool.name:
             raise ValueError(f"Tool must have a name: {tool}")
         
-        # Check for duplicates in ToolManager
-        if self.tool_manager.get_tool(tool.name) is not None:
-            raise ValueError(f"Duplicate tool name: Tool '{tool.name}' is already registered for agent '{self.name}'.")
+        if not hasattr(tool, 'id') or not tool.id:
+            raise ValueError(f"Tool must have an ID: {tool}")
+        
+        # Check for duplicates using tool ID (allows same-named tools with different IDs)
+        if self.tool_manager.has_tool_id(tool.id):
+            raise ValueError(f"Duplicate tool ID: Tool with ID '{tool.id}' is already registered for agent '{self.name}'.")
         
         # Register in ToolManager only (consolidated registry)
         self.tool_manager.register_tool(tool)
@@ -379,11 +382,34 @@ class Agent(Executable):
             from ..models.enums import ExecutionType
             
             # Create a tool wrapper for the sub-agent
-            def sub_agent_tool_wrapper(**kwargs):
+            async def sub_agent_tool_wrapper(**kwargs):
                 """Wrapper to call sub-agent as a tool."""
-                # This will be called by the tool executor
-                # The actual execution happens in _execute_tool_calls
-                return kwargs
+                # Extract parameters from kwargs
+                message = kwargs.get('message', '')
+                additional_context = kwargs.get('additional_context', '')
+                
+                # Remove message and additional_context from kwargs to avoid duplicate arguments
+                filtered_kwargs = {k: v for k, v in kwargs.items() if k not in ['message', 'additional_context']}
+                
+                # Execute the sub-agent using execute_as_tool
+                result_events = []
+                async for event in agent.execute_as_tool(
+                    message=message,
+                    additional_context=additional_context,
+                    **filtered_kwargs
+                ):
+                    result_events.append(event)
+                
+                # Return the final result from the last event
+                if result_events:
+                    final_event = result_events[-1]
+                    if hasattr(final_event, 'content') and isinstance(final_event.content, dict):
+                        return final_event.content.get('result', '')
+                
+                return f"Sub-agent {agent.name} completed execution"
+            
+            # Get the tool schema from the sub-agent
+            tool_schema = agent.tool_schema
             
             # Create tool instance
             sub_agent_tool = Tool(
@@ -391,7 +417,7 @@ class Agent(Executable):
                 name=agent.name,
                 description=agent.description or f"Sub-agent: {agent.name}",
                 callable_type=ExecutionType.SUB_AGENT,
-                args_schema=agent.tool_schema,
+                args_schema=tool_schema,
                 sub_agent_instance=agent  # Store reference to the sub-agent instance
             )
             
@@ -1037,6 +1063,11 @@ class Agent(Executable):
                                 isinstance(event.content, str) and
                                 event.content.strip()):
                                 sub_agent_result += event.content
+                            elif event.type == EventType.END and isinstance(event.content, dict):
+                                # Get the final result from the END event
+                                final_result = event.content.get('result', '')
+                                if final_result and isinstance(final_result, str):
+                                    sub_agent_result = final_result
                             elif event.type == EventType.ERROR:
                                 sub_agent_result = f"Sub-agent {tool_name} failed with error (see event stream)"
                         

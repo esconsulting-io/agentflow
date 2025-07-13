@@ -340,8 +340,13 @@ class Tool(Executable):
         else:
             self._is_async = False
         
-        # Generate enhanced schema from function signature
-        self.args_schema = self._generate_enhanced_schema()
+        # Use provided schema or generate from function signature
+        provided_schema = kwargs.get('args_schema')
+        if provided_schema is not None:
+            self.args_schema = provided_schema
+        else:
+            # Generate enhanced schema from function signature
+            self.args_schema = self._generate_enhanced_schema()
         
         # Setup retry configuration
         self._retry_config = self._setup_retry_config()

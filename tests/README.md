@@ -20,6 +20,7 @@ tests/
 ├── 🧪 CORE TEST SUITE
 ├── test_integration_openai.py          # OpenAI integration tests (8 tests, ~2min)
 ├── test_integration_mock.py            # Mock service integration tests (~20s)
+├── test_salesforce_integration.py      # Salesforce sub-agent delegation tests (7 tests, ~15s)
 ├── test_production_readiness.py        # Production readiness validation (7 checks)
 ├── run_tests.py                        # Centralized test runner
 ├── 
@@ -58,6 +59,9 @@ python3 tests/test_integration_openai.py
 
 # Mock integration tests (~20 seconds)  
 python3 tests/test_integration_mock.py
+
+# Salesforce sub-agent delegation tests (~15 seconds)
+python3 -m pytest tests/test_salesforce_integration.py -v
 ```
 
 ### **API Tests** (Requires running server)
@@ -114,6 +118,18 @@ python3 tests/core/test_search_features.py
 - **Complete coverage**: All framework components and scenarios
 
 **Speed**: ~20 seconds | **Dependencies**: None
+
+#### **Salesforce Integration** (`test_salesforce_integration.py`)
+**Purpose**: Critical Salesforce sub-agent delegation testing
+
+- **7 comprehensive tests** covering sub-agent delegation functionality
+- **Parameter validation**: Tests correct and incorrect parameter handling
+- **End-to-end delegation**: MasterAgent → SalesforceAgent → Salesforce tools
+- **ID-based deduplication**: Validates tool uniqueness by ID instead of name
+- **Real vs mock comparison**: Tests both direct calls and delegation
+- **Regression prevention**: Catches delegation issues that broke previously
+
+**Speed**: ~15 seconds | **Dependencies**: Framework only (Salesforce credentials optional)
 
 ### 3. **🌐 API Tests** (`api/test_api_comprehensive.py`)
 **Purpose**: HTTP interface and endpoint validation
@@ -186,6 +202,7 @@ Our comprehensive test suite validates that AgentFlow is ready for production us
 | **Production Readiness** | ✅ PASS | 7 checks | ~35s | Critical functionality |
 | **OpenAI Integration** | ✅ PASS | 8 tests | ~2min | Real API integration |
 | **Mock Integration** | ✅ PASS | Multiple | ~20s | Complete framework |
+| **Salesforce Integration** | ✅ PASS | 7 tests | ~15s | Sub-agent delegation |
 | **API Endpoints** | ✅ PASS | 38 requests | ~20s | HTTP interface |
 | **Core Framework** | ✅ PASS | 18+ tests | <30s | Framework components |
 
@@ -199,6 +216,17 @@ Our comprehensive test suite validates that AgentFlow is ready for production us
 - **Environment Validation**: Tests check for required services and configurations
 
 ## 🛠️ **Development Workflow**
+
+### **Test Runner Options**
+```bash
+# Run specific test categories
+python3 tests/run_tests.py --production      # Production readiness only
+python3 tests/run_tests.py --mock           # Mock integration tests
+python3 tests/run_tests.py --openai         # OpenAI integration tests  
+python3 tests/run_tests.py --salesforce     # Salesforce delegation tests
+python3 tests/run_tests.py --api            # API endpoint tests
+python3 tests/run_tests.py --all            # All test categories
+```
 
 ### **Daily Development**
 ```bash
@@ -238,6 +266,7 @@ tail -f server.log
 - **Production Readiness**: 35 seconds (7 critical checks)
 - **OpenAI Integration**: 2 minutes (8 comprehensive tests)  
 - **Mock Integration**: 20 seconds (comprehensive framework tests)
+- **Salesforce Integration**: 15 seconds (7 delegation tests)
 - **API Tests**: 20 seconds (38 endpoint requests)
 - **Core Tests**: <30 seconds (framework components)
 
