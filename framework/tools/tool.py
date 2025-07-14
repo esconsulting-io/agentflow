@@ -794,16 +794,33 @@ class Tool(Executable):
             logger.error(f"Tool '{self.name}' execution failed: {e}")
             # Re-raise the exception to let the caller handle it
             raise
-        
-        # Emit result
-        yield Event.delta(
-            call_id=context.call_id,
-            content=result,
-            parent_call_id=context.parent_call_id,
-            root_call_id=context.root_call_id,
-            metadata=context.metadata
-        )
 
+        # If the wrapped function returned an async generator, stream it
+        if inspect.isasyncgen(result):
+            last_chunk = None
+            async for chunk in result:
+                last_chunk = chunk
+                yield Event.delta(
+                    call_id=context.call_id,
+                    content=chunk,
+                    parent_call_id=context.parent_call_id,
+                    root_call_id=context.root_call_id,
+                    metadata=context.metadata,
+                )
+            # After streaming all chunks, emit summary end delta if needed
+            if last_chunk is not None:
+                # The Executable runner will concatenate/aggregate deltas; we don't need extra handling.
+                pass
+        else:
+            # Emit single result
+            yield Event.delta(
+                call_id=context.call_id,
+                content=result,
+                parent_call_id=context.parent_call_id,
+                root_call_id=context.root_call_id,
+                metadata=context.metadata
+            )
+    
     def to_dict(self) -> Dict[str, Any]:
         """
         Convert tool to dictionary with metadata.
