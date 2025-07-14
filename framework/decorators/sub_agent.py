@@ -299,7 +299,7 @@ def create_sub_agent_wrapper(sub_agent_class: Type, master_agent_name: str) -> C
             parent_call_id=parent_call_id,
             root_call_id=kwargs.get('root_call_id', call_id),
             stream=True,
-            verbose=False,
+            verbose=True,  # Default to True for consistency with tools
             conversation_id=conversation_id or "temp",
             message_id=message_id or "temp"
         )

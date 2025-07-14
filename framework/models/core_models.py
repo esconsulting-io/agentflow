@@ -55,6 +55,7 @@ class AgentRequest(BaseModel):
     enabled_tools: List[str] = []
     history: List[HistoryMessage] = []
     stream: bool = True
+    verbose: bool = False  # Control start event emission
     context: Optional[Dict[str, Any]] = None
     conversation_id: str  # Required for conversation tracking
     error: Optional[Dict[str, Any]] = None

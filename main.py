@@ -803,7 +803,7 @@ async def chat(
         event_generator = master_agent.run(
             input=agent_request.message,
             stream=agent_request.stream,
-            verbose=False,
+            verbose=agent_request.verbose,  # Use verbose from request instead of hardcoded False
             conversation_id=conversation_id,
             message_id=message_id,
             conversation_history=conversation_history,

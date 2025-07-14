@@ -49,6 +49,12 @@ def safe_json_serialize(obj):
     if obj is None:
         return None
     
+    # Handle basic JSON-serializable containers first
+    if isinstance(obj, dict):
+        return {k: safe_json_serialize(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple, set)):
+        return [safe_json_serialize(item) for item in obj]
+    
     # Handle async generators and other async objects
     if inspect.isasyncgen(obj):
         return f"<async_generator: {type(obj).__name__}>"

@@ -798,7 +798,7 @@ class Agent(Executable):
             parent_call_id=context.call_id,
             root_call_id=context.root_call_id,
             stream=context.stream,
-            verbose=context.verbose,
+            verbose=context.verbose,  # Use same verbose setting as parent agent
             conversation_id=context.conversation_id,
             message_id=context.message_id,
             conversation_history=conversation_history
@@ -995,7 +995,7 @@ class Agent(Executable):
                             stream=context.stream,
                             conversation_id=context.conversation_id,
                             message_id=context.message_id,
-                            verbose=True
+                            verbose=context.verbose  # Use same verbose setting as sub-agents
                         ):
                             # Put event in queue for streaming to client
                             await event_queue.put(event)
@@ -1045,12 +1045,12 @@ class Agent(Executable):
                     async def execute_sub_agent_with_retry():
                         sub_agent_result = ""
                         async for event in sub_agent.run(
-                            input=message,
+                            input=tool_call["function"]["arguments"],  # Pass full JSON like tools for consistent start events
                             call_id=tool_call_id,  # Use OpenAI's call ID directly
                             parent_call_id=context.call_id,
                             root_call_id=context.root_call_id,
                             stream=context.stream,
-                            verbose=context.verbose,
+                            verbose=context.verbose,  # Use same verbose setting as parent agent
                             conversation_id=context.conversation_id,
                             message_id=context.message_id,
                             conversation_history=context.conversation_history

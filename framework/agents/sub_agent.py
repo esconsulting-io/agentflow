@@ -358,7 +358,7 @@ class SubAgent(Agent):
                 parent_call_id=parent_call_id,
                 root_call_id=kwargs.get('root_call_id', call_id),
                 stream=True,
-                verbose=kwargs.get('verbose', False),
+                verbose=kwargs.get('verbose', True),  # Default to True for consistency with tools
                 conversation_id=conversation_id,
                 message_id=message_id,
                 conversation_history=conversation_history
@@ -398,6 +398,46 @@ class SubAgent(Agent):
         """Get the registration metadata for this sub-agent."""
         return self._registration_metadata
     
+    async def _do(self, input: str, context: ExecutionContext, **kwargs) -> AsyncIterator[Event]:
+        """
+        Override Agent's _do method to handle JSON input arguments.
+        
+        Sub-agents can receive either:
+        1. JSON string (when called as tools) - parse to extract message and context
+        2. Plain string (when called directly) - use as message directly
+        
+        Args:
+            input: Either JSON string with tool arguments or plain message string
+            context: Execution context
+            **kwargs: Additional arguments passed to parent _do method
+            
+        Yields:
+            Events from sub-agent execution
+        """
+        # Try to parse input as JSON (tool call format)
+        message = input
+        additional_context = ""
+        
+        if isinstance(input, str) and input.strip().startswith('{'):
+            try:
+                import json
+                args = json.loads(input)
+                if isinstance(args, dict):
+                    # Extract message and additional context from JSON arguments
+                    message = args.get("message", "")
+                    additional_context = args.get("additional_context", "")
+                    
+                    # Combine message and context for processing
+                    if additional_context.strip():
+                        message = f"{message}\n\n{additional_context}"
+            except json.JSONDecodeError:
+                # If JSON parsing fails, treat as plain string message
+                pass
+        
+        # Call parent _do method with the processed message
+        async for event in super()._do(message, context, **kwargs):
+            yield event
+
     def to_dict(self) -> Dict[str, Any]:
         """
         Convert sub-agent to dictionary with metadata.
