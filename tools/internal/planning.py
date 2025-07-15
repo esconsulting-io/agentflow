@@ -34,12 +34,28 @@ async def planning(
 ) -> AsyncGenerator[Any, None]:
     """Generate a structured plan for complex queries with detailed progress tracking."""
     
-    # Get agent for planning configuration
+    # -----------------------------------------------------------------------------
+    # Resolve target agent
+    # -----------------------------------------------------------------------------
+    # Registry and settings import
     from framework.registry import agent_registry
+    from config.settings import settings
+
+    # Attempt to resolve the agent explicitly specified in the call (if any)
     agent = agent_registry.get(agent_name) if agent_name else None
-    
-    # Note: Capability enable/disable settings only affect automatic execution in base_agent.py
-    # When tools are called directly by LLM, they should always be available
+
+    # Fallback 1 → MASTER_AGENT_NAME from settings (allows env override)
+    if not agent and settings and settings.MASTER_AGENT_NAME in agent_registry:
+        agent = agent_registry.get(settings.MASTER_AGENT_NAME)
+
+    # Fallback 2 → If exactly one agent is registered, use that (helpful in unit tests or minimal setups)
+    if not agent and len(agent_registry) == 1:
+        agent = next(iter(agent_registry.values()))
+
+    # Abort if we still don't have an agent reference
+    # Note: Capability enable/disable settings only affect automatic execution in
+    # base_agent.py. When tools are called directly (e.g. via API) they should
+    # always be available, so surfacing a clear error here is important.
     if not agent:
         yield {"error": "No agent available for planning"}
         return
@@ -95,11 +111,17 @@ async def planning(
         stream=True
     )
     
-    # Stream and collect response with intelligent content extraction
-    response_content = ""
-    scenario_detected = False
-    requires_plan = None
-    streamed_content = ""
+    # ---------------------------------------------------------------------
+    # Stream LLM response and forward FULL JSON (no stripping) once we've
+    # confirmed whether we are in a plan-steps scenario or answer scenario.
+    # This guarantees the very first JSON brace is delivered to the client
+    # and deltas represent a growing JSON object that the frontend can
+    # concatenate safely.
+    # ---------------------------------------------------------------------
+    response_content: str = ""
+    scenario_detected: bool = False
+    streamed_content: str = ""  # What we've already yielded
+    requires_plan: Optional[bool] = None
     
     try:
         if completion_stream is not None:
@@ -117,48 +139,14 @@ async def planning(
                             scenario_detected = True
                             logger.debug(f"Planning scenario detected: requires_plan={requires_plan}")
                     
-                    # If scenario detected, extract and stream relevant content
+                    # If we've already identified which scenario we're in
                     if scenario_detected:
-                        if requires_plan:
-                            # For plan scenario, stream plan content as it arrives
-                            if '"plan_steps"' in response_content:
-                                # Try to extract current plan content, even if incomplete
-                                plan_start = response_content.find('"plan_steps"')
-                                if plan_start != -1:
-                                    # Find the start of the array
-                                    array_start = response_content.find('[', plan_start)
-                                    if array_start != -1:
-                                        # Extract everything after the opening bracket
-                                        current_plan_content = response_content[array_start + 1:]
-                                        # Clean up by removing quotes and JSON formatting
-                                        cleaned_content = current_plan_content.replace('"', '').replace('\\n', '\n')
-                                        # Remove JSON closing elements if they exist
-                                        cleaned_content = re.sub(r'\]\s*,\s*"answer".*', '', cleaned_content)
-                                        cleaned_content = re.sub(r'\]\s*,?\s*"?\w*"?\s*:\s*[}\]]*$', '', cleaned_content)
-                                        cleaned_content = cleaned_content.strip()
-                                        
-                                        # Stream only the new part
-                                        if len(cleaned_content) > len(streamed_content):
-                                            new_content = cleaned_content[len(streamed_content):]
-                                            streamed_content = cleaned_content
-                                            if new_content.strip():
-                                                # Yield the streaming content - Tool class will wrap in Event.delta()
-                                                yield new_content
-                        else:
-                            # Extract answer content as it streams in
-                            answer_match = re.search(r'"answer":\s*"((?:[^"\\]|\\.)*)(?:"|\Z)', response_content, re.DOTALL)
-                            if answer_match:
-                                full_answer_content = answer_match.group(1)
-                                # Clean up escape sequences
-                                cleaned_answer = full_answer_content.replace('\\"', '"').replace('\\n', '\n').strip()
-                                
-                                # Stream only the new part
-                                if len(cleaned_answer) > len(streamed_content):
-                                    new_content = cleaned_answer[len(streamed_content):]
-                                    streamed_content = cleaned_answer
-                                    if new_content.strip():
-                                        # Yield the streaming content - Tool class will wrap in Event.delta()
-                                        yield new_content
+                        # Yield any NEW raw JSON characters that haven't been sent
+                        if len(response_content) > len(streamed_content):
+                            new_chunk = response_content[len(streamed_content):]
+                            streamed_content = response_content
+                            # Forward exactly what the LLM produced – the Tool class will wrap this in Event.delta()
+                            yield new_chunk
                     # Note: We don't stream raw chunks before scenario detection
                     # This prevents exposing JSON structure to the UI
                     

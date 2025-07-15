@@ -797,20 +797,21 @@ class Tool(Executable):
 
         # If the wrapped function returned an async generator, stream it
         if inspect.isasyncgen(result):
-            last_chunk = None
             async for chunk in result:
-                last_chunk = chunk
-                yield Event.delta(
-                    call_id=context.call_id,
-                    content=chunk,
-                    parent_call_id=context.parent_call_id,
-                    root_call_id=context.root_call_id,
-                    metadata=context.metadata,
-                )
-            # After streaming all chunks, emit summary end delta if needed
-            if last_chunk is not None:
-                # The Executable runner will concatenate/aggregate deltas; we don't need extra handling.
-                pass
+                # If the chunk is already an Event, forward it verbatim after re-parenting ids
+                if isinstance(chunk, Event):
+                    chunk.parent_call_id = context.call_id
+                    chunk.root_call_id = context.root_call_id
+                    yield chunk
+                else:
+                    # Legacy path – wrap raw content in a delta event
+                    yield Event.delta(
+                        call_id=context.call_id,
+                        content=chunk,
+                        parent_call_id=context.parent_call_id,
+                        root_call_id=context.root_call_id,
+                        metadata=context.metadata,
+                    )
         else:
             # Emit single result
             yield Event.delta(
