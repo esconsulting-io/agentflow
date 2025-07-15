@@ -1000,46 +1000,107 @@ class Agent(Executable):
             tool = self.tool_manager.get_tool(tool_name)
             if tool is not None:
                 try:
-                    # Execute tool with timeout and retry
-                    async def execute_tool_with_retry():
-                        tool_result = ""
-                        async for event in tool.run(
-                            input=tool_call["function"]["arguments"],
-                            call_id=tool_call_id,  # Use OpenAI's call ID directly
-                            parent_call_id=context.call_id,
-                            root_call_id=context.root_call_id,
-                            stream=context.stream,
-                            conversation_id=context.conversation_id,
-                            message_id=context.message_id,
-                            verbose=context.verbose  # Use same verbose setting as sub-agents
-                        ):
-                            # Put event in queue for streaming to client
-                            await event_queue.put(event)
+                    # Check if this is a sub-agent tool (tool name matches a registered sub-agent)
+                    is_sub_agent_tool = tool_name in self._sub_agents
+                    
+                    if is_sub_agent_tool:
+                        # For sub-agent tools, call the wrapper function directly to skip Tool's START/END events
+                        # This prevents duplicate containers in the UI (tool wrapper + actual sub-agent)
+                        async def execute_sub_agent_tool_with_retry():
+                            tool_result = ""
                             
-                            # Collect final result from END event (respects Executable pattern)
-                            if event.type == EventType.END and isinstance(event.content, dict):
-                                final_result = event.content.get('result', '')
-                                if final_result:
-                                    tool_result = str(final_result)
-                            elif event.type == EventType.ERROR:
-                                tool_result = f"Tool {tool_name} failed with error (see event stream)"
+                            # Parse arguments for the sub-agent wrapper function
+                            import json
+                            args = json.loads(tool_call["function"]["arguments"])
+                            
+                            # Ensure tool.func is callable
+                            if not tool.func or not callable(tool.func):
+                                raise ValueError(f"Sub-agent tool {tool_name} has no callable function")
+                            
+                            # Call the wrapper function directly (bypasses tool.run() START/END events)
+                            async for event in tool.func(
+                                **args,
+                                parent_call_id=context.call_id,
+                                root_call_id=context.root_call_id,
+                                verbose=context.verbose,
+                                conversation_id=context.conversation_id,
+                                message_id=context.message_id
+                            ):
+                                # Handle events from the wrapper function
+                                if isinstance(event, Event):
+                                    # Put event in queue for streaming to client
+                                    await event_queue.put(event)
+                                    
+                                    # Collect final result from END event (respects Executable pattern)
+                                    if event.type == EventType.END and isinstance(event.content, dict):
+                                        final_result = event.content.get('result', '')
+                                        if final_result:
+                                            tool_result = str(final_result)
+                                    elif event.type == EventType.ERROR:
+                                        tool_result = f"Sub-agent tool {tool_name} failed with error (see event stream)"
+                                else:
+                                    # Handle raw result from wrapper (final yield)
+                                    if event and str(event).strip():
+                                        tool_result = str(event)
+                            
+                            return tool_result
                         
-                        return tool_result
+                        # Execute with retry and timeout
+                        tool_result = await asyncio.wait_for(
+                            RetryManager.execute_with_retry(
+                                execute_sub_agent_tool_with_retry,
+                                self.tool_retry_config
+                            ),
+                            timeout=self._tool_timeout
+                        )
+                        
+                        tool_results[tool_call_id] = {
+                            "tool_name": tool_name,
+                            "result": tool_result,
+                            "success": True
+                        }
                     
-                    # Execute with retry and timeout
-                    tool_result = await asyncio.wait_for(
-                        RetryManager.execute_with_retry(
-                            execute_tool_with_retry,
-                            self.tool_retry_config
-                        ),
-                        timeout=self._tool_timeout
-                    )
-                    
-                    tool_results[tool_call_id] = {
-                        "tool_name": tool_name,
-                        "result": tool_result,
-                        "success": True
-                    }
+                    else:
+                        # Regular tool execution (existing logic)
+                        async def execute_tool_with_retry():
+                            tool_result = ""
+                            async for event in tool.run(
+                                input=tool_call["function"]["arguments"],
+                                call_id=tool_call_id,  # Use OpenAI's call ID directly
+                                parent_call_id=context.call_id,
+                                root_call_id=context.root_call_id,
+                                stream=context.stream,
+                                conversation_id=context.conversation_id,
+                                message_id=context.message_id,
+                                verbose=context.verbose  # Use same verbose setting as sub-agents
+                            ):
+                                # Put event in queue for streaming to client
+                                await event_queue.put(event)
+                                
+                                # Collect final result from END event (respects Executable pattern)
+                                if event.type == EventType.END and isinstance(event.content, dict):
+                                    final_result = event.content.get('result', '')
+                                    if final_result:
+                                        tool_result = str(final_result)
+                                elif event.type == EventType.ERROR:
+                                    tool_result = f"Tool {tool_name} failed with error (see event stream)"
+                            
+                            return tool_result
+                        
+                        # Execute with retry and timeout
+                        tool_result = await asyncio.wait_for(
+                            RetryManager.execute_with_retry(
+                                execute_tool_with_retry,
+                                self.tool_retry_config
+                            ),
+                            timeout=self._tool_timeout
+                        )
+                        
+                        tool_results[tool_call_id] = {
+                            "tool_name": tool_name,
+                            "result": tool_result,
+                            "success": True
+                        }
                     
                 except Exception as e:
                     error_msg = f"Tool '{tool_name}' execution failed: {str(e)}"
