@@ -381,9 +381,9 @@ class Agent(Executable):
             from ..tools.tool import Tool
             from ..models.enums import ExecutionType
             
-            # Create a tool wrapper for the sub-agent that returns final result
+            # Create a tool wrapper for the sub-agent that BOTH streams events AND returns final result
             async def sub_agent_tool_wrapper(**kwargs):
-                """Wrapper to call sub-agent as a tool and return the final result for master agent."""
+                """Wrapper to call sub-agent as a tool - streams ALL nested events AND returns final result."""
                 # Extract parameters from kwargs
                 message = kwargs.get('message', '')
                 additional_context = kwargs.get('additional_context', '')
@@ -391,22 +391,36 @@ class Agent(Executable):
                 # Remove message and additional_context from kwargs to avoid duplicate arguments
                 filtered_kwargs = {k: v for k, v in kwargs.items() if k not in ['message', 'additional_context']}
                 
-                # Execute the sub-agent using execute_as_tool and collect the final result
-                # Note: The Tool framework will handle streaming the sub-agent events automatically
+                # Execute the sub-agent using execute_as_tool
+                # We must yield all events for observability AND capture final result
                 final_result = None
                 async for event in agent.execute_as_tool(
                     message=message,
                     additional_context=additional_context,
                     **filtered_kwargs
                 ):
+                    # CRITICAL: Yield each event for frontend observability (fixes nested tool streaming)
+                    yield event
+                    
                     # Capture the final result from the END event
                     if (event.type == EventType.END and 
                         isinstance(event.content, dict) and 
                         'result' in event.content):
                         final_result = event.content['result']
                 
-                # Return the final result for the master agent conversation history
-                return final_result or "Sub-agent execution completed"
+                # CRITICAL: The Tool framework expects async generators to return via StopAsyncIteration
+                # We need to communicate the final result through the last yielded event
+                # This is a workaround since async generators can't return values normally
+                
+                # Create a special result event that the conversation history can use
+                # This ensures the master agent gets the sub-agent result for continued conversation
+                yield Event.delta(
+                    call_id=kwargs.get('call_id', 'sub_agent_wrapper'),
+                    content={
+                        "_sub_agent_result": final_result or "Sub-agent execution completed",
+                        "_type": "sub_agent_final_result"
+                    }
+                )
             
             # Get the tool schema from the sub-agent
             tool_schema = agent.tool_schema
@@ -1006,7 +1020,14 @@ class Agent(Executable):
                             
                             # Collect final result for conversation history
                             if event.type == EventType.DELTA and event.content is not None:
-                                tool_result = str(event.content)
+                                # Check for special sub-agent result event
+                                if (isinstance(event.content, dict) and 
+                                    event.content.get("_type") == "sub_agent_final_result"):
+                                    # Use the sub-agent result for conversation history
+                                    tool_result = event.content.get("_sub_agent_result", "Sub-agent execution completed")
+                                else:
+                                    # Regular tool result
+                                    tool_result = str(event.content)
                             elif event.type == EventType.ERROR:
                                 tool_result = f"Tool {tool_name} failed with error (see event stream)"
                         
