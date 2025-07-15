@@ -381,9 +381,9 @@ class Agent(Executable):
             from ..tools.tool import Tool
             from ..models.enums import ExecutionType
             
-            # Create a tool wrapper for the sub-agent that streams all nested events
+            # Create a tool wrapper for the sub-agent that returns final result
             async def sub_agent_tool_wrapper(**kwargs):
-                """Wrapper to call sub-agent as a tool and stream all nested events."""
+                """Wrapper to call sub-agent as a tool and return the final result for master agent."""
                 # Extract parameters from kwargs
                 message = kwargs.get('message', '')
                 additional_context = kwargs.get('additional_context', '')
@@ -391,15 +391,22 @@ class Agent(Executable):
                 # Remove message and additional_context from kwargs to avoid duplicate arguments
                 filtered_kwargs = {k: v for k, v in kwargs.items() if k not in ['message', 'additional_context']}
                 
-                # Execute the sub-agent using execute_as_tool and yield all events
-                # This enables full observability of nested tool calls in the frontend
+                # Execute the sub-agent using execute_as_tool and collect the final result
+                # Note: The Tool framework will handle streaming the sub-agent events automatically
+                final_result = None
                 async for event in agent.execute_as_tool(
                     message=message,
                     additional_context=additional_context,
                     **filtered_kwargs
                 ):
-                    # Yield each event for frontend observability
-                    yield event
+                    # Capture the final result from the END event
+                    if (event.type == EventType.END and 
+                        isinstance(event.content, dict) and 
+                        'result' in event.content):
+                        final_result = event.content['result']
+                
+                # Return the final result for the master agent conversation history
+                return final_result or "Sub-agent execution completed"
             
             # Get the tool schema from the sub-agent
             tool_schema = agent.tool_schema
