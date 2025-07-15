@@ -65,34 +65,17 @@ class EnhancedTestRunner:
         
         # Test configurations
         self.test_configs = {
-            'production': {
-                'name': 'Production Readiness Tests',
-                'command': 'python3 tests/test_production_readiness.py',
-                'critical': True,
-                'timeout': 60
-            },
+            # MOCK TESTS - Fast Development Feedback
             'mock': {
                 'name': 'Mock Integration Tests',
                 'command': 'python3 tests/test_integration_mock.py',
                 'critical': True,
                 'timeout': 30
             },
-            'openai': {
-                'name': 'OpenAI Integration Tests',
-                'command': 'python3 tests/test_integration_openai.py',
-                'critical': False,
-                'timeout': 60
-            },
             'salesforce': {
                 'name': 'Salesforce Integration Tests',
                 'command': 'python3 -m pytest tests/test_salesforce_integration.py -v',
                 'critical': False,
-                'timeout': 60
-            },
-            'api': {
-                'name': 'API Endpoint Tests',
-                'command': 'python3 tests/api/test_api_comprehensive.py',
-                'critical': True,
                 'timeout': 60
             },
             'core': {
@@ -106,6 +89,38 @@ class EnhancedTestRunner:
                 'command': 'python3 tests/core/test_search_features.py',
                 'critical': True,
                 'timeout': 30
+            },
+            # REAL TESTS - Production Validation (CRITICAL!)
+            'real-end-to-end': {
+                'name': 'Real End-to-End Tests',
+                'command': 'python3 tests/test_real_end_to_end.py',
+                'critical': True,
+                'timeout': 180
+            },
+            'real-llm': {
+                'name': 'Real LLM Integration Tests',
+                'command': 'python3 tests/test_real_llm_integration.py',
+                'critical': True,
+                'timeout': 60
+            },
+            'openai': {
+                'name': 'Real OpenAI Integration Tests',
+                'command': 'python3 tests/test_integration_openai.py',
+                'critical': True,
+                'timeout': 180
+            },
+            'production': {
+                'name': 'Production Readiness Tests',
+                'command': 'python3 tests/test_production_readiness.py',
+                'critical': True,
+                'timeout': 60
+            },
+            # SERVER TESTS - HTTP Interface Validation
+            'api': {
+                'name': 'API Endpoint Tests',
+                'command': 'python3 tests/api/test_api_comprehensive.py',
+                'critical': True,
+                'timeout': 60
             },
             'kb': {
                 'name': 'Knowledge Base Search Integration Tests',
@@ -370,18 +385,26 @@ def main():
     parser = argparse.ArgumentParser(description='Enhanced Test Runner with Detailed Failure Reporting')
     
     # Individual test options
-    parser.add_argument('--production', action='store_true', help='Run production readiness tests')
     parser.add_argument('--mock', action='store_true', help='Run mock integration tests')
-    parser.add_argument('--openai', action='store_true', help='Run OpenAI integration tests')
     parser.add_argument('--salesforce', action='store_true', help='Run Salesforce integration tests')
-    parser.add_argument('--api', action='store_true', help='Run API endpoint tests')
     parser.add_argument('--core', action='store_true', help='Run knowledge base fundamentals tests')
     parser.add_argument('--search', action='store_true', help='Run search features tests')
+    
+    # Real test options (CRITICAL!)
+    parser.add_argument('--real-end-to-end', action='store_true', help='Run real end-to-end tests')
+    parser.add_argument('--real-llm', action='store_true', help='Run real LLM integration tests')
+    parser.add_argument('--openai', action='store_true', help='Run real OpenAI integration tests')
+    parser.add_argument('--production', action='store_true', help='Run production readiness tests')
+    
+    # Server test options
+    parser.add_argument('--api', action='store_true', help='Run API endpoint tests')
     parser.add_argument('--kb', action='store_true', help='Run knowledge base search integration tests')
     
     # Meta options
     parser.add_argument('--all', action='store_true', help='Run all test categories')
-    parser.add_argument('--integration', action='store_true', help='Run integration tests (mock + openai)')
+    parser.add_argument('--mock-all', action='store_true', help='Run all mock tests')
+    parser.add_argument('--real', action='store_true', help='Run all real tests (REQUIRES: API key + server)')
+    parser.add_argument('--server', action='store_true', help='Run all server tests (REQUIRES: running server)')
     parser.add_argument('--verbose', '-v', action='store_true', help='Verbose output')
     
     # New options for enhanced functionality
@@ -394,25 +417,33 @@ def main():
     test_keys = []
     
     if args.all:
-        test_keys = ['production', 'mock', 'openai', 'salesforce', 'api', 'core', 'search', 'kb']
-    elif args.integration:
-        test_keys = ['mock', 'openai']
+        test_keys = ['mock', 'salesforce', 'core', 'search', 'real-end-to-end', 'real-llm', 'openai', 'production', 'api', 'kb']
+    elif args.mock_all:
+        test_keys = ['mock', 'salesforce', 'core', 'search']
+    elif args.real:
+        test_keys = ['real-end-to-end', 'real-llm', 'openai', 'production']
+    elif args.server:
+        test_keys = ['api', 'kb']
     else:
         # Individual test flags
-        if args.production:
-            test_keys.append('production')
         if args.mock:
             test_keys.append('mock')
-        if args.openai:
-            test_keys.append('openai')
         if args.salesforce:
             test_keys.append('salesforce')
-        if args.api:
-            test_keys.append('api')
         if args.core:
             test_keys.append('core')
         if args.search:
             test_keys.append('search')
+        if args.real_end_to_end:
+            test_keys.append('real-end-to-end')
+        if args.real_llm:
+            test_keys.append('real-llm')
+        if args.openai:
+            test_keys.append('openai')
+        if args.production:
+            test_keys.append('production')
+        if args.api:
+            test_keys.append('api')
         if args.kb:
             test_keys.append('kb')
     

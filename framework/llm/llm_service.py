@@ -192,28 +192,42 @@ class OpenAICompletionService:
     async def _wrap_stream_with_metrics(self, stream_generator, messages, model, context):
         """Wrap streaming response to calculate metrics and add to context."""
         output_tokens = 0
+        input_tokens_added = False
         
-        # Wrap the generator to count tokens
+        # Calculate input tokens once
+        if self.enable_token_counting:
+            input_tokens = self.token_counter.count_message_tokens(messages, model)
+        else:
+            input_tokens = 0
+        
+        # Wrap the generator to count tokens and add metrics incrementally
         async for chunk in stream_generator:
             yield chunk
             
-            # Count tokens in the chunk
-            if chunk.choices:
+            # Add input tokens on first chunk (only once)
+            if not input_tokens_added and self.enable_token_counting and input_tokens > 0:
+                if self.enable_cost_tracking:
+                    input_cost = self.cost_calculator.calculate_cost(input_tokens, 0, model)
+                    context.add_llm_metrics(input_tokens, 0, input_cost, model)
+                else:
+                    context.add_llm_metrics(input_tokens, 0, 0.0, model)
+                input_tokens_added = True
+            
+            # Count tokens in the chunk and update context immediately
+            if chunk.choices and self.enable_token_counting:
                 choice = chunk.choices[0]
                 if choice.delta and choice.delta.content:
                     # Estimate tokens from content (for streaming we can't get exact count)
                     token_count = self.token_counter.count_tokens(choice.delta.content, model)
                     output_tokens += token_count
-        
-        # Calculate and add final metrics to context
-        if self.enable_token_counting:
-            input_tokens = self.token_counter.count_message_tokens(messages, model)
-            
-            if self.enable_cost_tracking:
-                cost = self.cost_calculator.calculate_cost(input_tokens, output_tokens, model)
-                context.add_llm_metrics(input_tokens, output_tokens, cost, model)
-            else:
-                context.add_llm_metrics(input_tokens, output_tokens, 0.0, model)
+                    
+                    # Add incremental output metrics to context immediately
+                    if self.enable_cost_tracking:
+                        # Calculate incremental cost for this chunk
+                        incremental_cost = self.cost_calculator.calculate_cost(0, token_count, model)
+                        context.add_llm_metrics(0, token_count, incremental_cost, model)
+                    else:
+                        context.add_llm_metrics(0, token_count, 0.0, model)
 
     @retry_decorator
     async def create_chat_completion(

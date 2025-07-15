@@ -1,355 +1,319 @@
 # AgentFlow Test Suite
 
-A comprehensive, production-ready test suite for the AgentFlow framework that validates actual functionality, not just superficial test completion.
+## 🚨 **CRITICAL TESTING PHILOSOPHY**
 
-## 🎯 **Testing Philosophy**
+**The purpose of testing is to CATCH AND FIX REAL ERRORS, not to make tests pass.**
 
-Our testing approach prioritizes **real functionality validation** over superficial test passing:
+When tests fail, the correct response is to **FIX THE UNDERLYING ISSUE**, not to mock the test, reduce its scope, or make it easier to pass. This is especially critical for AI agent frameworks where silent failures can be catastrophic.
 
-- **🔍 Rigorous Validation**: Tests validate actual business logic and framework functionality
-- **🚫 False Positive Detection**: Tests fail when functionality is broken and pass when it works
-- **⚡ Performance Optimized**: Fast feedback loops for development while maintaining quality
-- **🏭 Production Ready**: Comprehensive validation that the framework is ready for production use
+## 🎯 **Why We Need BOTH Mock AND Real Tests**
 
-## 🏗️ **Test Structure** 
+### **Mock Tests (Fast Feedback)**
+- ✅ **Speed**: Run in seconds without external dependencies
+- ✅ **Reliability**: Not affected by network issues or API limits
+- ✅ **Development**: Enable rapid iteration and debugging
+- ✅ **Unit Testing**: Validate framework mechanics in isolation
+- ❌ **Limitation**: Cannot catch integration issues or real-world failures
+
+### **Real Tests (Production Validation)**
+- ✅ **Reality**: Test actual production conditions
+- ✅ **Integration**: Catch issues that mocks cannot detect
+- ✅ **Confidence**: Prove the system actually works
+- ✅ **Truth**: Expose real bugs that need fixing
+- ❌ **Limitation**: Slower, requires external services, can fail due to network/API issues
+
+## 🏗️ **Test Architecture**
 
 ```
 tests/
-├── README.md                           # This comprehensive testing guide
-├── 
-├── 🧪 CORE TEST SUITE
-├── test_integration_openai.py          # OpenAI integration tests (8 tests, ~2min)
-├── test_integration_mock.py            # Mock service integration tests (~20s)
-├── test_salesforce_integration.py      # Salesforce sub-agent delegation tests (7 tests, ~15s)
-├── test_production_readiness.py        # Production readiness validation (7 checks)
-├── run_tests.py                        # Centralized test runner
-├── 
-├── 🌐 API & FRAMEWORK TESTS  
-├── api/
-│   └── test_api_comprehensive.py       # Complete API endpoint validation (38 requests)
+├── 🧪 MOCK TESTS (Fast Development Feedback)
+├── test_integration_mock.py            # Framework mechanics with mocks (~20s)
+├── test_salesforce_integration.py      # Sub-agent delegation with mocks (~15s)
 ├── core/
-│   ├── test_knowledge_base_fundamentals.py  # Knowledge base core functionality (18 tests)
-│   └── test_search_features.py         # Search and retrieval features
-├── integration/
-│   └── test_knowledge_base_search_integration.py  # End-to-end KB search validation
+│   ├── test_knowledge_base_fundamentals.py  # KB operations with mocks (~30s)
+│   └── test_search_features.py         # Search features with mocks (~30s)
+├── 
+├── 🔥 REAL TESTS (Production Validation - CRITICAL!)
+├── test_real_end_to_end.py             # Complete real workflows (REQUIRES: API key + server)
+├── test_real_llm_integration.py        # Real OpenAI service validation (REQUIRES: API key)
+├── test_integration_openai.py          # Real OpenAI integration (FIXED to use real services)
+├── test_production_readiness.py        # Real production validation (REQUIRES: API key)
+├── 
+├── 🌐 SERVER TESTS (HTTP Interface Validation)
+├── api/test_api_comprehensive.py       # All HTTP endpoints (REQUIRES: running server)
+├── integration/test_knowledge_base_search_integration.py  # Real KB search (REQUIRES: server)
 ├── 
 ├── 🛠️ UTILITIES & SUPPORT
-├── conftest.py                         # Shared pytest configuration and fixtures
-├── utils/                              # Test utilities and helpers
-├── fixtures/                           # Test data and sample files
-├── 
-└── 📦 ARCHIVE
-    └── archive/                        # Archived/legacy test files
+├── conftest.py                         # Pytest configuration and fixtures
+├── utils/                              # Test utilities and mock services
+├── run_tests.py                        # Centralized test runner
+└── README.md                           # This file
 ```
 
-## 🚀 **Quick Start**
+## 🚀 **Running Tests**
 
-### **Production Readiness Check** (Recommended)
+### **Quick Development Feedback (Mock Tests)**
 ```bash
-# Complete production readiness validation
-python3 tests/test_production_readiness.py
-
-# Expected output: "🟢 FRAMEWORK READY FOR PRODUCTION"
+# Fast mock tests for development
+python3 tests/test_integration_mock.py                    # ~20s
+python3 tests/core/test_knowledge_base_fundamentals.py    # ~30s
+python3 tests/core/test_search_features.py               # ~30s
+python3 -m pytest tests/test_salesforce_integration.py   # ~15s
 ```
 
-### **Core Integration Tests**
+### **Production Validation (Real Tests) - CRITICAL!**
 ```bash
-# Fast OpenAI integration tests (~2 minutes)
-python3 tests/test_integration_openai.py
-
-# Mock integration tests (~20 seconds)  
-python3 tests/test_integration_mock.py
-
-# Salesforce sub-agent delegation tests (~15 seconds)
-python3 -m pytest tests/test_salesforce_integration.py -v
-```
-
-### **API Tests** (Requires running server)
-```bash
-# Start server first
-python3 -m uvicorn main:app --host 0.0.0.0 --port 8000 --reload
-
-# Then run API tests
-python3 tests/api/test_api_comprehensive.py
-```
-
-### **Core Framework Tests**
-```bash
-# Knowledge base functionality
-python3 tests/core/test_knowledge_base_fundamentals.py
-
-# Search features
-python3 tests/core/test_search_features.py
-```
-
-## 🧪 **Test Categories**
-
-### 1. **🎯 Production Readiness Tests** (`test_production_readiness.py`)
-**Purpose**: Validate the framework is production-ready with actual functionality checks
-
-- **✅ Framework Health**: Core components working correctly
-- **✅ Business Logic**: Mathematical operations produce correct results  
-- **✅ Tool Calling**: Tools are invoked and execute properly
-- **✅ Error Handling**: Errors are handled gracefully
-- **✅ Performance**: Response times within acceptable limits
-- **✅ Integration**: Multiple tools work together
-- **✅ Production Scenarios**: Real-world usage patterns work
-
-**Speed**: ~35 seconds | **Dependencies**: OpenAI API key
-
-### 2. **⚡ Integration Tests**
-
-#### **OpenAI Integration** (`test_integration_openai.py`)
-**Purpose**: Fast, comprehensive validation with real OpenAI API
-
-- **8 focused tests** covering core functionality
-- **Optimized for speed**: ~2 minutes execution time
-- **Real API validation**: Actual OpenAI function calling and responses
-- **Business logic validation**: Mathematical operations, tool calling, streaming
-
-**Speed**: ~2 minutes | **Dependencies**: OpenAI API key
-
-#### **Mock Integration** (`test_integration_mock.py`)  
-**Purpose**: Comprehensive testing without external dependencies
-
-- **Comprehensive tests** with intelligent mock services
-- **No external dependencies**: Runs without OpenAI API
-- **Enhanced validation**: Detects framework issues masked by mock responses
-- **Complete coverage**: All framework components and scenarios
-
-**Speed**: ~20 seconds | **Dependencies**: None
-
-#### **Salesforce Integration** (`test_salesforce_integration.py`)
-**Purpose**: Critical Salesforce sub-agent delegation testing
-
-- **7 comprehensive tests** covering sub-agent delegation functionality
-- **Parameter validation**: Tests correct and incorrect parameter handling
-- **End-to-end delegation**: MasterAgent → SalesforceAgent → Salesforce tools
-- **ID-based deduplication**: Validates tool uniqueness by ID instead of name
-- **Real vs mock comparison**: Tests both direct calls and delegation
-- **Regression prevention**: Catches delegation issues that broke previously
-
-**Speed**: ~15 seconds | **Dependencies**: Framework only (Salesforce credentials optional)
-
-### 3. **🌐 API Tests** (`api/test_api_comprehensive.py`)
-**Purpose**: HTTP interface and endpoint validation
-
-- **Complete API Coverage**: All 38 REST endpoints validated
-- **Request/Response Validation**: Proper HTTP status codes and payloads
-- **Error Handling**: Invalid requests handled correctly
-- **Performance**: Response times within limits
-- **100% Success Rate**: All endpoints working correctly
-
-**Speed**: ~20 seconds | **Dependencies**: Backend server running
-
-### 4. **🔧 Core Framework Tests** (`core/`)
-**Purpose**: Framework components in isolation
-
-- **Knowledge Base**: CRUD operations, search, retrieval (18 tests)
-- **Search Features**: All search types and advanced features
-- **No External Dependencies**: Pure framework testing
-
-**Speed**: <30 seconds | **Dependencies**: Framework only
-
-### 5. **🔗 Integration Tests** (`integration/`)
-**Purpose**: End-to-end workflow validation
-
-- **Knowledge Base Search**: Complete search pipeline including reranking
-- **Real Functionality**: Tests actual search quality and results
-
-**Speed**: <10 seconds | **Dependencies**: Framework only
-
-## 🔧 **Prerequisites**
-
-### **Basic Setup**
-```bash
-# Install dependencies
-pip install -r config/requirements.txt
-
-# Verify framework installation
-python3 -c "from framework.agents.agent import Agent; print('✅ Framework ready')"
-```
-
-### **For OpenAI Tests**
-```bash
-# Set OpenAI API key
+# Set OpenAI API key (REQUIRED for real tests)
 export OPENAI_API_KEY="your-api-key-here"
 
-# Or add to .env file
-echo "OPENAI_API_KEY=your-api-key-here" >> .env
-
-# Verify API access
-python3 tests/test_production_readiness.py
-```
-
-### **For API Tests**
-```bash
-# Start backend server
+# Start server (REQUIRED for server tests)
 python3 -m uvicorn main:app --host 0.0.0.0 --port 8000 --reload
 
-# Verify server is running
-curl http://localhost:8000/
+# Run REAL tests that catch REAL problems
+python3 tests/test_real_end_to_end.py                    # Complete workflows
+python3 tests/test_real_llm_integration.py               # Direct OpenAI validation
+python3 tests/test_integration_openai.py                 # Real OpenAI integration
+python3 tests/test_production_readiness.py               # Production validation
+python3 tests/api/test_api_comprehensive.py              # HTTP endpoints
 ```
 
-## 📊 **Test Status & Results**
+### **Comprehensive Test Suite**
+```bash
+# Run ALL tests (mock + real + server)
+python3 tests/run_tests.py --all
 
-### **✅ Current Status: PRODUCTION READY**
+# Run by category
+python3 tests/run_tests.py --mock        # Mock tests only
+python3 tests/run_tests.py --real        # Real tests only (NEW)
+python3 tests/run_tests.py --api         # Server tests only
+```
 
-Our comprehensive test suite validates that AgentFlow is ready for production use:
+## 🧪 **Test Categories Explained**
 
-| Test Category | Status | Tests | Duration | Coverage |
-|---------------|--------|--------|----------|----------|
-| **Production Readiness** | ✅ PASS | 7 checks | ~35s | Critical functionality |
-| **OpenAI Integration** | ✅ PASS | 8 tests | ~2min | Real API integration |
-| **Mock Integration** | ✅ PASS | Multiple | ~20s | Complete framework |
-| **Salesforce Integration** | ✅ PASS | 7 tests | ~15s | Sub-agent delegation |
-| **API Endpoints** | ✅ PASS | 38 requests | ~20s | HTTP interface |
-| **Core Framework** | ✅ PASS | 18+ tests | <30s | Framework components |
+### 1. **Mock Tests** - Fast Development Feedback
 
-### **🎯 Test Quality Features**
+**Purpose**: Validate framework mechanics without external dependencies
 
-- **Rigorous Validation**: Tests validate actual functionality, not just completion
-- **Truth-Telling Tests**: Tests fail when functionality is broken
-- **Business Logic Checking**: Mathematical operations validated for correctness
-- **Framework Health Monitoring**: Core component status validation
-- **Performance Tracking**: Response time and execution monitoring
-- **Environment Validation**: Tests check for required services and configurations
+#### `test_integration_mock.py`
+- **What**: Comprehensive framework functionality testing
+- **Uses**: Mock LLM services, no external calls
+- **Speed**: ~20 seconds
+- **Dependencies**: None
+- **Catches**: Framework bugs, event handling issues, decorator problems
+
+#### `core/test_*.py`
+- **What**: Knowledge base and search functionality
+- **Uses**: Mock services for fast testing
+- **Speed**: ~30 seconds each
+- **Dependencies**: None
+- **Catches**: Core component bugs, search algorithm issues
+
+#### `test_salesforce_integration.py`
+- **What**: Sub-agent delegation mechanics
+- **Uses**: Mock services, tests framework patterns
+- **Speed**: ~15 seconds
+- **Dependencies**: None
+- **Catches**: Sub-agent registration issues, delegation bugs
+
+### 2. **Real Tests** - Production Validation (CRITICAL!)
+
+**Purpose**: Validate the system works with REAL services in REAL conditions
+
+#### `test_real_end_to_end.py` ⭐ **NEW & CRITICAL**
+- **What**: Complete end-to-end workflows with real services
+- **Uses**: Real OpenAI API, real server, real workflows
+- **Speed**: ~2-3 minutes
+- **Dependencies**: OPENAI_API_KEY, running server
+- **Catches**: Real integration issues, production failures, workflow problems
+
+#### `test_real_llm_integration.py` ⭐ **NEW & CRITICAL**
+- **What**: Direct OpenAI service validation
+- **Uses**: Real OpenAI API calls, validates no mocks present
+- **Speed**: ~1 minute
+- **Dependencies**: OPENAI_API_KEY
+- **Catches**: LLM service configuration issues, API connectivity problems
+
+#### `test_integration_openai.py` ⭐ **FIXED**
+- **What**: Real OpenAI integration (was previously using mocks!)
+- **Uses**: NOW uses real OpenAI services (FIXED)
+- **Speed**: ~2-3 minutes
+- **Dependencies**: OPENAI_API_KEY
+- **Catches**: Real OpenAI integration issues
+
+#### `test_production_readiness.py` ⭐ **ENHANCED**
+- **What**: Production readiness validation
+- **Uses**: Real services when available, enhanced validation
+- **Speed**: ~35 seconds
+- **Dependencies**: OPENAI_API_KEY (optional but recommended)
+- **Catches**: Production deployment issues
+
+### 3. **Server Tests** - HTTP Interface Validation
+
+**Purpose**: Validate HTTP endpoints work correctly
+
+#### `api/test_api_comprehensive.py`
+- **What**: All HTTP endpoints (38 endpoints)
+- **Uses**: Real HTTP requests to running server
+- **Speed**: ~20 seconds
+- **Dependencies**: Running server on localhost:8000
+- **Catches**: API bugs, endpoint failures, HTTP interface issues
+
+## 🚨 **When Tests Fail - DO NOT MOCK!**
+
+### **❌ WRONG Response to Test Failures:**
+```bash
+# DON'T DO THIS:
+# - Convert real tests to use mocks
+# - Reduce test scope to make them pass
+# - Skip failing tests
+# - Add try/catch to hide failures
+# - Mock the APIs when they fail
+```
+
+### **✅ CORRECT Response to Test Failures:**
+```bash
+# DO THIS:
+# 1. Investigate the root cause
+# 2. Fix the underlying issue in the framework
+# 3. Ensure tests pass with REAL functionality
+# 4. Add more tests if gaps are discovered
+```
+
+### **Example: Real Test Failure Analysis**
+```
+❌ test_real_agent_conversation FAILED: Unexpected response from OpenAI
+
+WRONG FIX: Mock the OpenAI response
+RIGHT FIX: Investigate why OpenAI gave unexpected response:
+  - Is the prompt malformed?
+  - Are we hitting rate limits?
+  - Is there a bug in request formatting?
+  - Are we handling OpenAI's safety filters correctly?
+```
+
+## 🎯 **Test Requirements by Type**
+
+### **Mock Tests Requirements**
+- ✅ No external dependencies
+- ✅ Fast execution (< 1 minute)
+- ✅ Deterministic results
+- ✅ Test framework mechanics
+
+### **Real Tests Requirements**
+- ✅ OPENAI_API_KEY environment variable
+- ✅ Network connectivity to OpenAI
+- ✅ Running server (for some tests)
+- ✅ Sufficient API quota/credits
+- ✅ **MUST be allowed to fail when things are broken**
+
+### **Server Tests Requirements**
+- ✅ Backend server running on localhost:8000
+- ✅ All application dependencies loaded
+- ✅ Proper agent and tool registration
+
+## 📊 **Current Test Status**
+
+| Test Category | Status | Count | Speed | Dependencies | Purpose |
+|---------------|---------|--------|--------|--------------|---------|
+| **Mock Tests** | ✅ Stable | 60+ | ~2min | None | Framework validation |
+| **Real Tests** | ⚡ **ENHANCED** | 20+ | ~5min | API key + Server | Production validation |
+| **Server Tests** | ✅ Stable | 38 endpoints | ~30s | Running server | HTTP interface |
+
+### **Recent Critical Improvements**
+- ✅ Added `test_real_end_to_end.py` - Complete real workflow validation
+- ✅ Added `test_real_llm_integration.py` - Direct OpenAI validation
+- ✅ **FIXED** `test_integration_openai.py` - Now uses real services (was broken!)
+- ✅ Enhanced all real tests with strict mock detection
+- ✅ Added comprehensive real test coverage
 
 ## 🛠️ **Development Workflow**
 
-### **Enhanced Test Runner Features**
-The test runner now provides comprehensive failure analysis and debugging capabilities:
-
-#### **Detailed Failure Reporting**
-```bash
-# Run tests with enhanced error reporting
-python3 tests/run_tests.py --api --verbose
-
-# Output includes:
-# - Exact test method and file that failed
-# - Specific error messages and status codes
-# - Duration and performance metrics
-# - Instructions for rerunning failed tests
-```
-
-#### **Individual Test Rerun Capability**
-```bash
-# Rerun specific failed tests
-python3 tests/run_tests.py --api            # API endpoint tests only
-python3 tests/run_tests.py --salesforce     # Salesforce integration only
-python3 tests/run_tests.py --api --salesforce  # Multiple specific categories
-
-# The runner automatically provides rerun commands for failed tests
-```
-
-#### **Test Isolation & Cleanup**
-- **Automatic Cleanup**: All tests now properly clean up after themselves
-- **No State Interference**: Tests run independently without affecting each other
-- **Unique Identifiers**: Tests use timestamps to avoid naming conflicts
-- **Registry Management**: Agent and service registries are properly cleared between tests
-
-### **Test Runner Options**
-```bash
-# Run specific test categories
-python3 tests/run_tests.py --production      # Production readiness only
-python3 tests/run_tests.py --mock           # Mock integration tests
-python3 tests/run_tests.py --openai         # OpenAI integration tests  
-python3 tests/run_tests.py --salesforce     # Salesforce delegation tests
-python3 tests/run_tests.py --api            # API endpoint tests
-python3 tests/run_tests.py --core           # Knowledge base fundamentals
-python3 tests/run_tests.py --search         # Search features tests
-python3 tests/run_tests.py --kb             # Knowledge base integration
-python3 tests/run_tests.py --all            # All test categories
-
-# Enhanced options
-python3 tests/run_tests.py --verbose        # Detailed output
-python3 tests/run_tests.py --save-results   # Save results to JSON file
-```
-
 ### **Daily Development**
 ```bash
-# Quick validation during development
-python3 tests/test_integration_mock.py        # Fast feedback (~20s)
+# 1. Quick feedback during development
+python3 tests/test_integration_mock.py
 
-# Validate with real API before commits  
-python3 tests/test_production_readiness.py    # Production check (~35s)
-
-# Test specific functionality
-python3 tests/run_tests.py --api            # API validation (~20s)
+# 2. Validate specific components
+python3 tests/core/test_knowledge_base_fundamentals.py
 ```
 
-### **Pre-Deployment Validation**
+### **Before Committing Code**
 ```bash
-# Complete validation suite
-python3 tests/run_tests.py --all              # All tests (~3min)
+# 1. Run mock tests first (fast feedback)
+python3 tests/run_tests.py --mock
 
-# Expected: All tests passing with detailed summary
+# 2. Run real tests (CRITICAL - catches real issues)
+export OPENAI_API_KEY="your-key"
+python3 tests/run_tests.py --real
+
+# 3. Test server functionality
+python3 -m uvicorn main:app --host 0.0.0.0 --port 8000 --reload &
+python3 tests/run_tests.py --api
 ```
 
-### **Debugging Failed Tests**
-When tests fail, the enhanced runner provides:
+### **Before Production Deployment**
+```bash
+# Run EVERYTHING - no exceptions
+python3 tests/run_tests.py --all
 
-1. **Exact Failure Location**: File, test method, and line number
-2. **Detailed Error Information**: Status codes, error messages, and context
-3. **Rerun Instructions**: Specific commands to rerun only the failed tests
-4. **Performance Metrics**: Duration and timing information
-
-Example failure output:
+# Expected: ALL tests pass, including real tests
+# If ANY real tests fail: STOP and fix the issues
 ```
-🔍 DETAILED FAILURE ANALYSIS
-================================================================================
-1. API Endpoint Tests
-   Category: api
-   Command: python3 tests/api/test_api_comprehensive.py
-   Exit Code: 1
-   Duration: 19.7s
-   Specific Failures:
-      1. POST /agents -> 500 (7ms)
-         Expected: Success (200)
-         Actual: Status 500
-
-🔄 TO RERUN FAILED TESTS:
-================================================================================
-   python tests/run_tests.py --api
-```
-
-### **Adding New Tests**
-1. **Framework functionality**: Add to `core/` directory
-2. **API endpoints**: Add to `api/test_api_comprehensive.py`
-3. **Integration scenarios**: Add to appropriate integration test file
-4. **Production checks**: Add to `test_production_readiness.py`
-
-**Important**: All new tests must include proper cleanup logic to prevent interference with other tests.
-
-## 📈 **Performance & Optimization**
-
-### **Test Execution Times**
-- **Production Readiness**: 35 seconds (7 critical checks)
-- **OpenAI Integration**: 2 minutes (8 comprehensive tests)  
-- **Mock Integration**: 20 seconds (comprehensive framework tests)
-- **Salesforce Integration**: 15 seconds (7 delegation tests)
-- **API Tests**: 20 seconds (38 endpoint requests)
-- **Core Tests**: <30 seconds (framework components)
-
-### **Optimization Features**
-- **Parallel Execution**: Multiple tests run concurrently where possible
-- **Smart Timeouts**: Appropriate timeouts for different test types
-- **Environment Detection**: Tests adapt based on available services
-- **Fast Feedback**: Core tests provide quick validation during development
 
 ## 🎉 **Success Criteria**
 
-When all tests pass, you can be confident that:
-- ✅ Framework is working correctly
-- ✅ All APIs are responding properly  
-- ✅ Business logic is functioning
-- ✅ Error handling is robust
-- ✅ Performance is acceptable
-- ✅ Integration between components works
+### **Development Success** (Mock tests pass)
+- ✅ Framework mechanics work correctly
+- ✅ Components integrate properly
+- ✅ No obvious bugs in core functionality
 
-**The test suite serves its proper purpose: telling us whether the AgentFlow codebase is actually working and ready for production use.**
+### **Production Readiness** (Real tests pass)
+- ✅ System works with real OpenAI API
+- ✅ Complete workflows function correctly
+- ✅ HTTP endpoints respond properly
+- ✅ No integration issues detected
+- ✅ **MOST IMPORTANT**: Real functionality confirmed working
+
+## 📋 **Adding New Tests**
+
+### **Mock Tests** (Framework Development)
+```python
+# Add to test_integration_mock.py or core/ directory
+def test_new_framework_feature():
+    # Use TestServiceFactory.setup_test_environment()
+    # Test framework mechanics with mocks
+    pass
+```
+
+### **Real Tests** (Production Validation)
+```python
+# Add to test_real_end_to_end.py or create new real test file
+async def test_new_real_feature():
+    # NO TestServiceFactory calls!
+    # Use real services only
+    # Validate with ensure_no_mocks_present()
+    pass
+```
+
+### **Server Tests** (HTTP Interface)
+```python
+# Add to api/test_api_comprehensive.py
+def test_new_endpoint():
+    # Make real HTTP requests
+    # Validate responses
+    pass
+```
+
+## 🔥 **REMEMBER: Testing is About Finding and Fixing Real Problems**
+
+- **Mock tests** catch framework issues quickly
+- **Real tests** catch production issues definitively  
+- **Server tests** catch HTTP interface issues completely
+
+**When ANY test fails, especially real tests, your job is to FIX THE ISSUE, not fix the test.**
 
 ---
 
-**Last Updated**: Current  
-**Test Suite Status**: ✅ PRODUCTION READY 
+**Last Updated**: Current
+**Test Philosophy**: Catch and fix real errors, never hide them
+**Status**: ✅ Both mock and real tests operational 
