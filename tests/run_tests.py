@@ -79,10 +79,10 @@ class EnhancedTestRunner:
                 'timeout': 60
             },
             'core': {
-                'name': 'Knowledge Base Fundamentals Tests',
-                'command': 'python3 tests/core/test_knowledge_base_fundamentals.py',
+                'name': 'Core Framework Tests (Including Nested Tool Events)',
+                'command': 'python3 -m pytest tests/core/ -v',
                 'critical': True,
-                'timeout': 30
+                'timeout': 120
             },
             'search': {
                 'name': 'Search Features Tests',

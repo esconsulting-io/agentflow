@@ -381,46 +381,45 @@ class Agent(Executable):
             from ..tools.tool import Tool
             from ..models.enums import ExecutionType
             
-            # Create a tool wrapper for the sub-agent that BOTH streams events AND returns final result
-            async def sub_agent_tool_wrapper(**kwargs):
-                """Wrapper to call sub-agent as a tool - streams ALL nested events AND returns final result."""
-                # Extract parameters from kwargs
-                message = kwargs.get('message', '')
-                additional_context = kwargs.get('additional_context', '')
-                
-                # Remove message and additional_context from kwargs to avoid duplicate arguments
-                filtered_kwargs = {k: v for k, v in kwargs.items() if k not in ['message', 'additional_context']}
-                
-                # Execute the sub-agent using execute_as_tool
-                # We must yield all events for observability AND capture final result
+            # Create a tool wrapper for the sub-agent that streams all nested events
+            async def sub_agent_tool_wrapper(
+                message: str = '',
+                additional_context: str = '',
+                parent_call_id: Optional[str] = None,
+                root_call_id: Optional[str] = None,
+                verbose: bool = True,
+                conversation_id: Optional[str] = None,
+                message_id: Optional[str] = None,
+                **kwargs
+            ):
+                """Wrapper to call sub-agent as a tool and stream all nested events."""
                 final_result = None
+                
+                # Execute the sub-agent using execute_as_tool and yield all events
+                # This enables full observability of nested tool calls in the frontend
                 async for event in agent.execute_as_tool(
                     message=message,
                     additional_context=additional_context,
-                    **filtered_kwargs
+                    parent_call_id=parent_call_id,
+                    root_call_id=root_call_id,
+                    verbose=verbose,
+                    conversation_id=conversation_id,
+                    message_id=message_id,
+                    **kwargs
                 ):
-                    # CRITICAL: Yield each event for frontend observability (fixes nested tool streaming)
+                    # Yield each event for frontend observability
                     yield event
                     
-                    # Capture the final result from the END event
+                    # Capture final result from sub-agent END event
                     if (event.type == EventType.END and 
+                        event.call_id.startswith("sub_agent_") and
                         isinstance(event.content, dict) and 
-                        'result' in event.content):
-                        final_result = event.content['result']
+                        "result" in event.content):
+                        final_result = event.content["result"]
                 
-                # CRITICAL: The Tool framework expects async generators to return via StopAsyncIteration
-                # We need to communicate the final result through the last yielded event
-                # This is a workaround since async generators can't return values normally
-                
-                # Create a special result event that the conversation history can use
-                # This ensures the master agent gets the sub-agent result for continued conversation
-                yield Event.delta(
-                    call_id=kwargs.get('call_id', 'sub_agent_wrapper'),
-                    content={
-                        "_sub_agent_result": final_result or "Sub-agent execution completed",
-                        "_type": "sub_agent_final_result"
-                    }
-                )
+                # Yield the result as raw content so Tool wraps it in DELTA with wrapper's call_id
+                if final_result is not None:
+                    yield final_result
             
             # Get the tool schema from the sub-agent
             tool_schema = agent.tool_schema
@@ -1018,16 +1017,11 @@ class Agent(Executable):
                             # Put event in queue for streaming to client
                             await event_queue.put(event)
                             
-                            # Collect final result for conversation history
-                            if event.type == EventType.DELTA and event.content is not None:
-                                # Check for special sub-agent result event
-                                if (isinstance(event.content, dict) and 
-                                    event.content.get("_type") == "sub_agent_final_result"):
-                                    # Use the sub-agent result for conversation history
-                                    tool_result = event.content.get("_sub_agent_result", "Sub-agent execution completed")
-                                else:
-                                    # Regular tool result
-                                    tool_result = str(event.content)
+                            # Collect final result from END event (respects Executable pattern)
+                            if event.type == EventType.END and isinstance(event.content, dict):
+                                final_result = event.content.get('result', '')
+                                if final_result:
+                                    tool_result = str(final_result)
                             elif event.type == EventType.ERROR:
                                 tool_result = f"Tool {tool_name} failed with error (see event stream)"
                         

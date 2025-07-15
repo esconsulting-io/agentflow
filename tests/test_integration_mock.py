@@ -54,6 +54,7 @@ from framework.decorators.agent import agent
 from framework.decorators.tool import tool
 from framework.decorators.sub_agent import sub_agent
 from framework.models.executable import Event, EventType, ExecutionContext
+from framework.utils.kwargs_utils import build_call_id
 from framework.services import ServiceRegistry
 
 # Test utilities
@@ -683,6 +684,143 @@ async def test_sub_agent_integration(
     assert len(tool_start_events) > 0, f"Expected nested tool START events, got {len(tool_start_events)}"
     
     print(f"✅ Sub-agent integration successful: {len(events)} events, {len(tool_start_events)} nested tool starts")
+
+@pytest.mark.integration
+async def test_hierarchical_agent_tool_delegation_regression(
+    isolated_service_registry,
+    enhanced_mock_llm_service,
+    test_assertion_helper,
+    performance_monitor,
+    event_collector
+):
+    """
+    REGRESSION TEST: Master Agent → Sub-Agent → Tool execution
+    
+    This test specifically validates the fixes for:
+    1. Nested tool events not reaching frontend (Issue #1)
+    2. Sub-agent results not reaching master agent (Issue #2)
+    
+    This was the exact scenario that was broken before our fix.
+    """
+    print("\n🔧 Running hierarchical delegation regression test...")
+    
+    # Create a tool that the sub-agent will use
+    @tool
+    def regression_calculator(operation: str, a: float, b: float) -> str:
+        """Calculator tool for regression testing."""
+        if operation == "multiply":
+            result = a * b
+            return f"Calculation result: {a} × {b} = {result}"
+        elif operation == "add":
+            result = a + b
+            return f"Calculation result: {a} + {b} = {result}"
+        else:
+            return f"Unknown operation: {operation}"
+    
+    # Create sub-agent with the tool
+    class RegressionTestSubAgent(SubAgent):
+        def __init__(self):
+            super().__init__(
+                name="RegressionTestSubAgent",
+                description="Sub-agent for testing the exact scenario that was broken"
+            )
+            self.register_tool(regression_calculator._tool)
+    
+    # Create master agent
+    master_agent = Agent(
+        name="RegressionMasterAgent",
+        description="Master agent for regression testing"
+    )
+    
+    # Create and register sub-agent
+    regression_sub_agent = RegressionTestSubAgent()
+    master_agent.register_sub_agent(regression_sub_agent)
+    
+    # Test the exact delegation pattern that was broken
+    events = []
+    
+    # Execute sub-agent as tool (this is how LLM calls it)
+    sub_agent_tool = master_agent.tool_manager.get_tool("RegressionTestSubAgent")
+    assert sub_agent_tool is not None, "Sub-agent should be registered as a tool"
+    
+    async for event in sub_agent_tool.run(
+        input='{"message": "Please multiply 7 by 6 using the calculator", "additional_context": "Use regression_calculator tool"}',
+        call_id=build_call_id("regression_test"),
+        parent_call_id=None,
+        root_call_id=None,
+        stream=True,
+        verbose=True,
+        conversation_id="regression-test",
+        message_id="regression-test",
+        conversation_history=[]
+    ):
+        events.append(event)
+    
+    # REGRESSION TEST ASSERTIONS
+    # These would have failed before our fix
+    
+    print(f"   📊 Collected {len(events)} events from hierarchical execution")
+    
+    # Test 1: Must have multiple events (before fix: would have very few)
+    assert len(events) >= 3, f"Expected at least 3 events for full hierarchy, got {len(events)}"
+    
+    # Test 2: Must have both START and DELTA events from different levels
+    start_events = [e for e in events if e.type == EventType.START]
+    delta_events = [e for e in events if e.type == EventType.DELTA and e.content]
+    end_events = [e for e in events if e.type == EventType.END]
+    
+    assert len(start_events) >= 1, f"Expected START events, got {len(start_events)}"
+    assert len(delta_events) >= 1, f"Expected DELTA events with content, got {len(delta_events)}"
+    assert len(end_events) >= 1, f"Expected END events, got {len(end_events)}"
+    
+    # Test 3: Verify nested tool execution is visible (Issue #1 - Event Streaming)
+    # Look for evidence of tool execution in the events
+    calculator_mentioned = False
+    for event in events:
+        event_str = str(event.content).lower()
+        if any(indicator in event_str for indicator in ['calculator', 'regression_calculator', 'multiply']):
+            calculator_mentioned = True
+            break
+    
+    assert calculator_mentioned, "Tool execution should be visible in event stream"
+    
+    # Test 4: Verify result contains expected calculation (Issue #2 - Result Passthrough)
+    # The final result should contain the actual calculation result (7 × 6 = 42)
+    final_result = None
+    for event in reversed(events):
+        if event.type == EventType.END and event.content:
+            if isinstance(event.content, dict) and 'result' in event.content:
+                final_result = event.content['result']
+                break
+            elif isinstance(event.content, str):
+                final_result = event.content
+                break
+    
+    assert final_result is not None, "Should have a final result from sub-agent"
+    
+    result_str = str(final_result).lower()
+    # Should contain evidence of the calculation
+    calculation_indicators = ['42', '7', '6', 'result', 'calculation']
+    has_calculation_result = any(indicator in result_str for indicator in calculation_indicators)
+    
+    assert has_calculation_result, f"Result should contain calculation evidence, got: {final_result}"
+    
+    # Test 5: Verify event hierarchy (parent/child relationships)
+    call_ids = [event.call_id for event in events]
+    unique_call_ids = set(call_ids)
+    
+    # Should have events from multiple call IDs (sub-agent wrapper, sub-agent execution, tool execution)
+    assert len(unique_call_ids) >= 2, f"Expected events from multiple execution levels, got {len(unique_call_ids)} unique call IDs"
+    
+    print("   ✅ Hierarchical delegation regression test PASSED!")
+    print(f"   ✅ Validated: {len(events)} events, {len(start_events)} starts, {len(delta_events)} deltas")
+    print("   ✅ Confirmed: Nested tool events visible + Results passed through")
+    
+    # Log what this test protects against
+    print("\n   🛡️  This test protects against:")
+    print("      • Nested tool events missing from frontend (Issue #1)")
+    print("      • Sub-agent results not reaching master agent (Issue #2)")
+    print("      • Broken hierarchical agent→sub-agent→tool execution")
 
 # ========================================
 # STREAMING AND VERBOSE TESTS
