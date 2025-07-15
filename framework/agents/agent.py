@@ -890,7 +890,8 @@ class Agent(Executable):
                 content_buffer += delta.content
                 yield Event.delta(
                     call_id=context.call_id,
-                    content=delta.content
+                    content=delta.content,
+                    metadata=context.metadata
                 )
             
             # Handle tool calls streaming
@@ -905,9 +906,7 @@ class Agent(Executable):
         yield Event.delta(
             call_id=context.call_id,
             content={"final_response": content_buffer, "tool_calls": list(tool_calls_buffer.values())},
-            metadata=EventMetadata(
-                description="LLM Complete"
-            )
+            metadata=context.metadata
         )
     
     def _process_tool_call_deltas(self, tool_call_deltas, tool_calls_buffer: Dict[str, Dict]) -> None:
