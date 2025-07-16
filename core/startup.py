@@ -42,10 +42,11 @@ async def create_services() -> Dict[str, Any]:
     # Create master agent with minimal setup
     master_agent = MasterAgent(name=MASTER_AGENT_NAME)
     
-    # Register master agent
+    # Register in OLD registry temporarily for auto-registration processes
+    # (Will also be registered in NEW UUID-based registry in main.py lifespan)
     agent_registry[MASTER_AGENT_NAME] = master_agent
     
-    logger.debug(f"MasterAgent '{MASTER_AGENT_NAME}' instance created and added to agent_registry.")
+    logger.debug(f"MasterAgent '{MASTER_AGENT_NAME}' instance created and temporarily registered for auto-registration.")
     
     return {
         "llm_service": llm_service,
@@ -220,15 +221,15 @@ def process_deferred_registrations(services: Dict[str, Any]) -> None:
     discover_and_register_sub_agents()
     auto_register_sub_agents()
     
-    # Add sub-agents to agent_registry so they can be found by tools
-    # Create a copy of the registry items to avoid "dictionary changed size during iteration" error
+    # Add sub-agents to OLD registry temporarily for tool registration
+    # (Will also be registered in NEW UUID-based registry in main.py lifespan)
     agent_registry_items = list(agent_registry.items())
     for agent_name, agent_instance in agent_registry_items:
         if hasattr(agent_instance, '_sub_agents'):
             for sub_agent_name, sub_agent_instance in agent_instance._sub_agents.items():
                 if sub_agent_name not in agent_registry:
                     agent_registry[sub_agent_name] = sub_agent_instance
-                    logger.info(f"Added sub-agent '{sub_agent_name}' to agent_registry")
+                    logger.info(f"Added sub-agent '{sub_agent_name}' to OLD registry temporarily for tool registration")
 
     # --- PASS 4: NEW TOOL REGISTRATION ---
     new_tools = collect_new_tools()

@@ -286,8 +286,17 @@ async def lifespan(app: FastAPI):
     if "master_agent" in services:
         master_agent = services["master_agent"]
         if isinstance(master_agent, Agent):
-            agent_registry.register(master_agent)
-            logger.info(f"Registered master agent '{MASTER_AGENT_NAME}' with ID")
+            agent_id = agent_registry.register(master_agent)
+            logger.info(f"Registered master agent '{MASTER_AGENT_NAME}' with ID '{agent_id}'")
+            
+            # Register any sub-agents
+            sub_agents = master_agent.get_sub_agents()
+            for sub_agent in sub_agents:
+                if isinstance(sub_agent, Agent):
+                    sub_agent_id = agent_registry.register(sub_agent)
+                    logger.info(f"Registered sub-agent '{sub_agent.name}' with ID '{sub_agent_id}'")
+                else:
+                    logger.warning(f"Sub-agent '{sub_agent.name}' is not an Agent instance: {type(sub_agent)}")
         else:
             logger.warning(f"Master agent is not an Agent instance: {type(master_agent)}")
     else:

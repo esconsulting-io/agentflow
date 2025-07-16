@@ -145,6 +145,9 @@ async def list_tools(
             ))
         
         return tools
+    except HTTPException:
+        # Re-raise HTTPExceptions (like 404) without wrapping
+        raise
     except Exception as e:
         logger.error(f"Error listing tools: {e}")
         raise HTTPException(status_code=500, detail=str(e))

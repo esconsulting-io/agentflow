@@ -263,6 +263,34 @@ class ComprehensiveAPITests:
         
         if result.success and isinstance(result.response_data, list):
             print(f"      Found {len(result.response_data)} existing agents")
+            
+            # Test 1a: Verify UUID-based agent registration
+            print_test("Verify UUID-based agent registration")
+            for agent in result.response_data:
+                agent_id = agent.get('id')
+                agent_name = agent.get('name')
+                if agent_id and agent_name:
+                    print(f"      Agent '{agent_name}' has UUID: {agent_id}")
+                    # Verify the UUID format
+                    try:
+                        uuid.UUID(agent_id)
+                        print(f"      ✓ UUID format is valid for {agent_name}")
+                    except ValueError:
+                        print(f"      ❌ Invalid UUID format for {agent_name}: {agent_id}")
+                else:
+                    print(f"      ❌ Agent missing ID or name: {agent}")
+            
+            # Test 1b: Verify we can access each registered agent by UUID
+            print_test("Verify agent access by UUID")
+            for agent in result.response_data:
+                agent_id = agent.get('id')
+                agent_name = agent.get('name')
+                if agent_id:
+                    uuid_result = self.client.get(f"/agent/{agent_id}")
+                    if uuid_result.success:
+                        print(f"      ✓ Successfully accessed {agent_name} by UUID")
+                    else:
+                        print(f"      ❌ Failed to access {agent_name} by UUID: {uuid_result.status_code}")
         
         # Test 2: Create a new agent
         print_test("Create new agent")
@@ -641,7 +669,29 @@ class ComprehensiveAPITests:
         print_result(result, "Should return 422 for invalid JSON", expected_status=422)
         self.record_result(result, expected_status=422)
         
-        # Test 5: Large payload
+        # Test 5: Invalid agent ID for tools endpoint (specific test for the bug we fixed)
+        print_test("Invalid agent ID for tools endpoint")
+        invalid_agent_id = "c2f8a972-68b0-4556-b830-e617f58a5292"  # The specific ID that was failing
+        result = self.client.get(f"/agent/{invalid_agent_id}/tools")
+        print_result(result, "Should return 404 for invalid agent ID on tools endpoint", expected_status=404)
+        self.record_result(result, expected_status=404)
+        
+        # Test 6: Valid agent ID for tools endpoint
+        print_test("Valid agent ID for tools endpoint")
+        if self.test_agent_id:
+            result = self.client.get(f"/agent/{self.test_agent_id}/tools")
+            print_result(result, "Should return 200 with tools list for valid agent ID")
+            self.record_result(result)
+            if result.success and isinstance(result.response_data, list):
+                print(f"      Valid agent has {len(result.response_data)} tools")
+        
+        # Test 7: Invalid agent ID for subagents endpoint
+        print_test("Invalid agent ID for subagents endpoint")
+        result = self.client.get(f"/agent/{invalid_agent_id}/subagents")
+        print_result(result, "Should return 404 for invalid agent ID on subagents endpoint", expected_status=404)
+        self.record_result(result, expected_status=404)
+        
+        # Test 8: Large payload
         print_test("Large payload handling")
         large_data = {
             "message": "x" * 1000,  # 1KB input (more reasonable size)

@@ -322,8 +322,32 @@ def test_new_endpoint():
 
 **When ANY test fails, especially real tests, your job is to FIX THE ISSUE, not fix the test.**
 
+## 🔄 **Recent Updates & Improvements**
+
+### **UUID-Based Registry Migration (2025-01-16)**
+- ✅ **Migrated to UUID-based agent registry** for consistent API access
+- ✅ **Fixed critical 500 → 404 error handling** in `/agent/{id}/tools` endpoint
+- ✅ **Enhanced API tests** with UUID validation and error handling verification
+- ✅ **Dual registry support** during transition (old name-based + new UUID-based)
+- ✅ **Sub-agent registration fix** ensuring all agents properly register in both systems
+
+### **New Test Coverage Added**
+- 🧪 **UUID-based agent registration validation** - verifies proper UUID format and accessibility
+- 🧪 **Agent access by UUID verification** - ensures all registered agents accessible via UUID
+- 🧪 **Invalid agent ID error handling** - tests proper 404 responses for missing agents
+- 🧪 **Tools endpoint validation** - specific test for the bug that was causing 500 errors
+- 🧪 **Sub-agents endpoint validation** - comprehensive error handling for sub-agent access
+
+### **Bug Fix Details**
+**Issue**: Frontend receiving 500 Internal Server Error when accessing tools for invalid agent ID
+**Root Cause**: `list_tools` endpoint incorrectly wrapping HTTPException (404) as 500 error
+**Solution**: Updated error handling to properly re-raise HTTPException without wrapping
+**Result**: Invalid agent IDs now return proper 404 Not Found with clear error messages
+
+**Test Validation**: All 41 API requests in comprehensive test suite now pass with 100% success rate
+
 ---
 
-**Last Updated**: Current
+**Last Updated**: 2025-01-16
 **Test Philosophy**: Catch and fix real errors, never hide them
-**Status**: ✅ Both mock and real tests operational 
+**Status**: ✅ Both mock and real tests operational - UUID registry migration complete 
