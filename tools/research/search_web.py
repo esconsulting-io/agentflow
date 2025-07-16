@@ -99,16 +99,24 @@ async def search_web(
             if include_metadata:
                 enhanced_results = []
                 for i, content in enumerate(results):
-                    # Extract URLs from content
-                    url_pattern = r'https?://[^\s<>"{}|\\^`\[\]]+'
-                    urls = re.findall(url_pattern, content)
+                    # Extract source URLs from Perplexity's citations and search_results fields
+                    source_urls = response_json.get("citations", [])
+                    search_results = response_json.get("search_results", [])
+                    
+                    # Extract additional metadata from search_results
+                    source_titles = [result.get("title", "") for result in search_results]
+                    source_dates = [result.get("date", "") for result in search_results]
                     
                     result_with_metadata = {
                         "content": content,
                         "metadata": {
-                            "source_urls": urls,
+                            "source_urls": source_urls,
+                            "source_titles": source_titles,
+                            "source_dates": source_dates,
+                            "search_results": search_results,  # Full search result metadata
                             "word_count": len(content.split()),
-                            "result_rank": i + 1
+                            "result_rank": i + 1,
+                            "citation_count": len(source_urls)
                         }
                     }
                     enhanced_results.append(result_with_metadata)
@@ -118,7 +126,9 @@ async def search_web(
                     "search_metadata": {
                         "query": query,
                         "engine": "perplexity", 
-                        "num_results": len(enhanced_results)
+                        "num_results": len(enhanced_results),
+                        "total_citations": len(response_json.get("citations", [])),
+                        "search_context_size": response_json.get("usage", {}).get("search_context_size", "unknown")
                     }
                 }
             else:
