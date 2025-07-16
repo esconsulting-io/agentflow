@@ -29,7 +29,7 @@ from ..models.executable import Event, EventType, ExecutionContext, EventMetadat
 from ..models.enums import ExecutionType, MessageRole
 from ..models.agent_models import AgentConfig
 from ..logging.enhanced_logger import get_logger
-from ..utils.kwargs_utils import build_call_id, build_llm_overrides_simple, build_capability_overrides_simple
+from ..utils.kwargs_utils import build_call_id
 
 logger = get_logger()
 
@@ -329,49 +329,28 @@ class SubAgent(Agent):
         if additional_context.strip():
             request = f"{message}\n\n{additional_context}"
         
-        # Build overrides using centralized utilities
-        llm_overrides = build_llm_overrides_simple(model=model, temperature=temperature)
-        capability_overrides = build_capability_overrides_simple(
+        # Run sub-agent with override parameters passed directly to run()
+        # This is much cleaner and thread-safe compared to temporary setattr()
+        async for event in self.run(
+            input=request,
+            call_id=call_id,
+            parent_call_id=parent_call_id,
+            root_call_id=kwargs.get('root_call_id', call_id),
+            stream=True,
+            verbose=kwargs.get('verbose', True),  # Default to True for consistency with tools
+            conversation_id=conversation_id,
+            message_id=message_id,
+            conversation_history=conversation_history,
+            # Pass capability overrides directly to run() method
             enable_retrieval=enable_retrieval,
             enable_planning=enable_planning,
             enable_reasoning=enable_reasoning,
-            enable_reflection=enable_reflection
-        )
-        
-        # Temporarily override configuration if provided
-        original_config = {}
-        for key, value in llm_overrides.items():
-            original_config[key] = self.config.llm_config.get(key)
-            self.config.llm_config[key] = value
-        
-        # Override capability settings if provided
-        original_capabilities = {}
-        for key, value in capability_overrides.items():
-            original_capabilities[key] = getattr(self.config, key)
-            setattr(self.config, key, value)
-        
-        try:
-            # Run sub-agent and yield all its events
-            async for event in self.run(
-                input=request,
-                call_id=call_id,
-                parent_call_id=parent_call_id,
-                root_call_id=kwargs.get('root_call_id', call_id),
-                stream=True,
-                verbose=kwargs.get('verbose', True),  # Default to True for consistency with tools
-                conversation_id=conversation_id,
-                message_id=message_id,
-                conversation_history=conversation_history
-            ):
-                yield event
-        finally:
-            # Restore original configuration
-            for key, value in original_config.items():
-                self.config.llm_config[key] = value
-            
-            # Restore capability settings
-            for capability, original_value in original_capabilities.items():
-                setattr(self.config, capability, original_value)
+            enable_reflection=enable_reflection,
+            # Pass LLM overrides as well
+            model_override=model,
+            temperature_override=temperature
+        ):
+            yield event
     
     def register_with_master_agent(self, master_agent_name: str) -> None:
         """

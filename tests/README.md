@@ -86,6 +86,9 @@ python3 tests/run_tests.py --all
 python3 tests/run_tests.py --mock        # Mock tests only
 python3 tests/run_tests.py --real        # Real tests only (NEW)
 python3 tests/run_tests.py --api         # Server tests only
+
+# Run specific critical tests
+python3 tests/run_tests.py --capability-override  # Capability override + retrieval flow
 ```
 
 ## 🧪 **Test Categories Explained**
@@ -157,6 +160,13 @@ python3 tests/run_tests.py --api         # Server tests only
 - **Speed**: ~20 seconds
 - **Dependencies**: Running server on localhost:8000
 - **Catches**: API bugs, endpoint failures, HTTP interface issues
+
+#### `api/test_capability_override_retrieval.py` ⭐ **NEW & CRITICAL**
+- **What**: End-to-end capability override + retrieval flow validation
+- **Uses**: Real HTTP requests with capability overrides, KB validation
+- **Speed**: ~1 minute
+- **Dependencies**: Running server with loaded knowledge bases
+- **Catches**: Capability override failures, KB loading issues, retrieval flow problems
 
 ## 🚨 **When Tests Fail - DO NOT MOCK!**
 

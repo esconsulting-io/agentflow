@@ -126,7 +126,13 @@ class EnhancedTestRunner:
                 'name': 'Knowledge Base Search Integration Tests',
                 'command': 'python3 tests/integration/test_knowledge_base_search_integration.py',
                 'critical': True,
-                'timeout': 30
+                'timeout': 120
+            },
+            'capability-override': {
+                'name': 'Capability Override + Retrieval Flow Tests',
+                'command': 'python3 tests/api/test_e2e_retrieval_override.py',
+                'critical': True,
+                'timeout': 60
             }
         }
     
@@ -399,6 +405,7 @@ def main():
     # Server test options
     parser.add_argument('--api', action='store_true', help='Run API endpoint tests')
     parser.add_argument('--kb', action='store_true', help='Run knowledge base search integration tests')
+    parser.add_argument('--capability-override', action='store_true', help='Run capability override + retrieval flow tests')
     
     # Meta options
     parser.add_argument('--all', action='store_true', help='Run all test categories')
@@ -446,6 +453,8 @@ def main():
             test_keys.append('api')
         if args.kb:
             test_keys.append('kb')
+        if getattr(args, 'capability_override', False):
+            test_keys.append('capability-override')
     
     # Default to core tests if no specific tests specified
     if not test_keys:

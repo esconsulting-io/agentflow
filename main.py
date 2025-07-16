@@ -294,19 +294,68 @@ async def lifespan(app: FastAPI):
         logger.warning("Master agent not found in services during startup")
     
     # Initialize knowledge bases if configured
+    logger.debug(f"GLOBAL_KNOWLEDGE_BASES configured: {len(GLOBAL_KNOWLEDGE_BASES) if GLOBAL_KNOWLEDGE_BASES else 0}")
+    
     if GLOBAL_KNOWLEDGE_BASES:
         from framework.knowledge.knowledge_base import KnowledgeBase
         
-        for kb_config in GLOBAL_KNOWLEDGE_BASES:
+        kb_success_count = 0
+        kb_failure_count = 0
+        
+        for i, kb_config in enumerate(GLOBAL_KNOWLEDGE_BASES):
+            kb_name = kb_config.get('name', f'unknown_{i}')
+            logger.debug(f"Loading KB {i+1}/{len(GLOBAL_KNOWLEDGE_BASES)}: {kb_name}")
+            
             try:
+                # Check if file paths exist
+                source_paths = kb_config.get('source_paths', [])
+                for path in source_paths:
+                    import os
+                    if os.path.exists(path):
+                        logger.debug(f"File exists: {path}")
+                    else:
+                        logger.error(f"File missing: {path}")
+                        raise FileNotFoundError(f"Knowledge base source file not found: {path}")
+                
+                logger.debug(f"Creating KnowledgeBase instance...")
                 kb = KnowledgeBase(**kb_config)
-                await kb.initialize()
+                logger.debug(f"KnowledgeBase created: {kb.name} (ID: {kb.id})")
+                
+                await asyncio.wait_for(kb.initialize(), timeout=60.0)
+
                 await KnowledgeBase.register(kb)
-                logger.info(f"Initialized knowledge base: {kb.name}")
+                logger.info(f"KnowledgeBase {kb.name} registered in global registry")
+                
+                # Verify registration
+                registered_kb = KnowledgeBase.get(kb_name)
+                if registered_kb:
+                    logger.debug(f"Registration verified: {kb_name}")
+                    kb_success_count += 1
+                else:
+                    logger.error(f"Registration verification failed: {kb_name}")
+                    kb_failure_count += 1
+                
+                logger.debug(f"Successfully loaded knowledge base: {kb.name}")
+                
+            except asyncio.TimeoutError:
+                logger.error(f"TIMEOUT: Knowledge base '{kb_name}' initialization took longer than 60 seconds")
+                kb_failure_count += 1
             except Exception as e:
-                logger.error(f"Failed to initialize knowledge base {kb_config.get('name', 'unknown')}: {e}")
+                logger.error(f"Failed to initialize knowledge base '{kb_name}': {e}")
+                kb_failure_count += 1
+        
+        # Verify final registry state
+        all_kbs = KnowledgeBase.list()
+        for kb in all_kbs:
+            logger.debug(f"- {kb.name} (ID: {kb.id[:8]}...) - initialized: {kb._initialized}")
+        
+        if kb_success_count == 0 and len(GLOBAL_KNOWLEDGE_BASES) > 0:
+            logger.error("No knowledge bases loaded successfully!")
+        elif kb_success_count > 0:
+            logger.info(f"Knowledge base loading completed: {kb_success_count} loaded successfully")
+            
     else:
-        logger.info("No knowledge bases configured - knowledge search capabilities will be disabled")
+        logger.info("⚠️  No knowledge bases configured - knowledge search capabilities will be disabled")
     
     logger.info("Application startup complete.")
     
@@ -773,14 +822,9 @@ async def chat(
 
     try:
         # Get master agent
-        master_agent_id, master_agent = get_master_agent()
+        agent_id, agent = get_master_agent()
         
         logger.info(f"Chat request: '{str(agent_request.message)[:80]}{'...' if len(str(agent_request.message)) > 80 else ''}'")
-
-        # Build kwargs for valid overrides (capabilities are set during agent creation, not runtime)
-        kwargs = {}
-        # Note: Capability overrides (enable_*) are not supported at runtime
-        # They are configured during agent creation via Agent constructor
 
         # Convert history from HistoryMessage to Dict format
         conversation_history = []
@@ -799,15 +843,20 @@ async def chat(
                         "content": getattr(hist_msg, 'content', str(hist_msg))
                     })
 
-        # Create event generator
-        event_generator = master_agent.run(
+        # Create event generator with capability overrides passed directly as parameters
+        # This is much cleaner, thread-safe, and doesn't modify persistent state
+        event_generator = agent.run(
             input=agent_request.message,
             stream=agent_request.stream,
-            verbose=agent_request.verbose,  # Use verbose from request instead of hardcoded False
+            verbose=agent_request.verbose,
             conversation_id=conversation_id,
             message_id=message_id,
             conversation_history=conversation_history,
-            **kwargs
+            # Pass capability overrides directly to run() method
+            enable_retrieval=agent_request.enable_retrieval,
+            enable_planning=agent_request.enable_planning,
+            enable_reasoning=agent_request.enable_reasoning,
+            enable_reflection=agent_request.enable_reflection
         )
 
         if agent_request.stream:
@@ -853,6 +902,7 @@ async def chat(
         conversation_id_var.reset(cv_token_conv)
         message_id_var.reset(cv_token_msg)
 
+# (Removed /startup-status diagnostic endpoint for production cleanup)
 # =============================================================================
 # MAIN EXECUTION
 # =============================================================================

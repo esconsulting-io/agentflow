@@ -333,7 +333,8 @@ class Executable(ABC):
         metadata: Optional[EventMetadata] = None,
         conversation_id: Optional[str] = None,
         message_id: Optional[str] = None,
-        conversation_history: Optional[List[Dict[str, Any]]] = None
+        conversation_history: Optional[List[Dict[str, Any]]] = None,
+        **kwargs
     ) -> AsyncGenerator[Event, None]:
         """
         Execute with full lifecycle management and streaming.
@@ -400,7 +401,7 @@ class Executable(ABC):
             # Execute business logic and collect all content
             full_result = []
             
-            async for event in self._do(input, context):
+            async for event in self._do(input, context, **kwargs):
                 # Control event emission based on stream and verbose parameters
                 if event.type == EventType.DELTA:
                     if stream:

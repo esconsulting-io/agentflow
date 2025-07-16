@@ -1237,6 +1237,10 @@ class Agent(Executable):
                  max_turns: Optional[int] = None,
                  model_override: Optional[str] = None,
                  temperature_override: Optional[float] = None,
+                 enable_retrieval: Optional[bool] = None,
+                 enable_planning: Optional[bool] = None,
+                 enable_reasoning: Optional[bool] = None,
+                 enable_reflection: Optional[bool] = None,
                  **kwargs) -> AsyncIterator[Event]:
         """
         Main agent logic - orchestrates conversation with LLM and tool execution.
@@ -1253,6 +1257,10 @@ class Agent(Executable):
             max_turns: Maximum conversation turns (uses DEFAULT_MAX_TURNS if not provided)
             model_override: Override LLM model for this conversation
             temperature_override: Override LLM temperature for this conversation
+            enable_retrieval: Override retrieval capability for this execution
+            enable_planning: Override planning capability for this execution
+            enable_reasoning: Override reasoning capability for this execution
+            enable_reflection: Override reflection capability for this execution
             **kwargs: Additional arguments
             
         Yields:
@@ -1298,12 +1306,24 @@ class Agent(Executable):
         max_reflection_attempts = self.config.max_reflection_attempts or DEFAULT_MAX_REFLECTION_ATTEMPTS
         reflection_attempts = 0
         
+        # Helper function to get effective capability values (override if provided, otherwise config default)
+        def get_effective_capability(capability_name: str, override_value: Optional[bool]) -> bool:
+            if override_value is not None:
+                return override_value
+            return getattr(self.config, f'enable_{capability_name}', False)
+        
+        # Get effective capability values for this execution
+        effective_enable_retrieval = get_effective_capability('retrieval', enable_retrieval)
+        effective_enable_planning = get_effective_capability('planning', enable_planning)
+        effective_enable_reasoning = get_effective_capability('reasoning', enable_reasoning)
+        effective_enable_reflection = get_effective_capability('reflection', enable_reflection)
+
         # Define capability tools to prevent reasoning loops
         CAPABILITY_TOOLS = {"retrieval", "planning", "reasoning", "reflection"}
 
         # 1. PRE-CONVERSATION PHASE
         # Execute retrieval if enabled
-        if self.config.enable_retrieval:
+        if effective_enable_retrieval:
             # Create call ID for retrieval capability
             retrieval_call_id = build_call_id("retrieval")
             # Use the new developer API method
@@ -1311,7 +1331,7 @@ class Agent(Executable):
                 yield event
         
         # Execute planning if enabled  
-        if self.config.enable_planning:
+        if effective_enable_planning:
             # Create call ID for planning capability
             planning_call_id = build_call_id("planning")
             # Use the new developer API method
@@ -1383,7 +1403,7 @@ class Agent(Executable):
                     yield tool_event
                 
                 # 3. POST-TOOL REASONING (only for non-capability tools)
-                if self.config.enable_reasoning:
+                if effective_enable_reasoning:
                     non_capability_tools = [tc for tc in tool_calls 
                                            if tc["function"]["name"] not in CAPABILITY_TOOLS]
                     
@@ -1406,7 +1426,7 @@ class Agent(Executable):
                 
                 # 4. POST-RESPONSE REFLECTION
                 reflection_result = None  # Initialize to avoid UnboundLocalError
-                if self.config.enable_reflection and reflection_attempts < max_reflection_attempts:
+                if effective_enable_reflection and reflection_attempts < max_reflection_attempts:
                     reflection_attempts += 1
                     
                     # Create call ID for reflection capability
