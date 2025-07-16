@@ -166,7 +166,8 @@ AgentFlow features a robust cooperative cancellation system that allows you to s
 
 ### Key Features
 
-- **🔄 Cooperative Cancellation**: Agents check for cancellation at safe breakpoints
+- **🔄 Universal Cooperative Cancellation**: All executables (agents, tools, sub-agents) check for cancellation at every event
+- **⚡ Event-Level Responsiveness**: Cancellation detected immediately during LLM streaming, tool execution, and sub-agent calls  
 - **🎯 Granular Control**: Cancel specific executions by call ID or cancel all at once
 - **🛡️ Safe & Non-Breaking**: No forceful task termination - graceful exits only
 - **📊 Real-time Tracking**: Monitor active executions through API endpoints
@@ -195,10 +196,11 @@ curl -X POST http://localhost:8000/cancel/all
 
 ### How It Works
 
-1. **Registration**: Every agent execution automatically registers with a unique `call_id`
-2. **Tracking**: The system maintains a registry of active calls with cancellation tokens
-3. **Checking**: Agents check for cancellation at the start of each conversation turn
-4. **Cleanup**: Automatic deregistration when executions complete (success or cancellation)
+1. **Registration**: Every execution automatically registers with a unique `call_id` in the base `Executable` class
+2. **Tracking**: The system maintains a registry of active calls with cancellation tokens (`asyncio.Event`)
+3. **Universal Checking**: All executables (agents, tools, sub-agents) check for cancellation before processing each event
+4. **Event-Level Responsiveness**: Cancellation is detected immediately during streaming operations (LLM responses, tool execution, etc.)
+5. **Cleanup**: Automatic deregistration when executions complete (success or cancellation)
 
 ### Architecture
 

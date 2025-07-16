@@ -412,6 +412,11 @@ class Executable(ABC):
             full_result = []
             
             async for event in self._do(input, context, **kwargs):
+                # Check for cancellation before processing each event
+                # This provides responsive cancellation for all executable types
+                if context.cancellation_token and context.cancellation_token.is_set():
+                    raise OperationCancelled(context.call_id)
+                
                 # Control event emission based on stream and verbose parameters
                 if event.type == EventType.DELTA:
                     if stream:
