@@ -1,6 +1,6 @@
 import asyncio
 from datetime import datetime
-from typing import Dict, Any
+from typing import Dict, Any, Optional
 
 from pydantic import BaseModel
 
@@ -9,7 +9,7 @@ from framework import tool
 
 class WeatherInput(BaseModel):
     location: str
-    units: str | None = "celsius"
+    units: Optional[str] = "celsius"
 
 
 @tool(

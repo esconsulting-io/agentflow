@@ -866,10 +866,8 @@ async def chat(
             conversation_id=conversation_id,
             message_id=message_id,
             conversation_history=conversation_history,
-            # Pass LLM overrides directly to run() method
-            model_override=agent_request.model_override,
-            temperature_override=agent_request.temperature_override,
-            # Pass capability overrides directly to run() method
+            model_override=agent_request.model_override, # Pass LLM overrides directly to run() method
+            temperature_override=agent_request.temperature_override, # Pass capability overrides directly to run() method
             enable_retrieval=agent_request.enable_retrieval,
             enable_planning=agent_request.enable_planning,
             enable_reasoning=agent_request.enable_reasoning,
@@ -919,7 +917,6 @@ async def chat(
         conversation_id_var.reset(cv_token_conv)
         message_id_var.reset(cv_token_msg)
 
-# (Removed /startup-status diagnostic endpoint for production cleanup)
 # =============================================================================
 # MAIN EXECUTION
 # =============================================================================
