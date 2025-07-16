@@ -53,7 +53,8 @@ try:
         management_router, 
         execution_router, 
         capabilities_router, 
-        kb_router as agent_kb_router
+        kb_router as agent_kb_router,
+        cancellation_router
     )
 except ImportError:
     # For testing when run as standalone script, try relative import
@@ -68,13 +69,15 @@ except ImportError:
             management_router, 
             execution_router, 
             capabilities_router, 
-            kb_router as agent_kb_router
+            kb_router as agent_kb_router,
+            cancellation_router
         )
     except ImportError:
         management_router = None
         execution_router = None
         capabilities_router = None
         agent_kb_router = None
+        cancellation_router = None
 
 # Import enhanced documentation
 try:
@@ -564,6 +567,8 @@ if capabilities_router:
     app.include_router(capabilities_router)
 if agent_kb_router:
     app.include_router(agent_kb_router)
+if cancellation_router:
+    app.include_router(cancellation_router)
 
 # Add enhanced documentation routes
 if documentation_available:
@@ -861,6 +866,9 @@ async def chat(
             conversation_id=conversation_id,
             message_id=message_id,
             conversation_history=conversation_history,
+            # Pass LLM overrides directly to run() method
+            model_override=agent_request.model_override,
+            temperature_override=agent_request.temperature_override,
             # Pass capability overrides directly to run() method
             enable_retrieval=agent_request.enable_retrieval,
             enable_planning=agent_request.enable_planning,

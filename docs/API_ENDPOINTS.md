@@ -62,6 +62,13 @@ POST   /agent/{agent_id}/capability/reason               # Use reasoning capabil
 POST   /agent/{agent_id}/capability/reflect              # Use reflection capability
 ```
 
+### Cancellation Endpoints
+```
+GET    /cancel/active-calls                               # List active executions
+POST   /cancel/{call_id}                                  # Cancel specific execution
+POST   /cancel/all                                        # Cancel all active executions
+```
+
 ### Knowledge Base Endpoints
 ```
 GET    /knowledge-bases                                   # List all knowledge bases
@@ -142,4 +149,19 @@ GET /agent/123e4567-e89b-12d3-a456-426614174000/tools/calculator
 
 # Run tool
 POST /agent/123e4567-e89b-12d3-a456-426614174000/tools/calculator/run
+```
+
+### Working with Cancellation
+```bash
+# List active executions
+GET /cancel/active-calls
+# Response: {"success": true, "active_calls": ["call-abc123", "call-def456"], "count": 2}
+
+# Cancel specific execution
+POST /cancel/call-abc123
+# Response: {"success": true, "message": "Cancellation requested for call call-abc123", "call_id": "call-abc123"}
+
+# Cancel all active executions  
+POST /cancel/all
+# Response: {"success": true, "message": "Cancellation requested for 2 active calls", "cancelled_calls": ["call-abc123", "call-def456"], "count": 2}
 ``` 

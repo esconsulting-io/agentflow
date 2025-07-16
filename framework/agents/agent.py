@@ -1367,6 +1367,11 @@ class Agent(Executable):
         while turn < max_turns:
             turn += 1
             
+            # Check for cancellation request
+            if context.cancellation_token and context.cancellation_token.is_set():
+                from ..models.executable import OperationCancelled
+                raise OperationCancelled(context.call_id)
+            
             # Stream LLM response and collect final result
             content_buffer = ""
             tool_calls = []

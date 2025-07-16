@@ -13,12 +13,16 @@ with other concerns handled by dedicated modules:
 
 import uuid
 import time
+import asyncio
 from abc import ABC, abstractmethod
 from datetime import datetime
 from typing import Any, Dict, List, Optional, AsyncGenerator, AsyncIterator, Union
 from enum import Enum
 
 from .enums import ExecutionType
+
+# Import cancellation utilities - we'll handle missing module later if needed
+from ..cancellation import register_call, deregister_call, OperationCancelled
 
 class EventType(str, Enum):
     """Core event types for execution streaming."""
@@ -43,7 +47,8 @@ class ExecutionContext:
                  root_call_id: Optional[str] = None, stream: bool = True, 
                  verbose: bool = False, metadata: Optional[EventMetadata] = None,
                  conversation_id: Optional[str] = None, message_id: Optional[str] = None,
-                 conversation_history: Optional[List[Dict[str, Any]]] = None):
+                 conversation_history: Optional[List[Dict[str, Any]]] = None,
+                 cancellation_token: Optional[asyncio.Event] = None):
         self.call_id = call_id
         self.parent_call_id = parent_call_id
         self.root_call_id = root_call_id or call_id
@@ -53,6 +58,7 @@ class ExecutionContext:
         self.conversation_id = conversation_id
         self.message_id = message_id
         self.conversation_history = conversation_history or []
+        self.cancellation_token = cancellation_token
         
         # Metrics collector for the entire execution tree
         self.metrics_collector = {
@@ -364,6 +370,9 @@ class Executable(ABC):
         # Use verbose setting (parameter overrides instance setting)
         verbose = verbose or self.verbose
         
+        # Register call for cancellation tracking and get cancellation token
+        cancellation_token = await register_call(call_id)
+        
         # Create execution context
         context = ExecutionContext(
             call_id=call_id,
@@ -378,7 +387,8 @@ class Executable(ABC):
             ),
             conversation_id=conversation_id,
             message_id=message_id,
-            conversation_history=conversation_history
+            conversation_history=conversation_history,
+            cancellation_token=cancellation_token
         )
         
         # Emit START event (controlled by verbose)
@@ -438,6 +448,24 @@ class Executable(ABC):
             # Update metrics
             self.success_count += 1
             
+        except OperationCancelled as e:
+            success = False
+            final_result = None
+            self.error_count += 1
+            
+            # Emit cancellation event (treated as error type but with specific message)
+            yield Event.error(
+                call_id=call_id,
+                error_message=f"Operation cancelled by user request",
+                error_type="OperationCancelled",
+                parent_call_id=parent_call_id,
+                root_call_id=root_call_id,
+                metadata=context.metadata
+            )
+            
+            # Don't re-raise cancellation exceptions - they are expected
+            return
+            
         except Exception as e:
             success = False
             final_result = None
@@ -456,6 +484,9 @@ class Executable(ABC):
             raise
         
         finally:
+            # Clean up cancellation registration
+            await deregister_call(call_id)
+            
             # Always update basic metrics
             duration = time.time() - start_time
             self.request_count += 1

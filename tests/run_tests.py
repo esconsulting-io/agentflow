@@ -133,6 +133,24 @@ class EnhancedTestRunner:
                 'command': 'python3 tests/api/test_e2e_retrieval_override.py',
                 'critical': True,
                 'timeout': 60
+            },
+            'cancellation-api': {
+                'name': 'Cancellation API Tests',
+                'command': 'python3 tests/api/test_cancellation_api.py',
+                'critical': True,
+                'timeout': 60
+            },
+            'cancellation-core': {
+                'name': 'Core Cancellation Module Tests',
+                'command': 'python3 -m pytest tests/core/test_cancellation_core.py -v',
+                'critical': True,
+                'timeout': 30
+            },
+            'model-validation': {
+                'name': 'Model Validation Tests',
+                'command': 'python3 tests/core/test_model_validation.py',
+                'critical': True,
+                'timeout': 45
             }
         }
     
@@ -406,6 +424,9 @@ def main():
     parser.add_argument('--api', action='store_true', help='Run API endpoint tests')
     parser.add_argument('--kb', action='store_true', help='Run knowledge base search integration tests')
     parser.add_argument('--capability-override', action='store_true', help='Run capability override + retrieval flow tests')
+    parser.add_argument('--cancellation-api', action='store_true', help='Run cancellation API tests')
+    parser.add_argument('--cancellation-core', action='store_true', help='Run core cancellation module tests')
+    parser.add_argument('--model-validation', action='store_true', help='Run model validation tests')
     
     # Meta options
     parser.add_argument('--all', action='store_true', help='Run all test categories')
@@ -424,13 +445,13 @@ def main():
     test_keys = []
     
     if args.all:
-        test_keys = ['mock', 'salesforce', 'core', 'search', 'real-end-to-end', 'real-llm', 'openai', 'production', 'api', 'kb']
+        test_keys = ['mock', 'salesforce', 'core', 'search', 'real-end-to-end', 'real-llm', 'openai', 'production', 'api', 'kb', 'cancellation-api', 'cancellation-core', 'model-validation']
     elif args.mock_all:
-        test_keys = ['mock', 'salesforce', 'core', 'search']
+        test_keys = ['mock', 'salesforce', 'core', 'search', 'cancellation-core', 'model-validation']
     elif args.real:
         test_keys = ['real-end-to-end', 'real-llm', 'openai', 'production']
     elif args.server:
-        test_keys = ['api', 'kb']
+        test_keys = ['api', 'kb', 'cancellation-api']
     else:
         # Individual test flags
         if args.mock:
@@ -455,6 +476,12 @@ def main():
             test_keys.append('kb')
         if getattr(args, 'capability_override', False):
             test_keys.append('capability-override')
+        if getattr(args, 'cancellation_api', False):
+            test_keys.append('cancellation-api')
+        if getattr(args, 'cancellation_core', False):
+            test_keys.append('cancellation-core')
+        if getattr(args, 'model_validation', False):
+            test_keys.append('model-validation')
     
     # Default to core tests if no specific tests specified
     if not test_keys:

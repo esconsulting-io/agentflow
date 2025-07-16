@@ -8,9 +8,9 @@ These are NOT exposed via the API - see api_models.py for API contracts.
 import uuid
 from datetime import datetime
 from typing import Any, List, Dict, Optional, Type
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, validator
 
-from .enums import RetryStrategy, MessageRole, ExecutionType
+from .enums import RetryStrategy, MessageRole, ExecutionType, SupportedModel
 
 # === CORE MESSAGE MODELS ===
 class BaseAgentInfo(BaseModel):
@@ -60,11 +60,26 @@ class AgentRequest(BaseModel):
     conversation_id: str  # Required for conversation tracking
     error: Optional[Dict[str, Any]] = None
     
+    # LLM overrides
+    model_override: Optional[str] = None
+    temperature_override: Optional[float] = None
+    
     # Capability overrides for master agent
     enable_retrieval: Optional[bool] = None
     enable_planning: Optional[bool] = None  
     enable_reasoning: Optional[bool] = None
     enable_reflection: Optional[bool] = None
+    
+    @validator('model_override')
+    def validate_model_override(cls, v):
+        """Validate that model_override is a supported model."""
+        if v is not None and not SupportedModel.is_valid(v):
+            supported_models = SupportedModel.get_supported_models()
+            raise ValueError(
+                f"Unsupported model '{v}'. "
+                f"Supported models are: {', '.join(supported_models)}"
+            )
+        return v
 
 
 class ToolRequest(BaseModel):

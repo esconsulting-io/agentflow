@@ -855,6 +855,9 @@ class ComprehensiveAPITests:
             print_result(result, "Response should contain all required fields")
             self.record_result(result)
         
+        # Test 5: Model validation tests
+        self._test_model_validation()
+        
         # Clean up the schema test agent
         if schema_test_agent_id:
             print_test("Cleanup schema test agent")
@@ -863,6 +866,115 @@ class ComprehensiveAPITests:
             # Don't record this result in stats as it's cleanup
         
         return True
+
+    def _test_model_validation(self):
+        """Test model validation in API endpoints."""
+        print_test("Model validation - Valid OpenAI models")
+        
+        # Test valid OpenAI models are accepted
+        valid_models = ["gpt-4o", "gpt-4o-mini", "o3", "o4-mini"]
+        for model in valid_models:
+            chat_data = {
+                "message": "Test message with model override",
+                "conversation_id": f"test_conv_{int(time.time())}", 
+                "message_id": f"test_msg_{int(time.time())}",
+                "model_override": model,
+                "enable_planning": False,
+                "enable_reasoning": False,
+                "enable_reflection": False,
+                "enable_retrieval": False
+            }
+            
+            if self.test_agent_id:
+                result = self.client.post(f"/agent/{self.test_agent_id}/chat", json=chat_data)
+                # Should accept the model (may fail for other reasons but not model validation)
+                if result.status_code == 422:
+                    # Check if it's a model validation error
+                    if result.response_data and "Unsupported model" in str(result.response_data):
+                        print(f"      ❌ Valid model '{model}' was rejected")
+                        result.success = False
+                    else:
+                        print(f"      ✅ Valid model '{model}' accepted (other validation may have failed)")
+                        result.success = True
+                else:
+                    print(f"      ✅ Valid model '{model}' accepted")
+                    result.success = True
+                
+                self.record_result(result)
+        
+        print_test("Model validation - Invalid Claude models rejected")
+        
+        # Test Claude models are rejected
+        claude_models = ["claude-3-5-sonnet-20241022", "claude-3-5-haiku-20241022"]
+        for model in claude_models:
+            chat_data = {
+                "message": "Test message with invalid model",
+                "conversation_id": f"test_conv_{int(time.time())}", 
+                "message_id": f"test_msg_{int(time.time())}",
+                "model_override": model,
+                "enable_planning": False
+            }
+            
+            if self.test_agent_id:
+                result = self.client.post(f"/agent/{self.test_agent_id}/chat", json=chat_data)
+                
+                # Should return 422 validation error
+                if result.status_code == 422:
+                    if result.response_data and "Unsupported model" in str(result.response_data):
+                        print(f"      ✅ Claude model '{model}' correctly rejected")
+                        result.success = True
+                    else:
+                        print(f"      ⚠️  Model '{model}' rejected but not for model validation")
+                        result.success = True  # Still good - rejected for other reasons
+                else:
+                    print(f"      ❌ Claude model '{model}' was accepted (should be rejected)")
+                    result.success = False
+                
+                self.record_result(result)
+        
+        print_test("Model validation - Random invalid models rejected")
+        
+        # Test completely invalid models are rejected
+        invalid_models = ["invalid-model-123", "gpt-5", "random-string"]
+        for model in invalid_models:
+            chat_data = {
+                "message": "Test message with invalid model",
+                "conversation_id": f"test_conv_{int(time.time())}", 
+                "message_id": f"test_msg_{int(time.time())}",
+                "model_override": model
+            }
+            
+            if self.test_agent_id:
+                result = self.client.post(f"/agent/{self.test_agent_id}/chat", json=chat_data)
+                
+                # Should return 422 validation error
+                if result.status_code == 422:
+                    print(f"      ✅ Invalid model '{model}' correctly rejected")
+                    result.success = True
+                else:
+                    print(f"      ❌ Invalid model '{model}' was accepted")
+                    result.success = False
+                
+                self.record_result(result)
+        
+        # Test legacy /chat endpoint validation
+        print_test("Legacy /chat endpoint model validation")
+        legacy_chat_data = {
+            "message": "Test legacy endpoint with invalid model",
+            "message_id": f"test_msg_{int(time.time())}",
+            "conversation_id": f"test_conv_{int(time.time())}",
+            "model_override": "claude-3-5-sonnet-20241022"
+        }
+        
+        result = self.client.post("/chat", json=legacy_chat_data)
+        if result.status_code == 422:
+            print("      ✅ Legacy /chat endpoint correctly rejects invalid models")
+            result.success = True
+        else:
+            print("      ❌ Legacy /chat endpoint accepted invalid model")
+            result.success = False
+        
+        self.record_result(result)
     
     # ========================================
     # CLEANUP TESTS

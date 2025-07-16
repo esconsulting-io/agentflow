@@ -1,0 +1,343 @@
+{
+	"info": {
+		"_postman_id": "cancellation-endpoints-collection",
+		"name": "AgentFlow Cancellation Endpoints",
+		"description": "Collection for testing AgentFlow cancellation functionality. Import this into Postman for easy API testing.",
+		"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+		"_exporter_id": "agentflow-team"
+	},
+	"item": [
+		{
+			"name": "Get Active Calls",
+			"request": {
+				"method": "GET",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					}
+				],
+				"url": {
+					"raw": "{{base_url}}/cancel/active-calls",
+					"host": [
+						"{{base_url}}"
+					],
+					"path": [
+						"cancel",
+						"active-calls"
+					]
+				},
+				"description": "Get list of currently active agent executions. Returns an array of call IDs that are currently running and can be cancelled."
+			},
+			"response": [
+				{
+					"name": "Success - No Active Calls",
+					"originalRequest": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{base_url}}/cancel/active-calls",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"cancel",
+								"active-calls"
+							]
+						}
+					},
+					"status": "OK",
+					"code": 200,
+					"_postman_previewlanguage": "json",
+					"header": [
+						{
+							"key": "content-type",
+							"value": "application/json"
+						}
+					],
+					"cookie": [],
+					"body": "{\n  \"success\": true,\n  \"active_calls\": [],\n  \"count\": 0\n}"
+				},
+				{
+					"name": "Success - With Active Calls",
+					"originalRequest": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{base_url}}/cancel/active-calls",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"cancel",
+								"active-calls"
+							]
+						}
+					},
+					"status": "OK",
+					"code": 200,
+					"_postman_previewlanguage": "json",
+					"header": [
+						{
+							"key": "content-type",
+							"value": "application/json"
+						}
+					],
+					"cookie": [],
+					"body": "{\n  \"success\": true,\n  \"active_calls\": [\"call-abc123\", \"call-def456\"],\n  \"count\": 2\n}"
+				}
+			]
+		},
+		{
+			"name": "Cancel Specific Call",
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					}
+				],
+				"url": {
+					"raw": "{{base_url}}/cancel/{{call_id}}",
+					"host": [
+						"{{base_url}}"
+					],
+					"path": [
+						"cancel",
+						"{{call_id}}"
+					]
+				},
+				"description": "Cancel a specific execution by call ID. Replace {{call_id}} with the actual call ID you want to cancel."
+			},
+			"response": [
+				{
+					"name": "Success - Call Cancelled",
+					"originalRequest": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"url": {
+							"raw": "{{base_url}}/cancel/call-abc123",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"cancel",
+								"call-abc123"
+							]
+						}
+					},
+					"status": "OK",
+					"code": 200,
+					"_postman_previewlanguage": "json",
+					"header": [
+						{
+							"key": "content-type",
+							"value": "application/json"
+						}
+					],
+					"cookie": [],
+					"body": "{\n  \"success\": true,\n  \"message\": \"Cancellation requested for call call-abc123\",\n  \"call_id\": \"call-abc123\"\n}"
+				},
+				{
+					"name": "Error - Call Not Found",
+					"originalRequest": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"url": {
+							"raw": "{{base_url}}/cancel/invalid-call-id",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"cancel",
+								"invalid-call-id"
+							]
+						}
+					},
+					"status": "Internal Server Error",
+					"code": 500,
+					"_postman_previewlanguage": "json",
+					"header": [
+						{
+							"key": "content-type",
+							"value": "application/json"
+						}
+					],
+					"cookie": [],
+					"body": "{\n  \"detail\": \"Failed to cancel call: 404: Active call with ID 'invalid-call-id' not found\"\n}"
+				}
+			]
+		},
+		{
+			"name": "Cancel All Active Calls",
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					}
+				],
+				"url": {
+					"raw": "{{base_url}}/cancel/all",
+					"host": [
+						"{{base_url}}"
+					],
+					"path": [
+						"cancel",
+						"all"
+					]
+				},
+				"description": "Cancel all currently active executions. Returns the list of call IDs that were cancelled."
+			},
+			"response": [
+				{
+					"name": "Success - Calls Cancelled",
+					"originalRequest": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"url": {
+							"raw": "{{base_url}}/cancel/all",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"cancel",
+								"all"
+							]
+						}
+					},
+					"status": "OK",
+					"code": 200,
+					"_postman_previewlanguage": "json",
+					"header": [
+						{
+							"key": "content-type",
+							"value": "application/json"
+						}
+					],
+					"cookie": [],
+					"body": "{\n  \"success\": true,\n  \"message\": \"Cancellation requested for 2 active calls\",\n  \"cancelled_calls\": [\"call-abc123\", \"call-def456\"],\n  \"count\": 2\n}"
+				},
+				{
+					"name": "Success - No Active Calls",
+					"originalRequest": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"url": {
+							"raw": "{{base_url}}/cancel/all",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"cancel",
+								"all"
+							]
+						}
+					},
+					"status": "OK",
+					"code": 200,
+					"_postman_previewlanguage": "json",
+					"header": [
+						{
+							"key": "content-type",
+							"value": "application/json"
+						}
+					],
+					"cookie": [],
+					"body": "{\n  \"success\": true,\n  \"message\": \"Cancellation requested for 0 active calls\",\n  \"cancelled_calls\": [],\n  \"count\": 0\n}"
+				}
+			]
+		},
+		{
+			"name": "Helper: Start Long-Running Agent Task",
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n  \"message\": \"Tell me a very long story about artificial intelligence and the future of humanity. Be very detailed and comprehensive.\",\n  \"conversation_id\": \"test-conv-{{$timestamp}}\",\n  \"message_id\": \"test-msg-{{$timestamp}}\",\n  \"stream\": true,\n  \"verbose\": true\n}",
+					"options": {
+						"raw": {
+							"language": "json"
+						}
+					}
+				},
+				"url": {
+					"raw": "{{base_url}}/agent/{{agent_id}}/chat",
+					"host": [
+						"{{base_url}}"
+					],
+					"path": [
+						"agent",
+						"{{agent_id}}",
+						"chat"
+					]
+				},
+				"description": "Helper endpoint to start a long-running agent task for testing cancellation. Use this to create active calls that you can then cancel. Make sure to set {{agent_id}} variable to a valid agent ID."
+			}
+		}
+	],
+	"event": [
+		{
+			"listen": "prerequest",
+			"script": {
+				"type": "text/javascript",
+				"exec": [
+					"// Set default variables if not already set",
+					"if (!pm.variables.get('base_url')) {",
+					"    pm.variables.set('base_url', 'http://localhost:8000');",
+					"}",
+					"",
+					"// You can set these in your Postman environment:",
+					"// - base_url: Your AgentFlow server URL (default: http://localhost:8000)",
+					"// - agent_id: A valid agent ID for testing (get from GET /agents)",
+					"// - call_id: A specific call ID to cancel (get from GET /cancel/active-calls)"
+				]
+			}
+		}
+	],
+	"variable": [
+		{
+			"key": "base_url",
+			"value": "http://localhost:8000",
+			"description": "Base URL for AgentFlow API"
+		},
+		{
+			"key": "agent_id",
+			"value": "your-agent-id-here",
+			"description": "Agent ID for testing (get from GET /agents endpoint)"
+		},
+		{
+			"key": "call_id",
+			"value": "your-call-id-here",
+			"description": "Call ID to cancel (get from GET /cancel/active-calls)"
+		}
+	]
+} 

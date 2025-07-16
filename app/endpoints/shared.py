@@ -13,14 +13,14 @@ import inspect
 
 from fastapi import HTTPException, Path
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, validator
 
 # Import framework components
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.tools.tool import Tool
 from framework.models.executable import Event, EventType, EventMetadata
-from framework.models.enums import ExecutionType
+from framework.models.enums import ExecutionType, SupportedModel
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.kwargs_utils import extract_client_ids, build_execution_kwargs, build_capability_overrides
@@ -136,6 +136,17 @@ class BaseAgentRequest(BaseModel):
     enable_reasoning: Optional[bool] = None
     enable_reflection: Optional[bool] = None
     max_reflection_attempts: Optional[int] = None
+    
+    @validator('model_override')
+    def validate_model_override(cls, v):
+        """Validate that model_override is a supported model."""
+        if v is not None and not SupportedModel.is_valid(v):
+            supported_models = SupportedModel.get_supported_models()
+            raise ValueError(
+                f"Unsupported model '{v}'. "
+                f"Supported models are: {', '.join(supported_models)}"
+            )
+        return v
 
 class RunRequest(BaseAgentRequest):
     """Request model for running agents, tools, or sub-agents."""

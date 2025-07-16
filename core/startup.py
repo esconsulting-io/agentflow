@@ -106,7 +106,7 @@ def process_deferred_registrations(services: Dict[str, Any]) -> None:
         import tools.research
         import tools.salesforce
         
-        # Scan for functions with _tool attribute (created by new @tool decorator)
+        # Scan for functions with _tool attribute (created by @tool decorator)
         # Need to check sys.modules for all loaded modules since load_modules loads them
         import sys
         modules_to_scan = []

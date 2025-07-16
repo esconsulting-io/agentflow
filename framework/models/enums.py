@@ -28,6 +28,30 @@ class ExecutionType(str, Enum):
     SUB_TOOL = "sub_tool"  # Sub-tool execution (e.g., progress updates)
 
 
+# === LLM MODEL ENUMS ===
+
+class SupportedModel(str, Enum):
+    """Supported OpenAI models (no Anthropic models since we only have OpenAI service)."""
+    GPT_4O = "gpt-4o"
+    GPT_4O_MINI = "gpt-4o-mini"
+    O3 = "o3"
+    O4_MINI = "o4-mini"
+    GPT_4_1 = "gpt-4.1"
+    GPT_4_1_MINI = "gpt-4.1-mini"
+    GPT_4_1_NANO = "gpt-4.1-nano"
+    GPT_4_5_PREVIEW = "gpt-4.5-preview"
+    
+    @classmethod
+    def is_valid(cls, model: str) -> bool:
+        """Check if a model string is supported."""
+        return model in cls._value2member_map_
+    
+    @classmethod
+    def get_supported_models(cls) -> list[str]:
+        """Get list of all supported model strings."""
+        return [model.value for model in cls]
+
+
 # === VISUAL & UI ENUMS ===
 
 class VisualTreatment(str, Enum):

@@ -7,6 +7,7 @@ A powerful, production-ready AI agent framework that integrates OpenAI's GPT mod
 - **🤖 Modular AI Agent Framework**: Easily create and deploy custom AI agents with specialized capabilities
 - **🛠️ Extensible Tool System**: Add new tools using simple decorators and automatic registration
 - **🔄 Advanced Streaming**: Real-time chunk streaming via Server-Sent Events (SSE)
+- **⛔ Execution Cancellation**: Cancel any running agent execution with cooperative cancellation system
 - **📊 Knowledge Base Integration**: Built-in knowledge base system with semantic search
 - **🧠 Enhanced Memory Management**: Smart conversation memory with token-based limits, summarization, and context preservation
 - **🎨 Modern UI**: Clean Vue.js frontend with real-time timeline visualization
@@ -158,6 +159,65 @@ agentflow/
     ├── DESIGN_REQUIREMENTS.md   # Design principles
     └── SYSTEM_FLOW_WALKTHROUGH.md # System flow guide
 ```
+
+## ⛔ **Execution Cancellation System**
+
+AgentFlow features a robust cooperative cancellation system that allows you to safely cancel any running agent execution without corrupting system state or causing resource leaks.
+
+### Key Features
+
+- **🔄 Cooperative Cancellation**: Agents check for cancellation at safe breakpoints
+- **🎯 Granular Control**: Cancel specific executions by call ID or cancel all at once
+- **🛡️ Safe & Non-Breaking**: No forceful task termination - graceful exits only
+- **📊 Real-time Tracking**: Monitor active executions through API endpoints
+- **🔗 Event Integration**: Cancellation events are properly streamed to frontend
+- **🧵 Thread-Safe**: Concurrent access to cancellation registry is fully supported
+
+### Usage Examples
+
+**List Active Executions:**
+```bash
+curl -X GET http://localhost:8000/cancel/active-calls
+# Returns: {"success": true, "active_calls": ["call-123", "call-456"], "count": 2}
+```
+
+**Cancel Specific Execution:**
+```bash
+curl -X POST http://localhost:8000/cancel/call-123
+# Returns: {"success": true, "message": "Cancellation requested for call call-123", "call_id": "call-123"}
+```
+
+**Cancel All Active Executions:**
+```bash
+curl -X POST http://localhost:8000/cancel/all
+# Returns: {"success": true, "message": "Cancellation requested for 2 active calls", "cancelled_calls": ["call-123", "call-456"], "count": 2}
+```
+
+### How It Works
+
+1. **Registration**: Every agent execution automatically registers with a unique `call_id`
+2. **Tracking**: The system maintains a registry of active calls with cancellation tokens
+3. **Checking**: Agents check for cancellation at the start of each conversation turn
+4. **Cleanup**: Automatic deregistration when executions complete (success or cancellation)
+
+### Architecture
+
+```
+┌─────────────────────────────────────────────────────────────────────────────────┐
+│                           Cancellation System                                   │
+├─────────────────────────────────────────────────────────────────────────────────┤
+│  API Layer                     │  Core Layer                │  Execution Layer    │
+│  ├── /cancel/{call_id}         │  ├── register_call()       │  ├── Agent._do()    │
+│  ├── /cancel/all               │  ├── cancel_call()         │  ├── Tool.run()     │
+│  └── /cancel/active-calls      │  └── deregister_call()     │  └── Executable     │
+└─────────────────────────────────────────────────────────────────────────────────┘
+```
+
+### Error Handling
+
+- **404**: Call ID not found (call may have already completed)
+- **500**: System error during cancellation request
+- **Graceful Degradation**: Failed cancellations don't affect other operations
 
 ## 🚀 **Quick Start**
 
@@ -467,6 +527,12 @@ npm test
 - `POST /knowledge-bases` - Create knowledge base
 - `POST /knowledge-bases/{kb_id}/documents` - Add document
 - `POST /knowledge-bases/{kb_id}/search` - Search knowledge base
+
+### Cancellation Endpoints
+
+- `GET /cancel/active-calls` - List all active agent executions
+- `POST /cancel/{call_id}` - Cancel a specific execution by call ID
+- `POST /cancel/all` - Cancel all active executions
 
 ## 🔍 **Debugging and Monitoring**
 

@@ -58,6 +58,7 @@ tests/
 python3 tests/test_integration_mock.py                    # ~20s
 python3 tests/core/test_knowledge_base_fundamentals.py    # ~30s
 python3 tests/core/test_search_features.py               # ~30s
+python3 tests/core/test_model_validation.py              # ~32s
 python3 -m pytest tests/test_salesforce_integration.py   # ~15s
 ```
 
@@ -89,6 +90,7 @@ python3 tests/run_tests.py --api         # Server tests only
 
 # Run specific critical tests
 python3 tests/run_tests.py --capability-override  # Capability override + retrieval flow
+python3 tests/run_tests.py --model-validation    # Model validation tests
 ```
 
 ## 🧪 **Test Categories Explained**
@@ -110,6 +112,14 @@ python3 tests/run_tests.py --capability-override  # Capability override + retrie
 - **Speed**: ~30 seconds each
 - **Dependencies**: None
 - **Catches**: Core component bugs, search algorithm issues
+
+#### `core/test_model_validation.py` ⭐ **NEW**
+- **What**: Model validation functionality for request models
+- **Uses**: Direct model validation testing, no external calls
+- **Speed**: ~32 seconds (18 comprehensive tests)
+- **Dependencies**: None
+- **Catches**: Invalid model acceptance, missing validation, poor error messages
+- **Coverage**: SupportedModel enum, AgentRequest validation, BaseAgentRequest validation, edge cases
 
 #### `test_salesforce_integration.py`
 - **What**: Sub-agent delegation mechanics
@@ -337,6 +347,16 @@ def test_new_endpoint():
 - 🧪 **Invalid agent ID error handling** - tests proper 404 responses for missing agents
 - 🧪 **Tools endpoint validation** - specific test for the bug that was causing 500 errors
 - 🧪 **Sub-agents endpoint validation** - comprehensive error handling for sub-agent access
+- 🧪 **Model validation tests** ⭐ **NEW** - comprehensive validation for supported models (18 tests)
+
+### **Model Validation Implementation (2025-01-16)**
+- ✅ **SupportedModel enum** with all valid OpenAI models (gpt-4o, gpt-4o-mini, o3, o4-mini, etc.)
+- ✅ **Request model validation** for both AgentRequest and BaseAgentRequest classes
+- ✅ **Automatic rejection** of Claude/Anthropic models (backend only supports OpenAI)
+- ✅ **Comprehensive error messages** listing all supported models
+- ✅ **API endpoint validation** ensures invalid models return 422 errors
+- ✅ **Edge case coverage** including empty strings, whitespace, case sensitivity
+- ✅ **Test runner integration** with `--model-validation` flag
 
 ### **Bug Fix Details**
 **Issue**: Frontend receiving 500 Internal Server Error when accessing tools for invalid agent ID
