@@ -114,6 +114,10 @@ class Agent(Executable):
         if description is None:
             description = decorator_config.get('description')
         
+        # Use decorator icon if not provided in constructor
+        if icon is None:
+            icon = decorator_config.get('icon')
+        
         super().__init__(name=name, description=description, icon=icon)
         
         # Properly merge llm_config with defaults from config.py
