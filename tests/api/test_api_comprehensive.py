@@ -416,15 +416,15 @@ class ComprehensiveAPITests:
     
     @measure_time
     def test_execution_endpoints(self) -> bool:
-        """Test all execution endpoints (run, chat, call)."""
+        """Test agent execution endpoint with different configurations."""
         print_section("EXECUTION ENDPOINTS")
         
         if not self.test_agent_id:
             print("❌ No test agent available - skipping execution tests")
             return False
         
-        # Test 1: Agent run (simple execution)
-        print_test("Agent run - simple execution")
+        # Test 1: Agent execution (non-streaming)
+        print_test("Agent execution - non-streaming")
         run_data = {
             "message": "Hello! Please respond with a brief greeting.",
             "stream": False,
@@ -433,7 +433,7 @@ class ComprehensiveAPITests:
             "message_id": str(uuid.uuid4())
         }
         
-        result = self.client.post(f"/agent/{self.test_agent_id}/run", json=run_data)
+        result = self.client.post(f"/agent/{self.test_agent_id}/chat", json=run_data)
         print_result(result)
         self.record_result(result)
         
@@ -459,7 +459,7 @@ class ComprehensiveAPITests:
             print("      Chat response received successfully")
         
         # Test 3: Streaming execution
-        print_test("Streaming execution")
+        print_test("Agent execution - streaming")
         stream_data = {
             "message": "Tell me a short story about AI",
             "stream": True,
@@ -468,7 +468,7 @@ class ComprehensiveAPITests:
             "message_id": str(uuid.uuid4())
         }
         
-        result = self.client.post(f"/agent/{self.test_agent_id}/run", json=stream_data)
+        result = self.client.post(f"/agent/{self.test_agent_id}/chat", json=stream_data)
         print_result(result)
         self.record_result(result)
         
@@ -702,7 +702,7 @@ class ComprehensiveAPITests:
         }
         
         if self.test_agent_id:
-            result = self.client.post(f"/agent/{self.test_agent_id}/run", json=large_data)
+            result = self.client.post(f"/agent/{self.test_agent_id}/chat", json=large_data)
             # Large payloads should be accepted (200) - this tests the server can handle them
             print_result(result, "Should handle large payloads appropriately")
             self.record_result(result)  # Expect success (200) for large payload handling
@@ -734,7 +734,7 @@ class ComprehensiveAPITests:
         
         response_times = []
         for i in range(3):
-            result = self.client.post(f"/agent/{self.test_agent_id}/run", json=simple_data)
+            result = self.client.post(f"/agent/{self.test_agent_id}/chat", json=simple_data)
             if result.success:
                 response_times.append(result.response_time)
             self.record_result(result)
@@ -760,7 +760,7 @@ class ComprehensiveAPITests:
                 "stream": False,
                 "verbose": False
             }
-            return self.client.post(f"/agent/{self.test_agent_id}/run", json=data)
+            return self.client.post(f"/agent/{self.test_agent_id}/chat", json=data)
         
         # Run concurrent requests
         concurrent_results = []
@@ -957,24 +957,7 @@ class ComprehensiveAPITests:
                 
                 self.record_result(result)
         
-        # Test legacy /chat endpoint validation
-        print_test("Legacy /chat endpoint model validation")
-        legacy_chat_data = {
-            "message": "Test legacy endpoint with invalid model",
-            "message_id": f"test_msg_{int(time.time())}",
-            "conversation_id": f"test_conv_{int(time.time())}",
-            "model_override": "claude-3-5-sonnet-20241022"
-        }
-        
-        result = self.client.post("/chat", json=legacy_chat_data)
-        if result.status_code == 422:
-            print("      ✅ Legacy /chat endpoint correctly rejects invalid models")
-            result.success = True
-        else:
-            print("      ❌ Legacy /chat endpoint accepted invalid model")
-            result.success = False
-        
-        self.record_result(result)
+
     
     # ========================================
     # CLEANUP TESTS

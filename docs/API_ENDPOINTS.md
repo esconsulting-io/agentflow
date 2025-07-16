@@ -45,21 +45,19 @@ GET    /agent/{agent_id}/subagents/{subagent_name}/config # Get sub-agent config
 
 ### Execution Endpoints
 ```
-POST   /agent/{agent_id}/run                              # Run agent
-POST   /agent/{agent_id}/chat                             # Chat with agent
-POST   /agent/{agent_id}/achat                            # Async chat with agent
-POST   /agent/{agent_id}/tools/{tool_name}/run           # Run tool directly
-POST   /agent/{agent_id}/call_tool/{tool_name}           # Call tool directly
-POST   /agent/{agent_id}/subagents/{subagent_name}/run   # Run sub-agent directly
-POST   /agent/{agent_id}/call_subagent/{subagent_name}   # Call sub-agent directly
+POST   /agent/{agent_id}/chat                             # Execute agent with full control
+POST   /agent/{agent_id}/tools/{tool_name}/run            # Run tool directly
+POST   /agent/{agent_id}/call_tool/{tool_name}            # Call tool directly
+POST   /agent/{agent_id}/subagents/{subagent_name}/run    # Run sub-agent directly
+POST   /agent/{agent_id}/call_subagent/{subagent_name}    # Call sub-agent directly
 ```
 
 ### Capability Endpoints
 ```
-POST   /agent/{agent_id}/capability/retrieve             # Use retrieval capability
-POST   /agent/{agent_id}/capability/plan                 # Use planning capability
-POST   /agent/{agent_id}/capability/reason               # Use reasoning capability
-POST   /agent/{agent_id}/capability/reflect              # Use reflection capability
+POST   /agent/{agent_id}/capability/retrieve              # Use retrieval capability
+POST   /agent/{agent_id}/capability/plan                  # Use planning capability
+POST   /agent/{agent_id}/capability/reason                # Use reasoning capability
+POST   /agent/{agent_id}/capability/reflect               # Use reflection capability
 ```
 
 ### Cancellation Endpoints

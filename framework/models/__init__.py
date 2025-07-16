@@ -31,9 +31,8 @@ from .executable import (
 
 # Re-export key classes that are commonly imported
 __all__ = [
-    # Core Models
+        # Core Models
     'HistoryMessage',
-    'AgentRequest',
     'ToolRequest',
     'ToolResponse',
     'ToolInfoResponse',

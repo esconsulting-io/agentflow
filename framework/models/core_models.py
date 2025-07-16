@@ -48,38 +48,6 @@ class HistoryMessage(BaseModel):
 
 
 # === REQUEST/RESPONSE MODELS ===
-class AgentRequest(BaseModel):
-    """Request to an agent via API."""
-    message: str
-    message_id: str  # Required for message tracking
-    enabled_tools: List[str] = []
-    history: List[HistoryMessage] = []
-    stream: bool = True
-    verbose: bool = False  # Control start event emission
-    context: Optional[Dict[str, Any]] = None
-    conversation_id: str  # Required for conversation tracking
-    error: Optional[Dict[str, Any]] = None
-    
-    # LLM overrides
-    model_override: Optional[str] = None
-    temperature_override: Optional[float] = None
-    
-    # Capability overrides for master agent
-    enable_retrieval: Optional[bool] = None
-    enable_planning: Optional[bool] = None  
-    enable_reasoning: Optional[bool] = None
-    enable_reflection: Optional[bool] = None
-    
-    @validator('model_override')
-    def validate_model_override(cls, v):
-        """Validate that model_override is a supported model."""
-        if v is not None and not SupportedModel.is_valid(v):
-            supported_models = SupportedModel.get_supported_models()
-            raise ValueError(
-                f"Unsupported model '{v}'. "
-                f"Supported models are: {', '.join(supported_models)}"
-            )
-        return v
 
 
 class ToolRequest(BaseModel):

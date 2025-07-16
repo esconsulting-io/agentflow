@@ -244,16 +244,27 @@ Manages tool configurations and settings:
 
 ### **Request Format**
 ```typescript
-interface ChatRequest {
+interface BaseAgentRequest {
   message: string
-  history: Message[]
+  conversation_id: string
+  message_id: string
+  conversation_history?: Array<{role: string, content: string}>
+  
+  // Execution control
   stream: boolean
-  enabled_tools: string[]
+  verbose: boolean
+  
+  // LLM overrides
+  model_override?: string
+  temperature_override?: number
+  max_turns?: number
+  
   // Capability overrides
+  enable_retrieval?: boolean
   enable_planning?: boolean
   enable_reasoning?: boolean
   enable_reflection?: boolean
-  enable_retrieval?: boolean
+  max_reflection_attempts?: number
 }
 ```
 

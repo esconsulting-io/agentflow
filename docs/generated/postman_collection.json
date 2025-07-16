@@ -491,24 +491,6 @@
       }
     },
     {
-      "name": "Run Agent",
-      "request": {
-        "method": "POST",
-        "header": [],
-        "url": {
-          "raw": "{{base_url}}/agent/{agent_id}/run",
-          "host": [
-            "{{base_url}}"
-          ],
-          "path": [
-            "agent",
-            "{agent_id}",
-            "run"
-          ]
-        }
-      }
-    },
-    {
       "name": "Chat With Agent",
       "request": {
         "method": "POST",
@@ -522,24 +504,6 @@
             "agent",
             "{agent_id}",
             "chat"
-          ]
-        }
-      }
-    },
-    {
-      "name": "Async Chat With Agent",
-      "request": {
-        "method": "POST",
-        "header": [],
-        "url": {
-          "raw": "{{base_url}}/agent/{agent_id}/achat",
-          "host": [
-            "{{base_url}}"
-          ],
-          "path": [
-            "agent",
-            "{agent_id}",
-            "achat"
           ]
         }
       }
@@ -737,6 +701,57 @@
       }
     },
     {
+      "name": "Cancel All Executions",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/cancel/all",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "cancel",
+            "all"
+          ]
+        }
+      }
+    },
+    {
+      "name": "Get Active Executions",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/cancel/active-calls",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "cancel",
+            "active-calls"
+          ]
+        }
+      }
+    },
+    {
+      "name": "Cancel Execution",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/cancel/{call_id}",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "cancel",
+            "{call_id}"
+          ]
+        }
+      }
+    },
+    {
       "name": "Health Check",
       "request": {
         "method": "GET",
@@ -829,22 +844,6 @@
           ],
           "path": [
             "health"
-          ]
-        }
-      }
-    },
-    {
-      "name": "Chat",
-      "request": {
-        "method": "POST",
-        "header": [],
-        "url": {
-          "raw": "{{base_url}}/chat",
-          "host": [
-            "{{base_url}}"
-          ],
-          "path": [
-            "chat"
           ]
         }
       }

@@ -605,38 +605,11 @@ Get complete sub-agent configuration.
 
 ### Agent-Execution
 
-#### POST /agent/{agent_id}/run
-
-**Summary:** Run Agent
-
-Run an agent with the given message and return streaming events.
-
-**Parameters:**
-
-- `agent_id` (path) (required): The agent ID
-
-**Request Body:**
-
-Content-Type: `application/json`
-
-```json
-{
-  "$ref": "#/components/schemas/RunRequest"
-}
-```
-
-**Responses:**
-
-- `200`: Successful Response
-- `422`: Validation Error
-
----
-
 #### POST /agent/{agent_id}/chat
 
 **Summary:** Chat With Agent
 
-Chat with an agent and return streaming events.
+Execute an agent with the given message. Stream/verbose behavior controlled by request parameters.
 
 **Parameters:**
 
@@ -648,34 +621,7 @@ Content-Type: `application/json`
 
 ```json
 {
-  "$ref": "#/components/schemas/ChatRequest"
-}
-```
-
-**Responses:**
-
-- `200`: Successful Response
-- `422`: Validation Error
-
----
-
-#### POST /agent/{agent_id}/achat
-
-**Summary:** Async Chat With Agent
-
-Async chat with an agent and return collected events.
-
-**Parameters:**
-
-- `agent_id` (path) (required): The agent ID
-
-**Request Body:**
-
-Content-Type: `application/json`
-
-```json
-{
-  "$ref": "#/components/schemas/ChatRequest"
+  "$ref": "#/components/schemas/BaseAgentRequest"
 }
 ```
 
@@ -958,6 +904,62 @@ Content-Type: `application/json`
 ---
 
 
+### Cancellation
+
+#### POST /cancel/all
+
+**Summary:** Cancel All Executions
+
+Cancel all active executions.
+
+Returns:
+    List of call IDs that were cancelled
+
+**Responses:**
+
+- `200`: Successful Response
+
+---
+
+#### GET /cancel/active-calls
+
+**Summary:** Get Active Executions
+
+Get list of currently active call IDs.
+
+Returns:
+    List of active call IDs
+
+**Responses:**
+
+- `200`: Successful Response
+
+---
+
+#### POST /cancel/{call_id}
+
+**Summary:** Cancel Execution
+
+Cancel a specific execution by call ID.
+
+Args:
+    call_id: Unique identifier for the execution to cancel
+    
+Returns:
+    Success message if cancellation was requested, error if call not found
+
+**Parameters:**
+
+- `call_id` (path) (required): The call ID of the execution to cancel
+
+**Responses:**
+
+- `200`: Successful Response
+- `422`: Validation Error
+
+---
+
+
 ### System
 
 #### GET /
@@ -996,32 +998,13 @@ Retrieve a list of all registered AI agents with their capabilities and metadata
 
 Create a new agent.
 
-**Parameters:**
-
-- `name` (query) (required): No description
-- `description` (query): No description
-- `icon` (query): No description
-- `enable_retrieval` (query): No description
-- `enable_planning` (query): No description
-- `enable_reasoning` (query): No description
-- `enable_reflection` (query): No description
-
 **Request Body:**
 
 Content-Type: `application/json`
 
 ```json
 {
-  "anyOf": [
-    {
-      "type": "object",
-      "additionalProperties": true
-    },
-    {
-      "type": "null"
-    }
-  ],
-  "title": "Llm Config"
+  "$ref": "#/components/schemas/AgentCreationRequest"
 }
 ```
 
@@ -1068,32 +1051,6 @@ Comprehensive health check endpoint.
 
 ---
 
-#### POST /chat
-
-**Summary:** Chat
-
-Legacy chat endpoint that uses the master agent.
-
-This endpoint maintains backward compatibility with the old system
-while using the new Event-based architecture internally.
-
-**Request Body:**
-
-Content-Type: `application/json`
-
-```json
-{
-  "$ref": "#/components/schemas/AgentRequest"
-}
-```
-
-**Responses:**
-
-- `200`: Successful Response
-- `422`: Validation Error
-
----
-
 
 ## Models
 
@@ -1127,6 +1084,23 @@ Response model for agent configuration.
 
 ---
 
+### AgentCreationRequest
+
+Request model for creating new agents.
+
+**Properties:**
+
+- `name` (string) (required): No description
+- `description` (unknown): No description
+- `icon` (unknown): No description
+- `llm_config` (unknown): No description
+- `enable_retrieval` (boolean): No description
+- `enable_planning` (boolean): No description
+- `enable_reasoning` (boolean): No description
+- `enable_reflection` (boolean): No description
+
+---
+
 ### AgentInfo
 
 Agent information response model.
@@ -1143,24 +1117,26 @@ Agent information response model.
 
 ---
 
-### AgentRequest
+### BaseAgentRequest
 
-Request to an agent via API.
+Unified request model for all agent operations.
 
 **Properties:**
 
 - `message` (string) (required): No description
-- `message_id` (string) (required): No description
-- `enabled_tools` (array): No description
-- `history` (array): No description
-- `stream` (boolean): No description
-- `context` (unknown): No description
 - `conversation_id` (string) (required): No description
-- `error` (unknown): No description
+- `message_id` (string) (required): No description
+- `conversation_history` (unknown): No description
+- `stream` (boolean): No description
+- `verbose` (boolean): No description
+- `model_override` (unknown): No description
+- `temperature_override` (unknown): No description
+- `max_turns` (unknown): No description
 - `enable_retrieval` (unknown): No description
 - `enable_planning` (unknown): No description
 - `enable_reasoning` (unknown): No description
 - `enable_reflection` (unknown): No description
+- `max_reflection_attempts` (unknown): No description
 
 ---
 
@@ -1195,48 +1171,6 @@ Request model for capability endpoints.
 
 ---
 
-### ChatRequest
-
-Request model for chat endpoints.
-
-**Properties:**
-
-- `message` (string) (required): No description
-- `conversation_id` (string) (required): No description
-- `message_id` (string) (required): No description
-- `conversation_history` (unknown): No description
-- `model_override` (unknown): No description
-- `temperature_override` (unknown): No description
-- `max_turns` (unknown): No description
-- `enable_retrieval` (unknown): No description
-- `enable_planning` (unknown): No description
-- `enable_reasoning` (unknown): No description
-- `enable_reflection` (unknown): No description
-- `max_reflection_attempts` (unknown): No description
-
----
-
-### ErrorInfo
-
-Standardized error information for all error types.
-
-**Properties:**
-
-- `message` (string) (required): Detailed error message
-- `type` (string) (required): Type of error (e.g., 'ToolValidationError', 'ToolExecutionError', etc.)
-- `details` (unknown): Additional context/details about the error
-- `retryable` (boolean): Whether the error can be retried
-- `tool_name` (unknown): Name of the tool that failed (if applicable)
-- `inputs` (unknown): Inputs that caused the error (if applicable)
-
----
-
-### ExecutionType
-
-Simple call type identification.
-
----
-
 ### FileInfo
 
 File information within a knowledge base.
@@ -1259,26 +1193,6 @@ File information within a knowledge base.
 **Properties:**
 
 - `detail` (array): No description
-
----
-
-### HistoryMessage
-
-Enhanced history message with support for nested agent and tool calls.
-
-**Properties:**
-
-- `role` (unknown) (required): No description
-- `content` (string) (required): No description
-- `message_id` (string): No description
-- `tool_results` (unknown): No description
-- `tool_calls` (unknown): No description
-- `tool_call_id` (unknown): No description
-- `parent_call_id` (unknown): No description
-- `call_depth` (unknown): No description
-- `timestamp` (unknown): No description
-- `conversation_id` (unknown): No description
-- `error` (unknown): No description
 
 ---
 
@@ -1311,35 +1225,6 @@ Request model for KB search.
 
 ---
 
-### MessageRole
-
-Standard roles used in chat messages.
-
----
-
-### RunRequest
-
-Request model for running agents, tools, or sub-agents.
-
-**Properties:**
-
-- `message` (string) (required): No description
-- `conversation_id` (string) (required): No description
-- `message_id` (string) (required): No description
-- `conversation_history` (unknown): No description
-- `model_override` (unknown): No description
-- `temperature_override` (unknown): No description
-- `max_turns` (unknown): No description
-- `enable_retrieval` (unknown): No description
-- `enable_planning` (unknown): No description
-- `enable_reasoning` (unknown): No description
-- `enable_reflection` (unknown): No description
-- `max_reflection_attempts` (unknown): No description
-- `stream` (boolean): No description
-- `verbose` (boolean): No description
-
----
-
 ### SearchRequest
 
 Request for knowledge base search functionality.
@@ -1369,6 +1254,8 @@ Request model for calling sub-agents directly.
 - `conversation_id` (string) (required): No description
 - `message_id` (string) (required): No description
 - `conversation_history` (unknown): No description
+- `stream` (boolean): No description
+- `verbose` (boolean): No description
 - `model_override` (unknown): No description
 - `temperature_override` (unknown): No description
 - `max_turns` (unknown): No description
@@ -1497,22 +1384,6 @@ Request model for registering tools.
 - `parameters` (object): No description
 - `tags` (array): No description
 - `group` (unknown): No description
-
----
-
-### ToolResponse
-
-Response from a tool.
-
-**Properties:**
-
-- `name` (string) (required): No description
-- `call_id` (string) (required): No description
-- `result` (unknown): No description
-- `error` (unknown): No description
-- `execution_type` (unknown): No description
-- `timestamp` (string): No description
-- `metadata` (object): No description
 
 ---
 

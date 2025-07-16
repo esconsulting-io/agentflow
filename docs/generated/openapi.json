@@ -1310,66 +1310,13 @@
         }
       }
     },
-    "/agent/{agent_id}/run": {
-      "post": {
-        "tags": [
-          "agent-execution"
-        ],
-        "summary": "Run Agent",
-        "description": "Run an agent with the given message and return streaming events.",
-        "operationId": "run_agent_agent__agent_id__run_post",
-        "parameters": [
-          {
-            "name": "agent_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "description": "The agent ID",
-              "title": "Agent Id"
-            },
-            "description": "The agent ID"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/RunRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/agent/{agent_id}/chat": {
       "post": {
         "tags": [
           "agent-execution"
         ],
         "summary": "Chat With Agent",
-        "description": "Chat with an agent and return streaming events.",
+        "description": "Execute an agent with the given message. Stream/verbose behavior controlled by request parameters.",
         "operationId": "chat_with_agent_agent__agent_id__chat_post",
         "parameters": [
           {
@@ -1389,60 +1336,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ChatRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/agent/{agent_id}/achat": {
-      "post": {
-        "tags": [
-          "agent-execution"
-        ],
-        "summary": "Async Chat With Agent",
-        "description": "Async chat with an agent and return collected events.",
-        "operationId": "async_chat_with_agent_agent__agent_id__achat_post",
-        "parameters": [
-          {
-            "name": "agent_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "description": "The agent ID",
-              "title": "Agent Id"
-            },
-            "description": "The agent ID"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ChatRequest"
+                "$ref": "#/components/schemas/BaseAgentRequest"
               }
             }
           }
@@ -2044,6 +1938,89 @@
         }
       }
     },
+    "/cancel/all": {
+      "post": {
+        "tags": [
+          "cancellation"
+        ],
+        "summary": "Cancel All Executions",
+        "description": "Cancel all active executions.\n\nReturns:\n    List of call IDs that were cancelled",
+        "operationId": "cancel_all_executions_cancel_all_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/cancel/active-calls": {
+      "get": {
+        "tags": [
+          "cancellation"
+        ],
+        "summary": "Get Active Executions",
+        "description": "Get list of currently active call IDs.\n\nReturns:\n    List of active call IDs",
+        "operationId": "get_active_executions_cancel_active_calls_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/cancel/{call_id}": {
+      "post": {
+        "tags": [
+          "cancellation"
+        ],
+        "summary": "Cancel Execution",
+        "description": "Cancel a specific execution by call ID.\n\nArgs:\n    call_id: Unique identifier for the execution to cancel\n    \nReturns:\n    Success message if cancellation was requested, error if call not found",
+        "operationId": "cancel_execution_cancel__call_id__post",
+        "parameters": [
+          {
+            "name": "call_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "The call ID of the execution to cancel",
+              "title": "Call Id"
+            },
+            "description": "The call ID of the execution to cancel"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/": {
       "get": {
         "tags": [
@@ -2087,106 +2064,15 @@
         "summary": "Create Agent",
         "description": "Create a new agent.",
         "operationId": "create_agent_agents_post",
-        "parameters": [
-          {
-            "name": "name",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Name"
-            }
-          },
-          {
-            "name": "description",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Description"
-            }
-          },
-          {
-            "name": "icon",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Icon"
-            }
-          },
-          {
-            "name": "enable_retrieval",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "boolean",
-              "default": true,
-              "title": "Enable Retrieval"
-            }
-          },
-          {
-            "name": "enable_planning",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "boolean",
-              "default": true,
-              "title": "Enable Planning"
-            }
-          },
-          {
-            "name": "enable_reasoning",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "boolean",
-              "default": true,
-              "title": "Enable Reasoning"
-            }
-          },
-          {
-            "name": "enable_reflection",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "boolean",
-              "default": true,
-              "title": "Enable Reflection"
-            }
-          }
-        ],
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "anyOf": [
-                  {
-                    "type": "object",
-                    "additionalProperties": true
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "title": "Llm Config"
+                "$ref": "#/components/schemas/AgentCreationRequest"
               }
             }
-          }
+          },
+          "required": true
         },
         "responses": {
           "200": {
@@ -2255,43 +2141,6 @@
             "content": {
               "application/json": {
                 "schema": {}
-              }
-            }
-          }
-        }
-      }
-    },
-    "/chat": {
-      "post": {
-        "summary": "Chat",
-        "description": "Legacy chat endpoint that uses the master agent.\n\nThis endpoint maintains backward compatibility with the old system\nwhile using the new Event-based architecture internally.",
-        "operationId": "chat_chat_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/AgentRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
               }
             }
           }
@@ -2498,6 +2347,74 @@
         "title": "AgentConfigResponse",
         "description": "Response model for agent configuration."
       },
+      "AgentCreationRequest": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "icon": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Icon"
+          },
+          "llm_config": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Llm Config"
+          },
+          "enable_retrieval": {
+            "type": "boolean",
+            "title": "Enable Retrieval",
+            "default": true
+          },
+          "enable_planning": {
+            "type": "boolean",
+            "title": "Enable Planning",
+            "default": true
+          },
+          "enable_reasoning": {
+            "type": "boolean",
+            "title": "Enable Reasoning",
+            "default": true
+          },
+          "enable_reflection": {
+            "type": "boolean",
+            "title": "Enable Reflection",
+            "default": true
+          }
+        },
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "AgentCreationRequest",
+        "description": "Request model for creating new agents."
+      },
       "AgentInfo": {
         "properties": {
           "id": {
@@ -2556,64 +2473,77 @@
         "title": "AgentInfo",
         "description": "Agent information response model."
       },
-      "AgentRequest": {
+      "BaseAgentRequest": {
         "properties": {
           "message": {
             "type": "string",
             "title": "Message"
           },
+          "conversation_id": {
+            "type": "string",
+            "title": "Conversation Id"
+          },
           "message_id": {
             "type": "string",
             "title": "Message Id"
           },
-          "enabled_tools": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Enabled Tools",
-            "default": []
-          },
-          "history": {
-            "items": {
-              "$ref": "#/components/schemas/HistoryMessage"
-            },
-            "type": "array",
-            "title": "History",
-            "default": []
+          "conversation_history": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conversation History"
           },
           "stream": {
             "type": "boolean",
             "title": "Stream",
             "default": true
           },
-          "context": {
+          "verbose": {
+            "type": "boolean",
+            "title": "Verbose",
+            "default": false
+          },
+          "model_override": {
             "anyOf": [
               {
-                "additionalProperties": true,
-                "type": "object"
+                "type": "string"
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Context"
+            "title": "Model Override"
           },
-          "conversation_id": {
-            "type": "string",
-            "title": "Conversation Id"
-          },
-          "error": {
+          "temperature_override": {
             "anyOf": [
               {
-                "additionalProperties": true,
-                "type": "object"
+                "type": "number"
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Error"
+            "title": "Temperature Override"
+          },
+          "max_turns": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Turns"
           },
           "enable_retrieval": {
             "anyOf": [
@@ -2658,16 +2588,27 @@
               }
             ],
             "title": "Enable Reflection"
+          },
+          "max_reflection_attempts": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Reflection Attempts"
           }
         },
         "type": "object",
         "required": [
           "message",
-          "message_id",
-          "conversation_id"
+          "conversation_id",
+          "message_id"
         ],
-        "title": "AgentRequest",
-        "description": "Request to an agent via API."
+        "title": "BaseAgentRequest",
+        "description": "Unified request model for all agent operations."
       },
       "Body_create_knowledge_base_knowledge_bases_post": {
         "properties": {
@@ -2793,206 +2734,6 @@
         "title": "CapabilityRequest",
         "description": "Request model for capability endpoints."
       },
-      "ChatRequest": {
-        "properties": {
-          "message": {
-            "type": "string",
-            "title": "Message"
-          },
-          "conversation_id": {
-            "type": "string",
-            "title": "Conversation Id"
-          },
-          "message_id": {
-            "type": "string",
-            "title": "Message Id"
-          },
-          "conversation_history": {
-            "anyOf": [
-              {
-                "items": {
-                  "additionalProperties": true,
-                  "type": "object"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Conversation History"
-          },
-          "model_override": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Model Override"
-          },
-          "temperature_override": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Temperature Override"
-          },
-          "max_turns": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Max Turns"
-          },
-          "enable_retrieval": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Enable Retrieval"
-          },
-          "enable_planning": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Enable Planning"
-          },
-          "enable_reasoning": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Enable Reasoning"
-          },
-          "enable_reflection": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Enable Reflection"
-          },
-          "max_reflection_attempts": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Max Reflection Attempts"
-          }
-        },
-        "type": "object",
-        "required": [
-          "message",
-          "conversation_id",
-          "message_id"
-        ],
-        "title": "ChatRequest",
-        "description": "Request model for chat endpoints."
-      },
-      "ErrorInfo": {
-        "properties": {
-          "message": {
-            "type": "string",
-            "title": "Message",
-            "description": "Detailed error message"
-          },
-          "type": {
-            "type": "string",
-            "title": "Type",
-            "description": "Type of error (e.g., 'ToolValidationError', 'ToolExecutionError', etc.)"
-          },
-          "details": {
-            "anyOf": [
-              {},
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Details",
-            "description": "Additional context/details about the error"
-          },
-          "retryable": {
-            "type": "boolean",
-            "title": "Retryable",
-            "description": "Whether the error can be retried",
-            "default": false
-          },
-          "tool_name": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Tool Name",
-            "description": "Name of the tool that failed (if applicable)"
-          },
-          "inputs": {
-            "anyOf": [
-              {
-                "additionalProperties": true,
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Inputs",
-            "description": "Inputs that caused the error (if applicable)"
-          }
-        },
-        "type": "object",
-        "required": [
-          "message",
-          "type"
-        ],
-        "title": "ErrorInfo",
-        "description": "Standardized error information for all error types."
-      },
-      "ExecutionType": {
-        "type": "string",
-        "enum": [
-          "agent",
-          "sub_agent",
-          "tool",
-          "sub_tool"
-        ],
-        "title": "ExecutionType",
-        "description": "Simple call type identification."
-      },
       "FileInfo": {
         "properties": {
           "filename": {
@@ -3060,126 +2801,6 @@
         },
         "type": "object",
         "title": "HTTPValidationError"
-      },
-      "HistoryMessage": {
-        "properties": {
-          "role": {
-            "$ref": "#/components/schemas/MessageRole"
-          },
-          "content": {
-            "type": "string",
-            "title": "Content"
-          },
-          "message_id": {
-            "type": "string",
-            "title": "Message Id"
-          },
-          "tool_results": {
-            "anyOf": [
-              {
-                "items": {
-                  "$ref": "#/components/schemas/ToolResponse"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Tool Results"
-          },
-          "tool_calls": {
-            "anyOf": [
-              {
-                "items": {
-                  "additionalProperties": true,
-                  "type": "object"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Tool Calls"
-          },
-          "tool_call_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Tool Call Id"
-          },
-          "parent_call_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Parent Call Id"
-          },
-          "call_depth": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Call Depth",
-            "default": 0
-          },
-          "timestamp": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Timestamp"
-          },
-          "conversation_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Conversation Id"
-          },
-          "error": {
-            "anyOf": [
-              {
-                "additionalProperties": true,
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Error"
-          }
-        },
-        "type": "object",
-        "required": [
-          "role",
-          "content"
-        ],
-        "title": "HistoryMessage",
-        "description": "Enhanced history message with support for nested agent and tool calls."
       },
       "KnowledgeBaseRequest": {
         "properties": {
@@ -3303,154 +2924,6 @@
         "title": "KnowledgeBaseSearchRequest",
         "description": "Request model for KB search."
       },
-      "MessageRole": {
-        "type": "string",
-        "enum": [
-          "system",
-          "user",
-          "assistant",
-          "tool"
-        ],
-        "title": "MessageRole",
-        "description": "Standard roles used in chat messages."
-      },
-      "RunRequest": {
-        "properties": {
-          "message": {
-            "type": "string",
-            "title": "Message"
-          },
-          "conversation_id": {
-            "type": "string",
-            "title": "Conversation Id"
-          },
-          "message_id": {
-            "type": "string",
-            "title": "Message Id"
-          },
-          "conversation_history": {
-            "anyOf": [
-              {
-                "items": {
-                  "additionalProperties": true,
-                  "type": "object"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Conversation History"
-          },
-          "model_override": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Model Override"
-          },
-          "temperature_override": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Temperature Override"
-          },
-          "max_turns": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Max Turns"
-          },
-          "enable_retrieval": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Enable Retrieval"
-          },
-          "enable_planning": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Enable Planning"
-          },
-          "enable_reasoning": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Enable Reasoning"
-          },
-          "enable_reflection": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Enable Reflection"
-          },
-          "max_reflection_attempts": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Max Reflection Attempts"
-          },
-          "stream": {
-            "type": "boolean",
-            "title": "Stream",
-            "default": true
-          },
-          "verbose": {
-            "type": "boolean",
-            "title": "Verbose",
-            "default": false
-          }
-        },
-        "type": "object",
-        "required": [
-          "message",
-          "conversation_id",
-          "message_id"
-        ],
-        "title": "RunRequest",
-        "description": "Request model for running agents, tools, or sub-agents."
-      },
       "SearchRequest": {
         "properties": {
           "query": {
@@ -3551,6 +3024,16 @@
               }
             ],
             "title": "Conversation History"
+          },
+          "stream": {
+            "type": "boolean",
+            "title": "Stream",
+            "default": true
+          },
+          "verbose": {
+            "type": "boolean",
+            "title": "Verbose",
+            "default": false
           },
           "model_override": {
             "anyOf": [
@@ -4152,58 +3635,6 @@
         ],
         "title": "ToolRegistrationRequest",
         "description": "Request model for registering tools."
-      },
-      "ToolResponse": {
-        "properties": {
-          "name": {
-            "type": "string",
-            "title": "Name"
-          },
-          "call_id": {
-            "type": "string",
-            "title": "Call Id"
-          },
-          "result": {
-            "anyOf": [
-              {},
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Result"
-          },
-          "error": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ErrorInfo"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "execution_type": {
-            "$ref": "#/components/schemas/ExecutionType",
-            "default": "tool"
-          },
-          "timestamp": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Timestamp"
-          },
-          "metadata": {
-            "additionalProperties": true,
-            "type": "object",
-            "title": "Metadata"
-          }
-        },
-        "type": "object",
-        "required": [
-          "name",
-          "call_id"
-        ],
-        "title": "ToolResponse",
-        "description": "Response from a tool."
       },
       "ValidationError": {
         "properties": {

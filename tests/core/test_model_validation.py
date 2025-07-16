@@ -4,10 +4,9 @@ Model Validation Tests
 
 Tests for model validation functionality including:
 1. SupportedModel enum validation
-2. AgentRequest model validation
-3. BaseAgentRequest model validation
-4. Error message validation
-5. Edge cases and boundary conditions
+2. BaseAgentRequest model validation
+3. Error message validation
+4. Edge cases and boundary conditions
 
 This ensures that only supported OpenAI models are accepted and that
 Claude/Anthropic models are properly rejected since the backend only
@@ -27,7 +26,6 @@ if parent_dir not in sys.path:
     sys.path.insert(0, parent_dir)
 
 from framework.models.enums import SupportedModel
-from framework.models.core_models import AgentRequest
 from app.endpoints.shared import BaseAgentRequest
 
 
@@ -98,77 +96,6 @@ class TestSupportedModelEnum:
         assert all(isinstance(model, str) for model in models)
 
 
-class TestAgentRequestValidation:
-    """Test AgentRequest model validation."""
-
-    def test_valid_openai_model_accepted(self):
-        """Test that valid OpenAI models are accepted in AgentRequest."""
-        valid_models = ["gpt-4o", "gpt-4o-mini", "o3", "o4-mini"]
-        
-        for model in valid_models:
-            request = AgentRequest(
-                message="test message",
-                message_id="test_msg_id",
-                conversation_id="test_conv_id",
-                model_override=model
-            )
-            assert request.model_override == model
-
-    def test_claude_model_rejected_in_agent_request(self):
-        """Test that Claude models are rejected in AgentRequest."""
-        claude_models = ["claude-3-5-sonnet-20241022", "claude-3-5-haiku-20241022"]
-        
-        for model in claude_models:
-            with pytest.raises(ValidationError) as exc_info:
-                AgentRequest(
-                    message="test message",
-                    message_id="test_msg_id", 
-                    conversation_id="test_conv_id",
-                    model_override=model
-                )
-            
-            error_message = str(exc_info.value)
-            assert "Unsupported model" in error_message
-            assert model in error_message
-            assert "Supported models are:" in error_message
-
-    def test_invalid_model_rejected_in_agent_request(self):
-        """Test that invalid models are rejected in AgentRequest."""
-        invalid_models = ["invalid-model-123", "gpt-5", "random-string"]
-        
-        for model in invalid_models:
-            with pytest.raises(ValidationError) as exc_info:
-                AgentRequest(
-                    message="test message",
-                    message_id="test_msg_id",
-                    conversation_id="test_conv_id", 
-                    model_override=model
-                )
-            
-            error_message = str(exc_info.value)
-            assert "Unsupported model" in error_message
-            assert model in error_message
-
-    def test_none_model_override_accepted(self):
-        """Test that None model_override is accepted (means use default)."""
-        request = AgentRequest(
-            message="test message",
-            message_id="test_msg_id",
-            conversation_id="test_conv_id",
-            model_override=None
-        )
-        assert request.model_override is None
-
-    def test_missing_model_override_accepted(self):
-        """Test that missing model_override field is accepted.""" 
-        request = AgentRequest(
-            message="test message",
-            message_id="test_msg_id",
-            conversation_id="test_conv_id"
-        )
-        assert request.model_override is None
-
-
 class TestBaseAgentRequestValidation:
     """Test BaseAgentRequest model validation."""
 
@@ -209,7 +136,7 @@ class TestModelValidationErrorMessages:
     def test_error_message_contains_supported_models_list(self):
         """Test that error messages include the complete list of supported models."""
         with pytest.raises(ValidationError) as exc_info:
-            AgentRequest(
+            BaseAgentRequest(
                 message="test",
                 message_id="test_msg_id",
                 conversation_id="test_conv_id",
@@ -226,7 +153,7 @@ class TestModelValidationErrorMessages:
     def test_error_message_format(self):
         """Test that error messages follow expected format."""
         with pytest.raises(ValidationError) as exc_info:
-            AgentRequest(
+            BaseAgentRequest(
                 message="test",
                 message_id="test_msg_id", 
                 conversation_id="test_conv_id",
@@ -247,7 +174,7 @@ class TestModelValidationEdgeCases:
     def test_empty_string_model_rejected(self):
         """Test that empty string model is rejected."""
         with pytest.raises(ValidationError):
-            AgentRequest(
+            BaseAgentRequest(
                 message="test",
                 message_id="test_msg_id",
                 conversation_id="test_conv_id",
@@ -257,7 +184,7 @@ class TestModelValidationEdgeCases:
     def test_whitespace_model_rejected(self):
         """Test that whitespace-only model is rejected."""
         with pytest.raises(ValidationError):
-            AgentRequest(
+            BaseAgentRequest(
                 message="test",
                 message_id="test_msg_id",
                 conversation_id="test_conv_id",
@@ -267,7 +194,7 @@ class TestModelValidationEdgeCases:
     def test_case_sensitive_validation(self):
         """Test that model validation is case-sensitive."""
         with pytest.raises(ValidationError):
-            AgentRequest(
+            BaseAgentRequest(
                 message="test",
                 message_id="test_msg_id",
                 conversation_id="test_conv_id",
@@ -285,7 +212,7 @@ class TestModelValidationEdgeCases:
         
         for model in similar_invalid:
             with pytest.raises(ValidationError):
-                AgentRequest(
+                BaseAgentRequest(
                     message="test", 
                     message_id="test_msg_id",
                     conversation_id="test_conv_id",

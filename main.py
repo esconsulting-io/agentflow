@@ -36,7 +36,7 @@ from framework.models.executable import Event, EventType, EventMetadata
 from framework.models.enums import ExecutionType
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.services import ServiceRegistry
-from framework.models.core_models import AgentRequest, BaseAgentInfo, ToolInfoResponse
+from framework.models.core_models import BaseAgentInfo, ToolInfoResponse
 from framework.utils.kwargs_utils import extract_client_ids, build_call_id
 
 # Import knowledge base endpoints
@@ -814,108 +814,6 @@ async def health_check():
             "timestamp": time.time()
         }
 
-# =============================================================================
-# LEGACY CHAT ENDPOINT (for backward compatibility)
-# =============================================================================
-
-@app.post("/chat", response_model=None)
-async def chat(
-    agent_request: AgentRequest,
-):
-    """
-    Legacy chat endpoint that uses the master agent.
-    
-    This endpoint maintains backward compatibility with the old system
-    while using the new Event-based architecture internally.
-    """
-    conversation_id, message_id = extract_client_ids(agent_request)
-
-    # Set context variables for logging
-    cv_token_conv = conversation_id_var.set(conversation_id)
-    cv_token_msg = message_id_var.set(message_id)
-
-    try:
-        # Get master agent
-        agent_id, agent = get_master_agent()
-        
-        logger.info(f"Chat request: '{str(agent_request.message)[:80]}{'...' if len(str(agent_request.message)) > 80 else ''}'")
-
-        # Convert history from HistoryMessage to Dict format
-        conversation_history = []
-        if agent_request.history:
-            for hist_msg in agent_request.history:
-                if hasattr(hist_msg, 'model_dump'):
-                    # It's a HistoryMessage pydantic model
-                    conversation_history.append(hist_msg.model_dump())
-                elif isinstance(hist_msg, dict):
-                    # It's already a dict
-                    conversation_history.append(hist_msg)
-                else:
-                    # Convert to dict manually
-                    conversation_history.append({
-                        "role": getattr(hist_msg, 'role', 'user'),
-                        "content": getattr(hist_msg, 'content', str(hist_msg))
-                    })
-
-        # Create event generator with capability overrides passed directly as parameters
-        # This is much cleaner, thread-safe, and doesn't modify persistent state
-        event_generator = agent.run(
-            input=agent_request.message,
-            stream=agent_request.stream,
-            verbose=agent_request.verbose,
-            conversation_id=conversation_id,
-            message_id=message_id,
-            conversation_history=conversation_history,
-            model_override=agent_request.model_override, # Pass LLM overrides directly to run() method
-            temperature_override=agent_request.temperature_override, # Pass capability overrides directly to run() method
-            enable_retrieval=agent_request.enable_retrieval,
-            enable_planning=agent_request.enable_planning,
-            enable_reasoning=agent_request.enable_reasoning,
-            enable_reflection=agent_request.enable_reflection
-        )
-
-        if agent_request.stream:
-            # Return SSE stream
-            return create_sse_response(event_generator)
-        else:
-            # Collect all events and return as JSON
-            events = []
-            async for event in event_generator:
-                if isinstance(event, Event):
-                    events.append({
-                        "type": event.type.value,
-                        "call_id": event.call_id,
-                        "parent_call_id": event.parent_call_id,
-                        "root_call_id": event.root_call_id,
-                        "content": event.content,
-                        "timestamp": event.timestamp.isoformat(),
-                        "metadata": {
-                            "icon": event.metadata.icon if event.metadata else None,
-                            "display_name": event.metadata.display_name if event.metadata else None,
-                            "description": event.metadata.description if event.metadata else None,
-                        } if event.metadata else None
-                    })
-            
-            return events
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error in chat endpoint: {e}", exc_info=True)
-        # Return error event
-        error_event = {
-            "type": "error",
-            "call_id": build_call_id("error"),
-            "content": {
-                "error_message": str(e),
-                "error_type": type(e).__name__
-            },
-            "timestamp": time.time()
-        }
-        return [error_event]
-    finally:
-        conversation_id_var.reset(cv_token_conv)
-        message_id_var.reset(cv_token_msg)
 
 # =============================================================================
 # MAIN EXECUTION

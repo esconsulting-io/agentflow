@@ -47,8 +47,7 @@ AgentFlow is a modern Python framework that provides:
 |----------|--------|-------------|
 | `/agents` | GET | List all agents |
 | `/agents` | POST | Create new agent |
-| `/agent/{id}/chat` | POST | Chat with agent |
-| `/agent/{id}/run` | POST | Run agent task |
+| `/agent/{id}/chat` | POST | Execute agent with full control |
 | `/knowledge-bases` | GET | List knowledge bases |
 | `/knowledge-bases` | POST | Create knowledge base |
 | `/tools` | GET | List all tools |

@@ -119,11 +119,15 @@ class SubAgentInfo(BaseModel):
     tool_schema: Dict[str, Any] = Field(default_factory=dict)
 
 class BaseAgentRequest(BaseModel):
-    """Base request model for agent operations."""
+    """Unified request model for all agent operations."""
     message: str
     conversation_id: str  # Required for conversation tracking
     message_id: str       # Required for message tracking
     conversation_history: Optional[List[Dict[str, Any]]] = None
+    
+    # Execution control
+    stream: bool = True
+    verbose: bool = False
     
     # LLM overrides
     model_override: Optional[str] = None
@@ -148,15 +152,6 @@ class BaseAgentRequest(BaseModel):
             )
         return v
 
-class RunRequest(BaseAgentRequest):
-    """Request model for running agents, tools, or sub-agents."""
-    stream: bool = True
-    verbose: bool = False
-
-class ChatRequest(BaseAgentRequest):
-    """Request model for chat endpoints."""
-    pass  # Inherits all fields from BaseAgentRequest
-
 class ToolCallRequest(BaseModel):
     """Request model for calling tools directly."""
     arguments: Dict[str, Any]
@@ -166,7 +161,7 @@ class ToolCallRequest(BaseModel):
 class SubAgentCallRequest(BaseAgentRequest):
     """Request model for calling sub-agents directly."""
     additional_context: str = ""
-    # Note: Inherits all common fields from BaseAgentRequest
+    # Note: Inherits all common fields from BaseAgentRequest including stream/verbose
     # Only overrides max_reflection_attempts since sub-agents don't support max_turns
     max_turns: Optional[int] = None  # Not used for sub-agents
 
