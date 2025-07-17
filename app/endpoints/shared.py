@@ -285,9 +285,22 @@ class AgentListResponse(BaseModel):
 # HELPER FUNCTIONS
 # =============================================================================
 
+# Global reference to agent registry - will be set by main.py
+_agent_registry = None
+
+def set_agent_registry(registry):
+    """Set the agent registry reference. Called by main.py during startup."""
+    global _agent_registry
+    _agent_registry = registry
+
 def get_agent_registry():
-    """Get the agent registry from the main app."""
-    # Try different ways to import the registry depending on how the app is run
+    """Get the agent registry."""
+    global _agent_registry
+    
+    if _agent_registry is not None:
+        return _agent_registry
+    
+    # Fallback: Try to import from main module
     try:
         # Try importing from the main module
         import main  # type: ignore

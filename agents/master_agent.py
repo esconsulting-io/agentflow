@@ -11,6 +11,7 @@ logger = get_logger()
     enable_planning=True,
     enable_reasoning=True,
     enable_reflection=True,
+    icon="sparkles",
     # knowledge_bases=[
     #     {
     #         "name": "playbook",

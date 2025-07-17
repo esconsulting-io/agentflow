@@ -570,6 +570,14 @@ if agent_kb_router:
 if cancellation_router:
     app.include_router(cancellation_router)
 
+# Set the agent registry reference for endpoints
+try:
+    from app.endpoints.shared import set_agent_registry
+    set_agent_registry(agent_registry)
+    logger.debug("Agent registry reference set for endpoints")
+except ImportError:
+    logger.warning("Could not set agent registry reference for endpoints")
+
 # Add enhanced documentation routes
 if documentation_available:
     add_documentation_routes(app)
