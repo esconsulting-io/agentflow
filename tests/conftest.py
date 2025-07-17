@@ -593,57 +593,116 @@ def sample_files():
     return file_paths
 
 
-
+@pytest.fixture(scope="function")
+def test_files():
+    """
+    Create temporary test files for multi-KB search testing.
+    Returns dict with file paths.
+    """
+    import tempfile
+    import os
+    
+    # Create temporary files with distinct content
+    temp_files = []
+    test_files_dict = {}
+    
+    try:
+        # Tech content
+        tech_content = """
+        Artificial Intelligence and Machine Learning Guide
+        
+        Machine learning is a subset of artificial intelligence that enables computers to learn and improve from experience without being explicitly programmed. Key concepts include:
+        
+        - Supervised Learning: Training models with labeled data
+        - Unsupervised Learning: Finding patterns in unlabeled data  
+        - Deep Learning: Neural networks with multiple layers
+        - Natural Language Processing: AI for understanding text
+        - Computer Vision: AI for understanding images
+        
+        Popular algorithms include:
+        - Linear Regression for prediction
+        - Decision Trees for classification
+        - Neural Networks for complex patterns
+        - Support Vector Machines for classification
+        """
+        
+        # Business content  
+        business_content = """
+        Business Operations and Customer Success Guide
+        
+        Customer success is a business methodology focused on helping customers achieve their desired outcomes while using your product or service. Key principles include:
+        
+        - Onboarding: Guiding new customers to initial value
+        - Adoption: Ensuring customers use key features
+        - Retention: Keeping customers engaged long-term
+        - Expansion: Growing revenue from existing customers
+        - Advocacy: Turning customers into promoters
+        
+        Best practices include:
+        - Regular health score monitoring
+        - Proactive outreach and support
+        - Data-driven decision making
+        - Cross-functional collaboration
+        """
+        
+        # Product content
+        product_content = """
+        Product Development and Management Guide
+        
+        Product management is the practice of strategically driving the development, market launch, and continuous support of a product. Core responsibilities include:
+        
+        - Market research and competitive analysis
+        - Product strategy and roadmap planning
+        - Feature prioritization and requirement gathering
+        - Cross-functional team coordination
+        - User feedback collection and analysis
+        - Performance metrics and KPI tracking
+        
+        Key frameworks include:
+        - Agile and Scrum methodologies
+        - OKRs for goal setting
+        - Jobs-to-be-Done theory
+        - Design thinking principles
+        """
+        
+        # Create temporary files
+        for name, content in [("tech", tech_content), ("business", business_content), ("product", product_content)]:
+            temp_file = tempfile.NamedTemporaryFile(mode='w', suffix=f'_{name}_test.txt', delete=False)
+            temp_file.write(content)
+            temp_file.close()
+            temp_files.append(temp_file.name)
+            test_files_dict[name] = temp_file.name
+        
+        yield test_files_dict
+        
+    finally:
+        # Remove temporary files
+        for temp_file in temp_files:
+            try:
+                os.unlink(temp_file)
+            except:
+                pass
 
 
 @pytest.fixture(scope="function")
-async def test_kbs(sample_files):
-    """
-    Creates test knowledge bases for search feature testing.
+async def tech_kb(test_files):
+    """Create and return a tech knowledge base for testing."""
+    from framework.knowledge.knowledge_base import KnowledgeBase
     
-    This fixture creates semantic, keyword, and hybrid knowledge bases
-    using the sample files for comprehensive search testing.
-    """
-    from agentflow.framework.knowledge.knowledge_base import KnowledgeBase
-    
-    # Create different types of knowledge bases
-    kbs = {}
-    
-    # Semantic search KB
-    kbs["semantic"] = KnowledgeBase(
-        name="test_semantic_search",
-        description="Test semantic search functionality",
-        source_paths=sample_files,
+    kb = KnowledgeBase(
+        name="tech_knowledge",
+        description="Technology and AI knowledge base",
+        source_paths=[test_files["tech"]],
         search_type="semantic",
         top_k=5,
-        similarity_threshold=0.3
+        similarity_threshold=0.3,
+        tags=["technology", "ai", "ml"]
     )
     
-    # Keyword search KB
-    kbs["keyword"] = KnowledgeBase(
-        name="test_keyword_search", 
-        description="Test keyword search functionality",
-        source_paths=sample_files,
-        search_type="keyword",
-        top_k=5,
-        similarity_threshold=0.3
-    )
+    await kb.initialize()
+    await KnowledgeBase.register(kb)
     
-    # Hybrid search KB
-    kbs["hybrid"] = KnowledgeBase(
-        name="test_hybrid_search",
-        description="Test hybrid search functionality", 
-        source_paths=sample_files,
-        search_type="hybrid",
-        top_k=5,
-        similarity_threshold=0.3
-    )
-    
-    # Initialize all knowledge bases
-    for kb_type, kb in kbs.items():
-        await kb.initialize()
-    
-    yield kbs
+    yield kb
     
     # Cleanup
     try:
@@ -653,27 +712,49 @@ async def test_kbs(sample_files):
 
 
 @pytest.fixture(scope="function")
-async def kb_search(sample_files):
-    """
-    Creates a specific knowledge base for stats and metadata testing.
+async def business_kb(test_files):
+    """Create and return a business knowledge base for testing."""
+    from framework.knowledge.knowledge_base import KnowledgeBase
     
-    This fixture creates the exact knowledge base expected by test_stats_metadata
-    with the specific configuration it expects.
-    """
-    from agentflow.framework.knowledge.knowledge_base import KnowledgeBase
-    
-    # Create the specific KB that test_stats_metadata expects
     kb = KnowledgeBase(
-        name="test_search_final",
-        description="Test search functionality",
-        source_paths=sample_files,
-        search_type="semantic",
-        top_k=3,
-        similarity_threshold=0.3
+        name="business_knowledge",
+        description="Business and customer success knowledge base",
+        source_paths=[test_files["business"]],
+        search_type="hybrid",
+        top_k=5,
+        similarity_threshold=0.3,
+        tags=["business", "customer", "success"]
     )
     
-    # Initialize the knowledge base
     await kb.initialize()
+    await KnowledgeBase.register(kb)
+    
+    yield kb
+    
+    # Cleanup
+    try:
+        KnowledgeBase.clear()
+    except:
+        pass
+
+
+@pytest.fixture(scope="function") 
+async def product_kb(test_files):
+    """Create and return a product knowledge base for testing."""
+    from framework.knowledge.knowledge_base import KnowledgeBase
+    
+    kb = KnowledgeBase(
+        name="product_knowledge",
+        description="Product management knowledge base",
+        source_paths=[test_files["product"]],
+        search_type="keyword",
+        top_k=5,
+        similarity_threshold=0.3,
+        tags=["product", "management", "development"]
+    )
+    
+    await kb.initialize()
+    await KnowledgeBase.register(kb)
     
     yield kb
     
@@ -811,3 +892,91 @@ def multi_kb_fixture():
                 os.unlink(temp_file)
             except:
                 pass
+
+
+@pytest.fixture(scope="function")
+async def kb_search(sample_files):
+    """
+    Creates a specific knowledge base for stats and metadata testing.
+    
+    This fixture creates the exact knowledge base expected by test_stats_metadata
+    with the specific configuration it expects.
+    """
+    from framework.knowledge.knowledge_base import KnowledgeBase
+    
+    # Create the specific KB that test_stats_metadata expects
+    kb = KnowledgeBase(
+        name="test_search_final",
+        description="Test search functionality",
+        source_paths=sample_files,
+        search_type="semantic",
+        top_k=3,
+        similarity_threshold=0.3
+    )
+    
+    # Initialize the knowledge base
+    await kb.initialize()
+    
+    yield kb
+    
+    # Cleanup
+    try:
+        KnowledgeBase.clear()
+    except:
+        pass
+
+
+@pytest.fixture(scope="function") 
+async def test_kbs(sample_files):
+    """
+    Creates test knowledge bases for search feature testing.
+    
+    This fixture creates semantic, keyword, and hybrid knowledge bases
+    using the sample files for comprehensive search testing.
+    """
+    from framework.knowledge.knowledge_base import KnowledgeBase
+    
+    # Create different types of knowledge bases
+    kbs = {}
+    
+    # Semantic search KB
+    kbs["semantic"] = KnowledgeBase(
+        name="test_semantic_search",
+        description="Test semantic search functionality",
+        source_paths=sample_files,
+        search_type="semantic",
+        top_k=5,
+        similarity_threshold=0.3
+    )
+    
+    # Keyword search KB
+    kbs["keyword"] = KnowledgeBase(
+        name="test_keyword_search", 
+        description="Test keyword search functionality",
+        source_paths=sample_files,
+        search_type="keyword",
+        top_k=5,
+        similarity_threshold=0.3
+    )
+    
+    # Hybrid search KB
+    kbs["hybrid"] = KnowledgeBase(
+        name="test_hybrid_search",
+        description="Test hybrid search functionality", 
+        source_paths=sample_files,
+        search_type="hybrid",
+        top_k=5,
+        similarity_threshold=0.3
+    )
+    
+    # Initialize all knowledge bases
+    for kb_type, kb in kbs.items():
+        await kb.initialize()
+    
+    yield kbs
+    
+    # Cleanup
+    try:
+        KnowledgeBase.clear()
+    except:
+        pass

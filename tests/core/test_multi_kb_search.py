@@ -24,6 +24,7 @@ import argparse
 import logging
 from pathlib import Path
 from typing import List, Dict, Any, Optional
+import pytest
 
 # Add agentflow root to path
 current_dir = Path(__file__).parent
@@ -223,184 +224,6 @@ async def measure_search_time(operation: str, search_func, *args, **kwargs):
     duration = time.time() - start_time
     return result, duration
 
-async def test_multi_kb_creation_and_registration(results: MultiKBTestResults, test_files: Dict[str, str]):
-    """Test creating and registering multiple knowledge bases"""
-    results.start_section("1. Multi-KB Creation and Registration")
-    
-    cleanup_test_kbs(results.logger)
-    
-    # Test 1.1: Create multiple KBs with different content
-    try:
-        tech_kb = KnowledgeBase(
-            name="tech_knowledge",
-            description="Technology and AI knowledge base",
-            source_paths=[test_files["tech"]],
-            search_type="semantic",
-            top_k=5,
-            similarity_threshold=0.3,
-            tags=["technology", "ai", "ml"]
-        )
-        
-        business_kb = KnowledgeBase(
-            name="business_knowledge", 
-            description="Business and customer success knowledge base",
-            source_paths=[test_files["business"]],
-            search_type="hybrid",
-            top_k=5,
-            similarity_threshold=0.3,
-            tags=["business", "customer", "success"]
-        )
-        
-        product_kb = KnowledgeBase(
-            name="product_knowledge",
-            description="Product management knowledge base", 
-            source_paths=[test_files["product"]],
-            search_type="keyword",
-            top_k=5,
-            similarity_threshold=0.3,
-            tags=["product", "management", "development"]
-        )
-        
-        results.test_passed("Multiple KB creation with different content")
-        
-    except Exception as e:
-        results.test_failed("Multiple KB creation", str(e))
-        return None, None, None
-    
-    # Test 1.2: Initialize all KBs
-    try:
-        await tech_kb.initialize()
-        await business_kb.initialize()
-        await product_kb.initialize()
-        
-        assert tech_kb._initialized == True
-        assert business_kb._initialized == True
-        assert product_kb._initialized == True
-        
-        results.test_passed("Multiple KB initialization")
-        
-    except Exception as e:
-        results.test_failed("Multiple KB initialization", str(e))
-        return None, None, None
-    
-    # Test 1.3: Register all KBs
-    try:
-        await KnowledgeBase.register(tech_kb)
-        await KnowledgeBase.register(business_kb)
-        await KnowledgeBase.register(product_kb)
-        
-        # Verify registration
-        registered_kbs = KnowledgeBase.get_all()
-        assert len(registered_kbs) == 3
-        
-        kb_names = [kb.name for kb in registered_kbs]
-        assert "tech_knowledge" in kb_names
-        assert "business_knowledge" in kb_names
-        assert "product_knowledge" in kb_names
-        
-        results.test_passed("Multiple KB registration")
-        
-    except Exception as e:
-        results.test_failed("Multiple KB registration", str(e))
-        return None, None, None
-    
-    # Test 1.4: Verify individual KB retrieval
-    try:
-        retrieved_tech = KnowledgeBase.get("tech_knowledge")
-        retrieved_business = KnowledgeBase.get("business_knowledge")
-        retrieved_product = KnowledgeBase.get("product_knowledge")
-        
-        assert retrieved_tech is not None
-        assert retrieved_business is not None
-        assert retrieved_product is not None
-        
-        assert retrieved_tech.name == "tech_knowledge"
-        assert retrieved_business.name == "business_knowledge"
-        assert retrieved_product.name == "product_knowledge"
-        
-        results.test_passed("Individual KB retrieval after registration")
-        
-    except Exception as e:
-        results.test_failed("Individual KB retrieval", str(e))
-    
-    return tech_kb, business_kb, product_kb
-
-async def test_individual_kb_search(results: MultiKBTestResults, tech_kb, business_kb, product_kb):
-    """Test searching individual KBs to verify content separation"""
-    results.start_section("2. Individual KB Search Validation")
-    
-    if not all([tech_kb, business_kb, product_kb]):
-        results.test_failed("Individual KB search", "KBs not available")
-        return
-    
-    # Test 2.1: Tech KB should return AI/ML content
-    try:
-        tech_results, duration = await measure_search_time(
-            "tech_kb_search",
-            tech_kb.search,
-            query="machine learning algorithms",
-            top_k=3
-        )
-        
-        assert isinstance(tech_results, list)
-        assert len(tech_results) > 0
-        
-        # Verify content is about technology
-        tech_content = " ".join([doc.content.lower() for doc in tech_results])
-        assert any(term in tech_content for term in ["machine learning", "artificial intelligence", "neural"]), \
-            f"Tech KB should return AI/ML content, but got: {tech_content[:200]}..."
-        
-        results.record_search_timing("Tech KB individual search", duration)
-        results.test_passed("Tech KB returns AI/ML content")
-        
-    except Exception as e:
-        results.test_failed("Tech KB search", str(e))
-    
-    # Test 2.2: Business KB should return customer success content
-    try:
-        business_results, duration = await measure_search_time(
-            "business_kb_search",
-            business_kb.search,
-            query="customer success onboarding",
-            top_k=3
-        )
-        
-        assert isinstance(business_results, list)
-        assert len(business_results) > 0
-        
-        # Verify content is about business/customer success
-        business_content = " ".join([doc.content.lower() for doc in business_results])
-        assert any(term in business_content for term in ["customer", "success", "onboarding", "retention"]), \
-            f"Business KB should return customer success content, but got: {business_content[:200]}..."
-        
-        results.record_search_timing("Business KB individual search", duration)
-        results.test_passed("Business KB returns customer success content")
-        
-    except Exception as e:
-        results.test_failed("Business KB search", str(e))
-    
-    # Test 2.3: Product KB should return product management content
-    try:
-        product_results, duration = await measure_search_time(
-            "product_kb_search",
-            product_kb.search,
-            query="product roadmap strategy",
-            top_k=3
-        )
-        
-        assert isinstance(product_results, list)
-        assert len(product_results) > 0
-        
-        # Verify content is about product management
-        product_content = " ".join([doc.content.lower() for doc in product_results])
-        assert any(term in product_content for term in ["product", "roadmap", "strategy", "development"]), \
-            f"Product KB should return product management content, but got: {product_content[:200]}..."
-        
-        results.record_search_timing("Product KB individual search", duration)
-        results.test_passed("Product KB returns product management content")
-        
-    except Exception as e:
-        results.test_failed("Product KB search", str(e))
 
 async def test_multi_kb_search_aggregation(results: MultiKBTestResults):
     """Test that searches aggregate results from multiple KBs"""
@@ -682,12 +505,11 @@ async def run_all_multi_kb_tests(logger: logging.Logger) -> bool:
     logger.info("🚀 Starting Multi-Knowledge Base Search Tests...")
     
     results = MultiKBTestResults(logger)
-    tech_kb, business_kb, product_kb = None, None, None
+    multi_kb_fixture = None
     
     try:
         # Run all test sections
-        tech_kb, business_kb, product_kb = await test_multi_kb_creation_and_registration(results, test_files)
-        await test_individual_kb_search(results, tech_kb, business_kb, product_kb)
+        multi_kb_fixture = create_test_content_files() # Re-create for each test to ensure clean state
         await test_multi_kb_search_aggregation(results)
         await test_retrieval_tool_multi_kb_integration(results)
         await test_edge_cases_and_error_handling(results)

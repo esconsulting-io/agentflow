@@ -60,6 +60,9 @@ OPENAI_API_KEY=your-openai-api-key-here
 LOG_LEVEL=INFO
 ENVIRONMENT=development
 
+# Weather API Configuration
+OPENWEATHER_API_KEY=your-openweather-api-key-here
+
 # Optional: Salesforce Configuration
 # SALESFORCE_USERNAME=your-sf-username
 # SALESFORCE_PASSWORD=your-sf-password
