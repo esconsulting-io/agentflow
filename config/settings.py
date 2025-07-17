@@ -5,140 +5,50 @@ Constants are defined BEFORE imports to avoid circular dependencies.
 
 from typing import Dict, Any, Optional, List
 
-# ============ CONSTANTS  ============
-# These can be imported by decorators.py without causing circular imports
+# ============ CORE LLM DEFAULTS ============
 DEFAULT_AGENT_LLM_MODEL = "gpt-4o"
 DEFAULT_AGENT_LLM_TEMPERATURE = 0.1
-DEFAULT_AGENT_MAX_TOKENS = 2048  # Add default max_tokens support
+DEFAULT_AGENT_MAX_TOKENS = 2048
 
-# Timeout and retry configurations
+# ============ TIMEOUT AND RETRY CONFIGURATIONS ============
 DEFAULT_TOOL_TIMEOUT = 300  # 5 minutes
 DEFAULT_LLM_TIMEOUT = 300  # 5 minutes
 DEFAULT_TOOL_MAX_RETRIES = 3
 DEFAULT_TOOL_RETRY_DELAY = 1.0
 DEFAULT_TOOL_BACKOFF_FACTOR = 2.0
 
-DEFAULT_ENABLE_REFLECTION = False
-DEFAULT_REFLECTION_LLM_MODEL = "gpt-4o"
-DEFAULT_REFLECTION_LLM_TEMPERATURE = 0.0
-DEFAULT_MAX_REFLECTION_ATTEMPTS = 1
-DEFAULT_REFLECTION_MAX_TOKENS = 1024  # Enable reflection max_tokens
-
-DEFAULT_ENABLE_PLANNING = False
-DEFAULT_PLANNING_LLM_MODEL = "gpt-4o"
-DEFAULT_PLANNING_LLM_TEMPERATURE = 0.5
-DEFAULT_PLANNING_MAX_TOKENS = 768  # Enable planning max_tokens
-
-DEFAULT_ENABLE_REASONING = False
-DEFAULT_REASONING_LLM_MODEL = "gpt-4o"
-DEFAULT_REASONING_LLM_TEMPERATURE = 1.0
-
+# ============ AGENT EXECUTION DEFAULTS ============
 DEFAULT_MAX_TURNS = 10
 DEFAULT_ENABLE_RETRIEVAL = False
+DEFAULT_ENABLE_PLANNING = False
+DEFAULT_ENABLE_REASONING = False
+DEFAULT_ENABLE_REFLECTION = False
 
-# Planning defaults (none needed - using hardcoded values in PlanningConfig)
+# ============ CAPABILITY-SPECIFIC CONFIGURATIONS ============
 
-# Reflection defaults  
-DEFAULT_REFLECTION_MAX_ATTEMPTS = 1
+# Reflection Configuration
+DEFAULT_REFLECTION_LLM_MODEL = "gpt-4o"
+DEFAULT_REFLECTION_LLM_TEMPERATURE = 0.0
+DEFAULT_REFLECTION_MAX_TOKENS = 1024
+DEFAULT_MAX_REFLECTION_ATTEMPTS = 1
 
-# Retrieval defaults
+# Planning Configuration
+DEFAULT_PLANNING_LLM_MODEL = "gpt-4o"
+DEFAULT_PLANNING_LLM_TEMPERATURE = 0.5
+DEFAULT_PLANNING_MAX_TOKENS = 768
+
+# Reasoning Configuration
+DEFAULT_REASONING_LLM_MODEL = "gpt-4o"
+DEFAULT_REASONING_LLM_TEMPERATURE = 1.0
+DEFAULT_REASONING_MAX_TOKENS = 4000
+
+# ============ RETRIEVAL DEFAULTS ============
 DEFAULT_RETRIEVAL_TOP_K = 5
 DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD = 0.3
 DEFAULT_RETRIEVAL_SEARCH_TYPE = "semantic"
 DEFAULT_RETRIEVAL_CONTEXT_WINDOW = 0
 
-MASTER_AGENT_NAME = "MasterAgent"
-
-# Global Knowledge Base Configurations
-GLOBAL_KNOWLEDGE_BASES: List[Dict[str, Any]] = [
-    {
-        "name": "playbook",
-        "description": "Company playbook and procedures knowledge base",
-        "source_type": "file",
-        "source_paths": ["tests/fixtures/mock_playbook.txt"],
-        "vector_db_type": "faiss",
-        "collection_name": "playbook_collection",  # Optional, defaults to name if not provided
-        "search_type": "hybrid",  # semantic, keyword, hybrid
-        "similarity_threshold": 0.30,
-        "top_k": 10,  # Number of top documents to retrieve
-        
-        # Document processing parameters
-        "chunk_size": 500,  # Size of text chunks for processing
-        "chunk_overlap": 50,  # Overlap between chunks
-        
-        # Advanced features (initialization time)
-        "enable_reranking": True,  # Enable result reranking
-        "enable_query_rewriting": False,  # Enable query rewriting with LLM
-        "reranker_model": "ms-marco-TinyBERT-L-2-v2",  # FlashRank model name
-        "reranker_top_n": 5,
-        
-        # UI configuration
-        "tags": ["playbook", "procedures"],
-        "group": "Knowledge Bases",
-        "icon": "book-open",
-        "icon_variant": "outline",
-        "icon_color": "blue"
-    },
-    {
-        "name": "mariana_tek",
-        "description": "Comprehensive Mariana Tek product knowledge base for customer support and sales",
-        "source_type": "file",
-        "source_paths": ["tests/fixtures/product_guide.txt"],
-        "vector_db_type": "faiss",
-        "collection_name": "mariana_tek_collection",
-        "search_type": "hybrid",  # semantic, keyword, hybrid
-        "similarity_threshold": 0.30,
-        "top_k": 10,  # Number of top documents to retrieve
-        
-        # Document processing parameters
-        "chunk_size": 500,  # Size of text chunks for processing
-        "chunk_overlap": 50,  # Overlap between chunks
-        
-        # Advanced features (initialization time)
-        "enable_reranking": True,  # Enable result reranking
-        "enable_query_rewriting": False,  # Enable query rewriting with LLM
-        "reranker_model": "ms-marco-TinyBERT-L-2-v2",  # FlashRank model name
-        "reranker_top_n": 5,
-        
-        # UI configuration
-        "tags": ["mariana_tek", "product", "xplor", "fitness", "software"],
-        "group": "Product Knowledge",
-        "icon": "building-office",
-        "icon_variant": "outline",
-        "icon_color": "green"
-    }
-]
-
-# Export these for backward compatibility & direct use
-DEFAULT_AGENT_LLM_CONFIG: Dict[str, Any] = { # Added type hint
-    "model": DEFAULT_AGENT_LLM_MODEL,
-    "temperature": DEFAULT_AGENT_LLM_TEMPERATURE,
-    "max_tokens": DEFAULT_AGENT_MAX_TOKENS,  # Include max_tokens support
-}
-
-DEFAULT_REFLECTION_LLM_CONFIG: Dict[str, Any] = { # Added type hint
-    "model": DEFAULT_REFLECTION_LLM_MODEL,
-    "temperature": DEFAULT_REFLECTION_LLM_TEMPERATURE,
-    "max_tokens": DEFAULT_REFLECTION_MAX_TOKENS,  # Include max_tokens support
-}
-
-DEFAULT_PLANNING_LLM_CONFIG: Dict[str, Any] = { # Added type hint
-    "model": DEFAULT_PLANNING_LLM_MODEL,
-    "temperature": DEFAULT_PLANNING_LLM_TEMPERATURE,
-    "max_tokens": DEFAULT_PLANNING_MAX_TOKENS,  # Include max_tokens support
-}
-
-DEFAULT_REASONING_LLM_CONFIG: Dict[str, Any] = {
-    "model": DEFAULT_REASONING_LLM_MODEL,
-    "temperature": DEFAULT_REASONING_LLM_TEMPERATURE,
-    "max_tokens": 4000,
-    "top_p": 1.0,
-    "frequency_penalty": 0.0,
-    "presence_penalty": 0.0,
-    "stream": True,
-}
-
-# Research Tool Configuration
+# ============ RESEARCH TOOL CONFIGURATION ============
 DEFAULT_RESEARCH_MAX_ITERATIONS = 2
 DEFAULT_RESEARCH_QUALITY_THRESHOLD = 0.8
 DEFAULT_RESEARCH_SOURCES_PER_ITERATION = 3
@@ -167,6 +77,99 @@ DEFAULT_RESEARCH_REFLECTION_LLM_CONFIG: Dict[str, Any] = {
 DEFAULT_RESEARCH_SYNTHESIS_LLM_CONFIG: Dict[str, Any] = {
     "model": "gpt-4",
     "temperature": 0.2,  # Balanced for synthesis
+}
+
+# ============ MASTER AGENT ============
+MASTER_AGENT_NAME = "MasterAgent"
+
+# ============ GLOBAL KNOWLEDGE BASE CONFIGURATIONS ============
+GLOBAL_KNOWLEDGE_BASES: List[Dict[str, Any]] = [
+    {
+        "name": "playbook",
+        "description": "Company playbook and procedures knowledge base",
+        "source_type": "file",
+        "source_paths": ["tests/fixtures/mock_playbook.txt"],
+        "vector_db_type": "faiss",
+        "collection_name": "playbook_collection",
+        "search_type": "hybrid",
+        "similarity_threshold": 0.30,
+        "top_k": 10,
+        
+        # Document processing parameters
+        "chunk_size": 500,
+        "chunk_overlap": 50,
+        
+        # Advanced features
+        "enable_reranking": True,
+        "enable_query_rewriting": False,
+        "reranker_model": "ms-marco-TinyBERT-L-2-v2",
+        "reranker_top_n": 5,
+        
+        # UI configuration
+        "tags": ["playbook", "procedures"],
+        "group": "Knowledge Bases",
+        "icon": "book-open",
+        "icon_variant": "outline",
+        "icon_color": "blue"
+    },
+    {
+        "name": "mariana_tek",
+        "description": "Comprehensive Mariana Tek product knowledge base for customer support and sales",
+        "source_type": "file",
+        "source_paths": ["tests/fixtures/product_guide.txt"],
+        "vector_db_type": "faiss",
+        "collection_name": "mariana_tek_collection",
+        "search_type": "hybrid",
+        "similarity_threshold": 0.30,
+        "top_k": 10,
+        
+        # Document processing parameters
+        "chunk_size": 500,
+        "chunk_overlap": 50,
+        
+        # Advanced features
+        "enable_reranking": True,
+        "enable_query_rewriting": False,
+        "reranker_model": "ms-marco-TinyBERT-L-2-v2",
+        "reranker_top_n": 5,
+        
+        # UI configuration
+        "tags": ["mariana_tek", "product", "xplor", "fitness", "software"],
+        "group": "Product Knowledge",
+        "icon": "building-office",
+        "icon_variant": "outline",
+        "icon_color": "green"
+    }
+]
+
+# ============ CONSOLIDATED LLM CONFIGURATIONS ============
+# Export these for backward compatibility & direct use
+DEFAULT_AGENT_LLM_CONFIG: Dict[str, Any] = {
+    "model": DEFAULT_AGENT_LLM_MODEL,
+    "temperature": DEFAULT_AGENT_LLM_TEMPERATURE,
+    "max_tokens": DEFAULT_AGENT_MAX_TOKENS,
+}
+
+DEFAULT_REFLECTION_LLM_CONFIG: Dict[str, Any] = {
+    "model": DEFAULT_REFLECTION_LLM_MODEL,
+    "temperature": DEFAULT_REFLECTION_LLM_TEMPERATURE,
+    "max_tokens": DEFAULT_REFLECTION_MAX_TOKENS,
+}
+
+DEFAULT_PLANNING_LLM_CONFIG: Dict[str, Any] = {
+    "model": DEFAULT_PLANNING_LLM_MODEL,
+    "temperature": DEFAULT_PLANNING_LLM_TEMPERATURE,
+    "max_tokens": DEFAULT_PLANNING_MAX_TOKENS,
+}
+
+DEFAULT_REASONING_LLM_CONFIG: Dict[str, Any] = {
+    "model": DEFAULT_REASONING_LLM_MODEL,
+    "temperature": DEFAULT_REASONING_LLM_TEMPERATURE,
+    "max_tokens": DEFAULT_REASONING_MAX_TOKENS,
+    "top_p": 1.0,
+    "frequency_penalty": 0.0,
+    "presence_penalty": 0.0,
+    "stream": True,
 }
 
 
@@ -223,23 +226,28 @@ master_agent: Optional[Any] = None
 
 # Export what's needed
 __all__ = [
-    # Constants (available immediately)
+    # Core LLM defaults
     "DEFAULT_AGENT_LLM_CONFIG",
-    "DEFAULT_REFLECTION_LLM_CONFIG", 
+    "DEFAULT_AGENT_LLM_MODEL",
+    "DEFAULT_AGENT_LLM_TEMPERATURE", 
+    "DEFAULT_AGENT_MAX_TOKENS",
+    
+    # Capability configurations
+    "DEFAULT_REFLECTION_LLM_CONFIG",
     "DEFAULT_PLANNING_LLM_CONFIG",
     "DEFAULT_REASONING_LLM_CONFIG",
     "DEFAULT_ENABLE_PLANNING",
-    "DEFAULT_ENABLE_REFLECTION",
+    "DEFAULT_ENABLE_REFLECTION", 
     "DEFAULT_ENABLE_REASONING",
     "DEFAULT_ENABLE_RETRIEVAL",
     "DEFAULT_MAX_REFLECTION_ATTEMPTS",
     "DEFAULT_MAX_TURNS",
-    "DEFAULT_REFLECTION_MAX_ATTEMPTS", 
+    
+    # Retrieval configuration
     "DEFAULT_RETRIEVAL_TOP_K",
     "DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD",
     "DEFAULT_RETRIEVAL_SEARCH_TYPE",
     "DEFAULT_RETRIEVAL_CONTEXT_WINDOW",
-    "MASTER_AGENT_NAME",
     
     # Timeout and retry configurations
     "DEFAULT_TOOL_TIMEOUT",
@@ -248,7 +256,7 @@ __all__ = [
     "DEFAULT_TOOL_RETRY_DELAY",
     "DEFAULT_TOOL_BACKOFF_FACTOR",
     
-    # Research Tool Configuration
+    # Research tool configuration
     "DEFAULT_RESEARCH_MAX_ITERATIONS",
     "DEFAULT_RESEARCH_QUALITY_THRESHOLD",
     "DEFAULT_RESEARCH_SOURCES_PER_ITERATION",
@@ -256,6 +264,10 @@ __all__ = [
     "DEFAULT_RESEARCH_REASONING_LLM_CONFIG",
     "DEFAULT_RESEARCH_REFLECTION_LLM_CONFIG",
     "DEFAULT_RESEARCH_SYNTHESIS_LLM_CONFIG",
+    
+    # Master agent and knowledge bases
+    "MASTER_AGENT_NAME",
+    "GLOBAL_KNOWLEDGE_BASES",
     
     # Settings instance
     "settings",
