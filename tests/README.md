@@ -49,6 +49,45 @@ The file attachment system has comprehensive test coverage across multiple layer
 
 **Test File Coverage**: txt, json, csv, pdf, docx, xlsx, jpg, jpeg, png, webp
 
+### 🎨 **Vision Capabilities Test Coverage**
+
+The vision system has comprehensive test coverage for image processing and OpenAI vision model integration:
+
+**Core Vision Tests (`core/test_vision_functionality.py`)**:
+- ✅ **Vision Model Detection**: Test which models support vision vs text-only
+- ✅ **Image Processing**: Base64 encoding, MIME types, size detection
+- ✅ **Detail Level Logic**: Auto, low, high detail determination
+- ✅ **Message Formatting**: OpenAI-compatible vision message creation
+- ✅ **URL Support**: Image URLs in addition to file uploads  
+- ✅ **Mixed Content**: Images + text documents in same request
+- ✅ **Auto Model Selection**: Automatic switch to vision models
+- ✅ **Fallback Behavior**: Graceful degradation for non-vision models
+- ✅ **Integration Testing**: End-to-end vision workflow validation
+
+**Vision Test Classes**:
+- `TestVisionModelDetection` - Model capability detection
+- `TestImageUtils` - Image processing utilities  
+- `TestVisionMessageFormatter` - Message creation and formatting
+- `TestVisionIntegration` - End-to-end integration scenarios
+- `TestVisionEndpointIntegration` - API endpoint vision handling
+
+**Test Coverage**: JPG, JPEG, PNG, WebP, GIF images with file uploads and URLs
+
+**Usage**:
+```bash
+# Run all vision tests
+python3 -m pytest tests/core/test_vision_functionality.py -v
+
+# Run specific test class
+python3 -m pytest tests/core/test_vision_functionality.py::TestVisionModelDetection -v
+
+# Run with coverage report
+python3 -m pytest tests/core/test_vision_functionality.py --cov=framework.vision
+
+# Test vision endpoint integration
+python3 -m pytest tests/core/test_vision_functionality.py::TestVisionEndpointIntegration -v
+```
+
 ### 🔍 **Multi-Knowledge Base Test Coverage**
 
 The multi-KB system has specialized testing to ensure retrieval works across multiple knowledge bases:
@@ -90,7 +129,8 @@ tests/
 ├── core/
 │   ├── test_knowledge_base_fundamentals.py  # KB operations with mocks (~30s)
 │   ├── test_search_features.py         # Search features with mocks (~30s)
-│   └── test_file_attachments.py        # File attachment core functionality with mocks (~20s)
+│   ├── test_file_attachments.py        # File attachment core functionality with mocks (~20s)
+│   └── test_vision_functionality.py    # Vision capabilities and image processing (~25s)
 ├── 
 ├── 🔥 REAL TESTS (Production Validation - CRITICAL!)
 ├── test_real_end_to_end.py             # Complete real workflows (REQUIRES: API key + server)
@@ -122,6 +162,7 @@ python3 tests/test_integration_mock.py                    # ~20s
 python3 tests/core/test_knowledge_base_fundamentals.py    # ~30s
 python3 tests/core/test_search_features.py               # ~30s
 python3 tests/core/test_model_validation.py              # ~32s
+python3 -m pytest tests/core/test_vision_functionality.py # ~25s
 python3 -m pytest tests/test_salesforce_integration.py   # ~15s
 ```
 

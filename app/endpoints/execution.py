@@ -10,10 +10,17 @@ This module contains endpoints for executing agents, tools, and sub-agents:
 """
 
 from fastapi import APIRouter, HTTPException, Path
+from typing import Optional
 
 from framework.attachments import get_attachment_content
 from framework.prompts import format_file_attachments, format_single_file_attachment, estimate_attachment_tokens
 from framework.llm.token_counter import default_token_counter
+from framework.vision import (
+    supports_vision_model,
+    get_default_vision_model,
+    create_vision_message
+)
+from framework.models.enums import SupportedModel, FileType
 from .shared import (
     BaseAgentRequest, ToolCallRequest, SubAgentCallRequest,
     get_agent_by_id, extract_client_ids, build_execution_kwargs, build_capability_overrides,
@@ -42,6 +49,7 @@ async def chat_with_agent(
         # Handle file attachments - assemble context if attachments are provided
         enhanced_message = request.message
         conversation_history = request.conversation_history or []
+        has_images = False
         
         if request.attachment_ids:
             # Get file contents
@@ -50,6 +58,13 @@ async def chat_with_agent(
                 file_content = get_attachment_content(file_id)
                 if file_content:
                     file_contents.append(file_content)
+                    
+                    # Check if this attachment is an image
+                    metadata = file_content.get("metadata", {})
+                    file_type = metadata.get("file_type", "")
+                    if file_type in [FileType.JPG.value, FileType.JPEG.value, FileType.PNG.value, FileType.WEBP.value]:
+                        has_images = True
+                        logger.debug(f"Detected image attachment: {file_id}")
                 else:
                     logger.warning(f"Attachment {file_id} not found, skipping")
             
@@ -58,15 +73,57 @@ async def chat_with_agent(
                     status_code=400,
                     detail="No valid attachments found"
                 )
+        
+        # Auto-select vision model if images are present and no model override specified
+        if has_images and not request.model_override:
+            default_vision_model = get_default_vision_model()
+            logger.info(f"Images detected, automatically using vision model: {default_vision_model}")
+            # Update the request to use vision model
+            request.model_override = default_vision_model
+        elif has_images and request.model_override:
+            # Warn if model override doesn't support vision
+            if not supports_vision_model(request.model_override):
+                logger.warning(
+                    f"Model override '{request.model_override}' does not support vision. "
+                    f"Consider using a vision-capable model like {get_default_vision_model()} "
+                    f"for better image analysis."
+                )
+        
+        # Format message with attachments using appropriate method
+        if request.attachment_ids and file_contents:
+            # Determine if we should use vision formatting
+            using_vision_model = (
+                request.model_override and supports_vision_model(request.model_override)
+            ) or has_images
             
-            # Format message with attachments using prompt system
-            if len(file_contents) == 1:
-                enhanced_message = format_single_file_attachment(file_contents[0], request.message)
+            # Create enhanced message using vision formatting if appropriate
+            enhanced_content = create_vision_message(
+                request.message, 
+                file_contents, 
+                using_vision_model,
+                request.image_detail or "auto"  # Use request image_detail or default to auto
+            )
+            
+            # Handle different content types
+            if isinstance(enhanced_content, str):
+                enhanced_message = enhanced_content
             else:
-                enhanced_message = format_file_attachments(file_contents, request.message)
+                # Extract text parts for the agent input
+                text_parts = [
+                    part["text"] for part in enhanced_content 
+                    if isinstance(part, dict) and part.get("type") == "text"
+                ]
+                enhanced_message = "\n".join(text_parts)
+                
+                # Add a note about image attachments
+                if has_images:
+                    enhanced_message += "\n\n[Note: This message includes image attachments that will be processed by the vision model]"
+            
+            # For token counting, use the text content
+            token_count_text = enhanced_message
             
             # Simple token validation
-            total_tokens = default_token_counter.count_tokens(enhanced_message)
+            total_tokens = default_token_counter.count_tokens(token_count_text)
             if total_tokens > 100_000:
                 raise HTTPException(
                     status_code=400,

@@ -137,6 +137,9 @@ class BaseAgentRequest(BaseModel):
     temperature_override: Optional[float] = None
     max_turns: Optional[int] = None
     
+    # Vision options
+    image_detail: Optional[str] = "auto"  # "low", "high", or "auto" for OpenAI vision API
+    
     # Capability overrides
     enable_retrieval: Optional[bool] = None
     enable_planning: Optional[bool] = None
@@ -152,6 +155,16 @@ class BaseAgentRequest(BaseModel):
             raise ValueError(
                 f"Unsupported model '{v}'. "
                 f"Supported models are: {', '.join(supported_models)}"
+            )
+        return v
+    
+    @validator('image_detail')
+    def validate_image_detail(cls, v):
+        """Validate that image_detail is a supported value."""
+        if v is not None and v not in ["low", "high", "auto"]:
+            raise ValueError(
+                f"Unsupported image_detail '{v}'. "
+                f"Supported values are: 'low', 'high', 'auto'"
             )
         return v
 
