@@ -151,6 +151,18 @@ class EnhancedTestRunner:
                 'command': 'python3 tests/core/test_model_validation.py',
                 'critical': True,
                 'timeout': 45
+            },
+            'multi-kb-search': {
+                'name': 'Multi-Knowledge Base Search Tests',
+                'command': 'python3 tests/core/test_multi_kb_search.py',
+                'critical': True,
+                'timeout': 120
+            },
+            'multi-kb-retrieval': {
+                'name': 'Multi-KB Retrieval (pytest)',
+                'command': 'python3 -m pytest tests/core/test_multi_kb_retrieval.py -v',
+                'critical': True,
+                'timeout': 60
             }
         }
     

@@ -77,12 +77,15 @@ async def retrieval(
     all_documents = []
     kb_names_searched = []
     
+    # Use full top_k for each KB to ensure maximum diversity and quality
+    per_kb_limit = top_k
+    
     for kb in available_kbs:
         try:
             # Search this knowledge base using BaseKnowledgeBase interface
             search_results = await kb.search(
                 query=query,
-                top_k=top_k,
+                top_k=per_kb_limit,  # Use per-KB limit for diversity
                 search_type="semantic",
                 similarity_threshold=None,
                 enable_query_expansion=False,
@@ -93,7 +96,7 @@ async def retrieval(
             if search_results:
                 all_documents.extend(search_results)
                 kb_names_searched.append(kb.name)
-                logger.debug(f"Found {len(search_results)} documents in KB '{kb.name}'")
+                logger.debug(f"Found {len(search_results)} documents in KB '{kb.name}' (per-KB limit: {per_kb_limit})")
         except Exception as e:
             logger.warning(f"Error searching KB '{kb.name}': {e}")
             continue
@@ -102,7 +105,7 @@ async def retrieval(
     if all_documents and hasattr(all_documents[0], 'score'):
         all_documents.sort(key=lambda doc: getattr(doc, 'score', 0), reverse=True)
     
-    # Limit to top_k results
+    # Limit to top_k results (may be more than requested due to per-KB sampling)
     final_documents = all_documents[:top_k]
     
     # Prepare rich JSON result instead of formatted string

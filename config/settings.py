@@ -78,6 +78,34 @@ GLOBAL_KNOWLEDGE_BASES: List[Dict[str, Any]] = [
         "icon": "book-open",
         "icon_variant": "outline",
         "icon_color": "blue"
+    },
+    {
+        "name": "mariana_tek",
+        "description": "Comprehensive Mariana Tek product knowledge base for customer support and sales",
+        "source_type": "file",
+        "source_paths": ["tests/fixtures/product_guide.txt"],
+        "vector_db_type": "faiss",
+        "collection_name": "mariana_tek_collection",
+        "search_type": "hybrid",  # semantic, keyword, hybrid
+        "similarity_threshold": 0.30,
+        "top_k": 10,  # Number of top documents to retrieve
+        
+        # Document processing parameters
+        "chunk_size": 500,  # Size of text chunks for processing
+        "chunk_overlap": 50,  # Overlap between chunks
+        
+        # Advanced features (initialization time)
+        "enable_reranking": True,  # Enable result reranking
+        "enable_query_rewriting": False,  # Enable query rewriting with LLM
+        "reranker_model": "ms-marco-TinyBERT-L-2-v2",  # FlashRank model name
+        "reranker_top_n": 5,
+        
+        # UI configuration
+        "tags": ["mariana_tek", "product", "xplor", "fitness", "software"],
+        "group": "Product Knowledge",
+        "icon": "building-office",
+        "icon_variant": "outline",
+        "icon_color": "green"
     }
 ]
 
@@ -169,6 +197,7 @@ class Settings(BaseSettings):
     
     # API Keys
     OPENAI_API_KEY: Optional[str] = None
+    OPENWEATHER_API_KEY: Optional[str] = None
     
     # Logging
     LOG_LEVEL: str = "INFO"

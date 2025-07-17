@@ -682,3 +682,93 @@ async def kb_search(sample_files):
         KnowledgeBase.clear()
     except:
         pass
+
+
+@pytest.fixture(scope="function")
+async def multi_kb_fixture():
+    """
+    Creates multiple knowledge bases with different content for multi-KB search testing.
+    
+    This fixture creates three KBs with distinct content:
+    - Tech KB: AI/ML content
+    - Business KB: Customer success content  
+    - Product KB: Product management content
+    
+    This is specifically designed to test multi-KB search functionality.
+    """
+    from agentflow.framework.knowledge.knowledge_base import KnowledgeBase
+    import tempfile
+    import os
+    
+    # Create temporary files with distinct content
+    temp_files = []
+    kbs = {}
+    
+    try:
+        # Tech content
+        tech_content = """
+        Machine Learning and Artificial Intelligence Guide
+        
+        Machine learning algorithms enable computers to learn patterns from data.
+        Popular techniques include neural networks, decision trees, and clustering.
+        Deep learning uses multi-layer neural networks for complex pattern recognition.
+        Natural language processing helps computers understand human language.
+        """
+        
+        # Business content  
+        business_content = """
+        Customer Success and Business Operations Guide
+        
+        Customer success focuses on helping clients achieve their goals.
+        Key activities include onboarding, adoption tracking, and retention strategies.
+        Business metrics include customer lifetime value and churn rates.
+        Proactive support and regular health checks improve customer satisfaction.
+        """
+        
+        # Product content
+        product_content = """
+        Product Management and Development Guide
+        
+        Product strategy involves market research and competitive analysis.
+        Feature prioritization requires understanding user needs and business value.
+        Agile development methodologies enable iterative product improvement.
+        User feedback loops help validate product decisions and roadmap planning.
+        """
+        
+        # Create temporary files
+        for name, content in [("tech", tech_content), ("business", business_content), ("product", product_content)]:
+            temp_file = tempfile.NamedTemporaryFile(mode='w', suffix=f'_{name}_kb.txt', delete=False)
+            temp_file.write(content)
+            temp_file.close()
+            temp_files.append(temp_file.name)
+            
+            # Create KB
+            kb = KnowledgeBase(
+                name=f"test_{name}_kb",
+                description=f"Test {name} knowledge base",
+                source_paths=[temp_file.name],
+                search_type="hybrid",
+                top_k=5,
+                similarity_threshold=0.3,
+                tags=[name, "test"]
+            )
+            
+            await kb.initialize()
+            await KnowledgeBase.register(kb)
+            kbs[name] = kb
+        
+        yield kbs
+        
+    finally:
+        # Cleanup
+        try:
+            KnowledgeBase.clear()
+        except:
+            pass
+        
+        # Remove temporary files
+        for temp_file in temp_files:
+            try:
+                os.unlink(temp_file)
+            except:
+                pass
