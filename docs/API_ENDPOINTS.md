@@ -80,6 +80,15 @@ GET    /agent/{agent_id}/kb                               # List agent knowledge
 POST   /agent/{agent_id}/kb/{kb_id}/search               # Search agent KB
 ```
 
+### File Attachment Endpoints
+```
+POST   /agents/{agent_id}/attachments                     # Upload file attachment
+GET    /agents/{agent_id}/attachments                     # List file attachments  
+GET    /agents/{agent_id}/attachments/{file_id}           # Get attachment details
+PUT    /agents/{agent_id}/attachments/{file_id}           # Update attachment metadata
+DELETE /agents/{agent_id}/attachments/{file_id}           # Delete attachment
+```
+
 ## Consistency Rules
 
 ### ✅ Consistent Patterns
@@ -162,4 +171,36 @@ POST /cancel/call-abc123
 # Cancel all active executions  
 POST /cancel/all
 # Response: {"success": true, "message": "Cancellation requested for 2 active calls", "cancelled_calls": ["call-abc123", "call-def456"], "count": 2}
+```
+
+### Working with File Attachments
+```bash
+# Upload file attachment
+POST /agents/123e4567-e89b-12d3-a456-426614174000/attachments
+Content-Type: multipart/form-data
+Form Data:
+  file: [binary file data]
+  conversation_id: "chat_session_001"
+# Response: {"file_id": "file_abc123", "original_name": "document.pdf", "file_type": ".pdf", "file_size": 245760, "estimated_tokens": 1250, "summary": "Business proposal document", "uploaded_at": "2024-01-15T10:30:00Z"}
+
+# List file attachments with filters
+GET /agents/123e4567-e89b-12d3-a456-426614174000/attachments?conversation_id=chat_session_001&file_type=.pdf&query=proposal
+# Response: {"attachments": [...], "total_count": 5, "query_params": {...}}
+
+# Get attachment details
+GET /agents/123e4567-e89b-12d3-a456-426614174000/attachments/file_abc123
+# Response: {"file_id": "file_abc123", "original_name": "document.pdf", "parsed_content": "Full document text...", ...}
+
+# Use attachments in chat
+POST /agent/123e4567-e89b-12d3-a456-426614174000/run
+{
+  "message": "Analyze the attached documents and provide a summary",
+  "conversation_id": "chat_session_001",
+  "attachment_ids": ["file_abc123", "file_def456"],
+  "conversation_history": []
+}
+
+# Delete attachment
+DELETE /agents/123e4567-e89b-12d3-a456-426614174000/attachments/file_abc123
+# Response: {"success": true, "message": "File attachment deleted successfully"}
 ``` 

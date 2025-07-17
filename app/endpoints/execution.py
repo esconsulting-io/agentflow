@@ -11,6 +11,9 @@ This module contains endpoints for executing agents, tools, and sub-agents:
 
 from fastapi import APIRouter, HTTPException, Path
 
+from framework.attachments import get_attachment_content
+from framework.prompts import format_file_attachments, format_single_file_attachment, estimate_attachment_tokens
+from framework.llm.token_counter import default_token_counter
 from .shared import (
     BaseAgentRequest, ToolCallRequest, SubAgentCallRequest,
     get_agent_by_id, extract_client_ids, build_execution_kwargs, build_capability_overrides,
@@ -36,6 +39,46 @@ async def chat_with_agent(
         # Extract client IDs
         conversation_id, message_id = extract_client_ids(request)
         
+        # Handle file attachments - assemble context if attachments are provided
+        enhanced_message = request.message
+        conversation_history = request.conversation_history or []
+        
+        if request.attachment_ids:
+            # Get file contents
+            file_contents = []
+            for file_id in request.attachment_ids:
+                file_content = get_attachment_content(file_id)
+                if file_content:
+                    file_contents.append(file_content)
+                else:
+                    logger.warning(f"Attachment {file_id} not found, skipping")
+            
+            if not file_contents:
+                raise HTTPException(
+                    status_code=400,
+                    detail="No valid attachments found"
+                )
+            
+            # Format message with attachments using prompt system
+            if len(file_contents) == 1:
+                enhanced_message = format_single_file_attachment(file_contents[0], request.message)
+            else:
+                enhanced_message = format_file_attachments(file_contents, request.message)
+            
+            # Simple token validation
+            total_tokens = default_token_counter.count_tokens(enhanced_message)
+            if total_tokens > 100_000:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Context too large: {total_tokens:,} tokens (max: 100,000). "
+                           f"Consider reducing file count or size."
+                )
+            
+            logger.info(
+                f"Enhanced message with {len(file_contents)} attachments "
+                f"({total_tokens:,} tokens total)"
+            )
+        
         # Build execution kwargs WITHOUT capability overrides (they need special handling)
         kwargs = build_execution_kwargs(
             request, 
@@ -47,7 +90,7 @@ async def chat_with_agent(
         # Remove parameters we handle separately to avoid conflicts
         kwargs.pop('stream', None)
         kwargs.pop('verbose', None)
-        kwargs.pop('conversation_history', None)
+        kwargs.pop('conversation_history', None)  # We handle this ourselves
         
         # Extract capability overrides and apply them temporarily
         capability_overrides = build_capability_overrides(request)
@@ -60,14 +103,14 @@ async def chat_with_agent(
                 setattr(agent.config, capability, value)
         
         try:
-            # Execute the agent
+            # Execute the agent with enhanced message
             event_generator = agent.run(
-                input=request.message,
+                input=enhanced_message,  # Use enhanced message with attachments
                 stream=request.stream,
                 verbose=request.verbose,
                 conversation_id=conversation_id,
                 message_id=message_id,
-                conversation_history=request.conversation_history or [],
+                conversation_history=conversation_history,  # Use our processed history
                 **kwargs
             )
             
@@ -83,6 +126,9 @@ async def chat_with_agent(
             for capability, original_value in original_config.items():
                 setattr(agent.config, capability, original_value)
         
+    except HTTPException:
+        # Re-raise HTTP exceptions
+        raise
     except Exception as e:
         logger.error(f"Error chatting with agent: {e}")
         raise HTTPException(status_code=500, detail=str(e))

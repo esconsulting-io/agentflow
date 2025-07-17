@@ -576,3 +576,89 @@ def get_system_prompt(
         final_system_prompt_str += history_check_guidance
         
     return final_system_prompt_str.strip()
+
+def format_file_attachments(
+    file_contents: List[Dict[str, Any]],
+    user_message: str
+) -> str:
+    """
+    Format file attachments into a clean user message with file content.
+    
+    Args:
+        file_contents: List of file content dictionaries from attachment system
+        user_message: Original user message/query
+        
+    Returns:
+        Formatted message with file content and user query
+    """
+    if not file_contents:
+        return user_message
+    
+    message_parts = []
+    
+    # Add each file with clear delimiters
+    for i, file_info in enumerate(file_contents, 1):
+        metadata = file_info['metadata']
+        content = file_info['content']
+        
+        file_header = f"### Document {i}: {metadata['original_name']} ###"
+        message_parts.extend([
+            file_header,
+            "",  # Empty line
+            content['text'],
+            "",  # Empty line
+            f"### End of {metadata['original_name']} ###",
+            ""   # Empty line between files
+        ])
+    
+    # Add the user's actual query
+    message_parts.extend([
+        "### User Query ###",
+        "",
+        user_message
+    ])
+    
+    return "\n".join(message_parts)
+
+
+def format_single_file_attachment(
+    file_content: Dict[str, Any],
+    user_message: str
+) -> str:
+    """
+    Format a single file attachment into user message (optimized for single file case).
+    
+    Args:
+        file_content: File content dictionary from attachment system
+        user_message: Original user message/query
+        
+    Returns:
+        Formatted message with file content and user query
+    """
+    metadata = file_content['metadata']
+    content = file_content['content']
+    
+    return (
+        f"### Document Content ###\n\n"
+        f"{content['text']}\n\n"
+        f"### End of Document ###\n\n"
+        f"Query: {user_message}"
+    )
+
+
+def estimate_attachment_tokens(file_contents: List[Dict[str, Any]]) -> int:
+    """
+    Estimate total tokens for file attachments.
+    
+    Args:
+        file_contents: List of file content dictionaries
+        
+    Returns:
+        Estimated token count
+    """
+    total_tokens = 0
+    for file_info in file_contents:
+        metadata = file_info['metadata']
+        total_tokens += metadata.get('estimated_tokens', 0)
+    
+    return total_tokens

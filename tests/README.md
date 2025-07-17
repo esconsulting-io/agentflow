@@ -24,6 +24,64 @@ When tests fail, the correct response is to **FIX THE UNDERLYING ISSUE**, not to
 
 ## 🏗️ **Test Architecture**
 
+### 📎 **File Attachment Test Coverage**
+
+The file attachment system has comprehensive test coverage across multiple layers:
+
+**Core Functionality Tests (`core/test_file_attachments.py`)**:
+- ✅ File type detection and validation
+- ✅ Content parsing for all supported formats (.txt, .json, .csv, .pdf, .docx, .xlsx, images)
+- ✅ Token estimation accuracy
+- ✅ Summary generation
+- ✅ Metadata extraction and storage
+- ✅ Error handling (malformed files, empty files, binary content)
+- ✅ Performance testing (large files, concurrent processing)
+- ✅ File management tools (search_files, read_file)
+
+**API Integration Tests (`api/test_attachments_api.py`)**:
+- ✅ File upload endpoints (single/multiple files)
+- ✅ File management operations (list, get, update, delete)
+- ✅ Chat integration with attachments
+- ✅ Security and file type restrictions
+- ✅ Error handling and validation
+- ✅ Performance with large files and concurrent operations
+- ✅ File search and filtering capabilities
+
+**Test File Coverage**: txt, json, csv, pdf, docx, xlsx, jpg, jpeg, png, webp
+
+### 🔍 **Multi-Knowledge Base Test Coverage**
+
+The multi-KB system has specialized testing to ensure retrieval works across multiple knowledge bases:
+
+**Centralized Multi-KB Test Runner (`multi_kb_test_runner.py`)**:
+- ✅ **Comprehensive Testing** - Full multi-KB search functionality validation
+- ✅ **Quick Testing** - Critical multi-KB tests for rapid feedback
+- ✅ **Retrieval Tool Testing** - Ensures search across ALL registered KBs
+- ✅ **Integration Testing** - Multi-KB with agent execution pipeline
+- ✅ **Specialized Scenarios** - Specific multi-KB use cases and edge cases
+
+**Core Multi-KB Tests (`core/test_multi_kb_*.py`)**:
+- ✅ Multi-KB search functionality
+- ✅ Multi-KB retrieval integration
+- ✅ Cross-KB search validation
+- ✅ Knowledge base registration and discovery
+
+**Usage**:
+```bash
+# Run comprehensive multi-KB tests
+python3 tests/multi_kb_test_runner.py
+
+# Run quick multi-KB tests (critical only)
+python3 tests/multi_kb_test_runner.py --quick
+
+# Run with verbose output
+python3 tests/multi_kb_test_runner.py --verbose
+
+# Via main test runner
+python3 tests/run_tests.py --multi-kb-runner
+python3 tests/run_tests.py --multi-kb-quick
+```
+
 ```
 tests/
 ├── 🧪 MOCK TESTS (Fast Development Feedback)
@@ -31,7 +89,8 @@ tests/
 ├── test_salesforce_integration.py      # Sub-agent delegation with mocks (~15s)
 ├── core/
 │   ├── test_knowledge_base_fundamentals.py  # KB operations with mocks (~30s)
-│   └── test_search_features.py         # Search features with mocks (~30s)
+│   ├── test_search_features.py         # Search features with mocks (~30s)
+│   └── test_file_attachments.py        # File attachment core functionality with mocks (~20s)
 ├── 
 ├── 🔥 REAL TESTS (Production Validation - CRITICAL!)
 ├── test_real_end_to_end.py             # Complete real workflows (REQUIRES: API key + server)
@@ -41,7 +100,11 @@ tests/
 ├── 
 ├── 🌐 SERVER TESTS (HTTP Interface Validation)
 ├── api/test_api_comprehensive.py       # All HTTP endpoints (REQUIRES: running server)
+├── api/test_attachments_api.py         # File attachment API endpoints (REQUIRES: running server)
 ├── integration/test_knowledge_base_search_integration.py  # Real KB search (REQUIRES: server)
+├── 
+├── 🔍 SPECIALIZED TEST RUNNERS
+├── multi_kb_test_runner.py             # Multi-KB comprehensive test suite (REQUIRES: server + KBs)
 ├── 
 ├── 🛠️ UTILITIES & SUPPORT
 ├── conftest.py                         # Pytest configuration and fixtures

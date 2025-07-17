@@ -119,11 +119,14 @@ class SubAgentInfo(BaseModel):
     tool_schema: Dict[str, Any] = Field(default_factory=dict)
 
 class BaseAgentRequest(BaseModel):
-    """Unified request model for all agent operations."""
+    """Clean request model with file attachment support."""
     message: str
     conversation_id: str  # Required for conversation tracking
     message_id: str       # Required for message tracking
     conversation_history: Optional[List[Dict[str, Any]]] = None
+    
+    # File attachments
+    attachment_ids: Optional[List[str]] = None  # List of file IDs from upload
     
     # Execution control
     stream: bool = True

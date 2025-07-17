@@ -54,7 +54,8 @@ try:
         execution_router, 
         capabilities_router, 
         kb_router as agent_kb_router,
-        cancellation_router
+        cancellation_router,
+        attachments_router
     )
 except ImportError:
     # For testing when run as standalone script, try relative import
@@ -70,7 +71,8 @@ except ImportError:
             execution_router, 
             capabilities_router, 
             kb_router as agent_kb_router,
-            cancellation_router
+            cancellation_router,
+            attachments_router
         )
     except ImportError:
         management_router = None
@@ -78,6 +80,7 @@ except ImportError:
         capabilities_router = None
         agent_kb_router = None
         cancellation_router = None
+        attachments_router = None
 
 # Import enhanced documentation
 try:
@@ -569,6 +572,8 @@ if agent_kb_router:
     app.include_router(agent_kb_router)
 if cancellation_router:
     app.include_router(cancellation_router)
+if attachments_router:
+    app.include_router(attachments_router)
 
 # Set the agent registry reference for endpoints
 try:

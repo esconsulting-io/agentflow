@@ -5,6 +5,7 @@ from .execution import router as execution_router
 from .capabilities import router as capabilities_router
 from .kb import router as kb_router
 from .cancellation import router as cancellation_router
+from .attachments import router as attachments_router
 
 # Export all routers
 __all__ = [
@@ -12,5 +13,6 @@ __all__ = [
     "execution_router", 
     "capabilities_router",
     "kb_router",
-    "cancellation_router"
+    "cancellation_router",
+    "attachments_router"
 ] 

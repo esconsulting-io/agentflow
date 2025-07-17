@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """
-Quick Multi-KB Test Runner
+Multi-Knowledge Base Test Runner
 
-This script provides an easy way to test multi-knowledge base functionality
+This script provides comprehensive testing for multi-knowledge base functionality
 to verify that the retrieval tool searches across all registered KBs.
 
+Part of the AgentFlow test suite - centralized testing for multi-KB features.
+
 Usage:
-    python3 test_multi_kb.py                    # Run all multi-KB tests
-    python3 test_multi_kb.py --quick           # Run only critical tests
-    python3 test_multi_kb.py --verbose         # Show detailed output
+    python3 tests/multi_kb_test_runner.py                    # Run all multi-KB tests
+    python3 tests/multi_kb_test_runner.py --quick           # Run only critical tests
+    python3 tests/multi_kb_test_runner.py --verbose         # Show detailed output
 """
 
 import sys
@@ -25,13 +27,16 @@ def run_command(command, description, timeout=60):
     print()
     
     try:
+        # Ensure we run from the agentflow root directory
+        root_dir = Path(__file__).parent.parent
+        
         result = subprocess.run(
             command,
             shell=True,
             capture_output=False,
             text=True,
             timeout=timeout,
-            cwd=Path(__file__).parent
+            cwd=root_dir
         )
         
         success = result.returncode == 0
@@ -46,12 +51,8 @@ def run_command(command, description, timeout=60):
         print(f"\n💥 ERROR: {description} - {e}")
         return False
 
-def main():
-    parser = argparse.ArgumentParser(description="Multi-KB Test Runner")
-    parser.add_argument("--quick", action="store_true", help="Run only critical tests")
-    parser.add_argument("--verbose", "-v", action="store_true", help="Show verbose output")
-    
-    args = parser.parse_args()
+def run_multi_kb_tests(quick=False, verbose=False):
+    """Run multi-KB tests and return success status"""
     
     print("🚀 Multi-Knowledge Base Test Suite")
     print("=" * 60)
@@ -60,7 +61,7 @@ def main():
     
     results = []
     
-    if args.quick:
+    if quick:
         # Quick tests - only the most critical ones
         tests = [
             ("python3 -m pytest tests/core/test_multi_kb_retrieval.py::TestMultiKBRetrieval::test_retrieval_tool_searches_all_kbs -v", 
@@ -81,7 +82,7 @@ def main():
     
     # Run tests
     for command, description, timeout in tests:
-        if args.verbose:
+        if verbose:
             command += " --verbose" if "pytest" not in command else " -s"
         
         success = run_command(command, description, timeout)
@@ -104,11 +105,21 @@ def main():
     if passed == total:
         print("\n🎉 ALL MULTI-KB TESTS PASSED!")
         print("✅ Retrieval tool should now search across ALL knowledge bases")
-        return 0
+        return True
     else:
         print(f"\n💀 {total - passed} MULTI-KB TESTS FAILED!")
         print("❌ Multi-KB search functionality needs attention")
-        return 1
+        return False
+
+def main():
+    parser = argparse.ArgumentParser(description="Multi-KB Test Runner")
+    parser.add_argument("--quick", action="store_true", help="Run only critical tests")
+    parser.add_argument("--verbose", "-v", action="store_true", help="Show verbose output")
+    
+    args = parser.parse_args()
+    
+    success = run_multi_kb_tests(quick=args.quick, verbose=args.verbose)
+    return 0 if success else 1
 
 if __name__ == "__main__":
     sys.exit(main()) 

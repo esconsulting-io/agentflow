@@ -82,6 +82,32 @@ class IconColor(str, Enum):
     ORANGE = "orange"
 
 
+# === FILE ATTACHMENT ENUMS ===
+
+class FileType(str, Enum):
+    """Supported file types for attachments."""
+    TXT = ".txt"
+    PDF = ".pdf"
+    CSV = ".csv"
+    DOCX = ".docx"
+    XLSX = ".xlsx"
+    JSON = ".json"
+    JPG = ".jpg"
+    JPEG = ".jpeg"
+    PNG = ".png"
+    WEBP = ".webp"
+    
+    @classmethod
+    def is_supported(cls, extension: str) -> bool:
+        """Check if a file extension is supported."""
+        return extension.lower() in cls._value2member_map_
+    
+    @classmethod
+    def get_supported_extensions(cls) -> list[str]:
+        """Get list of all supported file extensions."""
+        return [ft.value for ft in cls]
+
+
 # === OPERATIONAL ENUMS ===
 
 class RetryStrategy(str, Enum):

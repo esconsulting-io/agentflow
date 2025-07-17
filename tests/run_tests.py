@@ -163,6 +163,32 @@ class EnhancedTestRunner:
                 'command': 'python3 -m pytest tests/core/test_multi_kb_retrieval.py -v',
                 'critical': True,
                 'timeout': 60
+            },
+            # FILE ATTACHMENT TESTS
+            'attachments-core': {
+                'name': 'File Attachments Core Tests',
+                'command': 'python3 tests/core/test_file_attachments.py',
+                'critical': True,
+                'timeout': 60
+            },
+            'attachments-api': {
+                'name': 'File Attachments API Tests',
+                'command': 'python3 tests/api/test_attachments_api.py',
+                'critical': True,
+                'timeout': 120
+            },
+            # MULTI-KB SPECIALIZED TESTS
+            'multi-kb-runner': {
+                'name': 'Multi-KB Test Runner (Comprehensive)',
+                'command': 'python3 tests/multi_kb_test_runner.py',
+                'critical': True,
+                'timeout': 180
+            },
+            'multi-kb-quick': {
+                'name': 'Multi-KB Test Runner (Quick)',
+                'command': 'python3 tests/multi_kb_test_runner.py --quick',
+                'critical': True,
+                'timeout': 60
             }
         }
     
