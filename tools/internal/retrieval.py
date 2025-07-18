@@ -31,45 +31,9 @@ async def retrieval(
     """Search knowledge bases for relevant information."""
     
     try:
-        # Get agent for knowledge base access - enhanced resolution for direct LLM calls
-        from framework.registry import agent_registry
-        
-        agent = None
-        if agent_name:
-            agent = agent_registry.get(agent_name)
-        
-        # Fallback: Try to get agent from execution context (for direct LLM calls)
-        if not agent:
-            try:
-                context = kwargs.get('context') # Assuming context is passed via kwargs
-                if context and context.get('invoking_agent_name'):
-                    agent = agent_registry.get(context['invoking_agent_name'])
-            except RuntimeError:
-                # get_context() failed - we're not in a tool execution context
-                pass
-        
-        # Final fallback: Use MasterAgent as default
-        if not agent:
-            agent = agent_registry.get('MasterAgent')
-        
-        # Note: Capability enable/disable settings only affect automatic execution in base_agent.py
-        # When tools are called directly by LLM, they should always be available
-        if not agent:
-            yield {"error": "No agent available for retrieval"}
-            return
-        
-        # Get knowledge bases for this agent
-        if hasattr(agent, 'list_knowledge_bases'):
-            # Get KB names from agent and convert to instances
-            kb_names = agent.list_knowledge_bases()
-            available_kbs = []
-            for name in kb_names:
-                kb = KnowledgeBase.get(name)
-                if kb:
-                    available_kbs.append(kb)
-        else:
-            # Fallback to global registry
-            available_kbs = KnowledgeBase.list()
+        # This tool is registered with MasterAgent and has access to all knowledge bases
+        # No need to look up agents - just use the global knowledge base registry
+        available_kbs = KnowledgeBase.list()
         
         if not available_kbs:
             yield {"error": "No knowledge bases configured for this agent", "documents": []}

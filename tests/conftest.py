@@ -778,11 +778,17 @@ def multi_kb_fixture():
     This is specifically designed to test multi-KB search functionality.
     """
     from framework.knowledge.knowledge_base import KnowledgeBase
-    from framework.registry import agent_registry
     from framework.agents.agent import Agent
     import tempfile
     import os
     import asyncio
+    
+    # Import the new AgentRegistry class from main
+    import sys
+    import os
+    # Add main.py directory to path
+    sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
+    from main import AgentRegistry
     
     # Simple test agent class
     class TestAgent(Agent):
@@ -794,13 +800,15 @@ def multi_kb_fixture():
             return [kb.name for kb in KnowledgeBase.get_all()]
     
     async def _create_kbs():
-        # Clear any existing KBs and agents first
+        # Clear any existing KBs first
         KnowledgeBase.clear()
-        agent_registry.clear()
+        
+        # Create a new agent registry for this test
+        test_agent_registry = AgentRegistry()
         
         # Create and register a test agent
         test_agent = TestAgent("MasterAgent")
-        agent_registry["MasterAgent"] = test_agent
+        test_agent_registry.register(test_agent)
         
         # Create temporary files with distinct content
         temp_files = []
@@ -869,7 +877,7 @@ def multi_kb_fixture():
                 except:
                     pass
             KnowledgeBase.clear()
-            agent_registry.clear()
+            # No need to clear agent registry - using local test instance
             raise e
     
     # Run the async creation
@@ -882,7 +890,7 @@ def multi_kb_fixture():
         # Cleanup
         try:
             KnowledgeBase.clear()
-            agent_registry.clear()
+            # No need to clear agent registry - using local test instance
         except:
             pass
         
