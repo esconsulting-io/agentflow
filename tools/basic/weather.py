@@ -3,13 +3,18 @@ import aiohttp
 from datetime import datetime
 from typing import Dict, Any, Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from framework import tool
 
 
 class WeatherInput(BaseModel):
-    location: str
-    units: Optional[str] = "metric"
+    location: str = Field(
+        description="Location to get weather for. IMPORTANT: Use FULL state names for US cities, not abbreviations. Examples: 'Wolfeboro, New Hampshire', 'Boston, Massachusetts', 'London, UK', 'Paris, France'"
+    )
+    units: Optional[str] = Field(
+        default="metric",
+        description="Temperature units: 'metric' (Celsius), 'imperial' (Fahrenheit), or 'kelvin'"
+    )
 
 
 @tool(
@@ -21,19 +26,20 @@ class WeatherInput(BaseModel):
 async def get_weather(location: str, units: str = "metric") -> dict:
     """
     Get real-time weather data for a location using OpenWeatherMap API.
-
-    Simple, direct approach that works with city names in various formats:
-    - "Wolfeboro, NH" 
-    - "London, UK"
-    - "Paris, France"
-    - "New York, NY, US"
-
+    
+    IMPORTANT LOCATION FORMAT REQUIREMENTS:
+    - For US cities: Use FULL state names, not abbreviations
+      ✓ CORRECT: "Wolfeboro, New Hampshire", "Boston, Massachusetts"  
+      ✗ WRONG: "Wolfeboro, NH", "Boston, MA"
+    - International cities work with country codes
+      ✓ CORRECT: "London, UK", "Paris, France", "Tokyo, Japan"
+    
     Args:
-        location: The location to get weather for (city, state, country)
-        units: Temperature units (metric, imperial, or standard)
-
+        location: Location to get weather for. Must use full state names for US cities.
+        units: Temperature units - "metric" (°C), "imperial" (°F), or "kelvin"
+        
     Returns:
-        dict: Current weather information from OpenWeatherMap
+        dict: Weather data including temperature, conditions, humidity, etc.
     """
     # Get API key from environment
     api_key = os.getenv("OPENWEATHER_API_KEY")
@@ -43,7 +49,7 @@ async def get_weather(location: str, units: str = "metric") -> dict:
             "message": "OPENWEATHER_API_KEY not found in environment variables. Please add your OpenWeatherMap API key to the .env file."
         }
     
-    # Direct API call with city name - much simpler!
+    # Direct API call with location name
     weather_url = "https://api.openweathermap.org/data/2.5/weather"
     
     params = {
