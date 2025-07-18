@@ -285,7 +285,7 @@ async def lifespan(app: FastAPI):
     logger.info("Starting application initialization...")
     
     # Initialize core services and agents
-    from core.startup import initialize_app
+    from core.startup import initialize_app, complete_initialization
     services = await initialize_app()
     
     # Register the master agent from startup
@@ -307,6 +307,9 @@ async def lifespan(app: FastAPI):
             logger.warning(f"Master agent is not an Agent instance: {type(master_agent)}")
     else:
         logger.warning("Master agent not found in services during startup")
+    
+    # Complete initialization with deferred registrations
+    complete_initialization(services, agent_registry)
     
     # Initialize knowledge bases if configured
     logger.debug(f"GLOBAL_KNOWLEDGE_BASES configured: {len(GLOBAL_KNOWLEDGE_BASES) if GLOBAL_KNOWLEDGE_BASES else 0}")

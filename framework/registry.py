@@ -1,24 +1,14 @@
 # agent-server/framework/registry.py
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Type
-import inspect
 
 # Avoid circular import for type hint
 if TYPE_CHECKING:
-    from .agents.agent import Agent
     from .agents.sub_agent import SubAgent
 
-# --- Central Registries ---
-
-# Stores agent instances keyed by their unique name.
-# This registry is populated during the startup process.
-agent_registry: Dict[str, "Agent"] = {}
-
-# A temporary holding list for agent classes decorated with @register_agent.
-# This is the FIRST pass of our two-pass registration.
-deferred_agent_registrations: List[Dict[str, Any]] = []
+# --- Deferred Registration Lists ---
 
 # A temporary holding list for functions decorated with @tool.
-# This is the SECOND pass, processed after all agents are in the registry.
+# These are processed after all agents are loaded.
 deferred_tool_registrations: List[Dict[str, Any]] = []
 
 # A temporary holding list for sub-agent classes decorated with @sub_agent.
@@ -26,7 +16,7 @@ deferred_tool_registrations: List[Dict[str, Any]] = []
 deferred_sub_agent_registrations: List[Dict[str, Any]] = []
 
 
-# --- Auto-Registration Functions ---
+# --- Sub-Agent Auto-Registration Functions ---
 
 def register_sub_agent_for_auto_registration(
     sub_agent_class: Type["SubAgent"],
@@ -51,12 +41,12 @@ def register_sub_agent_for_auto_registration(
     })
 
 
-def auto_register_sub_agents() -> None:
+def auto_register_sub_agents(agent_registry) -> None:
     """
     Auto-register all deferred sub-agents with their master agents.
     
-    This should be called after all agents have been instantiated and
-    added to the agent_registry.
+    Args:
+        agent_registry: The AgentRegistry instance to use for lookups
     """
     from .logging.enhanced_logger import get_logger
     
@@ -70,15 +60,18 @@ def auto_register_sub_agents() -> None:
         sub_agent_name = agent_config.get("name", sub_agent_class.__name__)
         
         for master_agent_name in master_agent_names:
-            if master_agent_name in agent_registry:
-                master_agent = agent_registry[master_agent_name]
-                
+            master_agent = agent_registry.get_by_name(master_agent_name)
+            
+            if master_agent:
                 try:
                     # Create sub-agent instance
                     sub_agent_instance = sub_agent_class()
                     
                     # Register with master agent
                     master_agent.register_sub_agent(sub_agent_instance)
+                    
+                    # Also register in the main agent registry
+                    agent_registry.register(sub_agent_instance)
                     
                     logger.info(f"Auto-registered sub-agent '{sub_agent_name}' with master agent '{master_agent_name}'")
                     
@@ -88,26 +81,27 @@ def auto_register_sub_agents() -> None:
                 logger.warning(f"Master agent '{master_agent_name}' not found in registry for sub-agent '{sub_agent_name}'")
 
 
-def find_sub_agent_classes() -> List[Type["SubAgent"]]:
+def discover_and_register_sub_agents() -> None:
     """
-    Find all SubAgent classes in the current module and imported modules.
+    Discover all decorated sub-agent classes and register them for auto-registration.
     
-    This is used to discover sub-agent classes that might not be explicitly
-    imported or registered.
+    This is called during startup to find any sub-agent classes that might
+    have been missed during the normal import process.
     """
+    from .decorators.sub_agent import get_sub_agent_config, get_sub_agent_registration
     from .agents.sub_agent import SubAgent
     from .decorators.sub_agent import is_sub_agent_class
+    import inspect
     
+    # Find all SubAgent classes in loaded modules
     sub_agent_classes = []
     
-    # Check only our application modules in sys.modules to avoid third-party module issues
     import sys
     for module_name, module in sys.modules.items():
         if module is None:
             continue
             
         # Only check modules that are part of our application
-        # Skip third-party modules to avoid import issues like werkzeug
         if not (module_name.startswith('agents.') or 
                 module_name.startswith('framework.') or
                 module_name.startswith('tools.') or
@@ -129,20 +123,6 @@ def find_sub_agent_classes() -> List[Type["SubAgent"]]:
             logger = get_logger()
             logger.warning(f"Skipping module '{module_name}' during sub-agent discovery: {e}")
             continue
-    
-    return sub_agent_classes
-
-
-def discover_and_register_sub_agents() -> None:
-    """
-    Discover all decorated sub-agent classes and register them for auto-registration.
-    
-    This is called during startup to find any sub-agent classes that might
-    have been missed during the normal import process.
-    """
-    from .decorators.sub_agent import get_sub_agent_config, get_sub_agent_registration
-    
-    sub_agent_classes = find_sub_agent_classes()
     
     for sub_agent_class in sub_agent_classes:
         # Check if already registered
