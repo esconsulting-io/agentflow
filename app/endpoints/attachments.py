@@ -181,13 +181,13 @@ async def list_attachments(
         # Convert to response format
         attachments = [
             AttachmentResponse(
-                file_id=att["file_id"],
-                original_name=att["original_name"],
-                file_type=att["file_type"],
-                file_size=att["file_size"],
-                estimated_tokens=att["estimated_tokens"],
-                summary=att["summary"],
-                uploaded_at=att["uploaded_at"]
+                file_id=str(att.get("file_id") or ""),
+                original_name=str(att.get("original_name") or ""),
+                file_type=str(att.get("file_type") or ""),
+                file_size=int(att.get("file_size") or 0),
+                estimated_tokens=int(att.get("estimated_tokens") or 0),
+                summary=str(att.get("summary") or ""),
+                uploaded_at=str(att.get("uploaded_at") or "")
             )
             for att in results
         ]
@@ -358,4 +358,110 @@ async def delete_attachment_endpoint(
         raise
     except Exception as e:
         logger.error(f"Error deleting attachment: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/{agent_id}/attachments/{file_id}/content")
+async def get_attachment_content_endpoint(
+    agent_id: str = Path(..., description="The agent ID"),
+    file_id: str = Path(..., description="The file ID")
+):
+    """Get full text content of an attachment for preview."""
+    
+    # Validate agent exists
+    try:
+        agent = get_agent_by_id(agent_id)
+    except Exception as e:
+        raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}")
+    
+    try:
+        # Get attachment content
+        file_content = get_attachment_content(file_id)
+        
+        if not file_content:
+            raise HTTPException(status_code=404, detail=f"Attachment not found: {file_id}")
+        
+        metadata = file_content["metadata"]
+        content = file_content["content"]
+        
+        # Verify attachment belongs to this agent
+        if metadata["agent_id"] != agent_id:
+            raise HTTPException(status_code=403, detail="Attachment belongs to different agent")
+        
+        # Return full content in DocumentViewerModal format
+        return {
+            "filename": metadata["original_name"],
+            "file_path": f"attachment/{file_id}",
+            "content": content["text"],  # Full text content
+            "size": metadata["file_size"],
+            "last_modified": metadata["uploaded_at"],
+            "file_type": metadata["file_type"].replace(".", ""),  # Remove dot for consistency
+            "encoding": "utf-8",
+            "summary": content["summary"]
+        }
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error getting attachment content: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/{agent_id}/attachments/{file_id}/download")
+async def download_attachment(
+    agent_id: str = Path(..., description="The agent ID"),
+    file_id: str = Path(..., description="The file ID")
+):
+    """Download the original attachment file."""
+    from fastapi.responses import FileResponse
+    
+    # Validate agent exists
+    try:
+        agent = get_agent_by_id(agent_id)
+    except Exception as e:
+        raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}")
+    
+    try:
+        # Get attachment metadata
+        file_content = get_attachment_content(file_id)
+        
+        if not file_content:
+            raise HTTPException(status_code=404, detail=f"Attachment not found: {file_id}")
+        
+        metadata = file_content["metadata"]
+        
+        # Verify attachment belongs to this agent
+        if metadata["agent_id"] != agent_id:
+            raise HTTPException(status_code=403, detail="Attachment belongs to different agent")
+        
+        # Find the original file path
+        # The file should be stored in uploads/attachments/{agent_id}_{conversation_id}/
+        conversation_id = metadata.get("conversation_id", "unknown")
+        upload_dir = f"uploads/attachments/{agent_id}_{conversation_id}"
+        
+        # Look for files that match the original name pattern
+        import glob
+        pattern = os.path.join(upload_dir, f"*{metadata['original_name']}")
+        matching_files = glob.glob(pattern)
+        
+        if not matching_files:
+            raise HTTPException(status_code=404, detail="Original file not found on disk")
+        
+        file_path = matching_files[0]  # Use the first match
+        
+        if not os.path.exists(file_path):
+            raise HTTPException(status_code=404, detail="Original file not found on disk")
+        
+        logger.info(f"Downloading attachment {file_id} from {file_path}")
+        
+        return FileResponse(
+            path=file_path,
+            filename=metadata["original_name"],
+            media_type='application/octet-stream'
+        )
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error downloading attachment: {e}")
         raise HTTPException(status_code=500, detail=str(e)) 
