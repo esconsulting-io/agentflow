@@ -20,40 +20,32 @@ class WeatherInput(BaseModel):
 @tool(
     agent="MasterAgent",
     icon="weather",
-    tags=["weather", "location", "environment", "forecast", "temperature"],
+    tags=["weather", "current", "temperature", "conditions"],
     group="Weather & Environment",
 )
-async def get_weather(location: str, units: str = "metric") -> dict:
+async def get_current_weather(location: str, units: str = "metric") -> dict:
     """
-    Get real-time weather data for a location using OpenWeatherMap API.
-    
-    IMPORTANT LOCATION FORMAT REQUIREMENTS:
-    - For US cities: Use FULL state names, not abbreviations
-      ✓ CORRECT: "Wolfeboro, New Hampshire", "Boston, Massachusetts"  
-      ✗ WRONG: "Wolfeboro, NH", "Boston, MA"
-    - International cities work with country codes
-      ✓ CORRECT: "London, UK", "Paris, France", "Tokyo, Japan"
-    
+    Get current weather conditions for a location using OpenWeatherMap API.
+
     Args:
-        location: Location to get weather for. Must use full state names for US cities.
-        units: Temperature units - "metric" (°C), "imperial" (°F), or "kelvin"
-        
+        location: The location to get current weather for (city, state, country)
+        units: Temperature units ('metric' for Celsius, 'imperial' for Fahrenheit, 'kelvin')
+
     Returns:
-        dict: Weather data including temperature, conditions, humidity, etc.
+        dict: Current weather information including temperature, conditions, humidity, etc.
     """
-    # Get API key from environment
+    
     api_key = os.getenv("OPENWEATHER_API_KEY")
     if not api_key:
         return {
-            "error": "Configuration error",
-            "message": "OPENWEATHER_API_KEY not found in environment variables. Please add your OpenWeatherMap API key to the .env file."
+            "error": "OpenWeatherMap API key not found. Please set OPENWEATHER_API_KEY environment variable."
         }
     
-    # Direct API call with location name
+    # Current weather endpoint
     weather_url = "https://api.openweathermap.org/data/2.5/weather"
     
     params = {
-        "q": location,  # OpenWeatherMap handles location resolution
+        "q": location,
         "appid": api_key,
         "units": units
     }
@@ -61,55 +53,167 @@ async def get_weather(location: str, units: str = "metric") -> dict:
     try:
         async with aiohttp.ClientSession() as session:
             async with session.get(weather_url, params=params) as response:
-                if response.status == 200:
-                    data = await response.json()
-                    
-                    # Extract and format the weather data
+                if response.status == 404:
                     return {
-                        "location": f"{data['name']}, {data['sys']['country']}",
-                        "coordinates": {"latitude": data["coord"]["lat"], "longitude": data["coord"]["lon"]},
-                        "temperature": round(data["main"]["temp"], 1),
-                        "feels_like": round(data["main"]["feels_like"], 1),
-                        "units": units,
-                        "condition": data["weather"][0]["description"].title(),
-                        "humidity": data["main"]["humidity"],
-                        "pressure": data["main"]["pressure"],
-                        "wind_speed": round(data["wind"]["speed"], 1),
-                        "wind_direction": data["wind"].get("deg", 0),
-                        "cloudiness": data["clouds"]["all"],
-                        "visibility": round(data.get("visibility", 0) / 1000, 1) if data.get("visibility") else None,
-                        "timestamp": datetime.now().isoformat(),
-                        "sunrise": datetime.fromtimestamp(data["sys"]["sunrise"]).strftime("%H:%M"),
-                        "sunset": datetime.fromtimestamp(data["sys"]["sunset"]).strftime("%H:%M"),
-                        "source": "OpenWeatherMap"
+                        "error": f"Location '{location}' not found. Try using full state names for US cities (e.g., 'Boston, Massachusetts' instead of 'Boston, MA')"
                     }
-                elif response.status == 401:
+                elif response.status != 200:
                     return {
-                        "error": "Authentication error",
-                        "message": "Invalid API key. Please check your OPENWEATHER_API_KEY in the .env file."
+                        "error": f"Weather API error: {response.status} - {await response.text()}"
                     }
-                elif response.status == 404:
-                    return {
-                        "error": "Location not found",
-                        "message": f"Location '{location}' not found. Try formats like:\n"
-                                  f"• 'Wolfeboro, NH'\n"
-                                  f"• 'Boston, MA'\n" 
-                                  f"• 'London, UK'\n"
-                                  f"• 'Paris, France'"
+                
+                data = await response.json()
+                
+                # Format the response
+                return {
+                    "location": f"{data['name']}, {data['sys']['country']}",
+                    "current_time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                    "temperature": {
+                        "current": data['main']['temp'],
+                        "feels_like": data['main']['feels_like'],
+                        "min": data['main']['temp_min'],
+                        "max": data['main']['temp_max'],
+                        "units": "°C" if units == "metric" else "°F" if units == "imperial" else "K"
+                    },
+                    "conditions": {
+                        "main": data['weather'][0]['main'],
+                        "description": data['weather'][0]['description']
+                    },
+                    "humidity": f"{data['main']['humidity']}%",
+                    "pressure": f"{data['main']['pressure']} hPa",
+                    "visibility": f"{data.get('visibility', 'N/A')} meters",
+                    "wind": {
+                        "speed": data['wind'].get('speed', 0),
+                        "direction": data['wind'].get('deg', 0)
                     }
-                else:
-                    return {
-                        "error": "API request failed",
-                        "message": f"OpenWeatherMap API returned status {response.status}. Please try again later."
-                    }
-                    
-    except aiohttp.ClientError as e:
-        return {
-            "error": "Network error",
-            "message": f"Failed to connect to OpenWeatherMap service: {str(e)}"
-        }
+                }
+                
     except Exception as e:
         return {
-            "error": "Unexpected error",
-            "message": f"An error occurred while fetching weather data: {str(e)}"
+            "error": f"Failed to fetch weather data: {str(e)}"
+        }
+
+
+@tool(
+    agent="MasterAgent", 
+    icon="calendar",
+    tags=["weather", "forecast", "planning", "future", "temperature"],
+    group="Weather & Environment",
+)
+async def get_weather_forecast(location: str, units: str = "metric") -> dict:
+    """
+    Get 5-day weather forecast with 3-hour intervals for a location using OpenWeatherMap API.
+
+    IMPORTANT LOCATION FORMAT:
+    - Use FULL state names for US cities: "Wolfeboro, New Hampshire" not "Wolfeboro, NH"  
+    - International cities: "London, UK", "Paris, France", "Tokyo, Japan"
+    - The API is sensitive to location format - full names work best
+
+    Args:
+        location: The location to get forecast for (city, state, country)
+        units: Temperature units ('metric' for Celsius, 'imperial' for Fahrenheit, 'kelvin')
+
+    Returns:
+        dict: 5-day forecast with 3-hour intervals, includes daily summaries
+    """
+    
+    api_key = os.getenv("OPENWEATHER_API_KEY")
+    if not api_key:
+        return {
+            "error": "OpenWeatherMap API key not found. Please set OPENWEATHER_API_KEY environment variable."
+        }
+    
+    # 5-day forecast endpoint
+    forecast_url = "https://api.openweathermap.org/data/2.5/forecast"
+    
+    params = {
+        "q": location,
+        "appid": api_key,
+        "units": units
+    }
+    
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.get(forecast_url, params=params) as response:
+                if response.status == 404:
+                    return {
+                        "error": f"Location '{location}' not found. Try using full state names for US cities (e.g., 'Boston, Massachusetts' instead of 'Boston, MA')"
+                    }
+                elif response.status != 200:
+                    return {
+                        "error": f"Weather API error: {response.status} - {await response.text()}"
+                    }
+                
+                data = await response.json()
+                
+                # Process forecast data
+                forecasts = []
+                daily_summaries = {}
+                
+                units_symbol = "°C" if units == "metric" else "°F" if units == "imperial" else "K"
+                
+                for item in data['list']:
+                    dt = datetime.fromtimestamp(item['dt'])
+                    date_key = dt.strftime("%Y-%m-%d")
+                    
+                    forecast_item = {
+                        "datetime": dt.strftime("%Y-%m-%d %H:%M:%S"),
+                        "temperature": {
+                            "temp": item['main']['temp'],
+                            "feels_like": item['main']['feels_like'],
+                            "temp_min": item['main']['temp_min'],
+                            "temp_max": item['main']['temp_max'],
+                            "units": units_symbol
+                        },
+                        "conditions": {
+                            "main": item['weather'][0]['main'],
+                            "description": item['weather'][0]['description']
+                        },
+                        "humidity": f"{item['main']['humidity']}%",
+                        "precipitation_probability": f"{item.get('pop', 0) * 100:.0f}%",
+                        "wind": {
+                            "speed": item['wind'].get('speed', 0),
+                            "direction": item['wind'].get('deg', 0)
+                        }
+                    }
+                    
+                    forecasts.append(forecast_item)
+                    
+                    # Build daily summary
+                    if date_key not in daily_summaries:
+                        daily_summaries[date_key] = {
+                            "date": date_key,
+                            "temp_min": item['main']['temp_min'],
+                            "temp_max": item['main']['temp_max'],
+                            "conditions": [],
+                            "avg_humidity": 0,
+                            "max_precipitation": 0,
+                            "count": 0
+                        }
+                    
+                    daily = daily_summaries[date_key]
+                    daily["temp_min"] = min(daily["temp_min"], item['main']['temp_min'])
+                    daily["temp_max"] = max(daily["temp_max"], item['main']['temp_max'])
+                    daily["conditions"].append(item['weather'][0]['main'])
+                    daily["avg_humidity"] += item['main']['humidity']
+                    daily["max_precipitation"] = max(daily["max_precipitation"], item.get('pop', 0) * 100)
+                    daily["count"] += 1
+                
+                # Finalize daily summaries
+                for daily in daily_summaries.values():
+                    daily["avg_humidity"] = round(daily["avg_humidity"] / daily["count"])
+                    daily["most_common_condition"] = max(set(daily["conditions"]), key=daily["conditions"].count)
+                    del daily["conditions"], daily["count"]
+                
+                return {
+                    "location": f"{data['city']['name']}, {data['city']['country']}",
+                    "forecast_period": "5 days, 3-hour intervals",
+                    "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                    "daily_summaries": list(daily_summaries.values()),
+                    "detailed_forecast": forecasts[:20]  # Limit to first 20 entries (2.5 days) for readability
+                }
+                
+    except Exception as e:
+        return {
+            "error": f"Failed to fetch forecast data: {str(e)}"
         }

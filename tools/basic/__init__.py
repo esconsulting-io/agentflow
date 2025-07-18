@@ -6,7 +6,7 @@ This package contains fundamental tools like calculator, weather, and text proce
 
 # Import the tool functions to trigger their @tool decorators
 from .calculator import *
-from .weather import get_weather
+from .weather import get_current_weather, get_weather_forecast
 from .text_to_structured_data import convert_text_to_structured_data
 
 __all__ = [
@@ -21,7 +21,8 @@ __all__ = [
     'calculate_square_root',
     'calculator',
     # Weather tools
-    'get_weather',
+    'get_current_weather',
+    'get_weather_forecast',
     # Text processing tools
     'convert_text_to_structured_data'
 ]
