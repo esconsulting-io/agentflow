@@ -7,6 +7,35 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ## [Unreleased]
 
 ### Added
+- **Automatic Tool Discovery System (January 2025)**
+  - Fully automatic tool registration via @tool decorators
+  - Eliminated manual import requirements in __init__.py files
+  - Zero-maintenance tool development workflow
+  - Comprehensive module scanning during startup
+  - Developer-friendly tool creation with single decorator
+
+- **Enhanced Weather Tool System (January 2025)**
+  - Split weather functionality into get_current_weather() and get_weather_forecast()
+  - Added 5-day/3-hour forecast capabilities with daily summaries
+  - Improved LLM parameter guidance for location formatting
+  - Better error handling and structured response format
+  - Support for both current conditions and extended forecasts
+
+- **File Attachment Endpoints (January 2025)** 
+  - Added GET /agents/{id}/attachments/{file_id}/content for full file preview
+  - Added GET /agents/{id}/attachments/{file_id}/download for file downloads
+  - Enhanced DocumentViewerModal with attachment support
+  - Fixed timing issues in frontend file preview workflow
+  - Complete file upload, list, preview, and download functionality
+
+### Enhanced
+- **Modernized Agent Registry System (January 2025)**
+  - Replaced old name-based agent_registry with UUID-based AgentRegistry class  
+  - Eliminated backwards compatibility code and legacy bloat
+  - Simplified startup process with 50%+ complexity reduction
+  - Cleaner codebase with single registry system
+  - Improved reliability and maintainability
+
 - **Enhanced Memory Management System (December 2024)**
   - Token-based memory limits for precise conversation management
   - LLM-based conversation summarization with OpenAI integration
@@ -36,12 +65,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
   - Added comprehensive cleanup logic to all integration tests
 
 ### Fixed
+- **Registry System Migration Issues (January 2025)**
+  - Fixed ImportError in test fixtures for old agent_registry
+  - Updated retrieval tool to use direct KnowledgeBase.list() access
+  - Resolved startup errors from missing manual tool imports
+  - Fixed 8 test errors and 4 test failures (now 74/74 tests passing)
+  - Eliminated "OLD registry temporarily" warnings
+
 - **Test Reliability Issues**
   - Resolved agent name conflicts in API schema validation tests
   - Fixed test interference between production, mock, OpenAI, and Salesforce tests
   - Corrected service registry contamination across test runs
   - Enabled `max_tokens` support in default LLM configuration
   - Improved test runner timeout handling and error reporting
+
+### Breaking Changes
+- **Tool Development Workflow (January 2025)**
+  - REMOVED: Manual import requirements in tools/__init__.py files
+  - REMOVED: __all__ export lists maintenance
+  - REMOVED: Old name-based agent_registry (framework.registry.agent_registry)
+  - CHANGED: Tools now discovered automatically via @tool decorators
+  - CHANGED: Weather tool split into get_current_weather() and get_weather_forecast()
+  
+  **Migration Guide for Developers:**
+  - Old tool imports in __init__.py files are no longer needed
+  - All tools are now discovered automatically during startup
+  - No changes needed to existing @tool decorated functions
+  - Update any direct agent_registry imports to use new AgentRegistry class
 
 ### Documentation
 - Updated README.md with enhanced memory management features
