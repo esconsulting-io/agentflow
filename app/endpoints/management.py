@@ -14,7 +14,7 @@ from .shared import (
     AgentInfo, ToolInfo, SubAgentInfo, AgentInfoResponse, ToolInfoResponse, 
     SubAgentInfoResponse, AgentConfigResponse, SubAgentConfigResponse,
     ToolRegistrationRequest, SubAgentRegistrationRequest,
-    get_agent_by_id, logger
+    get_agent_by_id, get_agent_registry, logger
 )
 
 # Create router
@@ -141,7 +141,10 @@ async def list_tools(
                 description=tool_dict.get("description", ""),
                 parameters=tool_dict.get("input_schema_openai", {}),
                 group=tool_dict.get("group", None),
-                tags=tool_dict.get("tags", [])
+                tags=tool_dict.get("tags", []),
+                icon=tool_dict.get("icon", None),
+                icon_variant=tool_dict.get("icon_variant", None),
+                icon_color=tool_dict.get("icon_color", None)
             ))
         
         return tools
@@ -337,11 +340,9 @@ async def register_sub_agent(
     try:
         agent = get_agent_by_id(agent_id)
         
-        # Import registry to get the sub-agent
-        from framework.registry import agent_registry
-        
         # Get the sub-agent from registry
-        sub_agent = agent_registry.get(request.name)
+        registry = get_agent_registry()
+        sub_agent = registry.get_by_name(request.name)
         if not sub_agent:
             raise HTTPException(status_code=404, detail=f"Sub-agent '{request.name}' not found in registry")
         
@@ -404,6 +405,9 @@ async def get_subagent_tools(agent_id: str, subagent_identifier: str) -> List[To
                 parameters=tool_dict.get("input_schema_openai", {}),
                 group=tool_dict.get("group", None),
                 tags=tool_dict.get("tags", []),
+                icon=tool_dict.get("icon", None),
+                icon_variant=tool_dict.get("icon_variant", None),
+                icon_color=tool_dict.get("icon_color", None),
                 examples=[]
             ))
     

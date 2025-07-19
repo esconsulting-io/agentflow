@@ -109,6 +109,9 @@ class ToolInfo(BaseModel):
     parameters: Dict[str, Any] = Field(default_factory=dict)
     group: Optional[str] = None
     tags: List[str] = Field(default_factory=list)
+    icon: Optional[str] = None
+    icon_variant: Optional[str] = None
+    icon_color: Optional[str] = None
 
 class SubAgentInfo(BaseModel):
     """Sub-agent information response model."""
@@ -236,6 +239,9 @@ class ToolInfoResponse(BaseModel):
     parameters: Dict[str, Any] = Field(default_factory=dict)
     group: Optional[str] = None
     tags: List[str] = Field(default_factory=list)
+    icon: Optional[str] = None
+    icon_variant: Optional[str] = None
+    icon_color: Optional[str] = None
     examples: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
 
 class SubAgentInfoResponse(BaseModel):

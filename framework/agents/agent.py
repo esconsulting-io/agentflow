@@ -435,6 +435,7 @@ class Agent(Executable):
                 description=agent.description or f"Sub-agent: {agent.name}",
                 callable_type=ExecutionType.SUB_AGENT,
                 args_schema=tool_schema,
+                icon=getattr(agent, 'icon', None),  # Preserve sub-agent icon
                 sub_agent_instance=agent  # Store reference to the sub-agent instance
             )
             
