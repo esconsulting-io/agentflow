@@ -55,7 +55,8 @@ try:
         capabilities_router, 
         kb_router as agent_kb_router,
         cancellation_router,
-        attachments_router
+        attachments_router,
+        universal_attachments_router
     )
 except ImportError:
     # For testing when run as standalone script, try relative import
@@ -72,7 +73,8 @@ except ImportError:
             capabilities_router, 
             kb_router as agent_kb_router,
             cancellation_router,
-            attachments_router
+            attachments_router,
+            universal_attachments_router
         )
     except ImportError:
         management_router = None
@@ -81,6 +83,7 @@ except ImportError:
         agent_kb_router = None
         cancellation_router = None
         attachments_router = None
+        universal_attachments_router = None
 
 # Import enhanced documentation
 try:
@@ -577,6 +580,8 @@ if cancellation_router:
     app.include_router(cancellation_router)
 if attachments_router:
     app.include_router(attachments_router)
+if universal_attachments_router:
+    app.include_router(universal_attachments_router)
 
 # Set the agent registry reference for endpoints
 try:
@@ -694,13 +699,25 @@ async def list_all_tools():
     
     for agent_id, agent in agent_registry.list_all():
         try:
-            agent_tools = agent.get_tools()
-            for tool in agent_tools:
-                # Use the new to_dict method
-                tool_dict = tool.to_dict()
-                tool_dict["agent_id"] = agent_id
-                tool_dict["agent_name"] = agent.name
-                all_tools.append(tool_dict)
+            # Use the same approach as the agent-specific endpoint
+            tools_internal = agent.tool_manager.list_tools(format="internal")
+            
+            for tool_dict in tools_internal:
+                # Add agent context to each tool
+                tool_with_agent = {
+                    "id": tool_dict.get("id", tool_dict.get("name", "")),
+                    "name": tool_dict.get("name", ""),
+                    "description": tool_dict.get("description", ""),
+                    "parameters": tool_dict.get("input_schema_openai", {}),
+                    "group": tool_dict.get("group", None),
+                    "tags": tool_dict.get("tags", []),
+                    "icon": tool_dict.get("icon", None),
+                    "icon_variant": tool_dict.get("icon_variant", None),
+                    "icon_color": tool_dict.get("icon_color", None),
+                    "agent_id": agent_id,
+                    "agent_name": agent.name
+                }
+                all_tools.append(tool_with_agent)
         except Exception as e:
             logger.error(f"Error fetching tools for agent '{agent.name}': {e}", exc_info=True)
     

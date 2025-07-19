@@ -153,9 +153,9 @@ async def upload_attachment(
 @router.get("/{agent_id}/attachments", response_model=AttachmentListResponse)
 async def list_attachments(
     agent_id: str = Path(..., description="The agent ID"),
-    conversation_id: str = None,
-    file_type: str = None,
-    query: str = None,
+    conversation_id: Optional[str] = None,
+    file_type: Optional[str] = None,
+    query: Optional[str] = None,
     limit: int = 20
 ):
     """
@@ -171,9 +171,9 @@ async def list_attachments(
     try:
         # Search attachments
         results = search_attachment_files(
-            query=query or "",
-            file_type=file_type or "",
-            conversation_id=conversation_id or "",
+            query=query if query is not None else "",
+            file_type=file_type if file_type is not None else "",
+            conversation_id=conversation_id if conversation_id is not None else "",
             agent_id=agent_id,
             limit=limit
         )
@@ -464,4 +464,320 @@ async def download_attachment(
         raise
     except Exception as e:
         logger.error(f"Error downloading attachment: {e}")
+        raise HTTPException(status_code=500, detail=str(e)) 
+
+# Create additional router for universal attachments
+universal_router = APIRouter(prefix="/attachments", tags=["universal-attachments"])
+
+
+# Universal attachment upload (no agent requirement)
+@universal_router.post("", response_model=AttachmentResponse)
+async def upload_universal_attachment(
+    conversation_id: str = Form(..., description="Conversation ID for the attachment"),
+    file: UploadFile = File(..., description="File to upload")
+):
+    """
+    Upload and process file attachment universally (not tied to specific agent).
+    
+    The file will be parsed and prepared for inclusion in chat context.
+    Supported file types: .txt, .pdf, .csv, .docx, .xlsx, .json, .jpg, .png, .webp
+    """
+    
+    # Validate file type
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="File must have a name")
+    
+    file_ext = os.path.splitext(file.filename)[1].lower()
+    if not FileType.is_supported(file_ext):
+        supported_types = ", ".join(FileType.get_supported_extensions())
+        raise HTTPException(
+            status_code=400, 
+            detail=f"Unsupported file type: {file_ext}. Supported types: {supported_types}"
+        )
+    
+    # Validate file size (check content-length if available)
+    MAX_SIZE = 5 * 1024 * 1024  # 5MB
+    if file.size and file.size > MAX_SIZE:
+        raise HTTPException(
+            status_code=400, 
+            detail=f"File too large: {file.size / 1024 / 1024:.1f}MB (max: 5MB)"
+        )
+    
+    try:
+        # Create uploads directory structure for universal attachments
+        upload_dir = f"uploads/attachments/universal/{conversation_id}"
+        os.makedirs(upload_dir, exist_ok=True)
+        
+        # Save uploaded file with unique name
+        import uuid
+        unique_filename = f"{uuid.uuid4()}_{file.filename}"
+        file_path = os.path.join(upload_dir, unique_filename)
+        
+        # Write file content
+        with open(file_path, "wb") as buffer:
+            content = await file.read()
+            
+            # Double-check file size
+            if len(content) > MAX_SIZE:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"File too large: {len(content) / 1024 / 1024:.1f}MB (max: 5MB)"
+                )
+            
+            buffer.write(content)
+        
+        logger.info(f"Saved universal uploaded file: {file_path}")
+        
+        # Process file through ingestion system with universal agent_id
+        try:
+            result = await ingest_file(
+                file_path=file_path,
+                original_filename=file.filename,
+                agent_id="universal",  # Use universal agent_id
+                conversation_id=conversation_id
+            )
+            
+            metadata = result["metadata"]
+            
+            # Return response
+            return AttachmentResponse(
+                file_id=metadata["file_id"],
+                original_name=metadata["original_name"],
+                file_type=metadata["file_type"],
+                file_size=metadata["file_size"],
+                estimated_tokens=metadata["estimated_tokens"],
+                summary=metadata["summary"],
+                uploaded_at=metadata["uploaded_at"]
+            )
+            
+        except ValueError as e:
+            # Clean up file on processing error
+            if os.path.exists(file_path):
+                os.remove(file_path)
+            raise HTTPException(status_code=400, detail=str(e))
+            
+    except HTTPException:
+        # Re-raise HTTP exceptions
+        raise
+    except Exception as e:
+        # Clean up on unexpected error
+        logger.error(f"Error processing universal upload: {e}")
+        raise HTTPException(status_code=500, detail=f"Error processing file: {str(e)}")
+
+
+# Universal attachment listing (no agent requirement)
+@universal_router.get("", response_model=AttachmentListResponse)
+async def list_universal_attachments(
+    conversation_id: Optional[str] = None,
+    file_type: Optional[str] = None,
+    query: Optional[str] = None,
+    limit: int = 20
+):
+    """
+    List all attachments universally, optionally filtered by conversation, type, or name.
+    """
+    
+    try:
+        # Search attachments without agent_id filter
+        results = search_attachment_files(
+            query=query if query is not None else "",
+            file_type=file_type if file_type is not None else "",
+            conversation_id=conversation_id if conversation_id is not None else "",
+            agent_id="",  # Empty agent_id means search all
+            limit=limit
+        )
+        
+        # Convert to response format
+        attachments = [
+            AttachmentResponse(
+                file_id=str(att.get("file_id") or ""),
+                original_name=str(att.get("original_name") or ""),
+                file_type=str(att.get("file_type") or ""),
+                file_size=int(att.get("file_size") or 0),
+                estimated_tokens=int(att.get("estimated_tokens") or 0),
+                summary=str(att.get("summary") or ""),
+                uploaded_at=str(att.get("uploaded_at") or "")
+            )
+            for att in results
+        ]
+        
+        return AttachmentListResponse(
+            attachments=attachments,
+            total_count=len(attachments),
+            query_params={
+                "agent_id": "universal",
+                "conversation_id": conversation_id,
+                "file_type": file_type,
+                "query": query,
+                "limit": limit
+            }
+        )
+        
+    except Exception as e:
+        logger.error(f"Error listing universal attachments: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# Universal attachment details (no agent requirement)
+@universal_router.get("/{file_id}")
+async def get_universal_attachment_details(
+    file_id: str = Path(..., description="The file ID")
+):
+    """Get detailed information about a specific attachment."""
+    
+    try:
+        # Get attachment content (universal - no agent validation)
+        file_content = get_attachment_content(file_id)
+        
+        if not file_content:
+            raise HTTPException(status_code=404, detail=f"Attachment not found: {file_id}")
+        
+        metadata = file_content["metadata"]
+        content = file_content["content"]
+        
+        return {
+            "metadata": {
+                "file_id": metadata["file_id"],
+                "original_name": metadata["original_name"],
+                "file_type": metadata["file_type"],
+                "file_size": metadata["file_size"],
+                "conversation_id": metadata["conversation_id"],
+                "uploaded_at": metadata["uploaded_at"],
+                "estimated_tokens": metadata["estimated_tokens"]
+            },
+            "content": {
+                "summary": content["summary"],
+                "text_preview": content["text"][:500] + "..." if len(content["text"]) > 500 else content["text"],
+                "structured": content.get("structured"),
+                "full_text_length": len(content["text"])
+            }
+        }
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error getting universal attachment details: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# Universal attachment content (no agent requirement)
+@universal_router.get("/{file_id}/content")
+async def get_universal_attachment_content(
+    file_id: str = Path(..., description="The file ID")
+):
+    """Get full text content of an attachment for preview."""
+    
+    try:
+        # Get attachment content (universal - no agent validation)
+        file_content = get_attachment_content(file_id)
+        
+        if not file_content:
+            raise HTTPException(status_code=404, detail=f"Attachment not found: {file_id}")
+        
+        metadata = file_content["metadata"]
+        content = file_content["content"]
+        
+        # Return full content in DocumentViewerModal format
+        return {
+            "filename": metadata["original_name"],
+            "file_path": f"attachment/{file_id}",
+            "content": content["text"],  # Full text content
+            "size": metadata["file_size"],
+            "last_modified": metadata["uploaded_at"],
+            "file_type": metadata["file_type"].replace(".", ""),  # Remove dot for consistency
+            "encoding": "utf-8",
+            "summary": content["summary"]
+        }
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error getting universal attachment content: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# Universal attachment deletion (no agent requirement)
+@universal_router.delete("/{file_id}")
+async def delete_universal_attachment(
+    file_id: str = Path(..., description="The file ID")
+):
+    """Delete an attachment."""
+    
+    try:
+        # Get attachment metadata first to verify it exists
+        file_content = get_attachment_content(file_id)
+        
+        if not file_content:
+            raise HTTPException(status_code=404, detail=f"Attachment not found: {file_id}")
+        
+        # Delete the attachment (universal - no agent validation)
+        success = delete_attachment(file_id)
+        
+        if not success:
+            raise HTTPException(status_code=500, detail="Failed to delete attachment")
+        
+        logger.info(f"Deleted universal attachment {file_id}")
+        
+        return {"message": f"Attachment {file_id} deleted successfully"}
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error deleting universal attachment: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# Universal attachment download (no agent requirement)
+@universal_router.get("/{file_id}/download")
+async def download_universal_attachment(
+    file_id: str = Path(..., description="The file ID")
+):
+    """Download the original attachment file."""
+    from fastapi.responses import FileResponse
+    
+    try:
+        # Get attachment metadata
+        file_content = get_attachment_content(file_id)
+        
+        if not file_content:
+            raise HTTPException(status_code=404, detail=f"Attachment not found: {file_id}")
+        
+        metadata = file_content["metadata"]
+        
+        # Handle both universal and agent-specific file storage
+        conversation_id = metadata.get("conversation_id", "unknown")
+        agent_id = metadata.get("agent_id", "unknown")
+        
+        # Try universal path first, then agent-specific paths
+        possible_dirs = [
+            f"uploads/attachments/universal/{conversation_id}",
+            f"uploads/attachments/{agent_id}_{conversation_id}"
+        ]
+        
+        file_path = None
+        for upload_dir in possible_dirs:
+            # Look for files that match the original name pattern
+            import glob
+            pattern = os.path.join(upload_dir, f"*{metadata['original_name']}")
+            matching_files = glob.glob(pattern)
+            
+            if matching_files and os.path.exists(matching_files[0]):
+                file_path = matching_files[0]
+                break
+        
+        if not file_path:
+            raise HTTPException(status_code=404, detail="Original file not found on disk")
+        
+        logger.info(f"Downloading universal attachment {file_id} from {file_path}")
+        
+        return FileResponse(
+            path=file_path,
+            filename=metadata["original_name"],
+            media_type='application/octet-stream'
+        )
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error downloading universal attachment: {e}")
         raise HTTPException(status_code=500, detail=str(e)) 

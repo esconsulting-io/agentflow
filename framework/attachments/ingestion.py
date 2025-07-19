@@ -243,7 +243,7 @@ def search_attachment_files(
         if conversation_id and attachment["conversation_id"] != conversation_id:
             continue
             
-        # Agent filter
+        # Agent filter (skip if agent_id is empty for universal search)
         if agent_id and attachment["agent_id"] != agent_id:
             continue
             
