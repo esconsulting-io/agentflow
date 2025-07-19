@@ -106,16 +106,21 @@ async def chat_with_agent(
             
             # Handle different content types
             if isinstance(enhanced_content, str):
+                # Text-only fallback
                 enhanced_message = enhanced_content
+                vision_message_parts = None
             else:
-                # Extract text parts for the agent input
+                # Vision content - preserve full message structure for the agent
+                vision_message_parts = enhanced_content
+                
+                # Extract text parts only for token counting and display
                 text_parts = [
                     part["text"] for part in enhanced_content 
                     if isinstance(part, dict) and part.get("type") == "text"
                 ]
                 enhanced_message = "\n".join(text_parts)
                 
-                # Add a note about image attachments
+                # Add a note about image attachments for display
                 if has_images:
                     enhanced_message += "\n\n[Note: This message includes image attachments that will be processed by the vision model]"
             
@@ -160,16 +165,42 @@ async def chat_with_agent(
                 setattr(agent.config, capability, value)
         
         try:
-            # Execute the agent with enhanced message
-            event_generator = agent.run(
-                input=enhanced_message,  # Use enhanced message with attachments
-                stream=request.stream,
-                verbose=request.verbose,
-                conversation_id=conversation_id,
-                message_id=message_id,
-                conversation_history=conversation_history,  # Use our processed history
-                **kwargs
-            )
+            # Execute the agent with appropriate message format
+            if vision_message_parts:
+                # For vision content, add the multimodal user message to conversation history
+                # The agent will detect this and skip adding a duplicate user message
+                conversation_history.append({
+                    "role": "user",
+                    "content": vision_message_parts  # List with text + image parts
+                })
+                
+                # Pass the text portion as input (agent won't duplicate since user message already exists)
+                text_parts = [
+                    part["text"] for part in vision_message_parts 
+                    if isinstance(part, dict) and part.get("type") == "text"
+                ]
+                text_input = "\n".join(text_parts) or "Analyze the provided image"
+                
+                event_generator = agent.run(
+                    input=text_input,
+                    stream=request.stream,
+                    verbose=request.verbose,
+                    conversation_id=conversation_id,
+                    message_id=message_id,
+                    conversation_history=conversation_history,
+                    **kwargs
+                )
+            else:
+                # Text-only message - use normal flow
+                event_generator = agent.run(
+                    input=enhanced_message,
+                    stream=request.stream,
+                    verbose=request.verbose,
+                    conversation_id=conversation_id,
+                    message_id=message_id,
+                    conversation_history=conversation_history,
+                    **kwargs
+                )
             
             # Return streaming or collected response based on user preference
             if request.stream:

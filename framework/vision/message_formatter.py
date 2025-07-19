@@ -122,7 +122,7 @@ def create_vision_message(
         metadata = file_content.get("metadata", {})
         file_type = metadata.get("file_type", "")
         
-        if file_type in VISION_FILE_TYPES:
+        if file_type in [FileType.JPG.value, FileType.JPEG.value, FileType.PNG.value, FileType.WEBP.value]:
             image_attachments.append(file_content)
         else:
             text_attachments.append(file_content)

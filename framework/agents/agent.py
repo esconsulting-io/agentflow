@@ -1289,11 +1289,13 @@ class Agent(Executable):
             )
             return
         
-        # Add user message to conversation history
-        context.conversation_history.append({
-            "role": MessageRole.USER,
-            "content": input
-        })
+        # Add user message to conversation history if not already present
+        # (Vision content may have already been added as a multimodal user message)
+        if not context.conversation_history or context.conversation_history[-1].get("role") != MessageRole.USER:
+            context.conversation_history.append({
+                "role": MessageRole.USER,
+                "content": input
+            })
         
         # Apply conversation memory management
         from .conversation_memory import ConversationMemoryManager, MemoryConfig

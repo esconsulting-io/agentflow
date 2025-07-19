@@ -37,6 +37,54 @@ from framework.vision import (
 class TestVisionModelDetection:
     """Test vision model detection and utilities."""
     
+    def test_file_type_constants_consistency(self):
+        """Test that vision file type constants are consistent across the codebase."""
+        from framework.models.enums import FileType
+        from framework.vision.types import VISION_FILE_TYPES
+        
+        # FileType enum values (used in attachments and initial detection)
+        enum_image_types = [FileType.JPG.value, FileType.JPEG.value, FileType.PNG.value, FileType.WEBP.value]
+        
+        # VISION_FILE_TYPES constant (used in some vision utilities)
+        vision_constant_types = list(VISION_FILE_TYPES)
+        
+        # The enum values have dots, constant should be without dots, but they should correspond
+        expected_constant_types = [t.lstrip('.') for t in enum_image_types]
+        
+        # Sort both lists for comparison
+        vision_constant_types.sort()
+        expected_constant_types.sort()
+        
+        assert set(vision_constant_types) >= set(expected_constant_types), \
+            f"VISION_FILE_TYPES {vision_constant_types} should include all image types {expected_constant_types}"
+        
+        # Test that the create_vision_message function uses consistent file type checking
+        # This test ensures the bug we just fixed doesn't happen again
+        test_file_types = [".jpg", ".jpeg", ".png", ".webp"]
+        for file_type in test_file_types:
+            # Test that both detection methods work for the same file type
+            enum_detected = file_type in enum_image_types
+            
+            # Test that attachment grouping would work correctly
+            # (This is what was broken before the fix)
+            from framework.vision.message_formatter import create_vision_message
+            
+            test_attachment = {
+                "metadata": {"file_type": file_type, "file_path": "/test/image" + file_type},
+                "content": {"text": "test"}
+            }
+            
+            with patch('framework.vision.message_formatter.validate_image_file', return_value=True), \
+                 patch('framework.vision.message_formatter.encode_image_to_base64', return_value="testdata"):
+                
+                result = create_vision_message("test", [test_attachment], True, "auto")
+                
+                # Should be list (vision) not string (text fallback) for image files
+                assert isinstance(result, list), \
+                    f"File type {file_type} should trigger vision formatting, got text fallback"
+                assert len(result) == 2, \
+                    f"File type {file_type} should create text + image parts, got {len(result)} parts"
+    
     def test_supports_vision_model(self):
         """Test vision model support detection."""
         # Vision-capable models
@@ -206,15 +254,25 @@ class TestVisionMessageFormatter:
         
         # Should return list of content parts for vision
         assert isinstance(result, list)
-        assert len(result) >= 1  # At minimum should have text part
+        
+        # CRITICAL: Must have exactly 2 parts for single image (text + image)
+        assert len(result) == 2, f"Expected 2 parts (text + image), got {len(result)}"
         
         # Check text part (should contain original message)
         text_part = result[0]
         assert text_part["type"] == "text"
         assert message in text_part["text"]
         
-        # Key test: We got vision formatting (list) not text formatting (string)
-        # This proves vision detection and message formatting is working
+        # CRITICAL: Check that image part was actually created
+        image_part = result[1]
+        assert image_part["type"] == "image_url", f"Expected image_url part, got {image_part.get('type')}"
+        assert "image_url" in image_part
+        assert "url" in image_part["image_url"]
+        
+        # Verify the image URL contains our mocked base64 data
+        image_url = image_part["image_url"]["url"]
+        assert image_url.startswith("data:image/"), f"Expected data URL, got {image_url[:50]}"
+        assert "base64encodedimage" in image_url, "Expected base64 data in image URL"
     
     def test_create_message_mixed_content(self):
         """Test creating message with both text and image files."""
@@ -229,10 +287,57 @@ class TestVisionMessageFormatter:
             )
             
             assert isinstance(result, list)
-            # Should have text content that includes both original message and text file
+                    # Should have text content that includes both original message and text file
+        text_part = result[0]
+        assert message in text_part["text"]
+        assert "Sample document content" in text_part["text"]
+    
+    def test_real_attachment_data_structure(self):
+        """Test with real attachment data structure to catch integration issues."""
+        # This mimics the exact structure returned by get_attachment_content()
+        real_attachment_structure = {
+            "metadata": {
+                "file_id": "test-image-id",
+                "original_name": "test_image.jpg",
+                "file_type": ".jpg",  # CRITICAL: Real attachments have dots
+                "file_size": 31725,
+                "agent_id": "test-agent",
+                "conversation_id": "test-conv",
+                "uploaded_at": "2025-07-19T22:17:51.414354",
+                "estimated_tokens": 63,
+                "summary": "Test image",
+                "file_path": "/uploads/test_image.jpg"
+            },
+            "content": {
+                "text": "Image file description",
+                "structured": {"has_vision_analysis": False},
+                "summary": "Test image file"
+            }
+        }
+        
+        with patch('framework.vision.message_formatter.validate_image_file', return_value=True), \
+             patch('framework.vision.message_formatter.encode_image_to_base64', return_value="testbase64data"):
+            
+            result = create_vision_message(
+                "Analyze this image", 
+                [real_attachment_structure], 
+                has_vision_model=True,
+                image_detail="auto"
+            )
+            
+            # Should create proper vision message with real data structure
+            assert isinstance(result, list), "Should return list for vision content"
+            assert len(result) == 2, f"Should have text + image parts, got {len(result)}"
+            
+            # Verify text part
             text_part = result[0]
-            assert message in text_part["text"]
-            assert "Sample document content" in text_part["text"]
+            assert text_part["type"] == "text"
+            assert "Analyze this image" in text_part["text"]
+            
+            # Verify image part exists (this would have failed with the bug)
+            image_part = result[1]
+            assert image_part["type"] == "image_url"
+            assert "data:image/jpeg;base64,testbase64data" == image_part["image_url"]["url"]
 
 
 class TestVisionIntegration:
