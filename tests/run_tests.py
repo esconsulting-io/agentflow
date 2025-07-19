@@ -177,6 +177,12 @@ class EnhancedTestRunner:
                 'critical': True,
                 'timeout': 120
             },
+            'universal-attachments-api': {
+                'name': 'Universal Attachments API Tests',
+                'command': 'python3 tests/api/test_universal_attachments_api.py',
+                'critical': True,
+                'timeout': 120
+            },
             # MULTI-KB SPECIALIZED TESTS
             'multi-kb-runner': {
                 'name': 'Multi-KB Test Runner (Comprehensive)',
@@ -465,6 +471,9 @@ def main():
     parser.add_argument('--cancellation-api', action='store_true', help='Run cancellation API tests')
     parser.add_argument('--cancellation-core', action='store_true', help='Run core cancellation module tests')
     parser.add_argument('--model-validation', action='store_true', help='Run model validation tests')
+    parser.add_argument('--attachments-core', action='store_true', help='Run file attachments core tests')
+    parser.add_argument('--attachments-api', action='store_true', help='Run file attachments API tests')
+    parser.add_argument('--universal-attachments-api', action='store_true', help='Run universal attachments API tests')
     
     # Meta options
     parser.add_argument('--all', action='store_true', help='Run all test categories')
@@ -520,6 +529,12 @@ def main():
             test_keys.append('cancellation-core')
         if getattr(args, 'model_validation', False):
             test_keys.append('model-validation')
+        if getattr(args, 'attachments_core', False):
+            test_keys.append('attachments-core')
+        if getattr(args, 'attachments_api', False):
+            test_keys.append('attachments-api')
+        if getattr(args, 'universal_attachments_api', False):
+            test_keys.append('universal-attachments-api')
     
     # Default to core tests if no specific tests specified
     if not test_keys:
