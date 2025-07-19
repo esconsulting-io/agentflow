@@ -49,6 +49,17 @@ The file attachment system has comprehensive test coverage across multiple layer
 
 **Test File Coverage**: txt, json, csv, pdf, docx, xlsx, jpg, jpeg, png, webp
 
+**Universal Attachments API Tests (`api/test_universal_attachments_api.py`)**:
+- ✅ Universal file upload (no agent requirement)
+- ✅ Universal file listing and retrieval  
+- ✅ Universal file operations (details, content, delete, download)
+- ✅ Error handling and validation for universal endpoints
+- ✅ Chat integration with universal attachments
+- ✅ Backward compatibility with agent-specific endpoints
+- ✅ Universal file management (search, filter, cleanup)
+
+**Test Coverage**: All supported file types work with both agent-specific and universal endpoints
+
 ### 🎨 **Vision Capabilities Test Coverage**
 
 The vision system has comprehensive test coverage for image processing and OpenAI vision model integration:
@@ -180,6 +191,7 @@ python3 tests/test_real_llm_integration.py               # Direct OpenAI validat
 python3 tests/test_integration_openai.py                 # Real OpenAI integration
 python3 tests/test_production_readiness.py               # Production validation
 python3 tests/api/test_api_comprehensive.py              # HTTP endpoints
+python3 tests/api/test_universal_attachments_api.py      # Universal attachments
 ```
 
 ### **Comprehensive Test Suite**
@@ -191,6 +203,7 @@ python3 tests/run_tests.py --all
 python3 tests/run_tests.py --mock        # Mock tests only
 python3 tests/run_tests.py --real        # Real tests only (NEW)
 python3 tests/run_tests.py --api         # Server tests only
+python3 tests/run_tests.py --universal-attachments-api  # Universal attachments
 
 # Run specific critical tests
 python3 tests/run_tests.py --capability-override  # Capability override + retrieval flow

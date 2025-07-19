@@ -191,7 +191,7 @@ GET /agents/123e4567-e89b-12d3-a456-426614174000/attachments?conversation_id=cha
 GET /agents/123e4567-e89b-12d3-a456-426614174000/attachments/file_abc123
 # Response: {"file_id": "file_abc123", "original_name": "document.pdf", "parsed_content": "Full document text...", ...}
 
-# Use attachments in chat
+# Use attachments in chat (works with both universal and agent-specific attachments)
 POST /agent/123e4567-e89b-12d3-a456-426614174000/run
 {
   "message": "Analyze the attached documents and provide a summary",
@@ -200,7 +200,29 @@ POST /agent/123e4567-e89b-12d3-a456-426614174000/run
   "conversation_history": []
 }
 
-# Delete attachment
+# Universal Attachment Endpoints (NEW - No Agent Required)
+# Upload file universally
+POST /attachments
+Content-Type: multipart/form-data
+file: [binary file data]
+conversation_id: "chat_session_001"
+# Response: {"file_id": "file_xyz789", "original_name": "document.pdf", ...}
+
+# List all attachments universally
+GET /attachments
+GET /attachments?conversation_id=chat_session_001&file_type=.pdf
+# Response: {"attachments": [...], "total_count": 15}
+
+# Get universal attachment details
+GET /attachments/file_xyz789
+# Response: {"metadata": {...}, "content": {...}}
+
+# Delete universal attachment
+DELETE /attachments/file_xyz789
+# Response: {"message": "Attachment file_xyz789 deleted successfully"}
+
+# Agent-Specific Attachment Endpoints (Preserved for Backward Compatibility)
+# Delete agent-specific attachment
 DELETE /agents/123e4567-e89b-12d3-a456-426614174000/attachments/file_abc123
 # Response: {"success": true, "message": "File attachment deleted successfully"}
 ``` 
