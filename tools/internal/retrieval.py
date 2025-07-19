@@ -139,7 +139,7 @@ async def retrieval(
                 "knowledge_bases_searched": kb_names_searched
             }
         
-        # Return natural result format - ToolExecutor will handle wrapping
+        # Return natural result format
         yield result
         
     except GeneratorExit:

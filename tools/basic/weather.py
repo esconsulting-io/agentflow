@@ -19,7 +19,7 @@ class WeatherInput(BaseModel):
 
 @tool(
     agent="MasterAgent",
-    icon="weather",
+    icon="cloud",
     tags=["weather", "current", "temperature", "conditions"],
     group="Weather & Environment",
 )
@@ -96,8 +96,8 @@ async def get_current_weather(location: str, units: str = "metric") -> dict:
 
 @tool(
     agent="MasterAgent", 
-    icon="calendar",
-    tags=["weather", "forecast", "planning", "future", "temperature"],
+    icon="cloud",
+    tags=["weather", "forecast", "future", "temperature"],
     group="Weather & Environment",
 )
 async def get_weather_forecast(location: str, units: str = "metric") -> dict:

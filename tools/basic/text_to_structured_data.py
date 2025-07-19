@@ -19,6 +19,7 @@ class StructuredDataInput(BaseModel):
 
 @tool(
     agent="MasterAgent",
+    icon="table",
     name="convert_text_to_structured_data",
     description="Analyzes text and converts it to structured JSON data based on specified fields and attributes.",
     tags=["text", "conversion", "json", "data", "extraction", "structured"],
