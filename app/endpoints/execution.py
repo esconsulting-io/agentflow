@@ -50,6 +50,7 @@ async def chat_with_agent(
         enhanced_message = request.message
         conversation_history = request.conversation_history or []
         has_images = False
+        vision_message_parts = None  # Initialize to avoid UnboundLocalError
         
         if request.attachment_ids:
             # Get file contents
