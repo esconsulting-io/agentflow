@@ -185,7 +185,7 @@ class Agent(Executable):
             self._initialized = True
 
     def _register_capability_tools(self) -> None:
-        """Register capability tools if enabled using direct imports."""
+        """Register all capability tools - execution control happens at runtime via overrides."""
         try:
             # Import capability tools directly (safer than dynamic imports)
             from tools.internal import retrieval, planning, reasoning, reflection
@@ -198,11 +198,10 @@ class Agent(Executable):
                 'reflection': reflection.reflection._tool
             }
             
-            # Register each enabled capability
+            # Always register all capability tools - execution control happens at runtime
             for capability_name, tool in capability_map.items():
-                if getattr(self.config, f'enable_{capability_name}', False):
-                    self.tool_manager.register_tool(tool)
-                    logger.debug(f"Registered capability tool '{capability_name}' for agent '{self.name}'")
+                self.tool_manager.register_tool(tool)
+                logger.debug(f"Registered capability tool '{capability_name}' for agent '{self.name}'")
                         
         except ImportError as e:
             logger.warning(f"Failed to import capability tools for agent '{self.name}': {e}")
