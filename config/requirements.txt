@@ -26,3 +26,5 @@ tiktoken>=0.8.0  # Essential for accurate token counting with OpenAI models
 wasm_exec>=0.1.9
 wasmtime>=9.0.0,<10.0.0
 RestrictedPython>=8.0
+# Data analysis - minimal new dependencies
+duckdb>=0.10.0  # Fast analytical database for SQL queries

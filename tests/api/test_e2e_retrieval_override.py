@@ -118,6 +118,14 @@ async def test_end_to_end_retrieval_override(server, async_client: httpx.AsyncCl
     """
     print("\n[Test 2] 🚀 Testing end-to-end retrieval override...")
     
+    # Get available agents first
+    agents_response = await async_client.get("/agents")
+    assert agents_response.status_code == 200, f"Failed to get agents: {agents_response.status_code}"
+    agents = agents_response.json()
+    assert len(agents) > 0, "No agents available for testing"
+    agent_id = agents[0]['id']
+    print(f"   Using agent: {agent_id}")
+    
     # A) Baseline: Ensure retrieval does NOT run by default
     print("   A) Baseline check (retrieval disabled)...")
     chat_data_no_retrieval = {
@@ -127,10 +135,11 @@ async def test_end_to_end_retrieval_override(server, async_client: httpx.AsyncCl
         "conversation_id": "test_conv_baseline",
         "message_id": "test_msg_baseline"
     }
-    response_no_retrieval = await async_client.post("/chat", json=chat_data_no_retrieval)
+    response_no_retrieval = await async_client.post(f"/agent/{agent_id}/chat", json=chat_data_no_retrieval)
     assert response_no_retrieval.status_code == 200
-    # The /chat endpoint returns events directly as a list
-    events_no_retrieval = response_no_retrieval.json()
+    # The /agent/{agent_id}/chat endpoint returns events in an "events" field
+    response_data = response_no_retrieval.json()
+    events_no_retrieval = response_data.get("events", [])
     retrieval_events_baseline = [e for e in events_no_retrieval if 'retrieval' in str(e).lower()]
     assert len(retrieval_events_baseline) == 0, "Retrieval ran unexpectedly in baseline check."
     print("      ✅ Correct: Retrieval did not run.")
@@ -145,10 +154,11 @@ async def test_end_to_end_retrieval_override(server, async_client: httpx.AsyncCl
         "conversation_id": "test_conv_override",
         "message_id": "test_msg_override"
     }
-    response_with_retrieval = await async_client.post("/chat", json=chat_data_with_retrieval)
+    response_with_retrieval = await async_client.post(f"/agent/{agent_id}/chat", json=chat_data_with_retrieval)
     assert response_with_retrieval.status_code == 200, f"Chat with retrieval failed: {response_with_retrieval.text}"
-    # The /chat endpoint returns events directly as a list
-    events_with_retrieval = response_with_retrieval.json()
+    # The /agent/{agent_id}/chat endpoint returns events in an "events" field
+    response_data_with_retrieval = response_with_retrieval.json()
+    events_with_retrieval = response_data_with_retrieval.get("events", [])
     
     # This is the key validation
     retrieval_events_override = [e for e in events_with_retrieval if 'retrieval' in str(e).lower()]

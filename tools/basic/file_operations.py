@@ -3,6 +3,7 @@
 import asyncio
 import glob
 import os
+import re
 from pathlib import Path
 import logging
 
@@ -11,26 +12,59 @@ from framework.decorators import tool
 # Setup logger for this module
 logger = logging.getLogger(__name__)
 
+# UUID pattern for detecting query result file UUIDs
+UUID_PATTERN = re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$', re.IGNORECASE)
+QUERY_RESULTS_DIR = "uploads/query_results"
+
 
 @tool(
     agent="MasterAgent",
     name="read_file",
-    description="Read the contents of a file with optional line limits",
-    tags=["file", "filesystem", "read"],
+    description="Read the contents of a file with optional line limits. Supports file paths and SQL query result UUIDs.",
+    tags=["file", "filesystem", "read", "uuid"],
     group="File Operations"
 )
 async def read_file(path: str, max_lines: int = 0) -> str:
     """Read a file from disk.
     
     Args:
-        path: Path to the file to read
+        path: Path to the file to read OR UUID of a saved SQL query result
         max_lines: Maximum number of lines to read (0 means read entire file)
         
     Returns:
         File contents as string
+        
+    Examples:
+        # Regular file path
+        read_file("/path/to/file.txt")
+        
+        # SQL query result UUID
+        read_file("550e8400-e29b-41d4-a716-446655440000")
     """
     try:
-        file_path = Path(path)
+        # Check if path looks like a UUID (from SQL query results)
+        if UUID_PATTERN.match(path):
+            # This is a UUID - look for query result files
+            query_results_path = Path(QUERY_RESULTS_DIR)
+            
+            # Try both JSON and CSV formats
+            json_file = query_results_path / f"{path}.json"
+            csv_file = query_results_path / f"{path}.csv"
+            
+            if json_file.exists():
+                file_path = json_file
+                file_type = "JSON"
+            elif csv_file.exists():
+                file_path = csv_file
+                file_type = "CSV"
+            else:
+                return f"Error: Query result file not found for UUID '{path}'. The file may have been cleaned up or the UUID is invalid."
+                
+            logger.info(f"Reading query result file: {file_path} ({file_type})")
+        else:
+            # Regular file path
+            file_path = Path(path)
+            file_type = "regular file"
 
         if not file_path.exists():
             return f"Error: File not found at {path}"
@@ -49,7 +83,18 @@ async def read_file(path: str, max_lines: int = 0) -> str:
                 return f.read()
 
         content = await asyncio.to_thread(read_sync)
-        logger.info(f"Read file: Successfully read {len(content)} characters from {path}")
+        
+        # Add helpful header for query result files
+        if UUID_PATTERN.match(path):
+            file_size = file_path.stat().st_size
+            header = f"**Query Result File ({file_type})**\n"
+            header += f"**UUID:** {path}\n"
+            header += f"**Size:** {file_size:,} bytes\n"
+            header += f"**Path:** {file_path}\n\n"
+            header += "**Content:**\n"
+            content = header + content
+        
+        logger.info(f"Read file: Successfully read {len(content)} characters from {file_path}")
         return content
     except Exception as e:
         logger.error(f"Error reading file {path}: {e}")

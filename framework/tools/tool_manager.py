@@ -56,12 +56,12 @@ class ToolManager:
             )
         except Exception as e:
             self.logger.error(
-                f"Unexpected error storing tool '{tool_name}' in ToolManager for agent '{self.agent_name}': {e}",
+                f"Failed to register tool '{tool_name}' with agent '{self.agent_name}': {e}",
                 exc_info=True,
                 agent=self.agent_name,
                 tool=tool_name
             )
-            raise
+            # Don't re-raise storage errors - just log them for safer registration
 
     def list_tools(self, format: str = "openai") -> list[Any]:
         """Lists available tools in the specified format."""

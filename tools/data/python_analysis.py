@@ -1,0 +1,311 @@
+"""
+Python Analysis Tool
+
+Execute Python code for data analysis in a secure sandboxed environment.
+Leverages the existing WASM/RestrictedPython infrastructure for safety.
+"""
+
+import json
+import tempfile
+import os
+from typing import Dict, Any, Optional, List
+import pandas as pd
+
+from framework.decorators import tool
+from framework.tools.tool import SecureExecutor
+from framework.logging.enhanced_logger import get_logger
+from .load_data import get_duckdb_connection
+
+logger = get_logger()
+
+# Security settings
+MAX_EXECUTION_TIME = 30  # seconds
+ALLOWED_IMPORTS = [
+    'pandas', 'numpy', 'math', 'statistics', 'datetime', 'json',
+    'matplotlib.pyplot', 'seaborn', 'plotly.express', 'plotly.graph_objects'
+]
+
+
+@tool(
+    name="python_analysis",
+    description="Execute Python code for data analysis in a secure sandbox. Access loaded DuckDB tables as pandas DataFrames.",
+    tags=["data", "python", "analysis", "sandbox"],
+    group="data_analysis"
+)
+def python_analysis(
+    code: str,
+    table_name: Optional[str] = None,
+    output_file: Optional[str] = None
+) -> Dict[str, Any]:
+    """
+    Execute Python code for data analysis in a secure environment.
+    
+    Args:
+        code: Python code to execute (must be valid Python)
+        table_name: Name of DuckDB table to load as 'df' variable (optional)
+        output_file: Name for output file if saving results (optional)
+        
+    Returns:
+        Dictionary with execution results, output, and any generated files
+        
+    Examples:
+        >>> python_analysis('''
+        ... import pandas as pd
+        ... result = df.describe()
+        ... print(result)
+        ... ''', table_name="data_1")
+        {
+            "status": "success",
+            "output": "...",
+            "result": {...}
+        }
+        
+        >>> python_analysis('''
+        ... import matplotlib.pyplot as plt
+        ... plt.figure(figsize=(10, 6))
+        ... plt.hist(df['column'], bins=20)
+        ... plt.savefig('histogram.png')
+        ... print("Chart saved!")
+        ... ''', table_name="data_1", output_file="histogram.png")
+    """
+    try:
+        # Validate code safety (basic checks)
+        dangerous_keywords = ['import os', 'import sys', 'exec(', 'eval(', '__import__', 'open(']
+        code_lower = code.lower()
+        
+        for keyword in dangerous_keywords:
+            if keyword in code_lower and keyword not in ['import pandas', 'import numpy', 'import matplotlib', 'import seaborn', 'import plotly']:
+                return {
+                    "status": "error",
+                    "message": f"Potentially unsafe code detected: '{keyword}'. Only safe data analysis libraries are allowed.",
+                    "output": "",
+                    "result": None
+                }
+        
+        # Prepare execution environment
+        execution_code = _prepare_python_execution_code(code, table_name, output_file)
+        
+        # Create secure executor
+        executor = SecureExecutor(timeout=MAX_EXECUTION_TIME)
+        
+        # Execute code securely
+        logger.info(f"Executing Python analysis code{'with table ' + table_name if table_name else ''}")
+        
+        result = executor.execute_securely(
+            code=execution_code,
+            function_name="execute_analysis", 
+            args=(),
+            kwargs={}
+        )
+        
+        if not result.success:
+            return {
+                "status": "error",
+                "message": f"Python execution failed: {result.error}",
+                "output": result.output,
+                "result": None,
+                "execution_time": result.execution_time
+            }
+        
+        # Parse the result
+        output_lines = result.output.strip().split('\n') if result.output else []
+        analysis_output = '\n'.join(output_lines[:-1]) if len(output_lines) > 1 else ""
+        
+        # Try to parse the last line as JSON result
+        final_result = None
+        if output_lines:
+            try:
+                final_result = json.loads(output_lines[-1])
+            except (json.JSONDecodeError, ValueError):
+                analysis_output = result.output
+        
+        return {
+            "status": "success",
+            "output": analysis_output,
+            "result": final_result,
+            "execution_time": result.execution_time,
+            "table_used": table_name,
+            "message": f"Python analysis completed successfully in {result.execution_time:.3f}s"
+        }
+        
+    except Exception as e:
+        logger.error(f"Error in python_analysis: {e}")
+        return {
+            "status": "error",
+            "message": f"Analysis execution failed: {str(e)}",
+            "output": "",
+            "result": None,
+            "execution_time": 0
+        }
+
+
+def _prepare_python_execution_code(code: str, table_name: Optional[str], output_file: Optional[str]) -> str:
+    """
+    Prepare Python code for secure execution with proper setup.
+    """
+    setup_code = """
+import pandas as pd
+import numpy as np
+import json
+import math
+import statistics
+from datetime import datetime, timedelta
+
+def execute_analysis():
+    try:
+        # Global variables for user code
+        result = None
+        df = None
+        output_data = {}
+        
+"""
+    
+    # Add table loading if specified
+    if table_name:
+        setup_code += f"""
+        # Load table from DuckDB as DataFrame
+        import duckdb
+        conn = duckdb.connect(':memory:')
+        try:
+            df = conn.execute("SELECT * FROM {table_name}").fetchdf()
+            print(f"Loaded table '{table_name}': {{len(df):,}} rows, {{len(df.columns)}} columns")
+        except Exception as e:
+            print(f"Error loading table '{table_name}': {{e}}")
+            return {{"error": f"Could not load table '{table_name}': {{str(e)}}"}}
+        
+"""
+    
+    # Add user code (indented)
+    user_code_lines = code.strip().split('\n')
+    indented_user_code = '\n'.join('        ' + line for line in user_code_lines)
+    
+    setup_code += f"""
+        # User analysis code
+{indented_user_code}
+        
+        # Capture any variables named 'result' or 'output'
+        if 'result' in locals():
+            output_data['result'] = result
+        if 'output' in locals():
+            output_data['output'] = output
+        if 'df' in locals() and hasattr(df, 'to_dict'):
+            # Include basic info about the DataFrame
+            output_data['dataframe_info'] = {{
+                'shape': df.shape,
+                'columns': list(df.columns),
+                'dtypes': df.dtypes.astype(str).to_dict()
+            }}
+        
+        # Return structured output
+        return output_data
+        
+    except Exception as e:
+        import traceback
+        error_msg = str(e)
+        stack_trace = traceback.format_exc()
+        print(f"Error during analysis: {{error_msg}}")
+        print(f"Stack trace: {{stack_trace}}")
+        return {{"error": error_msg, "traceback": stack_trace}}
+
+# Execute the analysis function and print JSON result
+result = execute_analysis()
+print(json.dumps(result, default=str))
+"""
+    
+    return setup_code
+
+
+@tool(
+    name="python_stats",
+    description="Generate comprehensive statistical analysis of a dataset using Python.",
+    tags=["data", "statistics", "python", "analysis"],
+    group="data_analysis"
+)
+def python_stats(
+    table_name: str,
+    columns: Optional[List[str]] = None,
+    include_correlations: bool = True
+) -> Dict[str, Any]:
+    """
+    Generate comprehensive statistical analysis of a dataset.
+    
+    Args:
+        table_name: Name of the table to analyze
+        columns: Specific columns to analyze (default: all numeric columns)
+        include_correlations: Whether to include correlation analysis
+        
+    Returns:
+        Dictionary with comprehensive statistical analysis
+        
+    Examples:
+        >>> python_stats("data_1", columns=["price", "quantity"])
+        {
+            "descriptive_stats": {...},
+            "correlations": {...}
+        }
+    """
+    
+    # Build analysis code
+    if columns:
+        columns_filter = f"[{', '.join(repr(col) for col in columns)}]"
+        analysis_code = f"""
+# Filter to specified columns
+if df is not None:
+    available_cols = [col for col in {columns_filter} if col in df.columns]
+    df_analysis = df[available_cols]
+else:
+    df_analysis = df
+"""
+    else:
+        analysis_code = """
+# Use all numeric columns
+if df is not None:
+    numeric_cols = df.select_dtypes(include=[np.number]).columns.tolist()
+    df_analysis = df[numeric_cols] if numeric_cols else df
+else:
+    df_analysis = df
+"""
+    
+    analysis_code += """
+# Generate comprehensive statistics
+if df_analysis is not None and not df_analysis.empty:
+    stats_result = {}
+    
+    # Basic descriptive statistics
+    stats_result['descriptive_stats'] = df_analysis.describe().to_dict()
+    
+    # Data types and missing values
+    stats_result['data_info'] = {
+        'dtypes': df_analysis.dtypes.astype(str).to_dict(),
+        'missing_values': df_analysis.isnull().sum().to_dict(),
+        'missing_percentages': (df_analysis.isnull().sum() / len(df_analysis) * 100).to_dict()
+    }
+    
+    # Shape information
+    stats_result['shape'] = {
+        'rows': len(df_analysis),
+        'columns': len(df_analysis.columns),
+        'total_cells': len(df_analysis) * len(df_analysis.columns)
+    }
+"""
+    
+    if include_correlations:
+        analysis_code += """
+    # Correlation analysis (only for numeric columns)
+    numeric_df = df_analysis.select_dtypes(include=[np.number])
+    if len(numeric_df.columns) > 1:
+        stats_result['correlations'] = numeric_df.corr().to_dict()
+    else:
+        stats_result['correlations'] = "Not enough numeric columns for correlation analysis"
+"""
+    
+    analysis_code += """
+    result = stats_result
+else:
+    result = {"error": "No data available for analysis"}
+"""
+    
+    return python_analysis(
+        code=analysis_code,
+        table_name=table_name
+    ) 

@@ -17,12 +17,10 @@ Key Features:
 import uuid
 import asyncio
 import json
-from typing import Any, Dict, List, Optional, AsyncIterator, Union, AsyncGenerator
-from abc import abstractmethod
+from typing import Any, Dict, List, Optional, AsyncIterator, Union
 from functools import cached_property
-import time
 
-from ..models.executable import Executable, Event, EventType, ExecutionContext, EventMetadata
+from ..models.executable import Executable, Event, EventType, ExecutionContext
 from ..models.enums import ExecutionType, MessageRole
 from ..models.agent_models import AgentConfig
 from ..tools.tool import Tool
@@ -33,7 +31,7 @@ from ..services import ServiceRegistry
 from ..logging.enhanced_logger import get_logger
 from ..utils.tool_utils import build_tool_call
 from ..utils.serialization import serialize_tool_result, json_serialize_fallback
-from ..utils.kwargs_utils import build_call_id, build_overrides, build_capability_overrides
+from ..utils.kwargs_utils import build_call_id
 
 from config.settings import (
     DEFAULT_AGENT_LLM_CONFIG, 
@@ -65,9 +63,24 @@ class Agent(Executable):
     All execution follows the Executable protocol with proper event streaming.
     """
     
-    # Default icon for all agents
-    _default_icon = "user"
+    def _resolve_decorator_config(self, name: Optional[str], description: Optional[str], icon: Optional[str]):
+        """Helper to resolve configuration from decorator if not provided in constructor."""
+        decorator_config = getattr(self.__class__, '_agent_config', {})
+        
+        return (
+            name if name is not None else decorator_config.get('name'),
+            description if description is not None else decorator_config.get('description'),
+            icon if icon is not None else decorator_config.get('icon')
+        )
     
+    def _validate_llm_config(self, llm_config: Dict[str, Any]) -> None:
+        """Validate required LLM configuration keys exist."""
+        required_keys = ["model", "temperature"]
+        for key in required_keys:
+            if key not in llm_config:
+                                 raise ValueError(f"Agent '{self.name}' missing required '{key}' in llm_config. Check DEFAULT_AGENT_LLM_CONFIG in config.py")
+    
+
     def __init__(self, 
                  name: Optional[str] = None, 
                  description: Optional[str] = None,
@@ -80,6 +93,7 @@ class Agent(Executable):
                  enable_reasoning: bool = DEFAULT_ENABLE_REASONING,
                  enable_reflection: bool = DEFAULT_ENABLE_REFLECTION,
                  max_reflection_attempts: int = DEFAULT_MAX_REFLECTION_ATTEMPTS,
+                 max_turns: int = DEFAULT_MAX_TURNS,
                  max_conversation_messages: int = 50,
                  target_conversation_messages: int = 30,
                  preserve_recent_turns: int = 10,
@@ -98,25 +112,14 @@ class Agent(Executable):
             enable_planning: Enable planning capabilities
             enable_reasoning: Enable reasoning capabilities
             enable_reflection: Enable reflection capabilities
+            max_turns: Maximum conversation turns before stopping (default from config)
             max_conversation_messages: Maximum total messages before pruning (default: 50)
             target_conversation_messages: Target number of messages after pruning (default: 30)
             preserve_recent_turns: Always preserve this many recent complete turns (default: 10)
             **config_overrides: Additional configuration overrides
         """
-        # Get configuration from decorator if not provided
-        decorator_config = getattr(self.__class__, '_agent_config', {})
-        
-        # Use decorator name if not provided in constructor
-        if name is None:
-            name = decorator_config.get('name')
-        
-        # Use decorator description if not provided in constructor
-        if description is None:
-            description = decorator_config.get('description')
-        
-        # Use decorator icon if not provided in constructor
-        if icon is None:
-            icon = decorator_config.get('icon')
+        # Resolve configuration from decorator if not provided
+        name, description, icon = self._resolve_decorator_config(name, description, icon)
         
         super().__init__(name=name, description=description, icon=icon)
         
@@ -136,6 +139,7 @@ class Agent(Executable):
             'enable_reasoning': enable_reasoning,
             'enable_reflection': enable_reflection,
             'max_reflection_attempts': max_reflection_attempts,
+            'max_turns': max_turns,
             'max_conversation_messages': max_conversation_messages,
             'target_conversation_messages': target_conversation_messages,
             'preserve_recent_turns': preserve_recent_turns,
@@ -197,11 +201,8 @@ class Agent(Executable):
             # Register each enabled capability
             for capability_name, tool in capability_map.items():
                 if getattr(self.config, f'enable_{capability_name}', False):
-                    try:
-                        self.tool_manager.register_tool(tool)
-                        logger.debug(f"Registered capability tool '{capability_name}' for agent '{self.name}'")
-                    except Exception as e:
-                        logger.warning(f"Failed to register {capability_name} tool for agent '{self.name}': {e}")
+                    self.tool_manager.register_tool(tool)
+                    logger.debug(f"Registered capability tool '{capability_name}' for agent '{self.name}'")
                         
         except ImportError as e:
             logger.warning(f"Failed to import capability tools for agent '{self.name}': {e}")
@@ -458,7 +459,13 @@ class Agent(Executable):
     
     def list_tools(self) -> List[str]:
         """List all registered tool names."""
-        return self.tool_manager.list_tools(format="names")
+        try:
+            # Ensure initialized before accessing tool_manager
+            self._ensure_initialized()
+            return self.tool_manager.list_tools(format="names")
+        except Exception as e:
+            logger.warning(f"Failed to list tools for agent '{self.name}': {e}")
+            return []
     
     def list_sub_agents(self) -> List[str]:
         """List all registered sub-agent names."""
@@ -495,6 +502,29 @@ class Agent(Executable):
         """Get OpenAI-compatible tool definitions for registered tools."""
         return self.tool_manager.get_openai_tools()
 
+    def get_capabilities(self) -> Dict[str, bool]:
+        """
+        Get agent capabilities with safe fallback.
+        
+        Returns:
+            Dictionary of capability flags
+        """
+        try:
+            return {
+                "retrieval": getattr(self.config, 'enable_retrieval', False),
+                "planning": getattr(self.config, 'enable_planning', False),
+                "reasoning": getattr(self.config, 'enable_reasoning', False),
+                "reflection": getattr(self.config, 'enable_reflection', False)
+            }
+        except Exception as e:
+            logger.warning(f"Failed to get capabilities for agent '{self.name}': {e}")
+            return {
+                "retrieval": False,
+                "planning": False,
+                "reasoning": False,
+                "reflection": False
+            }
+
     # --- Knowledge Base Management ---
     async def register_knowledge_base(self, knowledge_base) -> None:
         """
@@ -522,16 +552,24 @@ class Agent(Executable):
         Returns:
             List of KB names
         """
-        # If agent has specific KBs registered, return those
-        if self._registered_knowledge_bases:
-            return self._registered_knowledge_bases
-        
-        # Otherwise return all global KBs
         try:
-            from ..knowledge.knowledge_base import KnowledgeBase
-            all_kbs = KnowledgeBase.list()
-            return [kb.name for kb in all_kbs]
-        except ImportError:
+            # If agent has specific KBs registered, return those
+            if self._registered_knowledge_bases:
+                return self._registered_knowledge_bases.copy()
+            
+            # Otherwise return all global KBs
+            try:
+                from ..knowledge.knowledge_base import KnowledgeBase
+                all_kbs = KnowledgeBase.list()
+                return [kb.name for kb in all_kbs if hasattr(kb, 'name')]
+            except ImportError:
+                logger.debug("KnowledgeBase module not available")
+                return []
+            except Exception as e:
+                logger.warning(f"Failed to retrieve global knowledge bases: {e}")
+                return []
+        except Exception as e:
+            logger.warning(f"Failed to list knowledge bases for agent '{self.name}': {e}")
             return []
 
     # --- Individual Capability Methods ---
@@ -764,8 +802,9 @@ class Agent(Executable):
         
         # Create minimal context if not provided
         if context is None:
+            tool_call_id = build_call_id("tool")
             context = ExecutionContext(
-                call_id=build_call_id("tool"),
+                call_id=tool_call_id,
                 parent_call_id=None,
                 root_call_id=None,
                 stream=True,
@@ -859,10 +898,7 @@ class Agent(Executable):
             llm_config["temperature"] = temperature_override
         
         # Validate required configuration keys exist
-        if "model" not in llm_config:
-            raise ValueError(f"Agent '{self.name}' missing required 'model' in llm_config. Check DEFAULT_AGENT_LLM_CONFIG in config.py")
-        if "temperature" not in llm_config:
-            raise ValueError(f"Agent '{self.name}' missing required 'temperature' in llm_config. Check DEFAULT_AGENT_LLM_CONFIG in config.py")
+        self._validate_llm_config(llm_config)
         
         # Create streaming chat completion with timeout (LLM service has its own retry)
         stream_generator = await asyncio.wait_for(
@@ -963,11 +999,11 @@ class Agent(Executable):
         
         # Remove only invalid tool calls (missing function name)
         invalid_ids = [
-            tc_id for tc_id, tc_data in tool_calls_buffer.items()
-            if not tc_data.get("function", {}).get("name")
+            tool_call_id for tool_call_id, tool_call_data in tool_calls_buffer.items()
+            if not tool_call_data.get("function", {}).get("name")
         ]
-        for tc_id in invalid_ids:
-            del tool_calls_buffer[tc_id]
+        for tool_call_id in invalid_ids:
+            del tool_calls_buffer[tool_call_id]
     
     async def _execute_tool_calls(self, 
                                  tool_calls: List[Dict[str, Any]], 
@@ -1001,7 +1037,12 @@ class Agent(Executable):
         tool_results = {}
         completed_tools = set()
         
+        # Track error information for final result
+        has_errors = False
+        error_details = []
+        
         async def execute_single_tool(tool_call):
+            nonlocal has_errors  # Allow modification of outer scope variable
             tool_name = tool_call["function"]["name"]
             tool_call_id = tool_call["id"]
             
@@ -1017,6 +1058,7 @@ class Agent(Executable):
                         # This prevents duplicate containers in the UI (tool wrapper + actual sub-agent)
                         async def execute_sub_agent_tool_with_retry():
                             tool_result = ""
+                            tool_had_error = False
                             
                             # Parse arguments for the sub-agent wrapper function
                             import json
@@ -1046,16 +1088,24 @@ class Agent(Executable):
                                         if final_result:
                                             tool_result = str(final_result)
                                     elif event.type == EventType.ERROR:
+                                        tool_had_error = True
                                         tool_result = f"Sub-agent tool {tool_name} failed with error (see event stream)"
+                                        # Track error for parent agent
+                                        has_errors = True
+                                        error_details.append({
+                                            "tool_name": tool_name,
+                                            "error_message": event.content.get("error_message", "Unknown error") if isinstance(event.content, dict) else str(event.content),
+                                            "error_type": event.content.get("error_type", "SubAgentToolError") if isinstance(event.content, dict) else "SubAgentToolError"
+                                        })
                                 else:
                                     # Handle raw result from wrapper (final yield)
                                     if event and str(event).strip():
                                         tool_result = str(event)
                             
-                            return tool_result
+                            return tool_result, tool_had_error
                         
                         # Execute with retry and timeout
-                        tool_result = await asyncio.wait_for(
+                        tool_result, tool_had_error = await asyncio.wait_for(
                             RetryManager.execute_with_retry(
                                 execute_sub_agent_tool_with_retry,
                                 self.tool_retry_config
@@ -1066,13 +1116,14 @@ class Agent(Executable):
                         tool_results[tool_call_id] = {
                             "tool_name": tool_name,
                             "result": tool_result,
-                            "success": True
+                            "success": not tool_had_error
                         }
                     
                     else:
                         # Regular tool execution (existing logic)
                         async def execute_tool_with_retry():
                             tool_result = ""
+                            tool_had_error = False
                             async for event in tool.run(
                                 input=tool_call["function"]["arguments"],
                                 call_id=tool_call_id,  # Use OpenAI's call ID directly
@@ -1092,12 +1143,20 @@ class Agent(Executable):
                                     if final_result:
                                         tool_result = str(final_result)
                                 elif event.type == EventType.ERROR:
+                                    tool_had_error = True
                                     tool_result = f"Tool {tool_name} failed with error (see event stream)"
+                                    # Track error for parent agent
+                                    has_errors = True
+                                    error_details.append({
+                                        "tool_name": tool_name,
+                                        "error_message": event.content.get("error_message", "Unknown error") if isinstance(event.content, dict) else str(event.content),
+                                        "error_type": event.content.get("error_type", "ToolError") if isinstance(event.content, dict) else "ToolError"
+                                    })
                             
-                            return tool_result
+                            return tool_result, tool_had_error
                         
                         # Execute with retry and timeout
-                        tool_result = await asyncio.wait_for(
+                        tool_result, tool_had_error = await asyncio.wait_for(
                             RetryManager.execute_with_retry(
                                 execute_tool_with_retry,
                                 self.tool_retry_config
@@ -1108,11 +1167,17 @@ class Agent(Executable):
                         tool_results[tool_call_id] = {
                             "tool_name": tool_name,
                             "result": tool_result,
-                            "success": True
+                            "success": not tool_had_error
                         }
                     
                 except Exception as e:
+                    has_errors = True
                     error_msg = f"Tool '{tool_name}' execution failed: {str(e)}"
+                    error_details.append({
+                        "tool_name": tool_name,
+                        "error_message": str(e),
+                        "error_type": type(e).__name__
+                    })
                     tool_results[tool_call_id] = {
                         "tool_name": tool_name,
                         "result": error_msg,
@@ -1132,6 +1197,7 @@ class Agent(Executable):
                     # Execute sub-agent with timeout and retry
                     async def execute_sub_agent_with_retry():
                         sub_agent_result = ""
+                        sub_agent_had_error = False
                         async for event in sub_agent.run(
                             input=tool_call["function"]["arguments"],  # Pass full JSON like tools for consistent start events
                             call_id=tool_call_id,  # Use OpenAI's call ID directly
@@ -1157,12 +1223,20 @@ class Agent(Executable):
                                 if final_result and isinstance(final_result, str):
                                     sub_agent_result = final_result
                             elif event.type == EventType.ERROR:
+                                sub_agent_had_error = True
                                 sub_agent_result = f"Sub-agent {tool_name} failed with error (see event stream)"
+                                # Track error for parent agent
+                                has_errors = True
+                                error_details.append({
+                                    "tool_name": tool_name,
+                                    "error_message": event.content.get("error_message", "Unknown error") if isinstance(event.content, dict) else str(event.content),
+                                    "error_type": event.content.get("error_type", "SubAgentError") if isinstance(event.content, dict) else "SubAgentError"
+                                })
                         
-                        return sub_agent_result
+                        return sub_agent_result, sub_agent_had_error
                     
                     # Execute with retry and timeout
-                    sub_agent_result = await asyncio.wait_for(
+                    sub_agent_result, sub_agent_had_error = await asyncio.wait_for(
                         RetryManager.execute_with_retry(
                             execute_sub_agent_with_retry,
                             self.tool_retry_config  # Use same config as tools
@@ -1173,11 +1247,17 @@ class Agent(Executable):
                     tool_results[tool_call_id] = {
                         "tool_name": tool_name,
                         "result": sub_agent_result,
-                        "success": True
+                        "success": not sub_agent_had_error
                     }
                     
                 except Exception as e:
+                    has_errors = True
                     error_msg = f"Sub-agent '{tool_name}' execution failed: {str(e)}"
+                    error_details.append({
+                        "tool_name": tool_name,
+                        "error_message": str(e),
+                        "error_type": type(e).__name__
+                    })
                     tool_results[tool_call_id] = {
                         "tool_name": tool_name,
                         "result": error_msg,
@@ -1186,7 +1266,13 @@ class Agent(Executable):
             
             else:
                 # Unknown tool
+                has_errors = True
                 error_msg = f"Unknown tool or sub-agent: {tool_name}"
+                error_details.append({
+                    "tool_name": tool_name,
+                    "error_message": error_msg,
+                    "error_type": "UnknownToolError"
+                })
                 tool_results[tool_call_id] = {
                     "tool_name": tool_name,
                     "result": error_msg,
@@ -1212,17 +1298,33 @@ class Agent(Executable):
         
         # Process results and add to conversation history
         for tool_call in tool_calls:
-            tc_id = tool_call["id"]
-            result = tool_results.get(tc_id)
+            tool_call_id = tool_call["id"]
+            result = tool_results.get(tool_call_id)
             if result:
                 # Use the same serialization utility as regular tools
                 content_for_history = serialize_tool_result(result["result"], result["tool_name"])
                 
+                # Add tool result to conversation history
                 context.conversation_history.append({
                     "role": MessageRole.TOOL,
-                    "tool_call_id": tc_id,
+                    "tool_call_id": tool_call_id,
+                    "name": result["tool_name"],
                     "content": content_for_history
                 })
+        
+        # Store error information in context for final result
+        if has_errors:
+            # Simple approach: Emit an ERROR event for the parent container
+            # This will automatically trigger the frontend error badge system
+            error_summary = f"{len(error_details)} tool(s) failed"
+            yield Event.error(
+                call_id=context.call_id,
+                error_message=error_summary,
+                error_type="NestedToolError",
+                parent_call_id=context.parent_call_id,
+                root_call_id=context.root_call_id,
+                metadata=context.metadata
+            )
         
         # Use sophisticated memory management instead of simple slicing
         from .conversation_memory import ConversationMemoryManager, MemoryConfig
@@ -1436,9 +1538,9 @@ class Agent(Executable):
                 })
                 
                 # 4. POST-RESPONSE REFLECTION
-                reflection_result = None  # Initialize to avoid UnboundLocalError
                 if effective_enable_reflection and reflection_attempts < max_reflection_attempts:
                     reflection_attempts += 1
+                    reflection_result = None
                     
                     # Create call ID for reflection capability
                     reflection_call_id = build_call_id("reflection")
@@ -1450,20 +1552,20 @@ class Agent(Executable):
                             event.call_id == reflection_call_id and
                             isinstance(event.content, dict)):
                             reflection_result = event.content
-                
-                # Check if response is adequate (only if reflection ran)
-                if reflection_result and not reflection_result.get("adequate", True):
-                    # Response is inadequate, add critique for next turn
-                    critique = reflection_result.get("critique", "")
-                    if critique:
-                        # Use proper refinement prompt from config
-                        from framework.prompts.system_prompts import DEFAULT_REFINEMENT_PROMPT
-                        refinement_message = DEFAULT_REFINEMENT_PROMPT.format(critique=critique)
-                        context.conversation_history.append({
-                            "role": MessageRole.SYSTEM,
-                            "content": refinement_message
-                        })
-                    continue  # Another turn
+                    
+                    # Check if response is inadequate and needs refinement
+                    if reflection_result and not reflection_result.get("adequate", True):
+                        # Response is inadequate, add critique for next turn
+                        critique = reflection_result.get("critique", "")
+                        if critique:
+                            # Use proper refinement prompt from config
+                            from framework.prompts.system_prompts import DEFAULT_REFINEMENT_PROMPT
+                            refinement_message = DEFAULT_REFINEMENT_PROMPT.format(critique=critique)
+                            context.conversation_history.append({
+                                "role": MessageRole.SYSTEM,
+                                "content": refinement_message
+                            })
+                        continue  # Another turn
                 
                 # Response is adequate or max reflection attempts reached
                 break
@@ -1485,38 +1587,13 @@ class Agent(Executable):
         """
         base_dict = super().to_dict()
         
-        # Safely get counts
-        try:
-            tool_count = len(self.list_tools())
-        except Exception:
-            tool_count = 0
-            
-        try:
-            sub_agent_count = len(self.list_sub_agents())
-        except Exception:
-            sub_agent_count = 0
-            
-        try:
-            kb_count = len(self.list_knowledge_bases())
-        except Exception:
-            kb_count = 0
+        # Get counts using safe methods
+        tool_count = len(self.list_tools())
+        sub_agent_count = len(self.list_sub_agents())
+        kb_count = len(self.list_knowledge_bases())
         
-        # Get capabilities from config
-        capabilities = {}
-        try:
-            capabilities = {
-                "retrieval": getattr(self.config, 'enable_retrieval', False),
-                "planning": getattr(self.config, 'enable_planning', False),
-                "reasoning": getattr(self.config, 'enable_reasoning', False),
-                "reflection": getattr(self.config, 'enable_reflection', False)
-            }
-        except Exception:
-            capabilities = {
-                "retrieval": False,
-                "planning": False,
-                "reasoning": False,
-                "reflection": False
-            }
+        # Get capabilities using safe method
+        capabilities = self.get_capabilities()
         
         return {
             **base_dict,

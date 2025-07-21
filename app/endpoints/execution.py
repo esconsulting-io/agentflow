@@ -1,13 +1,12 @@
 """
 Agent Execution Endpoints.
 
-This module contains endpoints for executing agents, tools, and sub-agents:
-- POST /chat - Execute agents with full control over streaming/verbose behavior
-- POST /tools/{tool_name}/run - Execute tools directly
-- POST /subagents/{sub_name}/run - Execute sub-agents directly
-- POST /call_tool/{tool_name} - Call tools directly
-- POST /call_subagent/{sub_name} - Call sub-agents directly
+This module contains endpoints for executing agents, tools, and sub-agents
 """
+
+import json
+from contextlib import contextmanager
+from typing import Dict, Any, List
 
 from fastapi import APIRouter, HTTPException, Path
 
@@ -27,6 +26,41 @@ from .shared import (
 
 # Create router
 router = APIRouter(prefix="/agent", tags=["agent-execution"])
+
+# Constants
+IMAGE_FILE_TYPES = {FileType.JPG.value, FileType.JPEG.value, FileType.PNG.value, FileType.WEBP.value}
+
+# =============================================================================
+# HELPER FUNCTIONS
+# =============================================================================
+
+@contextmanager
+def temporary_capability_overrides(target_config, capability_overrides: Dict[str, Any]):
+    """Context manager to temporarily apply capability overrides and restore them."""
+    original_config = {}
+    
+    # Apply overrides
+    for capability, value in capability_overrides.items():
+        if hasattr(target_config, capability):
+            original_config[capability] = getattr(target_config, capability)
+            setattr(target_config, capability, value)
+    
+    try:
+        yield
+    finally:
+        # Restore original values
+        for capability, original_value in original_config.items():
+            setattr(target_config, capability, original_value)
+
+def extract_text_parts_from_vision_content(vision_content: List[Dict[str, Any]]) -> str:
+    """Extract text parts from vision content and join them."""
+    text_parts = [
+        part["text"] for part in vision_content 
+        if isinstance(part, dict) and part.get("type") == "text"
+    ]
+    return "\n".join(text_parts)
+
+
 
 # =============================================================================
 # AGENT EXECUTION
@@ -48,7 +82,7 @@ async def chat_with_agent(
         enhanced_message = request.message
         conversation_history = request.conversation_history or []
         has_images = False
-        vision_message_parts = None  # Initialize to avoid UnboundLocalError
+        vision_message_parts = None
         
         if request.attachment_ids:
             # Get file contents
@@ -61,7 +95,7 @@ async def chat_with_agent(
                     # Check if this attachment is an image
                     metadata = file_content.get("metadata", {})
                     file_type = metadata.get("file_type", "")
-                    if file_type in [FileType.JPG.value, FileType.JPEG.value, FileType.PNG.value, FileType.WEBP.value]:
+                    if file_type in IMAGE_FILE_TYPES:
                         has_images = True
                         logger.debug(f"Detected image attachment: {file_id}")
                 else:
@@ -100,7 +134,7 @@ async def chat_with_agent(
                 request.message, 
                 file_contents, 
                 using_vision_model,
-                request.image_detail or "auto"  # Use request image_detail or default to auto
+                request.image_detail or "auto"
             )
             
             # Handle different content types
@@ -113,21 +147,14 @@ async def chat_with_agent(
                 vision_message_parts = enhanced_content
                 
                 # Extract text parts only for token counting and display
-                text_parts = [
-                    part["text"] for part in enhanced_content 
-                    if isinstance(part, dict) and part.get("type") == "text"
-                ]
-                enhanced_message = "\n".join(text_parts)
+                enhanced_message = extract_text_parts_from_vision_content(enhanced_content)
                 
                 # Add a note about image attachments for display
                 if has_images:
                     enhanced_message += "\n\n[Note: This message includes image attachments that will be processed by the vision model]"
             
-            # For token counting, use the text content
-            token_count_text = enhanced_message
-            
             # Simple token validation
-            total_tokens = default_token_counter.count_tokens(token_count_text)
+            total_tokens = default_token_counter.count_tokens(enhanced_message)
             if total_tokens > 100_000:
                 raise HTTPException(
                     status_code=400,
@@ -155,15 +182,8 @@ async def chat_with_agent(
         
         # Extract capability overrides and apply them temporarily
         capability_overrides = build_capability_overrides(request)
-        original_config = {}
         
-        # Temporarily override agent capabilities
-        for capability, value in capability_overrides.items():
-            if hasattr(agent.config, capability):
-                original_config[capability] = getattr(agent.config, capability)
-                setattr(agent.config, capability, value)
-        
-        try:
+        with temporary_capability_overrides(agent.config, capability_overrides):
             # Execute the agent with appropriate message format
             if vision_message_parts:
                 # For vision content, add the multimodal user message to conversation history
@@ -174,11 +194,7 @@ async def chat_with_agent(
                 })
                 
                 # Pass the text portion as input (agent won't duplicate since user message already exists)
-                text_parts = [
-                    part["text"] for part in vision_message_parts 
-                    if isinstance(part, dict) and part.get("type") == "text"
-                ]
-                text_input = "\n".join(text_parts) or "Analyze the provided image"
+                text_input = extract_text_parts_from_vision_content(vision_message_parts) or "Analyze the provided image"
                 
                 event_generator = agent.run(
                     input=text_input,
@@ -207,14 +223,8 @@ async def chat_with_agent(
             else:
                 events = await collect_events_to_json(event_generator)
                 return {"events": events}
-            
-        finally:
-            # Restore original configuration
-            for capability, original_value in original_config.items():
-                setattr(agent.config, capability, original_value)
-        
+    
     except HTTPException:
-        # Re-raise HTTP exceptions
         raise
     except Exception as e:
         logger.error(f"Error chatting with agent: {e}")
@@ -224,27 +234,26 @@ async def chat_with_agent(
 # TOOL EXECUTION
 # =============================================================================
 
-@router.post("/{agent_id}/tools/{tool_identifier}/run")
+@router.post("/{agent_id}/tools/{tool_id}/run")
 async def run_tool_directly(
     request: ToolCallRequest,
     agent_id: str = Path(..., description="The agent ID"),
-    tool_identifier: str = Path(..., description="The tool ID or name")
+    tool_id: str = Path(..., description="The tool ID or name")
 ):
     """Run a tool directly with the given arguments."""
     try:
         agent = get_agent_by_id(agent_id)
         
         # Find the tool using either ID or name
-        tool = agent.tool_manager.get_tool_by_identifier(tool_identifier)
+        tool = agent.tool_manager.get_tool_by_identifier(tool_id)
         
         if not tool:
-            raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
+            raise HTTPException(status_code=404, detail=f"Tool '{tool_id}' not found")
         
         # Extract client IDs
         conversation_id, message_id = extract_client_ids(request)
         
         # Execute the tool using the Executable protocol
-        import json
         event_generator = tool.run(
             input=json.dumps(request.arguments),
             conversation_id=conversation_id,
@@ -262,41 +271,41 @@ async def run_tool_directly(
             result = "Tool execution completed"
         
         return {"result": result}
-        
+    
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Error running tool: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
-@router.post("/{agent_id}/call_tool/{tool_identifier}")
+@router.post("/{agent_id}/call_tool/{tool_id}")
 async def call_tool_directly(
     request: ToolCallRequest,
     agent_id: str = Path(..., description="The agent ID"),
-    tool_identifier: str = Path(..., description="The tool ID or name")
+    tool_id: str = Path(..., description="The tool ID or name")
 ):
     """Call a tool directly (alias for run_tool_directly)."""
-    return await run_tool_directly(request, agent_id, tool_identifier)
+    return await run_tool_directly(request, agent_id, tool_id)
 
 # =============================================================================
 # SUB-AGENT EXECUTION
 # =============================================================================
 
-@router.post("/{agent_id}/subagents/{subagent_identifier}/run")
+@router.post("/{agent_id}/subagents/{subagent_id}/run")
 async def run_sub_agent_directly(
     request: SubAgentCallRequest,
     agent_id: str = Path(..., description="The agent ID"),
-    subagent_identifier: str = Path(..., description="The sub-agent ID or name")
+    subagent_id: str = Path(..., description="The sub-agent ID or name")
 ):
     """Run a sub-agent directly with the given message."""
     try:
         agent = get_agent_by_id(agent_id)
         
         # Find the sub-agent using either ID or name
-        sub_agent = agent.get_sub_agent_by_identifier(subagent_identifier)
+        sub_agent = agent.get_sub_agent_by_identifier(subagent_id)
         
         if not sub_agent:
-            raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_identifier}' not found")
+            raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
         
         # Extract client IDs
         conversation_id, message_id = extract_client_ids(request)
@@ -320,15 +329,8 @@ async def run_sub_agent_directly(
         
         # Extract capability overrides and apply them temporarily
         capability_overrides = build_capability_overrides(request)
-        original_config = {}
         
-        # Temporarily override sub-agent capabilities
-        for capability, value in capability_overrides.items():
-            if hasattr(sub_agent.config, capability):
-                original_config[capability] = getattr(sub_agent.config, capability)
-                setattr(sub_agent.config, capability, value)
-        
-        try:
+        with temporary_capability_overrides(sub_agent.config, capability_overrides):
             # Execute the sub-agent
             event_generator = sub_agent.run(
                 input=request.message,
@@ -337,25 +339,21 @@ async def run_sub_agent_directly(
                 conversation_history=request.conversation_history or [],
                 **kwargs
             )
-        finally:
-            # Restore original configuration
-            for capability, original_value in original_config.items():
-                setattr(sub_agent.config, capability, original_value)
         
         # Return streaming response
         return create_event_stream_response(event_generator)
-        
+    
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Error running sub-agent: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
-@router.post("/{agent_id}/call_subagent/{subagent_identifier}")
+@router.post("/{agent_id}/call_subagent/{subagent_id}")
 async def call_sub_agent_directly(
     request: SubAgentCallRequest,
     agent_id: str = Path(..., description="The agent ID"),
-    subagent_identifier: str = Path(..., description="The sub-agent ID or name")
+    subagent_id: str = Path(..., description="The sub-agent ID or name")
 ):
     """Call a sub-agent directly (alias for run_sub_agent_directly)."""
-    return await run_sub_agent_directly(request, agent_id, subagent_identifier) 
+    return await run_sub_agent_directly(request, agent_id, subagent_id) 

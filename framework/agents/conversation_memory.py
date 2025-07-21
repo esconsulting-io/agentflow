@@ -5,11 +5,12 @@ This module provides sophisticated conversation history management for agents,
 including smart pruning, context preservation, summarization, and configurable limits.
 """
 
-from typing import List, Dict, Any, Optional, Tuple, Union
+from typing import List, Dict, Any, Optional, Tuple
 from dataclasses import dataclass
 from abc import ABC, abstractmethod
 import asyncio
 from ..models.enums import MessageRole
+from ..prompts.system_prompts import DEFAULT_CONVERSATION_SUMMARY_PROMPT
 
 
 @dataclass
@@ -32,8 +33,8 @@ class MemoryConfig:
     # Summarization settings
     enable_summarization: bool = True  # Enable LLM-based summarization
     summary_max_tokens: int = 500  # Maximum tokens for summary content
-    human_prefix: str = "Human"  # Prefix for human messages in summaries
-    ai_prefix: str = "AI"  # Prefix for AI messages in summaries
+    human_prefix: str = MessageRole.USER.value  # Prefix for human messages in summaries
+    ai_prefix: str = MessageRole.ASSISTANT.value  # Prefix for AI messages in summaries
 
 
 class TokenCounter(ABC):
@@ -122,27 +123,10 @@ class SummarizerMixin:
     
     def _get_summary_prompt(self, existing_summary: str, new_lines: str) -> str:
         """Generate the summarization prompt (based on LangChain's approach)."""
-        return f"""Progressively summarize the lines of conversation provided, adding onto the previous summary returning a new summary.
-
-EXAMPLE
-Current summary:
-The human asks what the AI thinks of artificial intelligence. The AI thinks artificial intelligence is a force for good.
-
-New lines of conversation:
-Human: Why do you think artificial intelligence is a force for good?
-AI: Because artificial intelligence will help humans reach their full potential.
-
-New summary:
-The human asks what the AI thinks of artificial intelligence. The AI thinks artificial intelligence is a force for good because it will help humans reach their full potential.
-END OF EXAMPLE
-
-Current summary:
-{existing_summary}
-
-New lines of conversation:
-{new_lines}
-
-New summary:"""
+        return DEFAULT_CONVERSATION_SUMMARY_PROMPT.format(
+            existing_summary=existing_summary,
+            new_lines=new_lines
+        )
     
     def predict_new_summary(self, messages: List[Dict[str, Any]], existing_summary: str) -> str:
         """Generate a new summary from messages and existing summary."""
@@ -536,26 +520,6 @@ class ConversationMemoryManager(SummarizerMixin):
         managed_history = self._ensure_tool_call_consistency(managed_history)
         
         return managed_history
-    
-    def _normalize_role(self, role: Any) -> MessageRole:
-        """Normalize role to MessageRole enum."""
-        if isinstance(role, MessageRole):
-            return role
-        elif isinstance(role, str):
-            try:
-                return MessageRole(role.lower())
-            except ValueError:
-                # Handle legacy role names
-                role_mapping = {
-                    "user": MessageRole.USER,
-                    "assistant": MessageRole.ASSISTANT,
-                    "system": MessageRole.SYSTEM,
-                    "tool": MessageRole.TOOL,
-                    "function": MessageRole.TOOL  # Legacy
-                }
-                return role_mapping.get(role.lower(), MessageRole.USER)
-        else:
-            return MessageRole.USER
     
     def _reduce_tool_call_bloat(self, messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """

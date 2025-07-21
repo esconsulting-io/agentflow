@@ -16,13 +16,16 @@ import time
 import asyncio
 from abc import ABC, abstractmethod
 from datetime import datetime
-from typing import Any, Dict, List, Optional, AsyncGenerator, AsyncIterator, Union
+from typing import Any, Dict, List, Optional, AsyncGenerator, AsyncIterator
 from enum import Enum
 
 from .enums import ExecutionType
 
 # Import cancellation utilities - we'll handle missing module later if needed
 from ..cancellation import register_call, deregister_call, OperationCancelled
+
+# Constants
+DEFAULT_TIMEOUT_SECONDS = 300  # 5 minutes default timeout
 
 class EventType(str, Enum):
     """Core event types for execution streaming."""
@@ -69,6 +72,9 @@ class ExecutionContext:
             "llm_calls": 0,
             "models_used": set()
         }
+        
+        # Custom metrics for storing additional execution information
+        self.custom_metrics = {}
     
     def add_llm_metrics(self, input_tokens: int, output_tokens: int, cost: float, model: str):
         """Add LLM usage metrics to the execution context."""
@@ -89,6 +95,14 @@ class ExecutionContext:
             "llm_calls": self.metrics_collector["llm_calls"],
             "models_used": list(self.metrics_collector["models_used"])
         }
+    
+    def add_custom_metric(self, key: str, value: Any):
+        """Add a custom metric to the execution context."""
+        self.custom_metrics[key] = value
+    
+    def get_custom_metrics(self) -> Dict[str, Any]:
+        """Get all custom metrics from the execution context."""
+        return self.custom_metrics
 
 class ExecutionMetrics:
     """Comprehensive metrics for execution performance and LLM usage."""
@@ -301,7 +315,7 @@ class Executable(ABC):
         self.icon = icon or getattr(self.__class__, '_default_icon', None)
         
         self.verbose = verbose
-        self.timeout = timeout or 300  # 5 minutes default
+        self.timeout = timeout or DEFAULT_TIMEOUT_SECONDS  # 5 minutes default
         self.enable_metrics = enable_metrics
         
         # Simple metrics tracking
@@ -453,7 +467,7 @@ class Executable(ABC):
             # Update metrics
             self.success_count += 1
             
-        except OperationCancelled as e:
+        except OperationCancelled:
             success = False
             final_result = None
             self.error_count += 1

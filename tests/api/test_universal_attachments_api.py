@@ -126,7 +126,7 @@ def test_universal_file_listing():
         return False
 
 
-def test_universal_file_details(file_id: str):
+def _test_universal_file_details(file_id: str):
     """Test universal file details endpoint"""
     print(f"\n🧪 Testing universal file details for {file_id}...")
     
@@ -153,7 +153,7 @@ def test_universal_file_details(file_id: str):
         return False
 
 
-def test_universal_file_content(file_id: str):
+def _test_universal_file_content(file_id: str):
     """Test universal file content endpoint"""
     print(f"\n🧪 Testing universal file content for {file_id}...")
     
@@ -178,7 +178,7 @@ def test_universal_file_content(file_id: str):
         return False
 
 
-def test_universal_file_download(file_id: str):
+def _test_universal_file_download(file_id: str):
     """Test universal file download endpoint"""
     print(f"\n🧪 Testing universal file download for {file_id}...")
     
@@ -370,7 +370,7 @@ def test_universal_backward_compatibility():
         return False
 
 
-def test_universal_cleanup(file_id: str):
+def _test_universal_cleanup(file_id: str):
     """Test universal file deletion"""
     print(f"\n🧪 Testing universal file cleanup for {file_id}...")
     
@@ -441,10 +441,10 @@ def test_universal_attachments_api_suite():
     # Run tests that require a file ID
     if test_file_id:
         file_dependent_tests = [
-            ("File Details", lambda: test_universal_file_details(test_file_id)),
-            ("File Content", lambda: test_universal_file_content(test_file_id)),
-            ("File Download", lambda: test_universal_file_download(test_file_id)),
-            ("File Cleanup", lambda: test_universal_cleanup(test_file_id))
+            ("File Details", lambda: _test_universal_file_details(test_file_id)),
+            ("File Content", lambda: _test_universal_file_content(test_file_id)),
+            ("File Download", lambda: _test_universal_file_download(test_file_id)),
+            ("File Cleanup", lambda: _test_universal_cleanup(test_file_id))
         ]
         
         for test_name, test_func in file_dependent_tests:
