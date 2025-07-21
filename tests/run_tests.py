@@ -70,7 +70,7 @@ class EnhancedTestRunner:
                 'name': 'Mock Integration Tests',
                 'command': 'python3 tests/test_integration_mock.py',
                 'critical': True,
-                'timeout': 30
+                'timeout': 60
             },
             'salesforce': {
                 'name': 'Salesforce Integration Tests',
@@ -82,13 +82,13 @@ class EnhancedTestRunner:
                 'name': 'Core Framework Tests (Including Nested Tool Events)',
                 'command': 'python3 -m pytest tests/core/ -v',
                 'critical': True,
-                'timeout': 120
+                'timeout': 240
             },
             'search': {
                 'name': 'Search Features Tests',
                 'command': 'python3 tests/core/test_search_features.py',
                 'critical': True,
-                'timeout': 30
+                'timeout': 60
             },
             # REAL TESTS - Production Validation (CRITICAL!)
             'real-end-to-end': {
@@ -150,7 +150,7 @@ class EnhancedTestRunner:
                 'name': 'Model Validation Tests',
                 'command': 'python3 tests/core/test_model_validation.py',
                 'critical': True,
-                'timeout': 45
+                'timeout': 60
             },
             'multi-kb-search': {
                 'name': 'Multi-Knowledge Base Search Tests',

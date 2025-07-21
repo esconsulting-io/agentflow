@@ -84,8 +84,8 @@ async def list_knowledge_bases():
             agents_using = []
             agent_access = []
             try:
-                from framework.registry import agent_registry
-                for agent_id, agent in agent_registry.items():
+                from main import agent_registry
+                for agent_id, agent in agent_registry.list_all():
                     # Check if agent has knowledge_bases attribute and the KB is in it
                     if hasattr(agent, 'knowledge_bases') and getattr(agent, 'knowledge_bases', None):
                         kb_list = getattr(agent, 'knowledge_bases', [])
@@ -160,8 +160,8 @@ async def get_knowledge_base(id: str = Path(...)):
         agents_using = []
         agent_access = []
         try:
-            from framework.registry import agent_registry
-            for agent_id, agent in agent_registry.items():
+            from main import agent_registry
+            for agent_id, agent in agent_registry.list_all():
                 # Check if agent has knowledge_bases attribute and the KB is in it
                 if hasattr(agent, 'knowledge_bases') and getattr(agent, 'knowledge_bases', None):
                     kb_list = getattr(agent, 'knowledge_bases', [])

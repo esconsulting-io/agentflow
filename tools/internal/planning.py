@@ -38,19 +38,21 @@ async def planning(
     # Resolve target agent
     # -----------------------------------------------------------------------------
     # Registry and settings import
-    from framework.registry import agent_registry
+    from main import agent_registry
     from config.settings import settings
 
     # Attempt to resolve the agent explicitly specified in the call (if any)
     agent = agent_registry.get(agent_name) if agent_name else None
 
     # Fallback 1 → MASTER_AGENT_NAME from settings (allows env override)
-    if not agent and settings and settings.MASTER_AGENT_NAME in agent_registry:
+    if not agent and settings and settings.MASTER_AGENT_NAME:
         agent = agent_registry.get(settings.MASTER_AGENT_NAME)
 
     # Fallback 2 → If exactly one agent is registered, use that (helpful in unit tests or minimal setups)
     if not agent and len(agent_registry) == 1:
-        agent = next(iter(agent_registry.values()))
+        all_agents = agent_registry.list_all()
+        if all_agents:
+            agent = all_agents[0][1]  # Get the agent from (id, agent) tuple
 
     # Abort if we still don't have an agent reference
     # Note: Capability enable/disable settings only affect automatic execution in

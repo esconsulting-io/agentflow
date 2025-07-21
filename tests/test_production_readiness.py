@@ -30,6 +30,10 @@ from enum import Enum
 import logging
 from datetime import datetime
 
+# Load environment variables from .env file
+from dotenv import load_dotenv
+load_dotenv()
+
 # Add parent directory to path for imports
 current_dir = os.path.dirname(os.path.abspath(__file__))
 parent_dir = os.path.dirname(current_dir)
@@ -96,7 +100,7 @@ class ProductionReadinessValidator:
     def cleanup_test_agents(self):
         """Clean up agents created during testing to prevent interference with other tests."""
         try:
-            from framework.registry import agent_registry
+            from main import agent_registry
             
             # Clear the entire registry to ensure clean state
             agent_registry.clear()

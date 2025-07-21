@@ -8,9 +8,9 @@ logger = get_logger()
 @agent(
     name="MasterAgent",
     description="The primary agent that orchestrates and coordinates with specialized sub-agents",
-    enable_planning=True,
-    enable_reasoning=True,
-    enable_reflection=True,
+    enable_planning=False,
+    enable_reasoning=False,
+    enable_reflection=False,
     icon="sparkles",
     # knowledge_bases=[
     #     {

@@ -1,47 +1,42 @@
 #!/usr/bin/env python3
 """
-Fast Real OpenAI Integration Tests
+REAL OpenAI Integration Tests - Critical API Validation
 
-This is an optimized version of the comprehensive real OpenAI integration tests
-that focuses on the most critical functionality while reducing execution time.
+This module contains tests that validate the REAL OpenAI integration functionality:
+- Direct OpenAI API calls through our framework
+- Agent conversations with real OpenAI responses  
+- Tool execution with real LLM function calling
+- Complete end-to-end workflow validation
 
-Key Optimizations:
-1. Reduced test count from 22 to 8 core tests
-2. Simplified test scenarios to focus on critical paths
-3. Reduced API calls per test
-4. Streamlined validation logic
-5. Faster timeout configurations
+🚨 CRITICAL: These tests use REAL OpenAI API services and MUST be allowed to fail
+when there are actual issues. The purpose is to catch real problems, not pass tests.
 
-Critical Tests Covered:
-1. Basic conversation handling
-2. Tool calling functionality  
-3. Streaming modes
-4. Error handling
-5. Agent capabilities
-6. Parameter validation
-7. Complex integration
-8. Performance validation
-
-Execution Time: ~2-3 minutes (vs 5+ minutes for full suite)
+Requirements:
+- OPENAI_API_KEY environment variable
+- Active internet connection
+- Sufficient OpenAI API quota
 """
 
 import asyncio
 import json
-import time
 import os
-from typing import AsyncIterator, List, Dict, Any, Optional, Union, Literal
-from dataclasses import dataclass
-from enum import Enum
-import uuid
+import sys
+import time
+from typing import List, Dict, Any, Optional, Literal
+
+# Load environment variables from .env file
+from dotenv import load_dotenv
+load_dotenv()
 
 # Add parent directory to path for imports
-import sys
 current_dir = os.path.dirname(os.path.abspath(__file__))
-parent_dir = os.path.dirname(current_dir)  # Go up one level to reach agentflow root
+parent_dir = os.path.dirname(current_dir)
 if parent_dir not in sys.path:
     sys.path.insert(0, parent_dir)
 
-# Framework imports
+# Core imports after environment setup
+from openai import AsyncOpenAI
+from framework.llm.llm_service import OpenAICompletionService
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.tools.tool import Tool
@@ -50,6 +45,12 @@ from framework.decorators.tool import tool
 from framework.decorators.sub_agent import sub_agent
 from framework.models.executable import Event, EventType
 from framework.services import ServiceRegistry
+from tests.utils.mock_services import MockLLMService
+
+print(f"🚀 Fast Real OpenAI Integration Tests")
+print("=" * 60)
+print("🎯 Optimized for speed while maintaining quality")
+print("⚡ Expected execution time: 2-3 minutes")
 
 # ========================================
 # FAST TEST CONFIGURATION
@@ -666,7 +667,7 @@ def cleanup_test_environment():
         ServiceRegistry.clear()
         
         # Clear agent registry
-        from framework.registry import agent_registry
+        from main import agent_registry
         agent_registry.clear()
         
         print("🧹 Test environment cleaned up successfully")

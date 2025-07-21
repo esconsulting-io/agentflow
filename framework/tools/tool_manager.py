@@ -90,12 +90,12 @@ class ToolManager:
 
     def list_agents(self, format: str = "internal") -> list[Any]:
         """Lists available sub-agents from the agent registry."""
-        from framework.registry import agent_registry
+        from main import agent_registry
         
         # Get all agents except the current one
         sub_agents = [
-            agent for name, agent in agent_registry.items()
-            if name != self.agent_name
+            agent for agent_id, agent in agent_registry.list_all()
+            if agent.name != self.agent_name
         ]
         
         if format == "internal":

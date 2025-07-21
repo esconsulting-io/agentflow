@@ -176,6 +176,8 @@ class ToolCallRequest(BaseModel):
     arguments: Dict[str, Any]
     conversation_id: str  # Required for conversation tracking
     message_id: str       # Required for message tracking
+    conversation_history: Optional[List[Dict[str, Any]]] = None
+    stream: bool = True
 
 class SubAgentCallRequest(BaseAgentRequest):
     """Request model for calling sub-agents directly."""

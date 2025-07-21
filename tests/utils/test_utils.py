@@ -476,11 +476,12 @@ class TestServiceFactory:
     @staticmethod
     def setup_test_environment():
         """Initialize all required services for testing."""
-        # Clear any existing services
+        # Clear any services that might have been registered
+        from framework.services import ServiceRegistry
         ServiceRegistry.clear()
         
         # Clear agent registry for clean state
-        from framework.registry import agent_registry
+        from main import agent_registry
         agent_registry.clear()
         
         # Register required services

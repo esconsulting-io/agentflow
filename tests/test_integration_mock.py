@@ -1254,7 +1254,7 @@ def cleanup_test_environment():
         ServiceRegistry.clear()
         
         # Clear agent registry
-        from framework.registry import agent_registry
+        from main import agent_registry
         agent_registry.clear()
         
         print("🧹 Test environment cleaned up successfully")

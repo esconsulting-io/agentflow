@@ -32,7 +32,7 @@ def _detect_tool_type(tool_name: str, agent_instance: Optional[Any] = None) -> s
         
         # Fallback: check global agent registry for MasterAgent
         try:
-            from framework.registry import agent_registry
+            from main import agent_registry
             master_agent = agent_registry.get("MasterAgent")
             if master_agent and hasattr(master_agent, 'tool_manager'):
                 tool_instance = master_agent.tool_manager.get_tool(tool_name)

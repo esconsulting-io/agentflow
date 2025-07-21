@@ -188,10 +188,10 @@ class Agent(Executable):
             
             # Simple mapping of capability names to their tool instances
             capability_map = {
-                'retrieval': retrieval._tool,
-                'planning': planning._tool, 
-                'reasoning': reasoning._tool,
-                'reflection': reflection._tool
+                'retrieval': retrieval.retrieval._tool,
+                'planning': planning.planning._tool, 
+                'reasoning': reasoning.reasoning._tool,
+                'reflection': reflection.reflection._tool
             }
             
             # Register each enabled capability

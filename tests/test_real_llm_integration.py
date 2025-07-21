@@ -21,6 +21,10 @@ import time
 from typing import List, Dict, Any, Optional
 from dataclasses import dataclass
 
+# Load environment variables from .env file
+from dotenv import load_dotenv
+load_dotenv()
+
 # Add parent directory to path for imports
 current_dir = os.path.dirname(os.path.abspath(__file__))
 parent_dir = os.path.dirname(current_dir)

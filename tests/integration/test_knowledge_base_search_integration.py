@@ -17,6 +17,10 @@ import httpx
 from pathlib import Path
 from typing import List, Dict, Any
 
+# Load environment variables for any real API testing
+from dotenv import load_dotenv
+load_dotenv()
+
 # Add agentflow root to path
 current_dir = Path(__file__).parent
 agentflow_root = current_dir.parent.parent

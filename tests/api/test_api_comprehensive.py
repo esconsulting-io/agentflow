@@ -38,6 +38,18 @@ from enum import Enum
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
+# Load environment variables from .env file
+from dotenv import load_dotenv
+load_dotenv()
+
+# Add path for imports
+import sys
+import os
+current_dir = os.path.dirname(os.path.abspath(__file__))
+parent_dir = os.path.dirname(os.path.dirname(current_dir))
+if parent_dir not in sys.path:
+    sys.path.insert(0, parent_dir)
+
 # Test configuration
 TEST_CONFIG = {
     "base_url": "http://localhost:8000",
@@ -49,15 +61,6 @@ TEST_CONFIG = {
     "retry_attempts": 3,
     "retry_delay": 1.0
 }
-
-print(f"🚀 Comprehensive API Endpoints Test Suite")
-print(f"═" * 80)
-print(f"🔧 Test Configuration:")
-print(f"   Base URL: {TEST_CONFIG['base_url']}")
-print(f"   Request Timeout: {TEST_CONFIG['request_timeout']}s")
-print(f"   Verbose Output: {'✅ Enabled' if TEST_CONFIG['verbose_output'] else '❌ Disabled'}")
-print(f"   Performance Threshold: {TEST_CONFIG['performance_threshold_ms']}ms")
-print(f"   Max Concurrent Requests: {TEST_CONFIG['max_concurrent_requests']}")
 
 # ========================================
 # TEST UTILITIES AND HELPERS

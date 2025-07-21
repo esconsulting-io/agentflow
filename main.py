@@ -147,6 +147,10 @@ class AgentRegistry:
         agent_id = self._name_to_id.get(agent_name)
         return self._agents.get(agent_id) if agent_id else None
     
+    def get(self, agent_name: str) -> Optional[Agent]:
+        """Get agent by name (alias for get_by_name for backward compatibility)."""
+        return self.get_by_name(agent_name)
+    
     def get_id_by_name(self, agent_name: str) -> Optional[str]:
         """Get agent ID by name."""
         return self._name_to_id.get(agent_name)

@@ -10,17 +10,15 @@ This module contains endpoints for executing agents, tools, and sub-agents:
 """
 
 from fastapi import APIRouter, HTTPException, Path
-from typing import Optional
 
 from framework.attachments import get_attachment_content
-from framework.prompts import format_file_attachments, format_single_file_attachment, estimate_attachment_tokens
 from framework.llm.token_counter import default_token_counter
 from framework.vision import (
     supports_vision_model,
     get_default_vision_model,
     create_vision_message
 )
-from framework.models.enums import SupportedModel, FileType
+from framework.models.enums import FileType
 from .shared import (
     BaseAgentRequest, ToolCallRequest, SubAgentCallRequest,
     get_agent_by_id, extract_client_ids, build_execution_kwargs, build_capability_overrides,

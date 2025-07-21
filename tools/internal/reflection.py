@@ -43,7 +43,7 @@ async def reflection(
     """
     
     # Get agent for reflection configuration
-    from framework.registry import agent_registry
+    from main import agent_registry
     agent = agent_registry.get(agent_name) if agent_name else None
     
     # Note: Capability enable/disable settings only affect automatic execution in base_agent.py

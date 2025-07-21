@@ -35,7 +35,7 @@ async def reasoning(
     """Perform step-by-step reasoning and analysis with detailed progress tracking."""
     
     # Get agent for reasoning configuration
-    from framework.registry import agent_registry
+    from main import agent_registry
     agent = agent_registry.get(agent_name) if agent_name else None
     
     # Note: Capability enable/disable settings only affect automatic execution in base_agent.py
