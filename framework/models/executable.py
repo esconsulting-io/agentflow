@@ -512,12 +512,22 @@ class Executable(ABC):
             self.total_duration += duration
             
             if success:
+                # Check if final_result indicates an error (dict with "error" key)
+                has_error = isinstance(final_result, dict) and "error" in final_result
+                result = success and not has_error
+                
                 # Create comprehensive metrics from context
                 if self.enable_metrics:
                     llm_metrics = context.get_llm_metrics()
+                    error_message = None
+                    if has_error and isinstance(final_result, dict):
+                        error_message = str(final_result.get("error", ""))
+                    
                     metrics = ExecutionMetrics(
                         duration=duration,
-                        success=True,
+                        success=result,
+                        error_type="ToolError" if has_error else None,
+                        error_message=error_message,
                         # Include LLM metrics from context
                         total_tokens=llm_metrics["total_tokens"],
                         input_tokens=llm_metrics["input_tokens"],
@@ -576,6 +586,7 @@ class Executable(ABC):
             "performance_stats": self.get_performance_stats()
         }
     
+
     @abstractmethod
     async def _do(
         self,
