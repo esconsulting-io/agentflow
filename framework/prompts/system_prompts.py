@@ -2,8 +2,7 @@
 Prompt templates and utilities.
 """
 from datetime import datetime
-from enum import Enum
-from typing import Any, List, Dict, Optional, Union
+from typing import Any, List, Dict, Optional, cast
 from textwrap import dedent
 
 from framework.logging.enhanced_logger import get_logger
@@ -49,7 +48,8 @@ Embed XML-style tags for rich UI rendering. Tags are auto-parsed by the frontend
 - `<badge variant="success|error|warning|processing" size="small|medium|large" outline="true" pulse="true" icon="info|bell|fire" />`
 
 **Tables:**
-- `<table data='[{"metric":"...","value":"..."}]' pagesize="5" />`
+- `<table data='[{"col":"val","col2":"val2"}]' pagesize="5" />`
+- Rules: Single quotes around data, double quotes in JSON, no line breaks in JSON, self-closing tag only.
 
 **Themes:** `modern`, `success`, `warning`, `error`, `processing`
 
@@ -599,7 +599,7 @@ def get_system_prompt(
     # Add tool information
     tools_definitions_openai = []
     if hasattr(tool_manager, 'list_tools') and callable(tool_manager.list_tools):
-        tools_definitions_openai = tool_manager.list_tools(format="openai")
+        tools_definitions_openai = cast(List[Dict[str, Any]], tool_manager.list_tools(format="openai"))
     
     formatted_tools_block = format_tools_section(tools_definitions_openai, detailed=True)
     if formatted_tools_block:
