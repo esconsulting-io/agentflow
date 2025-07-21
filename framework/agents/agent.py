@@ -896,6 +896,8 @@ class Agent(Executable):
                 yield Event.delta(
                     call_id=context.call_id,
                     content=delta.content,
+                    parent_call_id=context.parent_call_id,
+                    root_call_id=context.root_call_id,
                     metadata=context.metadata
                 )
             
@@ -911,6 +913,8 @@ class Agent(Executable):
         yield Event.delta(
             call_id=context.call_id,
             content={"final_response": content_buffer, "tool_calls": list(tool_calls_buffer.values())},
+            parent_call_id=context.parent_call_id,
+            root_call_id=context.root_call_id,
             metadata=context.metadata
         )
     
