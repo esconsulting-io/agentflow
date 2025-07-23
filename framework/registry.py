@@ -7,10 +7,6 @@ if TYPE_CHECKING:
 
 # --- Deferred Registration Lists ---
 
-# A temporary holding list for functions decorated with @tool.
-# These are processed after all agents are loaded.
-deferred_tool_registrations: List[Dict[str, Any]] = []
-
 # A temporary holding list for sub-agent classes decorated with @sub_agent.
 # These will be auto-registered with their master agents during startup.
 deferred_sub_agent_registrations: List[Dict[str, Any]] = []

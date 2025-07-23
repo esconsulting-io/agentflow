@@ -12,7 +12,7 @@ from openai import AsyncOpenAI
 # This prevents the warning about forking after parallelism has been used
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
-from framework.registry import deferred_tool_registrations, auto_register_sub_agents, discover_and_register_sub_agents
+from framework.registry import auto_register_sub_agents, discover_and_register_sub_agents
 from framework.llm.llm_service import OpenAICompletionService
 from framework.services import ServiceRegistry
 from framework.models.enums import ExecutionType
@@ -122,55 +122,16 @@ def process_deferred_registrations(services: Dict[str, Any], agent_registry) -> 
                 logger.debug(f"Module {module_name} not found, skipping")
         
         return new_tools
-    
-    # --- PASS 1: LEGACY TOOL REGISTRATION ---
-    if not deferred_tool_registrations:
-        logger.info("No deferred tool registrations to process.")
-    else:
-        logger.info(f"Processing {len(deferred_tool_registrations)} deferred tool registrations...")
-        for reg_info in deferred_tool_registrations:
-            tool_name = reg_info.get("name")
-            if not tool_name:
-                logger.warning(f"Tool registration missing name, skipping.")
-                continue
-                
-            # Check for target agent from new system (if function has _target_agent attribute)
-            func = reg_info.get("func")
-            target_agent_name = MASTER_AGENT_NAME  # Default to master agent
-            if func and hasattr(func, '_target_agent') and func._target_agent:
-                target_agent_name = func._target_agent
-            
-            target_agent = None
-            if target_agent_name == MASTER_AGENT_NAME:
-                target_agent = master_agent
-            else:
-                target_agent = agent_registry.get_by_name(target_agent_name)
 
-            if not target_agent:
-                logger.warning(f"Target agent '{target_agent_name}' not found for tool '{tool_name}'. Skipping.")
-                continue
-            
-            tool_instance = Tool(
-                name=tool_name, 
-                description=reg_info["description"],
-                func=reg_info["func"],
-                tags=reg_info.get("tags"),
-                group=reg_info.get("group"), 
-                examples=reg_info.get("examples"),
-                param_descriptions=reg_info.get("param_descriptions"),
-            )
-            target_agent.register_tool(tool_instance)
-            logger.debug(f"Registered tool '{tool_name}' with agent '{target_agent_name}'.")
-
-    # --- PASS 2: SUB-AGENT AUTO-REGISTRATION ---
+    # --- SUB-AGENT AUTO-REGISTRATION ---
     logger.info("Processing sub-agent auto-registrations...")
     discover_and_register_sub_agents()
     auto_register_sub_agents(agent_registry)
 
-    # --- PASS 3: NEW TOOL REGISTRATION ---
+    # --- TOOL REGISTRATION ---
     new_tools = collect_new_tools()
     if new_tools:
-        logger.info(f"Processing {len(new_tools)} tools from new decorator system...")
+        logger.info(f"Processing {len(new_tools)} tools from decorator system...")
         for tool_info in new_tools:
             target_agent_name = tool_info['target_agent']
             
@@ -181,7 +142,7 @@ def process_deferred_registrations(services: Dict[str, Any], agent_registry) -> 
                 target_agent = agent_registry.get_by_name(target_agent_name)
             
             if not target_agent:
-                logger.warning(f"Target agent '{target_agent_name}' not found for new tool '{tool_info['tool_instance'].name}'. Skipping.")
+                logger.warning(f"Target agent '{target_agent_name}' not found for tool '{tool_info['tool_instance'].name}'. Skipping.")
                 continue
             
             # Check for duplicate tools before registering (using tool ID)
@@ -192,6 +153,8 @@ def process_deferred_registrations(services: Dict[str, Any], agent_registry) -> 
             
             target_agent.register_tool(tool_info['tool_instance'])
             logger.info(f"Registered tool '{tool_info['tool_instance'].name}' with agent '{target_agent_name}'")
+    else:
+        logger.info("No tools found for registration.")
     
     # Log final tool counts for master agent
     tool_count = len(master_agent.tool_manager.list_tools())
@@ -200,8 +163,6 @@ def process_deferred_registrations(services: Dict[str, Any], agent_registry) -> 
     # Log final sub-agent counts for master agent
     sub_agent_count = len(master_agent.list_sub_agents())
     logger.info(f"Master agent '{MASTER_AGENT_NAME}' has {sub_agent_count} sub-agents.")
-
-    deferred_tool_registrations.clear()
 
 
 async def initialize_app() -> Dict[str, Any]:

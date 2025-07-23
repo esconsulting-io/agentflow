@@ -37,7 +37,7 @@ from framework.models.enums import ExecutionType
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.services import ServiceRegistry
 from framework.models.core_models import BaseAgentInfo, ToolInfoResponse
-from framework.utils.kwargs_utils import extract_client_ids, build_call_id
+from framework.utils.kwargs_utils import extract_client_ids
 
 # Import knowledge base endpoints
 try:
@@ -183,66 +183,6 @@ class AgentRegistry:
 
 # Global agent registry
 agent_registry = AgentRegistry()
-
-# =============================================================================
-# SSE RESPONSE FOR EVENTS
-# =============================================================================
-
-def create_sse_response(event_generator) -> FastAPIStreamingResponse:
-    """Create SSE response from Event generator."""
-    
-    async def event_stream():
-        """Convert Events to SSE format."""
-        try:
-            async for event in event_generator:
-                if isinstance(event, Event):
-                    # Convert Event to SSE format
-                    event_data = {
-                        "type": event.type.value,
-                        "call_id": event.call_id,
-                        "parent_call_id": event.parent_call_id,
-                        "root_call_id": event.root_call_id,
-                        "content": event.content,
-                        "timestamp": event.timestamp.isoformat(),
-                        "metadata": {
-                            "icon": event.metadata.icon if event.metadata else None,
-                            "display_name": event.metadata.display_name if event.metadata else None,
-                            "description": event.metadata.description if event.metadata else None,
-                        } if event.metadata else None
-                    }
-                    
-                    # Send as SSE
-                    import json
-                    yield f"data: {json.dumps(event_data)}\n\n"
-                else:
-                    # Handle unexpected event types
-                    logger.warning(f"Unexpected event type in SSE stream: {type(event)}")
-                    
-        except Exception as e:
-            logger.error(f"Error in SSE event stream: {e}", exc_info=True)
-            # Send error event
-            error_event = {
-                "type": "error",
-                "call_id": build_call_id("error"),
-                "content": {
-                    "error_message": str(e),
-                    "error_type": type(e).__name__
-                },
-                "timestamp": time.time()
-            }
-            import json
-            yield f"data: {json.dumps(error_event)}\n\n"
-    
-    return FastAPIStreamingResponse(
-        event_stream(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-            "Access-Control-Allow-Origin": "*",
-            "Access-Control-Allow-Headers": "Cache-Control"
-        }
-    )
 
 # =============================================================================
 # HELPER FUNCTIONS

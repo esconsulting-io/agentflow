@@ -10,6 +10,7 @@ import json
 import uuid
 from typing import Dict, Any, List, Optional, Union
 import inspect
+import time
 
 from fastapi import HTTPException, Path
 from fastapi.responses import StreamingResponse
@@ -25,67 +26,15 @@ from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.kwargs_utils import extract_client_ids, build_execution_kwargs, build_capability_overrides
 
+# Import centralized SSE utilities
+from framework.utils.sse import create_sse_response, safe_json_serialize
+
 # Import from parent app
 import sys
 import os
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 logger = get_logger()
-
-# =============================================================================
-# CUSTOM JSON SERIALIZATION
-# =============================================================================
-
-def safe_json_serialize(obj):
-    """
-    Safely serialize objects to JSON, handling problematic types.
-    
-    Args:
-        obj: Object to serialize
-        
-    Returns:
-        JSON-serializable representation of the object
-    """
-    if obj is None:
-        return None
-    
-    # Handle basic JSON-serializable containers first
-    if isinstance(obj, dict):
-        return {k: safe_json_serialize(v) for k, v in obj.items()}
-    if isinstance(obj, (list, tuple, set)):
-        return [safe_json_serialize(item) for item in obj]
-    
-    # Handle async generators and other async objects
-    if inspect.isasyncgen(obj):
-        return f"<async_generator: {type(obj).__name__}>"
-    elif inspect.iscoroutine(obj):
-        return f"<coroutine: {type(obj).__name__}>"
-    elif inspect.isgenerator(obj):
-        return f"<generator: {type(obj).__name__}>"
-    elif callable(obj):
-        return f"<callable: {type(obj).__name__}>"
-    
-    # Handle complex objects
-    if hasattr(obj, '__dict__'):
-        try:
-            # Try to convert to dict
-            return {k: safe_json_serialize(v) for k, v in obj.__dict__.items()}
-        except:
-            return f"<object: {type(obj).__name__}>"
-    
-    # Handle iterables (but not strings)
-    if hasattr(obj, '__iter__') and not isinstance(obj, (str, bytes)):
-        try:
-            return [safe_json_serialize(item) for item in obj]
-        except:
-            return f"<iterable: {type(obj).__name__}>"
-    
-    # Try standard JSON serialization
-    try:
-        json.dumps(obj)
-        return obj
-    except (TypeError, ValueError):
-        return str(obj)
 
 # =============================================================================
 # PYDANTIC MODELS
@@ -355,47 +304,11 @@ def get_agent_registry():
 
 def get_agent_by_id(agent_id: str) -> Agent:
     """Get agent by ID or raise HTTPException."""
-    registry = get_agent_registry()
-    agent = registry.get_by_id(agent_id)
+    from main import agent_registry
+    agent = agent_registry.get_by_id(agent_id)
     if not agent:
         raise HTTPException(status_code=404, detail=f"Agent with ID '{agent_id}' not found")
     return agent
-
-def create_event_stream_response(event_generator):
-    """Create a streaming response for events."""
-    async def event_stream():
-        try:
-            async for event in event_generator:
-                if isinstance(event, Event):
-                    # Convert Event to dict for JSON serialization with safe handling
-                    event_dict = {
-                        "type": event.type.value,
-                        "call_id": event.call_id,
-                        "parent_call_id": event.parent_call_id,
-                        "root_call_id": event.root_call_id,
-                        "content": safe_json_serialize(event.content),
-                        "timestamp": event.timestamp.isoformat(),
-                        "metadata": {
-                            "icon": event.metadata.icon if event.metadata else None,
-                            "display_name": event.metadata.display_name if event.metadata else None,
-                            "description": event.metadata.description if event.metadata else None,
-                        } if event.metadata else None
-                    }
-                    yield f"data: {json.dumps(event_dict)}\n\n"
-                else:
-                    # Handle non-Event objects with safe serialization
-                    safe_event = safe_json_serialize(event)
-                    yield f"data: {json.dumps(safe_event)}\n\n"
-        except Exception as e:
-            logger.error(f"Error in event stream: {e}")
-            error_event = {
-                "type": "error",
-                "content": {"error_message": str(e), "error_type": type(e).__name__},
-                "timestamp": "2024-01-01T00:00:00Z"
-            }
-            yield f"data: {json.dumps(error_event)}\n\n"
-    
-    return StreamingResponse(event_stream(), media_type="text/plain")
 
 async def collect_events_to_json(event_generator):
     """Collect all events from generator and return as JSON."""
@@ -425,7 +338,7 @@ async def collect_events_to_json(event_generator):
             events.append({
                 "type": "error",
                 "content": {"error_message": str(e), "error_type": type(e).__name__},
-                "timestamp": "2024-01-01T00:00:00Z"
+                "timestamp": time.time()
             })
         return events
     

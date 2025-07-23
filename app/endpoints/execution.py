@@ -18,10 +18,11 @@ from framework.vision import (
     create_vision_message
 )
 from framework.models.enums import FileType
+from framework.utils.sse import create_sse_response
 from .shared import (
     BaseAgentRequest, ToolCallRequest, SubAgentCallRequest,
     get_agent_by_id, extract_client_ids, build_execution_kwargs, build_capability_overrides,
-    create_event_stream_response, collect_events_to_json, logger
+    collect_events_to_json, logger
 )
 
 # Create router
@@ -241,7 +242,7 @@ async def chat_with_agent(
             
             # Return streaming or collected response based on user preference
             if request.stream:
-                return create_event_stream_response(event_generator)
+                return create_sse_response(event_generator)
             else:
                 events = await collect_events_to_json(event_generator)
                 return {"events": events}
@@ -363,7 +364,7 @@ async def run_sub_agent_directly(
             )
         
         # Return streaming response
-        return create_event_stream_response(event_generator)
+        return create_sse_response(event_generator)
     
     except HTTPException:
         raise
