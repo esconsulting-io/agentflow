@@ -68,7 +68,11 @@ class ChromaVectorDB(BaseVectorDB):
             for i, doc_id in enumerate(ids):
                 similarity = 1.0 / (1.0 + distances[i])
                 if similarity >= threshold:
-                    doc = Document(id=doc_id, content=docs[i], metadata=metadatas[i])
+                    # Add consistent metadata fields like FAISS does
+                    metadata = metadatas[i].copy() if metadatas[i] else {}
+                    metadata['source'] = 'semantic'  # ChromaDB only does semantic search
+                    
+                    doc = Document(id=doc_id, content=docs[i], metadata=metadata)
                     final_results.append((doc, similarity))
         
         return final_results

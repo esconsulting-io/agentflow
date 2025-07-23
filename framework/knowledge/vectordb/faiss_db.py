@@ -2,10 +2,14 @@ import os
 import pickle
 import numpy as np
 import faiss
+import re
 from typing import List, Dict, Tuple, Any, Literal, Optional
 from rank_bm25 import BM25Okapi
 
 from framework.knowledge.base import BaseVectorDB, Document
+from framework.logging.enhanced_logger import get_logger
+
+logger = get_logger()
 
 class FaissVectorDB(BaseVectorDB):
     """
@@ -26,6 +30,18 @@ class FaissVectorDB(BaseVectorDB):
         doc_map_path = f"{base_path}.pkl"
         bm25_path = f"{base_path}.bm25"
         return index_path, doc_map_path, bm25_path
+    
+    def _tokenize_text(self, text: str) -> List[str]:
+        """
+        Proper tokenization for BM25 that handles case, punctuation, and word boundaries.
+        """
+        # Convert to lowercase
+        text = text.lower()
+        # Remove punctuation and split on whitespace/punctuation
+        tokens = re.findall(r'\b\w+\b', text)
+        # Filter out very short tokens (optional)
+        tokens = [token for token in tokens if len(token) > 1]
+        return tokens
 
     async def add_documents(self, documents: List[Document], embeddings: List[List[float]]):
         if not documents:
@@ -47,7 +63,7 @@ class FaissVectorDB(BaseVectorDB):
         ids = np.arange(start_id, start_id + len(documents))
 
         # Add to FAISS index
-        self.index.add_with_ids(embedding_array, ids)
+        self.index.add_with_ids(embedding_array, ids)  # type: ignore
 
         # Update the document map
         for i, doc in enumerate(documents):
@@ -65,7 +81,7 @@ class FaissVectorDB(BaseVectorDB):
         # --- BM25 Indexing ---
         # Rebuild from the entire doc_map to ensure it's always complete
         all_docs_content = [doc.content for doc in self.doc_map.values()]
-        tokenized_corpus = [doc.split(" ") for doc in all_docs_content]
+        tokenized_corpus = [self._tokenize_text(doc) for doc in all_docs_content]
         if tokenized_corpus:
             self.bm25_index = BM25Okapi(tokenized_corpus)
 
@@ -75,32 +91,29 @@ class FaissVectorDB(BaseVectorDB):
     ) -> List[Tuple[Document, float]]:
         if self.index is None: return []
 
-        print(f"\n[DEBUG] FaissVectorDB.search called with query: '{query[:50]}...'")
-        print(f"[DEBUG] Search params: top_k={top_k}, threshold={threshold}, search_type='{search_type}'")
+        logger.debug(f"FaissVectorDB.search called with query: '{query[:50] if query else 'None'}...'")
+        logger.debug(f"Search params: top_k={top_k}, threshold={threshold}, search_type='{search_type}'")
         if metadata_filters:
-            print(f"[DEBUG] Metadata filters: {metadata_filters}")
+            logger.debug(f"Metadata filters: {metadata_filters}")
 
         # Step 1: Semantic Search
         query_array = np.array([query_embedding], dtype=np.float32)
-        distances, ids = self.index.search(query_array, top_k) 
+        distances, ids = self.index.search(query_array, top_k)  # type: ignore 
         
-        print(f"[DEBUG] Raw FAISS search returned {len(ids[0])} results. Scores before thresholding:")
         semantic_results: Dict[int, float] = {}
         for id_, dist in zip(ids[0], distances[0]):
             if id_ != -1:
                 score = 1.0 / (1.0 + np.sqrt(dist))
                 semantic_results[int(id_)] = score
-                doc_content = self.doc_map.get(int(id_), "DOC NOT FOUND").content[:80].replace('\n', ' ')
-                print(f"  - ID: {id_}, Score: {score:.4f}, Content: '{doc_content}...'")
 
-        # Filter by threshold *after* logging
+        # Filter by threshold
         filtered_semantic_results = {id_: s for id_, s in semantic_results.items() if s >= threshold}
-        print(f"[DEBUG] Found {len(filtered_semantic_results)} semantic results >= threshold {threshold}")
 
         # Step 2 & 3: Hybrid Search (if applicable)
+        bm25_results = []  # Initialize as empty list
         if search_type == "hybrid" and query and self.bm25_index:
-            # Get BM25 scores for all documents
-            tokenized_query = query.split(" ")
+            # Get BM25 scores for all documents using proper tokenization
+            tokenized_query = self._tokenize_text(query)
             bm25_scores = self.bm25_index.get_scores(tokenized_query)
             
             # Get top_k BM25 results
@@ -111,14 +124,14 @@ class FaissVectorDB(BaseVectorDB):
             
             # Combine results from both methods
             primary_doc_ids = set()
-            # Add semantic results
+            # Add semantic results (already filtered by threshold)
             for doc_id in filtered_semantic_results:
                 primary_doc_ids.add(doc_id)
-            # Add BM25 results
+            # Add BM25 results (NOT filtered by similarity threshold - they use different scoring)
             for doc_id, _ in bm25_results:
                 primary_doc_ids.add(doc_id)
             
-            print(f"[DEBUG] Hybrid search combined {len(filtered_semantic_results)} semantic results with {len(bm25_results)} BM25 results")
+
         else:
             primary_doc_ids = set(filtered_semantic_results.keys())
 
@@ -130,9 +143,9 @@ class FaissVectorDB(BaseVectorDB):
                 if doc and self._matches_metadata_filters(doc.metadata, metadata_filters):
                     filtered_doc_ids.add(doc_id)
             primary_doc_ids = filtered_doc_ids
-            print(f"[DEBUG] After metadata filtering: {len(primary_doc_ids)} documents remain")
 
-        print(f"[DEBUG] Total unique documents after combining methods: {len(primary_doc_ids)}")
+
+
 
         # Step 4: Expand Context
         final_doc_ids: set[int] = set()
@@ -154,18 +167,67 @@ class FaissVectorDB(BaseVectorDB):
             else:
                 final_doc_ids.add(doc_id)
 
-        # Step 5: Build final results with proper score mapping
+        # Step 5: Build final results with proper score mapping and search type tracking
         final_results = []
+        
+        # Create BM25 score lookup for efficient access
+        bm25_score_map = {doc_id: score for doc_id, score in bm25_results}
+        
         for doc_id in final_doc_ids:
             if doc_id in self.doc_map:
                 doc = self.doc_map[doc_id]
-                score = semantic_results.get(doc_id, 0.0)
-                final_results.append((doc, score))
+                
+                # Add metadata about which search method found this result
+                metadata = doc.metadata.copy()
+                if search_type == "hybrid":
+                    # Determine if this was found by semantic search, BM25, or both
+                    found_by_semantic = doc_id in filtered_semantic_results
+                    found_by_bm25 = doc_id in bm25_score_map
+                    
+
+                    
+                    if found_by_semantic and found_by_bm25:
+                        metadata['source'] = 'both'
+                        # Use semantic score for consistency, but store BM25 score too
+                        score = semantic_results.get(doc_id, 0.0)
+                        metadata['bm25_score'] = bm25_score_map[doc_id]
+                    elif found_by_semantic:
+                        metadata['source'] = 'semantic'
+                        score = semantic_results.get(doc_id, 0.0)
+                    elif found_by_bm25:
+                        metadata['source'] = 'keyword'
+                        # Use normalized BM25 score for keyword-only results
+                        raw_bm25_score = bm25_score_map[doc_id]
+                        metadata['bm25_score'] = raw_bm25_score
+                        # Normalize BM25 score to 0-1 range for consistency with semantic scores
+                        score = min(raw_bm25_score / 10.0, 1.0)  # Simple normalization
+                    else:
+                        # For neighboring chunks, inherit from the primary search result
+                        # Don't add a separate 'context' category - they inherit semantic or keyword
+                        metadata['source'] = 'semantic'  # Default to semantic for context expansion
+                        score = semantic_results.get(doc_id, 0.0)
+                else:
+                    # For non-hybrid searches, set source based on search type
+                    if search_type == "semantic":
+                        metadata['source'] = 'semantic'
+                        score = semantic_results.get(doc_id, 0.0)
+                    else:
+                        # This shouldn't happen since keyword searches use hybrid mode
+                        metadata['source'] = search_type
+                        score = semantic_results.get(doc_id, 0.0)
+                
+                # Create a new document with updated metadata
+                updated_doc = Document(
+                    id=doc.id,
+                    content=doc.content,
+                    metadata=metadata
+                )
+                final_results.append((updated_doc, score))
         
         # Sort by score (descending) then by source file and chunk number
         final_results.sort(key=lambda x: (-x[1], x[0].metadata.get("source_file", ""), x[0].metadata.get("chunk_number", 0)))
         
-        print(f"[DEBUG] Returning {len(final_results)} total documents after context expansion.")
+
         return final_results
 
     def _matches_metadata_filters(self, metadata: Dict[str, Any], filters: Dict[str, Any]) -> bool:

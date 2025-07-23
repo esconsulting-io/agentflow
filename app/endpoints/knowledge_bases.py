@@ -38,11 +38,20 @@ class FileInfo(BaseModel):
 
 
 class SearchRequest(BaseModel):
-    """Request for knowledge base search functionality."""
+    """
+    Request for knowledge base search functionality.
+    
+    Parameter Interaction:
+    - top_k: Maximum number of results to return (always applied)
+    - similarity_threshold: Minimum similarity score for semantic results only
+      * For 'semantic' search: filters results by similarity score
+      * For 'keyword' search: ignored (BM25 uses different scoring)
+      * For 'hybrid' search: only filters semantic results, not keyword results
+    """
     query: str
-    search_type: str = "semantic"
-    top_k: int = 10
-    similarity_threshold: Optional[float] = None
+    search_type: str = "semantic"  # "semantic", "keyword", or "hybrid" 
+    top_k: int = 10  # Maximum number of results to return
+    similarity_threshold: Optional[float] = None  # Min similarity for semantic results only
     # Advanced search features
     enable_query_rewrite: bool = False
     enable_query_expansion: bool = False
@@ -383,13 +392,14 @@ async def search_knowledge_base(
                 "id": getattr(doc, 'id', f"doc_{i}"),
                 "content": doc.content,
                 "metadata": getattr(doc, 'metadata', {}),
-                "source_file": getattr(doc, 'metadata', {}).get('source_file', getattr(doc, 'source', 'unknown')),
+                "source_file": getattr(doc, 'metadata', {}).get('source_file', 'unknown'),
                 "chunk_index": getattr(doc, 'metadata', {}).get('chunk_number', i),
                 "char_count": len(doc.content),
                 "word_count": len(doc.content.split())
             }
             
-            score = getattr(doc, 'score', 0.0) if hasattr(doc, 'score') else 0.0
+            # Extract score from metadata where it's actually stored
+            score = doc.metadata.get('score', 0.0) if hasattr(doc, 'metadata') and doc.metadata else 0.0
             formatted_results.append({
                 "chunk": chunk,
                 "score": score
@@ -407,7 +417,13 @@ async def search_knowledge_base(
                 "query": search_request.query,
                 "search_type": search_request.search_type,
                 "top_k": search_request.top_k,
-                "similarity_threshold": kb.similarity_threshold
+                "similarity_threshold": search_request.similarity_threshold or kb.similarity_threshold,
+                "threshold_applied_to": "semantic_only" if search_request.search_type in ["hybrid", "keyword"] else "all_results",
+                "explanation": {
+                    "semantic": "Results filtered by similarity_threshold and limited by top_k",
+                    "keyword": "Results ranked by BM25 relevance, similarity_threshold ignored, limited by top_k", 
+                    "hybrid": "Semantic results filtered by similarity_threshold, keyword results not filtered, combined and limited by top_k"
+                }.get(search_request.search_type, "Unknown search type")
             }
         }
         

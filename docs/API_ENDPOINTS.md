@@ -80,6 +80,76 @@ GET    /agent/{agent_id}/kb                               # List agent knowledge
 POST   /agent/{agent_id}/kb/{kb_id}/search               # Search agent KB
 ```
 
+#### Knowledge Base Search API
+
+**Endpoint:** `POST /knowledge-bases/{kb_id}/search`
+
+**Request Body:**
+```json
+{
+  "query": "string",                    // Search query
+  "search_type": "semantic",            // "semantic", "keyword", or "hybrid"
+  "top_k": 10,                         // Maximum results to return
+  "similarity_threshold": 0.3,         // Min similarity for semantic results only
+  "enable_query_rewrite": false,       // Enable LLM query rewriting
+  "enable_query_expansion": false,     // Expand query with related terms
+  "enable_hyde": false,                // Use HyDE technique
+  "enable_surrounding_chunks": false,  // Include neighboring chunks
+  "neighboring_chunks_count": 0,       // Number of neighboring chunks
+  "metadata_filters": {}               // Optional metadata filters
+}
+```
+
+**Response Structure:**
+```json
+{
+  "results": [
+    {
+      "chunk": {
+        "id": "chunk-uuid",
+        "content": "document content...",
+        "metadata": {
+          "source_file": "document.txt",
+          "chunk_number": 1,
+          "source": "semantic",          // NEW: "semantic", "keyword", or "both"
+          "score": 0.85,                 // NEW: Actual similarity/relevance score
+          "bm25_score": 2.45,           // NEW: BM25 score (when available)
+          "knowledge_base": "kb_name",
+          "neighboring_chunks_applied": false
+        },
+        "source_file": "document.txt",
+        "chunk_index": 1,
+        "char_count": 500,
+        "word_count": 75
+      },
+      "score": 0.85                     // NEW: Actual scores instead of 0.0
+    }
+  ],
+  "total_results": 5,
+  "search_metadata": {
+    "query": "search query",
+    "search_type": "hybrid",
+    "top_k": 10,
+    "similarity_threshold": 0.3,
+    "threshold_applied_to": "semantic_only",  // NEW: Clarifies threshold behavior
+    "explanation": "Semantic results filtered by similarity_threshold, keyword results not filtered, combined and limited by top_k"  // NEW: Search behavior explanation
+  }
+}
+```
+
+**Key Features:**
+- **Real Scores**: Returns actual similarity scores instead of 0.0
+- **Search Source Tracking**: `metadata.source` indicates if result came from `semantic`, `keyword`, or `both` methods
+- **Smart Thresholding**: `similarity_threshold` only filters semantic results, keyword results pass through unfiltered
+- **BM25 Scores**: Hybrid results include both semantic and BM25 scores when available
+- **Search Explanations**: Response includes explanation of how parameters were applied
+
+**Search Type Behavior:**
+- `semantic`: Uses vector similarity, applies `similarity_threshold`
+- `keyword`: Uses BM25 ranking, ignores `similarity_threshold`
+- `hybrid`: Combines both methods, `similarity_threshold` only filters semantic results
+```
+
 ### File Attachment Endpoints
 ```
 POST   /agents/{agent_id}/attachments                     # Upload file attachment

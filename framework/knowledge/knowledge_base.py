@@ -70,8 +70,9 @@ from .vectordb.chroma_db import ChromaVectorDB
 
 # Import Embedder types
 from .embedders.sentence_transformer import SentenceTransformerEmbedder
+from ..logging.enhanced_logger import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger()
 
 class SearchType(Enum):
     """Supported search types for knowledge base queries."""
@@ -434,26 +435,39 @@ class KnowledgeBase:
         # Search vector database
         query_embedding = await self.embedder.embed_query(final_query)
         
-        # Handle different search types
+        # Handle different search types with appropriate threshold application
         if validated_search_type.value == "keyword":
-            # For keyword search, use hybrid with BM25 emphasis
+            # For keyword-only search: use hybrid with BM25 emphasis, no similarity threshold
+            # This ensures keyword results aren't filtered by semantic similarity thresholds
             results = await self.vector_db.search(
                 query_embedding=query_embedding,
                 top_k=top_k * 2,
-                threshold=0.0,
+                threshold=0.0,  # No similarity threshold for keyword search
                 query=final_query,
                 search_type="hybrid",
                 context_window=neighboring_chunks_count if enable_surrounding_chunks else 0,
                 metadata_filters=metadata_filters
             )
-        else:
-            # Semantic or hybrid search
+        elif validated_search_type.value == "semantic":
+            # For semantic search: apply similarity threshold to filter low-quality results
             results = await self.vector_db.search(
                 query_embedding=query_embedding,
                 top_k=top_k * 2,
                 threshold=similarity_threshold,
                 query=final_query,
-                search_type=validated_search_type.value,
+                search_type="semantic",
+                context_window=neighboring_chunks_count if enable_surrounding_chunks else 0,
+                metadata_filters=metadata_filters
+            )
+        else:  # hybrid search
+            # For hybrid search: apply similarity threshold only to semantic results
+            # BM25/keyword results are not filtered by similarity threshold (handled in vector DB)
+            results = await self.vector_db.search(
+                query_embedding=query_embedding,
+                top_k=top_k * 2,
+                threshold=similarity_threshold,  # Applied only to semantic results
+                query=final_query,
+                search_type="hybrid",
                 context_window=neighboring_chunks_count if enable_surrounding_chunks else 0,
                 metadata_filters=metadata_filters
             )
@@ -464,30 +478,33 @@ class KnowledgeBase:
             if isinstance(result, tuple) and len(result) == 2:
                 # Result is (document, score) tuple
                 old_doc, score = result
+                # Extract metadata and preserve the source from vector DB
+                original_metadata = getattr(old_doc, 'metadata', {})
                 new_doc = Document(
                     id=getattr(old_doc, 'id', f"doc_{i}"),
                     content=old_doc.content,
                     metadata={
-                        **getattr(old_doc, 'metadata', {}),
-                        'source': getattr(old_doc, 'source', 'unknown'),
+                        **original_metadata,
                         'score': float(score),
                         'knowledge_base': self.name,
                         'neighboring_chunks_applied': enable_surrounding_chunks
+                        # Keep original 'source' from vector DB metadata
                     }
                 )
                 documents.append(new_doc)
             elif hasattr(result, 'content'):
                 # Convert legacy Document to new Document
                 existing_score = getattr(result, 'score', 0.0)
+                original_metadata = getattr(result, 'metadata', {})
                 new_doc = Document(
                     id=getattr(result, 'id', f"doc_{i}"),
                     content=result.content,
                     metadata={
-                        **getattr(result, 'metadata', {}),
-                        'source': getattr(result, 'source', 'unknown'),
+                        **original_metadata,
                         'score': existing_score,
                         'knowledge_base': self.name,
                         'neighboring_chunks_applied': enable_surrounding_chunks
+                        # Keep original 'source' from vector DB metadata
                     }
                 )
                 documents.append(new_doc)
