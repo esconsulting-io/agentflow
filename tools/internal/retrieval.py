@@ -5,6 +5,7 @@ Uses @tool decorator for clean tool integration.
 """
 
 import uuid
+import time
 from typing import Optional, List, Dict, Any, AsyncGenerator
 
 from framework import tool
@@ -30,13 +31,27 @@ async def retrieval(
 ) -> AsyncGenerator[Any, None]:
     """Search knowledge bases for relevant information."""
     
+    start_time = time.time()
+    
     try:
         # This tool is registered with MasterAgent and has access to all knowledge bases
         # No need to look up agents - just use the global knowledge base registry
         available_kbs = KnowledgeBase.list()
         
         if not available_kbs:
-            yield {"error": "No knowledge bases configured for this agent", "documents": []}
+            yield {
+                "results": [],
+                "total_results": 0,
+                "search_metadata": {
+                    "query": query,
+                    "search_type": "semantic",
+                    "top_k": top_k,
+                    "similarity_threshold": None,
+                    "threshold_applied_to": "all_results",
+                    "explanation": "No knowledge bases configured for this agent",
+                    "processing_time_ms": round((time.time() - start_time) * 1000, 2)
+                }
+            }
             return
         
         all_documents = []
@@ -67,79 +82,86 @@ async def retrieval(
                 continue
         
         # Sort by relevance score if available
-        if all_documents and hasattr(all_documents[0], 'score'):
-            all_documents.sort(key=lambda doc: getattr(doc, 'score', 0), reverse=True)
+        if all_documents and hasattr(all_documents[0], 'metadata') and all_documents[0].metadata.get('score'):
+            all_documents.sort(key=lambda doc: doc.metadata.get('score', 0), reverse=True)
         
         # Limit to top_k results (may be more than requested due to per-KB sampling)
         final_documents = all_documents[:top_k]
         
-        # Prepare rich JSON result instead of formatted string
+        # Prepare results in KnowledgeBaseSearchResponse format
         if not final_documents:
             result = {
-                "documents": [],
-                "doc_count": 0,
-                "source_count": 0,
-                "sources": [],
-                "total_found": 0,
-                "knowledge_bases_searched": kb_names_searched
+                "results": [],
+                "total_results": 0,
+                "search_metadata": {
+                    "query": query,
+                    "search_type": "semantic",
+                    "top_k": top_k,
+                    "similarity_threshold": None,
+                    "threshold_applied_to": "all_results",
+                    "explanation": "No relevant documents found in knowledge bases",
+                    "processing_time_ms": round((time.time() - start_time) * 1000, 2)
+                }
             }
         else:
-            # Extract document data and sources
-            doc_data = []
-            sources = set()
+            # Format results in nested structure
+            formatted_results = []
             
-            for doc in final_documents:
-                # Prioritize metadata.source_file over doc.source for better source attribution
-                source = doc.metadata.get('source_file') or getattr(doc, 'source', 'unknown')
-                sources.add(source)
+            for i, doc in enumerate(final_documents):
+                # Extract metadata
+                metadata = getattr(doc, 'metadata', {})
+                
+                # Prioritize metadata.source_file over legacy source field
+                source_file = metadata.get('source_file') or metadata.get('source', 'unknown')
                 
                 # Extract filename from source path
-                filename = source.split('/')[-1] if '/' in source else source
+                filename = source_file.split('/')[-1] if '/' in source_file else source_file
                 
-                # Determine file type from filename
-                extension = ''
-                if '.' in filename:
-                    extension = '.' + filename.split('.')[-1].lower()
+                # Get actual score from metadata (real scores instead of null)
+                score = metadata.get('score', 0.0)
                 
-                # Map file extensions to display information
-                file_type_info = {
-                    '.pdf': {'type': '.pdf', 'icon': 'document-text'},
-                    '.docx': {'type': '.docx', 'icon': 'document'},
-                    '.txt': {'type': '.txt', 'icon': 'document-text'},
-                    '.md': {'type': '.md', 'icon': 'document-text'},
-                    '.html': {'type': '.html', 'icon': 'globe'},
-                    '.htm': {'type': '.html', 'icon': 'globe'},
+                # Calculate chunk metrics
+                content = doc.content
+                word_count = len(content.split())
+                char_count = len(content)
+                chunk_index = metadata.get('chunk_number', metadata.get('chunk_index', i))
+                
+                # Create chunk object with rich metadata
+                chunk = {
+                    "id": getattr(doc, 'id', f"doc_{i}"),
+                    "content": content,
+                    "metadata": metadata,
+                    "source_file": source_file,
+                    "chunk_index": chunk_index,
+                    "char_count": char_count,
+                    "word_count": word_count
                 }
                 
-                file_info = file_type_info.get(extension, {'type': extension or 'unknown', 'icon': 'document'})
-                
-                doc_data.append({
-                    "content": doc.content,
-                    "source": source,
-                    "filename": filename,
-                    "file_type": file_info['type'],
-                    "score": getattr(doc, 'score', None),
-                    "metadata": {
-                        "icon": file_info['icon'],
-                        "source_type": "knowledge_base",
-                        "knowledge_base": kb_names_searched[0] if kb_names_searched else "unknown",
-                        "search_type": "semantic",
-                        "query_expansion_used": False,
-                        "hyde_used": False,
-                        "neighboring_chunks_used": False
-                    }
+                # Create result with nested structure
+                formatted_results.append({
+                    "chunk": chunk,
+                    "score": score
                 })
             
+            # Sort by score (highest first)
+            formatted_results.sort(key=lambda x: x["score"], reverse=True)
+            
             result = {
-                "documents": doc_data,
-                "doc_count": len(final_documents),
-                "source_count": len(sources),
-                "sources": list(sources),
-                "total_found": len(all_documents),
-                "knowledge_bases_searched": kb_names_searched
+                "results": formatted_results,
+                "total_results": len(formatted_results),
+                "search_metadata": {
+                    "query": query,
+                    "search_type": "semantic",
+                    "top_k": top_k,
+                    "similarity_threshold": None,
+                    "threshold_applied_to": "all_results",
+                    "explanation": f"Results from {len(kb_names_searched)} knowledge base(s), ranked by similarity score",
+                    "processing_time_ms": round((time.time() - start_time) * 1000, 2),
+                    "knowledge_bases_searched": kb_names_searched
+                }
             }
         
-        # Return natural result format
+        # Return new format
         yield result
         
     except GeneratorExit:
@@ -149,7 +171,19 @@ async def retrieval(
     except Exception as e:
         # Handle any other unexpected errors
         logger.error(f"Unexpected error in retrieval tool: {e}")
-        yield {"error": f"Retrieval tool error: {str(e)}", "documents": []}
+        yield {
+            "results": [],
+            "total_results": 0,
+            "search_metadata": {
+                "query": query,
+                "search_type": "semantic",
+                "top_k": top_k,
+                "similarity_threshold": None,
+                "threshold_applied_to": "all_results",
+                "explanation": f"Error occurred during search: {str(e)}",
+                "processing_time_ms": round((time.time() - start_time) * 1000, 2)
+            }
+        }
     finally:
         # Any cleanup code would go here
         pass 
