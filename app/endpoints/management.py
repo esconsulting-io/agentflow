@@ -130,22 +130,11 @@ async def list_tools(
     try:
         agent = get_agent_by_id(agent_id)
         
-        # Use the internal format to get complete tool information
-        tools_internal = agent.tool_manager.list_tools(format="internal")
+        # Use the API format to get data matching ToolInfo model
+        tools_api = agent.tool_manager.list_tools(format="api")
         
-        tools = []
-        for tool_dict in tools_internal:
-            tools.append(ToolInfo(
-                id=tool_dict.get("id", tool_dict.get("name", "")),  # Use ID if available, fallback to name
-                name=tool_dict.get("name", ""),
-                description=tool_dict.get("description", ""),
-                parameters=tool_dict.get("input_schema_openai", {}),
-                group=tool_dict.get("group", None),
-                tags=tool_dict.get("tags", []),
-                icon=tool_dict.get("icon", None),
-                icon_variant=tool_dict.get("icon_variant", None),
-                icon_color=tool_dict.get("icon_color", None)
-            ))
+        # Convert to ToolInfo objects
+        tools = [ToolInfo(**tool_dict) for tool_dict in tools_api]
         
         return tools
     except HTTPException:
@@ -393,23 +382,11 @@ async def get_subagent_tools(agent_id: str, subagent_identifier: str) -> List[To
     if not sub_agent:
         raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_identifier}' not found")
     
-    # Get tools from sub-agent using the internal format
+    # Get tools from sub-agent using the API format
     tools = []
     if hasattr(sub_agent, 'tool_manager'):
-        tools_internal = sub_agent.tool_manager.list_tools(format="internal")
-        for tool_dict in tools_internal:
-            tools.append(ToolInfoResponse(
-                id=tool_dict.get("id", tool_dict.get("name", "")),  # Use ID if available, fallback to name
-                name=tool_dict.get("name", ""),
-                description=tool_dict.get("description", ""),
-                parameters=tool_dict.get("input_schema_openai", {}),
-                group=tool_dict.get("group", None),
-                tags=tool_dict.get("tags", []),
-                icon=tool_dict.get("icon", None),
-                icon_variant=tool_dict.get("icon_variant", None),
-                icon_color=tool_dict.get("icon_color", None),
-                examples=[]
-            ))
+        tools_api = sub_agent.tool_manager.list_tools(format="api")
+        tools = [ToolInfoResponse(**tool_dict) for tool_dict in tools_api]
     
     return tools
 

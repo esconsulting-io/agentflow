@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Optional
 
 # Framework imports
 from .tool import Tool
@@ -81,6 +81,22 @@ class ToolManager:
                 }
                 for tool in self._tools_by_id.values()
             ]
+        elif format == "api":
+            return [
+                {
+                    "id": tool.id,
+                    "name": tool.name,
+                    "description": tool.description or "",
+                    "parameters": tool.input_schema_openai or {},
+                    "group": tool.group,
+                    "tags": tool.tags or [],
+                    "icon": tool.icon,
+                    "icon_variant": getattr(tool, 'icon_variant', None),
+                    "icon_color": getattr(tool, 'icon_color', None),
+                    "examples": getattr(tool, 'examples', [])
+                }
+                for tool in self._tools_by_id.values()
+            ]
         elif format == "names":
             return list(self._tools_by_name.keys())
         elif format == "objects":
@@ -113,11 +129,11 @@ class ToolManager:
         else:
             raise ValueError(f"Unsupported format for list_agents: {format}")
 
-    def get_tool(self, tool_name: str) -> Tool | None:
+    def get_tool(self, tool_name: str) -> Optional[Tool]:
         """Retrieves a registered tool instance by name."""
         return self._tools_by_name.get(tool_name)
     
-    def get_tool_by_id(self, tool_id: str) -> Tool | None:
+    def get_tool_by_id(self, tool_id: str) -> Optional[Tool]:
         """Retrieves a registered tool instance by ID."""
         return self._tools_by_id.get(tool_id)
     
@@ -125,7 +141,7 @@ class ToolManager:
         """Check if a tool with the given ID is already registered."""
         return self.get_tool_by_id(tool_id) is not None
     
-    def get_tool_by_identifier(self, identifier: str) -> Tool | None:
+    def get_tool_by_identifier(self, identifier: str) -> Optional[Tool]:
         """
         Retrieves a tool by either ID or name for backward compatibility.
         

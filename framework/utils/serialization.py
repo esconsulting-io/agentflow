@@ -92,7 +92,7 @@ def safe_json_loads(
         return fallback
 
 
-def serialize_tool_result(result: Any, tool_name: str | None = None) -> str:
+def serialize_tool_result(result: Any, tool_name: Optional[str] = None) -> str:
     """
     Centralized function to serialize tool results/errors consistently into a JSON string
     suitable for adding to conversation history.
