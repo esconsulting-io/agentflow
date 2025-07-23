@@ -795,8 +795,11 @@ class Tool(Executable):
             # Re-raise the exception to let the caller handle it
             raise
 
+        final_content = None
         # If the wrapped function returned an async generator, stream it
         if inspect.isasyncgen(result):
+            string_chunks = []
+            final_object = None
             async for chunk in result:
                 # If the chunk is already an Event, forward it verbatim after re-parenting ids
                 if isinstance(chunk, Event):
@@ -805,6 +808,11 @@ class Tool(Executable):
                     yield chunk
                 else:
                     # Legacy path – wrap raw content in a delta event
+                    if isinstance(chunk, (dict, list)):
+                        final_object = chunk  # Store the final object
+                    else:
+                        string_chunks.append(str(chunk))
+                        
                     yield Event.delta(
                         call_id=context.call_id,
                         content=chunk,
@@ -812,11 +820,24 @@ class Tool(Executable):
                         root_call_id=context.root_call_id,
                         metadata=context.metadata,
                     )
+            
+            # Use final object if we have one, otherwise concatenate strings
+            if final_object is not None:
+                final_content = final_object
+            elif string_chunks:
+                final_content = "".join(string_chunks)
+            else:
+                final_content = ""
         else:
-            # Emit single result
+            # Single result
+            final_content = result
+
+        # For non-streaming tools, yield the result as a single delta
+        # Streaming tools already yielded their chunks above
+        if not inspect.isasyncgen(result):
             yield Event.delta(
                 call_id=context.call_id,
-                content=result,
+                content=final_content,
                 parent_call_id=context.parent_call_id,
                 root_call_id=context.root_call_id,
                 metadata=context.metadata

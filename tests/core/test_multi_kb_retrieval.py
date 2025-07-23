@@ -96,19 +96,19 @@ class TestMultiKBRetrieval:
         assert isinstance(final_result, dict), f"Expected dict result, got {type(final_result)}"
         
         # Verify it has the expected structure
-        assert "documents" in final_result, "Result missing 'documents' field"
-        assert "knowledge_bases_searched" in final_result, "Result missing 'knowledge_bases_searched' field"
+        assert "results" in final_result, "Result missing 'results' field"
+        assert "search_metadata" in final_result, "Result missing 'search_metadata' field"
         
         # CRITICAL: Verify multiple KBs were searched
-        kbs_searched = final_result["knowledge_bases_searched"]
+        kbs_searched = final_result["search_metadata"]["knowledge_bases_searched"]
         assert len(kbs_searched) >= 2, f"Expected multiple KBs searched, got: {kbs_searched}"
         
-        # Verify we have documents
-        documents = final_result["documents"]
-        assert len(documents) > 0, "No documents returned"
+        # Verify we have results
+        results = final_result["results"]
+        assert len(results) > 0, "No results returned"
         
         print(f"✅ Retrieval tool searched {len(kbs_searched)} KBs: {kbs_searched}")
-        print(f"✅ Returned {len(documents)} documents")
+        print(f"✅ Returned {len(results)} results")
     
     @pytest.mark.asyncio  
     async def test_retrieval_aggregates_results_from_multiple_sources(self, multi_kb_fixture):
@@ -127,7 +127,7 @@ class TestMultiKBRetrieval:
             results.append(result)
         
         final_result = results[-1]
-        documents = final_result.get("documents", [])
+        documents = final_result.get("results", [])
         
         # Extract sources from documents
         sources = set()
@@ -168,7 +168,7 @@ class TestMultiKBRetrieval:
                 results.append(result)
             
             final_result = results[-1]
-            documents = final_result.get("documents", [])
+            documents = final_result.get("results", [])
             
             # Should return at least one result
             assert len(documents) > 0, f"No results for {expected_domain}-specific query: {query}"
@@ -247,7 +247,7 @@ class TestMultiKBRetrieval:
         # Should return results
         assert len(results) > 0
         final_result = results[-1]
-        documents = final_result.get("documents", [])
+        documents = final_result.get("results", [])
         assert len(documents) > 0
         
         print(f"🚀 Multi-KB search completed in {duration:.3f}s with {len(documents)} results")
@@ -280,12 +280,12 @@ class TestRetrievalToolIntegration:
         assert isinstance(final_result, dict), "Final result should be a dictionary"
         
         # Check structure
-        assert "documents" in final_result
-        assert "knowledge_bases_searched" in final_result
+        assert "results" in final_result
+        assert "search_metadata" in final_result
         
         # Log what KBs were searched
-        kbs_searched = final_result.get("knowledge_bases_searched", [])
-        documents = final_result.get("documents", [])
+        kbs_searched = final_result.get("search_metadata", {}).get("knowledge_bases_searched", [])
+        documents = final_result.get("results", [])
         
         print(f"🔍 'MT product highlights' search results:")
         print(f"   - KBs searched: {kbs_searched}")

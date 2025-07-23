@@ -453,15 +453,32 @@ class Executable(ABC):
                     event.call_id == call_id):
                     full_result.append(event.content)
             
-            # Process final result
+            # Process final result and standardize for consistent END event format
             if full_result:
-                if all(isinstance(content, str) for content in full_result):
-                    final_result = "".join(full_result)
-                elif len(full_result) == 1:
-                    final_result = full_result[0]
+                # Determine aggregation strategy based on content types
+                if len(full_result) == 1:
+                    # Single delta - use content directly
+                    raw_result = full_result[0]
+                elif all(isinstance(content, str) for content in full_result):
+                    # All strings - concatenate and try to parse as JSON
+                    concatenated = "".join(full_result)
+                    from ..utils.serialization import safe_json_loads
+                    raw_result = safe_json_loads(concatenated) or concatenated
                 else:
-                    final_result = full_result
+                    # Mixed types or multiple non-strings - use last non-string or concatenate strings
+                    # This handles streaming tools that yield strings + final dict
+                    non_string_items = [item for item in full_result if not isinstance(item, str)]
+                    if non_string_items:
+                        # Use the last non-string item (typically the final parsed result)
+                        raw_result = non_string_items[-1]
+                    else:
+                        # Fallback to list if no clear strategy applies
+                        raw_result = full_result
+                
+                # Event.end() will wrap this in {"result": ...}, so pass raw result
+                final_result = raw_result
             else:
+                # No deltas - tool returned a direct value (rare case)
                 final_result = None
             
             # Update metrics

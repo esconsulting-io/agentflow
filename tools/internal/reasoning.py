@@ -172,6 +172,4 @@ async def reasoning(
         logger.error(f"Error streaming reasoning response: {e}")
         response_content = ""
     
-    # Don't yield the structured result - let executable.py aggregate the streamed content
-    # Agent will analyze the END event content to extract decision logic
-    # This prevents double-emission of the same data
+    # The Tool class will aggregate the chunks. We don't yield the final result here.

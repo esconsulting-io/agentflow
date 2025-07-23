@@ -180,11 +180,27 @@ async def chat_with_agent(
         kwargs.pop('verbose', None)
         kwargs.pop('conversation_history', None)  # We handle this ourselves
         
-        # Extract capability overrides and apply them temporarily
+        # =================================================================
+        # CAPABILITY OVERRIDE PROCESSING
+        # =================================================================
+        # Capability overrides control whether capabilities run automatically
+        # at their designated phases. They do NOT affect tool availability
+        # for LLM function calling - all capability tools are always available.
+        #
+        # Automatic execution phases:
+        # - retrieval & planning: PRE-CONVERSATION (before main chat loop)
+        # - reasoning: POST-TOOL (after non-capability tool calls during conversation)
+        # - reflection: POST-RESPONSE (after LLM generates response)
+        #
+        # Priority order for capability resolution:
+        # 1. Request override (enable_retrieval=True/False in this API call)
+        # 2. Agent's default configuration (enable_retrieval in agent config)
+        # 3. Global default (False)
+        
         capability_overrides = build_capability_overrides(request)
         
-        # CRITICAL FIX: Add capability overrides to kwargs so they're passed as parameters to agent.run()
-        # The agent._do() method checks parameters first before falling back to config
+        # Pass capability overrides as parameters to agent.run()
+        # The agent's _do() method will use these for PRE-CONVERSATION execution
         kwargs.update(capability_overrides)
         
         with temporary_capability_overrides(agent.config, capability_overrides):

@@ -29,7 +29,6 @@ from ..llm.llm_service import LLMService, OpenAICompletionService
 from ..llm.retry_manager import RetryManager
 from ..services import ServiceRegistry
 from ..logging.enhanced_logger import get_logger
-from ..utils.tool_utils import build_tool_call
 from ..utils.serialization import serialize_tool_result, json_serialize_fallback
 from ..utils.kwargs_utils import build_call_id
 
@@ -47,6 +46,7 @@ from config.settings import (
     DEFAULT_TOOL_RETRY_DELAY,
     DEFAULT_TOOL_BACKOFF_FACTOR
 )
+
 
 logger = get_logger()
 
@@ -185,7 +185,23 @@ class Agent(Executable):
             self._initialized = True
 
     def _register_capability_tools(self) -> None:
-        """Register all capability tools - execution control happens at runtime via overrides."""
+        """
+        Register all capability tools for this agent.
+        
+        IMPORTANT: Capability tools are ALWAYS registered and available for LLM function calling,
+        regardless of the agent's default capability settings (enable_retrieval, enable_planning, etc.).
+        
+        The capability flags (enable_*) only control:
+        1. Whether capabilities run automatically at their designated phases:
+           - retrieval & planning: PRE-CONVERSATION (before main chat loop)
+           - reasoning: POST-TOOL (after non-capability tool calls during conversation)
+           - reflection: POST-RESPONSE (after LLM generates response)
+        2. Whether frontend overrides can enable/disable automatic execution
+        
+        The LLM can always call these tools during conversation, regardless of capability settings.
+        This design allows maximum flexibility - the LLM can decide when to use capabilities,
+        and the frontend can control automatic pre-conversation execution.
+        """
         try:
             # Import capability tools directly (safer than dynamic imports)
             from tools.internal import retrieval, planning, reasoning, reflection
@@ -193,15 +209,16 @@ class Agent(Executable):
             # Simple mapping of capability names to their tool instances
             capability_map = {
                 'retrieval': retrieval.retrieval._tool,
-                'planning': planning.planning._tool, 
+                'planning': planning.planning._tool,
                 'reasoning': reasoning.reasoning._tool,
-                'reflection': reflection.reflection._tool
+                'reflection': reflection.reflection._tool,
             }
             
-            # Always register all capability tools - execution control happens at runtime
+            # Always register ALL capability tools - they're always available for LLM function calling
             for capability_name, tool in capability_map.items():
                 self.tool_manager.register_tool(tool)
-                logger.debug(f"Registered capability tool '{capability_name}' for agent '{self.name}'")
+                logger.debug(f"Registered capability tool '{capability_name}' for agent '{self.name}' "
+                           f"(always available for LLM calls)")
                         
         except ImportError as e:
             logger.warning(f"Failed to import capability tools for agent '{self.name}': {e}")
@@ -1396,30 +1413,70 @@ class Agent(Executable):
         max_reflection_attempts = self.config.max_reflection_attempts or DEFAULT_MAX_REFLECTION_ATTEMPTS
         reflection_attempts = 0
         
-        # Helper function to get effective capability values (override if provided, otherwise config default)
+        # =================================================================
+        # CAPABILITY OVERRIDE RESOLUTION
+        # =================================================================
+        # The capability flags control AUTOMATIC EXECUTION at specific phases:
+        # - retrieval & planning: PRE-CONVERSATION (before main chat loop)
+        # - reasoning: POST-TOOL (after non-capability tool calls during conversation)
+        # - reflection: POST-RESPONSE (after LLM generates response)
+        # 
+        # Capability tools are always registered and available for LLM function calling.
+        
         def get_effective_capability(capability_name: str, override_value: Optional[bool]) -> bool:
+            """
+            Resolve effective capability setting for this execution.
+            
+            Args:
+                capability_name: Name of capability (e.g., 'retrieval', 'planning')
+                override_value: Optional override from request (e.g., enable_retrieval=True)
+                
+            Returns:
+                True if capability should run automatically at its designated phase
+                
+            Priority order:
+            1. Request override (enable_retrieval=True/False in API call)
+            2. Agent's default configuration (enable_retrieval in agent config)
+            3. Global default (False)
+            """
             if override_value is not None:
                 return override_value
             return getattr(self.config, f'enable_{capability_name}', False)
         
-        # Get effective capability values for this execution
-        effective_enable_retrieval = get_effective_capability('retrieval', enable_retrieval)
-        effective_enable_planning = get_effective_capability('planning', enable_planning)
-        effective_enable_reasoning = get_effective_capability('reasoning', enable_reasoning)
-        effective_enable_reflection = get_effective_capability('reflection', enable_reflection)
+        # More pythonic: resolve all capabilities in one dict comprehension
+        capability_overrides = {
+            'retrieval': enable_retrieval,
+            'planning': enable_planning,
+            'reasoning': enable_reasoning,
+            'reflection': enable_reflection,
+        }
+        
+        effective_capabilities = {
+            capability: get_effective_capability(capability, override)
+            for capability, override in capability_overrides.items()
+        }
 
-        # Define capability tools to prevent reasoning loops
+        # Capability tools that should be prevented from creating reasoning loops
         CAPABILITY_TOOLS = {"retrieval", "planning", "reasoning", "reflection"}
 
-        # 1. PRE-CONVERSATION PHASE
-        # Execute retrieval if enabled
-        if effective_enable_retrieval:
+        # =================================================================
+        # AUTOMATIC CAPABILITY EXECUTION PHASES
+        # =================================================================
+        # Capabilities run automatically at specific phases IF their effective flag is True:
+        # - PRE-CONVERSATION: retrieval & planning (before main conversation loop)
+        # - POST-TOOL: reasoning (after non-capability tool calls during conversation)  
+        # - POST-RESPONSE: reflection (after LLM generates response)
+        # 
+        # The LLM can also call these tools during conversation regardless of these flags.
+        
+        # Execute automatic retrieval if enabled
+        if effective_capabilities['retrieval']:
             # Use the new developer API method with effective retrieval setting
             async for event in self.retrieve(input, context.conversation_history[-10:], verbose=context.verbose, parent_call_id=context.call_id, root_call_id=context.root_call_id, conversation_id=context.conversation_id, message_id=context.message_id):
                 yield event
         
         # Execute planning if enabled  
-        if effective_enable_planning:
+        if effective_capabilities['planning']:
             # Use the new developer API method with effective planning setting
             planning_result = None
             planning_call_id = None
@@ -1428,30 +1485,23 @@ class Agent(Executable):
                 # Capture planning call_id for result checking
                 if event.type == EventType.START and event.content.get("name") == "planning":
                     planning_call_id = event.call_id
-                # Capture planning result from END event (aggregated content)
+                # Capture planning result from END event, which is now standardized
                 if (event.type == EventType.END and 
                     planning_call_id and event.call_id == planning_call_id and
-                    event.content and
-                    isinstance(event.content, dict) and
-                    'result' in event.content):
-                    # Get the aggregated content
-                    planning_result = event.content['result']
+                    event.content and isinstance(event.content.get("result"), dict)):
+                    planning_result = event.content["result"]
             
-            # Check for early termination
-            if planning_result and isinstance(planning_result, str):
-                # Check if planning content contains step patterns (indicating a plan)
-                import re
-                step_pattern = r'Step\s+\d+:'
-                if not re.search(step_pattern, planning_result, re.IGNORECASE):
-                    # No steps found, this is a direct answer - return it immediately
-                    yield Event.delta(
-                        call_id=context.call_id,
-                        content=planning_result,
-                        parent_call_id=context.parent_call_id,
-                        root_call_id=context.root_call_id,
-                        metadata=context.metadata
-                    )
-                    return
+            # Check for early termination from planning
+            if planning_result and not planning_result.get("steps") and planning_result.get("final_answer"):
+                # This is a direct answer - return it immediately
+                yield Event.delta(
+                    call_id=context.call_id,
+                    content=planning_result["final_answer"],
+                    parent_call_id=context.parent_call_id,
+                    root_call_id=context.root_call_id,
+                    metadata=context.metadata
+                )
+                return
         
         # 2. MAIN CONVERSATION LOOP
         while turn < max_turns:
@@ -1493,7 +1543,7 @@ class Agent(Executable):
                     yield tool_event
                 
                 # 3. POST-TOOL REASONING (only for non-capability tools)
-                if effective_enable_reasoning:
+                if effective_capabilities['reasoning']:
                     non_capability_tools = [tc for tc in tool_calls 
                                            if tc["function"]["name"] not in CAPABILITY_TOOLS]
                     
@@ -1513,22 +1563,22 @@ class Agent(Executable):
                 })
                 
                 # 4. POST-RESPONSE REFLECTION
-                if effective_enable_reflection and reflection_attempts < max_reflection_attempts:
+                if effective_capabilities['reflection'] and reflection_attempts < max_reflection_attempts:
                     reflection_attempts += 1
                     reflection_result = None
                     
-                    # Use the new developer API method with effective reflection setting
+                    # Use the API method with effective reflection setting
                     reflection_call_id = None
                     async for event in self.reflect(content_buffer, input, context.conversation_history[-10:], verbose=context.verbose, parent_call_id=context.call_id, root_call_id=context.root_call_id, conversation_id=context.conversation_id, message_id=context.message_id):
                         yield event  # Always return reflection response to client
                         # Capture reflection call_id for result checking
                         if event.type == EventType.START and event.content.get("name") == "reflection":
                             reflection_call_id = event.call_id
-                        # Capture reflection result for adequacy check
-                        if (event.type == EventType.DELTA and 
+                        # Capture reflection result from END event, which is now standardized
+                        if (event.type == EventType.END and 
                             reflection_call_id and event.call_id == reflection_call_id and
-                            isinstance(event.content, dict)):
-                            reflection_result = event.content
+                            event.content and isinstance(event.content.get("result"), dict)):
+                            reflection_result = event.content["result"]
                     
                     # Check if response is inadequate and needs refinement
                     if reflection_result and not reflection_result.get("adequate", True):

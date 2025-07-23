@@ -147,7 +147,7 @@ async def planning(
                         if len(response_content) > len(streamed_content):
                             new_chunk = response_content[len(streamed_content):]
                             streamed_content = response_content
-                            # Forward exactly what the LLM produced – the Tool class will wrap this in Event.delta()
+                            # Forward exactly what the LLM produced
                             yield new_chunk
                     # Note: We don't stream raw chunks before scenario detection
                     # This prevents exposing JSON structure to the UI
@@ -155,3 +155,5 @@ async def planning(
     except Exception as e:
         logger.error(f"Error streaming planning response: {e}")
         response_content = ""
+
+    # The Tool class will aggregate the chunks. We don't yield the final result here.
