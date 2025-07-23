@@ -365,67 +365,35 @@ async def search_knowledge_base(
     search_request: SearchRequest,
     id: str = Path(...),
 ):
-    """Search a knowledge base."""
+    """Search a knowledge base using the shared search logic for consistency."""
     try:
+        # Import the shared search function from the retrieval tool
+        from tools.internal.retrieval import search_knowledge_bases
+        
+        # Verify the knowledge base exists
         kb = KnowledgeBase.get(id)
         if not kb:
             raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
         
-        # Search the knowledge base
-        results = await kb.search(
+        # Use the shared search function with kb_filter to search only this KB
+        result = await search_knowledge_bases(
             query=search_request.query,
-            search_type=search_request.search_type,
             top_k=search_request.top_k,
+            search_type=search_request.search_type,
             similarity_threshold=search_request.similarity_threshold,
             enable_query_rewrite=search_request.enable_query_rewrite,
             enable_query_expansion=search_request.enable_query_expansion,
             enable_hyde=search_request.enable_hyde,
             enable_surrounding_chunks=search_request.enable_surrounding_chunks,
             neighboring_chunks_count=search_request.neighboring_chunks_count,
-            metadata_filters=search_request.metadata_filters
+            metadata_filters=search_request.metadata_filters,
+            kb_filter=[id],  # Filter to only search this specific KB
+            agent_name=None
         )
         
-        # Format results for API response
-        formatted_results = []
-        for i, doc in enumerate(results):
-            chunk = {
-                "id": getattr(doc, 'id', f"doc_{i}"),
-                "content": doc.content,
-                "metadata": getattr(doc, 'metadata', {}),
-                "source_file": getattr(doc, 'metadata', {}).get('source_file', 'unknown'),
-                "chunk_index": getattr(doc, 'metadata', {}).get('chunk_number', i),
-                "char_count": len(doc.content),
-                "word_count": len(doc.content.split())
-            }
-            
-            # Extract score from metadata where it's actually stored
-            score = doc.metadata.get('score', 0.0) if hasattr(doc, 'metadata') and doc.metadata else 0.0
-            formatted_results.append({
-                "chunk": chunk,
-                "score": score
-            })
+        logger.info(f"Search completed for KB '{id}' with query: '{search_request.query[:50]}...' - {result['total_results']} results")
         
-        # Sort by score (highest first)
-        formatted_results.sort(key=lambda x: x["score"], reverse=True)
-        
-        logger.info(f"Search completed for KB '{id}' with query: '{search_request.query[:50]}...' - {len(formatted_results)} results")
-        
-        return {
-            "results": formatted_results,
-            "total_results": len(formatted_results),
-            "search_metadata": {
-                "query": search_request.query,
-                "search_type": search_request.search_type,
-                "top_k": search_request.top_k,
-                "similarity_threshold": search_request.similarity_threshold or kb.similarity_threshold,
-                "threshold_applied_to": "semantic_only" if search_request.search_type in ["hybrid", "keyword"] else "all_results",
-                "explanation": {
-                    "semantic": "Results filtered by similarity_threshold and limited by top_k",
-                    "keyword": "Results ranked by BM25 relevance, similarity_threshold ignored, limited by top_k", 
-                    "hybrid": "Semantic results filtered by similarity_threshold, keyword results not filtered, combined and limited by top_k"
-                }.get(search_request.search_type, "Unknown search type")
-            }
-        }
+        return result
         
     except HTTPException:
         raise
