@@ -6,7 +6,7 @@ Uses @tool decorator for clean tool integration.
 
 import uuid
 import time
-from typing import Optional, List, Dict, Any, AsyncGenerator
+from typing import Optional, List, Dict, Any, AsyncGenerator, Union
 
 from framework import tool
 from framework.knowledge.knowledge_base import KnowledgeBase
@@ -24,12 +24,90 @@ logger = get_logger()
 )
 async def retrieval(
     query: str,
-    conversation_history: Optional[List[Dict]] = None,
+    conversation_history: Optional[List[Dict[str, Any]]] = None,
     agent_name: Optional[str] = None,
     top_k: int = 5,
     **kwargs  # Framework-injected context
-) -> AsyncGenerator[Any, None]:
-    """Search knowledge bases for relevant information."""
+) -> AsyncGenerator[Dict[str, Any], None]:
+    """
+    Search knowledge bases for relevant information using semantic search.
+    
+    This tool searches across all configured knowledge bases and returns 
+    results in the KnowledgeBaseSearchResponse format for consistency 
+    with the Knowledge Base API.
+    
+    Args:
+        query (str): The search query string to find relevant documents.
+            Should be a natural language question or topic.
+        conversation_history (Optional[List[Dict[str, Any]]], optional): 
+            Previous conversation context for enhanced search relevance.
+            Not currently used but available for future enhancements.
+            Defaults to None.
+        agent_name (Optional[str], optional): 
+            Name of the calling agent for context.
+            Not currently used but available for future enhancements.
+            Defaults to None.
+        top_k (int, optional): 
+            Maximum number of results to return across all knowledge bases.
+            Results are ranked by similarity score. Defaults to 5.
+        **kwargs: Framework-injected context parameters.
+    
+    Returns:
+        AsyncGenerator[Dict[str, Any], None]: A generator yielding a single
+        dictionary with the following structure:
+        
+        {
+            "results": List[Dict[str, Any]] - List of search results, each containing:
+                {
+                    "chunk": Dict[str, Any] - Document chunk with metadata:
+                        {
+                            "id": str - Unique document identifier,
+                            "content": str - Document content text,
+                            "metadata": Dict[str, Any] - Original document metadata,
+                            "source_file": str - Source file path/name,
+                            "chunk_index": int - Index of chunk within source,
+                            "char_count": int - Character count of content,
+                            "word_count": int - Word count of content
+                        },
+                    "score": float - Similarity score (0.0 to 1.0, higher is better)
+                },
+            "total_results": int - Total number of results returned,
+            "search_metadata": Dict[str, Any] - Search execution metadata:
+                {
+                    "query": str - The original search query,
+                    "search_type": str - Type of search performed ("semantic"),
+                    "top_k": int - Maximum results requested,
+                    "similarity_threshold": Optional[float] - Similarity threshold used,
+                    "threshold_applied_to": str - How threshold was applied,
+                    "explanation": str - Human-readable search explanation,
+                    "processing_time_ms": float - Search execution time in milliseconds,
+                    "knowledge_bases_searched": List[str] - Names of KBs searched
+                }
+        }
+    
+    Raises:
+        Exception: Any errors during search are caught and returned in the 
+            result format with error details in the explanation field.
+    
+    Examples:
+        Basic usage:
+        >>> async for result in retrieval("What is machine learning?"):
+        ...     print(f"Found {result['total_results']} results")
+        ...     for item in result['results']:
+        ...         print(f"Score: {item['score']:.2f}")
+        ...         print(f"Content: {item['chunk']['content'][:100]}...")
+        
+        With custom top_k:
+        >>> async for result in retrieval("Python tutorial", top_k=10):
+        ...     print(f"Top 10 results: {len(result['results'])}")
+    
+    Note:
+        - Searches all configured knowledge bases automatically
+        - Results are sorted by similarity score (highest first)  
+        - Returns empty results if no knowledge bases are configured
+        - Processing time includes search execution across all KBs
+        - Actual scores are extracted from search engine metadata
+    """
     
     start_time = time.time()
     
