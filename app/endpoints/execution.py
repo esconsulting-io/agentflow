@@ -183,6 +183,10 @@ async def chat_with_agent(
         # Extract capability overrides and apply them temporarily
         capability_overrides = build_capability_overrides(request)
         
+        # CRITICAL FIX: Add capability overrides to kwargs so they're passed as parameters to agent.run()
+        # The agent._do() method checks parameters first before falling back to config
+        kwargs.update(capability_overrides)
+        
         with temporary_capability_overrides(agent.config, capability_overrides):
             # Execute the agent with appropriate message format
             if vision_message_parts:
