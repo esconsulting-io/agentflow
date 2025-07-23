@@ -126,6 +126,7 @@ class BaseAgentRequest(BaseModel):
     message: str
     conversation_id: str  # Required for conversation tracking
     message_id: str       # Required for message tracking
+    call_id: Optional[str] = None # Optional call_id for tracing
     conversation_history: Optional[List[Dict[str, Any]]] = None
     
     # File attachments
