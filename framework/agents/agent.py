@@ -619,7 +619,7 @@ class Agent(Executable):
         async for event in self._execute_tool_calls([tool_call], context):
             yield event
     
-    async def retrieve(self, query: str, conversation_history: Optional[List[Dict[str, Any]]] = None, call_id: Optional[str] = None, verbose: Optional[bool] = None) -> AsyncIterator[Event]:
+    async def retrieve(self, query: str, conversation_history: Optional[List[Dict[str, Any]]] = None, call_id: Optional[str] = None, verbose: Optional[bool] = None, enable_retrieval: Optional[bool] = None) -> AsyncIterator[Event]:
         """
         Execute retrieval capability directly.
         
@@ -628,6 +628,7 @@ class Agent(Executable):
             conversation_history: Optional conversation history to include
             call_id: Optional call ID to use for the retrieval execution
             verbose: Optional verbose setting (inherits from parent context if not provided)
+            enable_retrieval: Optional override for retrieval capability (overrides config if provided)
             
         Yields:
             Events from retrieval execution
@@ -635,7 +636,10 @@ class Agent(Executable):
         Raises:
             ValueError: If retrieval capability is not enabled
         """
-        if not self.config.enable_retrieval:
+        # Use parameter override if provided, otherwise fall back to config
+        effective_enable_retrieval = enable_retrieval if enable_retrieval is not None else self.config.enable_retrieval
+        
+        if not effective_enable_retrieval:
             raise ValueError(f"Retrieval capability is not enabled for agent '{self.name}'")
         
         # Build the retrieval tool call with provided or generated call_id
@@ -1438,8 +1442,8 @@ class Agent(Executable):
         if effective_enable_retrieval:
             # Create call ID for retrieval capability
             retrieval_call_id = build_call_id("retrieval")
-            # Use the new developer API method
-            async for event in self.retrieve(input, context.conversation_history[-10:], call_id=retrieval_call_id, verbose=context.verbose):
+            # Use the new developer API method with effective retrieval setting
+            async for event in self.retrieve(input, context.conversation_history[-10:], call_id=retrieval_call_id, verbose=context.verbose, enable_retrieval=effective_enable_retrieval):
                 yield event
         
         # Execute planning if enabled  
