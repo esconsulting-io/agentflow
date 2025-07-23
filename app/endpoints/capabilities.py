@@ -45,7 +45,9 @@ async def call_retrieval_capability(
         async for event in agent.retrieve(
             query=request.query,
             conversation_history=request.conversation_history or [],
-            call_id=call_id
+            call_id=call_id,
+            parent_call_id=None,
+            root_call_id=None
         ):
             if event.type.value == "delta" and event.content:
                 if isinstance(event.content, str):
@@ -85,7 +87,9 @@ async def call_planning_capability(
         async for event in agent.plan(
             query=request.query,
             conversation_history=request.conversation_history or [],
-            call_id=call_id
+            call_id=call_id,
+            parent_call_id=None,
+            root_call_id=None
         ):
             if event.type.value == "delta" and event.content:
                 if isinstance(event.content, str):
@@ -125,7 +129,9 @@ async def call_reasoning_capability(
         async for event in agent.reason(
             query=request.query,
             conversation_history=request.conversation_history or [],
-            call_id=call_id
+            call_id=call_id,
+            parent_call_id=None,
+            root_call_id=None
         ):
             if event.type.value == "delta" and event.content:
                 if isinstance(event.content, str):
@@ -174,7 +180,9 @@ async def call_reflection_capability(
             response=request.response,
             original_query=request.original_query,
             conversation_history=request.conversation_history or [],
-            call_id=call_id
+            call_id=call_id,
+            parent_call_id=None,
+            root_call_id=None
         ):
             if event.type.value == "delta" and event.content:
                 if isinstance(event.content, str):

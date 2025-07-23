@@ -573,7 +573,7 @@ class Agent(Executable):
 
     # --- Individual Capability Methods ---
     
-    async def plan(self, query: str, conversation_history: Optional[List[Dict[str, Any]]] = None, call_id: Optional[str] = None, verbose: Optional[bool] = None, enable_planning: Optional[bool] = None) -> AsyncIterator[Event]:
+    async def plan(self, query: str, conversation_history: Optional[List[Dict[str, Any]]] = None, call_id: Optional[str] = None, verbose: Optional[bool] = None, parent_call_id: Optional[str] = None, root_call_id: Optional[str] = None) -> AsyncIterator[Event]:
         """
         Execute planning capability directly.
         
@@ -582,20 +582,12 @@ class Agent(Executable):
             conversation_history: Optional conversation history to include
             call_id: Optional call ID to use for the planning execution
             verbose: Optional verbose setting (inherits from parent context if not provided)
-            enable_planning: Optional override for planning capability (overrides config if provided)
+            parent_call_id: Optional parent call ID for proper call hierarchy
+            root_call_id: Optional root call ID for proper call hierarchy
             
         Yields:
             Events from planning execution
-            
-        Raises:
-            ValueError: If planning capability is not enabled
         """
-        # Use parameter override if provided, otherwise fall back to config
-        effective_enable_planning = enable_planning if enable_planning is not None else self.config.enable_planning
-        
-        if not effective_enable_planning:
-            raise ValueError(f"Planning capability is not enabled for agent '{self.name}'")
-        
         # Build the planning tool call with provided or generated call_id
         tool_call = build_tool_call(
             tool_name="planning",
@@ -610,8 +602,8 @@ class Agent(Executable):
         # Execute the planning tool
         context = ExecutionContext(
             call_id=call_id or build_call_id("planning"),
-            parent_call_id=None,
-            root_call_id=None,
+            parent_call_id=parent_call_id,
+            root_call_id=root_call_id,
             stream=True,
             verbose=verbose if verbose is not None else False,  # Use provided verbose or default to False for internal capabilities
             conversation_id=f"planning_{uuid.uuid4().hex[:8]}",  # Internal capability call
@@ -623,7 +615,7 @@ class Agent(Executable):
         async for event in self._execute_tool_calls([tool_call], context):
             yield event
     
-    async def retrieve(self, query: str, conversation_history: Optional[List[Dict[str, Any]]] = None, call_id: Optional[str] = None, verbose: Optional[bool] = None, enable_retrieval: Optional[bool] = None) -> AsyncIterator[Event]:
+    async def retrieve(self, query: str, conversation_history: Optional[List[Dict[str, Any]]] = None, call_id: Optional[str] = None, verbose: Optional[bool] = None, parent_call_id: Optional[str] = None, root_call_id: Optional[str] = None) -> AsyncIterator[Event]:
         """
         Execute retrieval capability directly.
         
@@ -632,20 +624,12 @@ class Agent(Executable):
             conversation_history: Optional conversation history to include
             call_id: Optional call ID to use for the retrieval execution
             verbose: Optional verbose setting (inherits from parent context if not provided)
-            enable_retrieval: Optional override for retrieval capability (overrides config if provided)
+            parent_call_id: Optional parent call ID for proper call hierarchy
+            root_call_id: Optional root call ID for proper call hierarchy
             
         Yields:
             Events from retrieval execution
-            
-        Raises:
-            ValueError: If retrieval capability is not enabled
         """
-        # Use parameter override if provided, otherwise fall back to config
-        effective_enable_retrieval = enable_retrieval if enable_retrieval is not None else self.config.enable_retrieval
-        
-        if not effective_enable_retrieval:
-            raise ValueError(f"Retrieval capability is not enabled for agent '{self.name}'")
-        
         # Build the retrieval tool call with provided or generated call_id
         tool_call = build_tool_call(
             tool_name="retrieval",
@@ -660,8 +644,8 @@ class Agent(Executable):
         # Execute the retrieval tool
         context = ExecutionContext(
             call_id=call_id or build_call_id("retrieval"),
-            parent_call_id=None,
-            root_call_id=None,
+            parent_call_id=parent_call_id,
+            root_call_id=root_call_id,
             stream=True,
             verbose=verbose if verbose is not None else False,  # Use provided verbose or default to False for internal capabilities
             conversation_id=f"retrieval_{uuid.uuid4().hex[:8]}",  # Internal capability call
@@ -673,7 +657,7 @@ class Agent(Executable):
         async for event in self._execute_tool_calls([tool_call], context):
             yield event
     
-    async def reason(self, query: str, conversation_history: Optional[List[Dict[str, Any]]] = None, call_id: Optional[str] = None, verbose: Optional[bool] = None, enable_reasoning: Optional[bool] = None) -> AsyncIterator[Event]:
+    async def reason(self, query: str, conversation_history: Optional[List[Dict[str, Any]]] = None, call_id: Optional[str] = None, verbose: Optional[bool] = None, parent_call_id: Optional[str] = None, root_call_id: Optional[str] = None) -> AsyncIterator[Event]:
         """
         Execute reasoning capability directly.
         
@@ -682,20 +666,12 @@ class Agent(Executable):
             conversation_history: Optional conversation history to include
             call_id: Optional call ID to use for the reasoning execution
             verbose: Optional verbose setting (inherits from parent context if not provided)
-            enable_reasoning: Optional override for reasoning capability (overrides config if provided)
+            parent_call_id: Optional parent call ID for proper call hierarchy
+            root_call_id: Optional root call ID for proper call hierarchy
             
         Yields:
             Events from reasoning execution
-            
-        Raises:
-            ValueError: If reasoning capability is not enabled
         """
-        # Use parameter override if provided, otherwise fall back to config
-        effective_enable_reasoning = enable_reasoning if enable_reasoning is not None else self.config.enable_reasoning
-        
-        if not effective_enable_reasoning:
-            raise ValueError(f"Reasoning capability is not enabled for agent '{self.name}'")
-        
         # Build the reasoning tool call with provided or generated call_id
         tool_call = build_tool_call(
             tool_name="reasoning",
@@ -710,8 +686,8 @@ class Agent(Executable):
         # Execute the reasoning tool
         context = ExecutionContext(
             call_id=call_id or build_call_id("reasoning"),
-            parent_call_id=None,
-            root_call_id=None,
+            parent_call_id=parent_call_id,
+            root_call_id=root_call_id,
             stream=True,
             verbose=verbose if verbose is not None else False,  # Use provided verbose or default to False for internal capabilities
             conversation_id=build_call_id("reasoning"),
@@ -723,7 +699,7 @@ class Agent(Executable):
         async for event in self._execute_tool_calls([tool_call], context):
             yield event
     
-    async def reflect(self, response: str, original_query: str, conversation_history: Optional[List[Dict[str, Any]]] = None, call_id: Optional[str] = None, verbose: Optional[bool] = None, enable_reflection: Optional[bool] = None) -> AsyncIterator[Event]:
+    async def reflect(self, response: str, original_query: str, conversation_history: Optional[List[Dict[str, Any]]] = None, call_id: Optional[str] = None, verbose: Optional[bool] = None, parent_call_id: Optional[str] = None, root_call_id: Optional[str] = None) -> AsyncIterator[Event]:
         """
         Execute reflection capability directly.
         
@@ -733,20 +709,12 @@ class Agent(Executable):
             conversation_history: Optional conversation history to include
             call_id: Optional call ID to use for the reflection execution
             verbose: Optional verbose setting (inherits from parent context if not provided)
-            enable_reflection: Optional override for reflection capability (overrides config if provided)
+            parent_call_id: Optional parent call ID for proper call hierarchy
+            root_call_id: Optional root call ID for proper call hierarchy
             
         Yields:
             Events from reflection execution
-            
-        Raises:
-            ValueError: If reflection capability is not enabled
         """
-        # Use parameter override if provided, otherwise fall back to config
-        effective_enable_reflection = enable_reflection if enable_reflection is not None else self.config.enable_reflection
-        
-        if not effective_enable_reflection:
-            raise ValueError(f"Reflection capability is not enabled for agent '{self.name}'")
-        
         # Build the reflection tool call with provided or generated call_id
         tool_call = build_tool_call(
             tool_name="reflection",
@@ -762,8 +730,8 @@ class Agent(Executable):
         # Execute the reflection tool
         context = ExecutionContext(
             call_id=call_id or build_call_id("reflection"),
-            parent_call_id=None,
-            root_call_id=None,
+            parent_call_id=parent_call_id,
+            root_call_id=root_call_id,
             stream=True,
             verbose=verbose if verbose is not None else False,  # Use provided verbose or default to False for internal capabilities
             conversation_id=build_call_id("reflection"),
@@ -1455,7 +1423,7 @@ class Agent(Executable):
             # Create call ID for retrieval capability
             retrieval_call_id = build_call_id("retrieval")
             # Use the new developer API method with effective retrieval setting
-            async for event in self.retrieve(input, context.conversation_history[-10:], call_id=retrieval_call_id, verbose=context.verbose, enable_retrieval=effective_enable_retrieval):
+            async for event in self.retrieve(input, context.conversation_history[-10:], call_id=retrieval_call_id, verbose=context.verbose, parent_call_id=context.call_id, root_call_id=context.root_call_id):
                 yield event
         
         # Execute planning if enabled  
@@ -1464,7 +1432,7 @@ class Agent(Executable):
             planning_call_id = build_call_id("planning")
             # Use the new developer API method with effective planning setting
             planning_result = None
-            async for event in self.plan(input, context.conversation_history[-10:], call_id=planning_call_id, verbose=context.verbose, enable_planning=effective_enable_planning):
+            async for event in self.plan(input, context.conversation_history[-10:], call_id=planning_call_id, verbose=context.verbose, parent_call_id=context.call_id, root_call_id=context.root_call_id):
                 yield event
                 # Capture planning result from END event (aggregated content)
                 if (event.type == EventType.END and 
@@ -1539,7 +1507,7 @@ class Agent(Executable):
                         # Create call ID for reasoning capability
                         reasoning_call_id = build_call_id("reasoning")
                         # Use the new developer API method with effective reasoning setting
-                        async for event in self.reason(input, context.conversation_history[-10:], call_id=reasoning_call_id, verbose=context.verbose, enable_reasoning=effective_enable_reasoning):
+                        async for event in self.reason(input, context.conversation_history[-10:], call_id=reasoning_call_id, verbose=context.verbose, parent_call_id=context.call_id, root_call_id=context.root_call_id):
                             yield event
                 
                 # Continue conversation loop with tool results
@@ -1560,7 +1528,7 @@ class Agent(Executable):
                     # Create call ID for reflection capability
                     reflection_call_id = build_call_id("reflection")
                     # Use the new developer API method with effective reflection setting
-                    async for event in self.reflect(content_buffer, input, context.conversation_history[-10:], call_id=reflection_call_id, verbose=context.verbose, enable_reflection=effective_enable_reflection):
+                    async for event in self.reflect(content_buffer, input, context.conversation_history[-10:], call_id=reflection_call_id, verbose=context.verbose, parent_call_id=context.call_id, root_call_id=context.root_call_id):
                         yield event  # Always return reflection response to client
                         # Capture reflection result for adequacy check
                         if (event.type == EventType.DELTA and 

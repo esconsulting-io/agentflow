@@ -21,8 +21,8 @@ async def search_knowledge_bases(
     search_type: str = "hybrid",
     similarity_threshold: Optional[float] = None,
     enable_query_rewrite: bool = True,
-    enable_query_expansion: bool = True,
-    enable_hyde: bool = True,
+    enable_query_expansion: bool = False,
+    enable_hyde: bool = False,
     enable_surrounding_chunks: bool = False,
     neighboring_chunks_count: int = 0,
     metadata_filters: Optional[Dict[str, Any]] = None,
@@ -264,8 +264,8 @@ async def retrieval(
     search_type: str = "hybrid",  # Default to hybrid for best results
     similarity_threshold: Optional[float] = None,
     enable_query_rewrite: bool = True,  # Enable LLM query enhancement by default
-    enable_query_expansion: bool = True,  # Enable query expansion by default  
-    enable_hyde: bool = True,  # Enable HyDE by default
+    enable_query_expansion: bool = False,  # Enable query expansion by default  
+    enable_hyde: bool = False,  # Enable HyDE by default
     enable_surrounding_chunks: bool = False,  # Keep disabled to avoid overwhelming results
     neighboring_chunks_count: int = 0,
     metadata_filters: Optional[Dict[str, Any]] = None,
