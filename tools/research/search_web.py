@@ -80,15 +80,51 @@ async def search_web(
 
             response_json = response.json()
             
-            if not response_json.get("choices"):
+            # Get the main AI synthesis for context
+            ai_synthesis = ""
+            if response_json.get("choices"):
+                ai_synthesis = response_json["choices"][0].get("message", {}).get("content", "")
+            
+            # Get individual search results that Perplexity found
+            search_results = response_json.get("search_results", [])
+            citations = response_json.get("citations", [])
+            
+            if not search_results and not ai_synthesis:
                 return {"results": ["No results found for the given query."]}
 
-            # Extract content from Perplexity response
+            # Create separate results from individual sources
             results = []
-            for choice in response_json["choices"]:
-                content = choice.get("message", {}).get("content", "")
-                if content:
-                    results.append(content)
+            
+            # If we have search_results, use them to create individual entries
+            if search_results:
+                for i, result in enumerate(search_results[:num_results]):
+                    # Extract key information from each search result
+                    title = result.get("title", "")
+                    url = result.get("url", "")
+                    snippet = result.get("snippet", "")
+                    date = result.get("date", "")
+                    
+                    # Create a formatted result for this source
+                    formatted_result = f"**{title}**\n\n{snippet}"
+                    if url:
+                        formatted_result += f"\n\nSource: {url}"
+                    if date:
+                        formatted_result += f"\nDate: {date}"
+                    
+                    results.append(formatted_result)
+            
+            # If no search_results but we have AI synthesis, split it or use as single result
+            elif ai_synthesis:
+                # Try to split the AI synthesis into logical sections
+                # Look for numbered lists, bullet points, or clear paragraph breaks
+                paragraphs = [p.strip() for p in ai_synthesis.split('\n\n') if p.strip()]
+                
+                if len(paragraphs) > 1 and len(paragraphs) <= num_results * 2:
+                    # Use paragraphs as separate results if reasonable number
+                    results = paragraphs[:num_results]
+                else:
+                    # Use the full synthesis as a single result
+                    results = [ai_synthesis]
 
             if not results:
                 return {"results": ["No content found in the response."]}
@@ -100,24 +136,18 @@ async def search_web(
             if include_metadata:
                 enhanced_results = []
                 for i, content in enumerate(results):
-                    # Extract source URLs from Perplexity's citations and search_results fields
-                    source_urls = response_json.get("citations", [])
-                    search_results = response_json.get("search_results", [])
-                    
-                    # Extract additional metadata from search_results
-                    source_titles = [result.get("title", "") for result in search_results]
-                    source_dates = [result.get("date", "") for result in search_results]
+                    # Get corresponding search result if available
+                    corresponding_search_result = search_results[i] if i < len(search_results) else {}
                     
                     result_with_metadata = {
                         "content": content,
                         "metadata": {
-                            "source_urls": source_urls,
-                            "source_titles": source_titles,
-                            "source_dates": source_dates,
-                            "search_results": search_results,  # Full search result metadata
+                            "source_url": corresponding_search_result.get("url", ""),
+                            "source_title": corresponding_search_result.get("title", ""),
+                            "source_date": corresponding_search_result.get("date", ""),
                             "word_count": len(content.split()),
                             "result_rank": i + 1,
-                            "citation_count": len(source_urls)
+                            "search_result": corresponding_search_result
                         }
                     }
                     enhanced_results.append(result_with_metadata)
@@ -128,12 +158,13 @@ async def search_web(
                         "query": query,
                         "engine": "perplexity", 
                         "num_results": len(enhanced_results),
-                        "total_citations": len(response_json.get("citations", [])),
-                        "search_context_size": response_json.get("usage", {}).get("search_context_size", "unknown")
+                        "total_sources": len(search_results),
+                        "ai_synthesis_available": bool(ai_synthesis),
+                        "citations": citations
                     }
                 }
             else:
-                # Simple format - just return the AI-enhanced results
+                # Simple format - return the individual results
                 return {"results": results}
 
         except httpx.HTTPError as e:
