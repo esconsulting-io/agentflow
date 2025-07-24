@@ -15,8 +15,8 @@ class SentenceTransformerReranker(BaseReranker):
         cache_dir = os.path.join("uploads", ".cache", "flashrank")
         os.makedirs(cache_dir, exist_ok=True)
         
-        print(f"Initializing FlashRank reranker with model: {model_name}")
-        print(f"Models will be cached in: {cache_dir}")
+        logger.info(f"Initializing FlashRank reranker with model: {model_name}")
+        logger.debug(f"Models will be cached in: {cache_dir}")
         
         # Initialize with cache directory to ensure models are downloaded properly
         self.ranker = Ranker(model_name=model_name, max_length=max_length, cache_dir=cache_dir)

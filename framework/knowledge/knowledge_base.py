@@ -946,7 +946,7 @@ class KnowledgeBase:
             # Get by name (backward compatibility)
             kb = KnowledgeBase.get('technical_docs')
             if kb:
-                print(f"Found KB: {kb.name} (ID: {kb.id})")
+                logger.debug(f"Found KB: {kb.name} (ID: {kb.id})")
         """
         # Try by ID first (preferred method)
         kb = cls.get_by_id(id)

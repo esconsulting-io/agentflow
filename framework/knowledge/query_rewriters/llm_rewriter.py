@@ -43,6 +43,6 @@ class LLMQueryRewriter(BaseQueryRewriter):
             rewritten_query = completion.choices[0].message.content.strip()
             return rewritten_query if rewritten_query else query
         except Exception as e:
-            print(f"Error during query rewrite: {e}")
+            logger.error(f"Error during query rewrite: {e}")
             # Fallback to the original query on error
             return query 

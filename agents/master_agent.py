@@ -1,4 +1,3 @@
-from typing import AsyncIterator
 from framework.decorators import agent
 from framework.agents.agent import Agent
 from config.settings import MASTER_AGENT_NAME
@@ -26,23 +25,6 @@ logger = get_logger()
 )
 class MasterAgent(Agent):
     """
-    The master agent that coordinates with specialized sub-agents.
-    
-    This agent can delegate tasks to specialized agents like SalesforceAgent
-    based on the nature of the request.
-    
-    The MasterAgent uses the base Agent functionality without additional
-    custom logic, relying on the framework's tool discovery and sub-agent
-    delegation capabilities.
+    The master agent that coordinates with specialized sub-agents and custom tooling.
     """
-    
-    async def _do(self, input: str, context) -> AsyncIterator:
-        """
-        Execute agent logic using the standard Agent implementation.
-        
-        The MasterAgent leverages the base Agent class functionality
-        for tool execution and LLM interaction.
-        """
-        # Use the parent Agent's implementation
-        async for event in super()._do(input, context):
-            yield event
+    pass

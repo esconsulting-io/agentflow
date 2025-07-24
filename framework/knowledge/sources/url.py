@@ -43,9 +43,9 @@ class UrlKnowledgeSource(BaseKnowledgeSource):
             
             return text
         except httpx.HTTPStatusError as e:
-            print(f"HTTP error fetching {url}: {e}")
+            logger.error(f"HTTP error fetching {url}: {e}")
         except Exception as e:
-            print(f"Error processing URL {url}: {e}")
+            logger.error(f"Error processing URL {url}: {e}")
         return ""
 
 

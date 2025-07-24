@@ -844,5 +844,4 @@ if __name__ == "__main__":
             reload=False
         )
     except Exception as e:
-        logger.exception(f"Error starting server: {e}", event=LogEventType.SYSTEM_ERROR)
-        print(f"Error starting server: {e}") 
+        logger.exception(f"Error starting server: {e}", event=LogEventType.SYSTEM_ERROR) 

@@ -29,7 +29,7 @@ class FileKnowledgeSource(BaseKnowledgeSource):
         """
         for file_path in self.paths:
             if not os.path.exists(file_path) or not os.path.isfile(file_path):
-                print(f"Warning: Path {file_path} does not exist or is not a file. Skipping.")
+                logger.warning(f"Path {file_path} does not exist or is not a file. Skipping.")
                 continue
 
             try:
@@ -56,4 +56,4 @@ class FileKnowledgeSource(BaseKnowledgeSource):
                         },
                     )
             except Exception as e:
-                print(f"Error processing file {file_path}: {e}") 
+                logger.error(f"Error processing file {file_path}: {e}") 

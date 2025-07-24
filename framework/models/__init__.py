@@ -8,19 +8,37 @@
 # - enums: All enumerations consolidated
 # - executable: Executable protocol and event system
 
-# Import everything for backward compatibility
-from .core_models import *
-# Stream models are commented out - using Event system instead
-# from .stream_models import (
-#     MessageChunk,
-#     create_message_chunk,
-#     create_error_chunk,
-#     create_execution_context,
-#     ExecutionContext,
-#     DisplayConfig
-# )
-from .agent_models import *
-from .enums import *
+# Explicit imports for clear dependencies (no wildcard imports)
+from .core_models import (
+    BaseAgentInfo,
+    ToolInfoResponse,
+    HistoryMessage,
+    ToolRequest,
+    ToolResponse,
+    LLMParams,
+    RetryConfig
+)
+from .agent_models import (
+    QueryRewriterConfig,
+    RerankerConfig,
+    PlanningConfig,
+    ReasoningConfig,
+    ReflectionConfig,
+    RetrievalConfig,
+    KnowledgeConfig,
+    AgentConfig
+)
+from .enums import (
+    MessageRole,
+    ExecutionType,
+    VisualTreatment,
+    IconVariant,
+    IconColor,
+    RetryStrategy,
+    FileType,
+    SupportedModel,
+    VisionDetailLevel
+)
 from .executable import (
     Executable,
     Event,
@@ -29,28 +47,26 @@ from .executable import (
     get_executable_role
 )
 
-# Re-export key classes that are commonly imported
+# Re-export all imported classes with explicit listing (prevents namespace pollution)
 __all__ = [
-        # Core Models
+    # Core Models
+    'BaseAgentInfo',
+    'ToolInfoResponse', 
     'HistoryMessage',
     'ToolRequest',
     'ToolResponse',
-    'ToolInfoResponse',
-    
-    # Stream Models - commented out, using Event system
-    # 'MessageChunk',
-    # 'create_message_chunk',
-    # 'create_error_chunk',
-    # 'create_execution_context',
-    # 'ExecutionContext',
-    # 'DisplayConfig',
+    'LLMParams',
+    'RetryConfig',
     
     # Agent Models
-    'AgentConfig',
-    'KnowledgeConfig',
-    'RetrievalConfig',
     'QueryRewriterConfig',
     'RerankerConfig',
+    'PlanningConfig',
+    'ReasoningConfig',
+    'ReflectionConfig',
+    'RetrievalConfig',
+    'KnowledgeConfig',
+    'AgentConfig',
     
     # Enums  
     'MessageRole',
@@ -59,6 +75,9 @@ __all__ = [
     'IconVariant',
     'IconColor',
     'RetryStrategy',
+    'FileType',
+    'SupportedModel',
+    'VisionDetailLevel',
     
     # Executable Protocol & Event System
     'Executable',

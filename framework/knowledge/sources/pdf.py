@@ -28,7 +28,7 @@ class PdfKnowledgeSource(BaseKnowledgeSource):
         """
         for file_path in self.paths:
             if not os.path.exists(file_path) or not os.path.isfile(file_path):
-                print(f"Warning: PDF path {file_path} does not exist. Skipping.")
+                logger.warning(f"PDF path {file_path} does not exist. Skipping.")
                 continue
 
             try:
@@ -55,4 +55,4 @@ class PdfKnowledgeSource(BaseKnowledgeSource):
                             },
                         )
             except Exception as e:
-                print(f"Error processing PDF file {file_path}: {e}") 
+                logger.error(f"Error processing PDF file {file_path}: {e}") 
