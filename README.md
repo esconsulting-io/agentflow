@@ -14,6 +14,57 @@ A powerful, production-ready AI agent framework that integrates OpenAI's GPT mod
 - **🔧 Robust Architecture**: Clean separation of concerns with comprehensive error handling
 - **📝 Structured Logging**: Centralized logging with automatic context injection
 
+## 🚀 Developer Onboarding (0 → 1)
+Follow these steps to get a fully-functional local environment running in **≤10 minutes**.
+
+1. **Clone the repo & enter project root**
+   ```bash
+   git clone https://github.com/SynclyUS/agentflow.git
+   cd agentflow
+   ```
+2. **Install required runtimes**
+   - **Python 3.11+** – recommended via [`pyenv`](https://github.com/pyenv/pyenv)
+   - **Node.js 18+** – recommended via [`nvm`](https://github.com/nvm-sh/nvm)
+3. **Create & activate a virtual environment** (backend)
+   ```bash
+   python -m venv .venv
+   source .venv/bin/activate  # Windows: .venv\Scripts\activate
+   ```
+4. **Install Python dependencies**
+   ```bash
+   pip install --upgrade pip wheel
+   pip install -r config/requirements.txt
+   ```
+5. **Copy environment template & add secrets**
+   ```bash
+   cp .env.example .env
+   # Mandatory keys ➜ OPENAI_API_KEY, PERPLEXITY_API_KEY
+   # Optional: LOG_LEVEL, DATABASE_URL, FRONTEND_URL, …
+   ```
+6. **Start the backend (FastAPI + SSE streaming)**
+   ```bash
+   python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+   # Backend now live at http://localhost:8000
+   ```
+7. **Launch the frontend (Vue 3 + Vite)**
+   ```bash
+   cd ../agentflow-ui
+   npm install
+   npm run dev
+   # Frontend at http://localhost:5173
+   ```
+8. **Run the full test suite** (commit gate)
+   ```bash
+   cd ../agentflow
+   python -m pytest -q
+   ```
+9. **Coding conventions**
+   - **Black + isort** formatting (`black . && isort .`)
+   - **Conventional commits** ([type]: subject)
+   - Create feature branch off `agent-refactor`, open PR → **all tests must pass**
+
+> 💡 Tip: For common tasks (lint, tests, docs) see `Makefile`.
+
 ## 🏗️ **Architecture Overview**
 
 ```
