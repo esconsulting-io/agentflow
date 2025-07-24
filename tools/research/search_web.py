@@ -32,15 +32,18 @@ async def search_web(
     Search the web using Perplexity AI for intelligent, research-focused results.
     
     Perplexity uses LLMs to understand queries, rank results by relevance, filter quality sources,
-    and synthesize factual responses.
+    and synthesize factual responses. Returns both an AI-generated synthesis and individual sources.
 
     Args:
         query: The search query
-        num_results: Maximum number of results to return (default: 3)
-        include_metadata: Include basic source metadata (URLs, word count, etc.)
+        num_results: Maximum number of results to return (default: 3, includes AI synthesis + sources)
+        include_metadata: Include detailed source metadata and result classification
 
     Returns:
-        dict: Search results with AI-enhanced relevance and quality
+        dict: Search results containing:
+            - First result: AI synthesis/overview (Perplexity's intelligent analysis)
+            - Additional results: Individual source excerpts with attribution
+            - Optional metadata: Source classification, URLs, dates, confidence scores
     """
     api_key = os.getenv("PERPLEXITY_API_KEY")
     if not api_key:
@@ -95,9 +98,13 @@ async def search_web(
             # Create separate results from individual sources
             results = []
             
-            # If we have search_results, use them to create individual entries
+            # FIRST: Include the AI synthesis as the primary result (Perplexity's main value)
+            if ai_synthesis:
+                results.append(f"**AI Research Overview**\n\n{ai_synthesis}")
+            
+            # SECOND: Add individual search results that Perplexity found
             if search_results:
-                for i, result in enumerate(search_results[:num_results]):
+                for i, result in enumerate(search_results[:num_results-1 if ai_synthesis else num_results]):
                     # Extract key information from each search result
                     title = result.get("title", "")
                     url = result.get("url", "")
@@ -113,18 +120,14 @@ async def search_web(
                     
                     results.append(formatted_result)
             
-            # If no search_results but we have AI synthesis, split it or use as single result
-            elif ai_synthesis:
-                # Try to split the AI synthesis into logical sections
-                # Look for numbered lists, bullet points, or clear paragraph breaks
-                paragraphs = [p.strip() for p in ai_synthesis.split('\n\n') if p.strip()]
+            # FALLBACK: If no search_results but we have AI synthesis, try to split it
+            elif ai_synthesis and not search_results:
+                # We already added the full synthesis above, so add any clear sections if available
+                paragraphs = [p.strip() for p in ai_synthesis.split('\n\n') if p.strip() and len(p) > 100]
                 
-                if len(paragraphs) > 1 and len(paragraphs) <= num_results * 2:
-                    # Use paragraphs as separate results if reasonable number
-                    results = paragraphs[:num_results]
-                else:
-                    # Use the full synthesis as a single result
-                    results = [ai_synthesis]
+                if len(paragraphs) > 1 and len(paragraphs) <= num_results:
+                    # Replace the full synthesis with sectioned parts
+                    results = [f"**AI Research Overview - Section {i+1}**\n\n{p}" for i, p in enumerate(paragraphs[:num_results])]
 
             if not results:
                 return {"results": ["No content found in the response."]}
@@ -136,20 +139,41 @@ async def search_web(
             if include_metadata:
                 enhanced_results = []
                 for i, content in enumerate(results):
-                    # Get corresponding search result if available
-                    corresponding_search_result = search_results[i] if i < len(search_results) else {}
-                    
-                    result_with_metadata = {
-                        "content": content,
-                        "metadata": {
-                            "source_url": corresponding_search_result.get("url", ""),
-                            "source_title": corresponding_search_result.get("title", ""),
-                            "source_date": corresponding_search_result.get("date", ""),
-                            "word_count": len(content.split()),
-                            "result_rank": i + 1,
-                            "search_result": corresponding_search_result
+                    # First result is AI synthesis, rest are individual sources
+                    if i == 0 and ai_synthesis and content.startswith("**AI Research Overview**"):
+                        # AI synthesis metadata
+                        result_with_metadata = {
+                            "content": content,
+                            "metadata": {
+                                "source_type": "ai_synthesis",
+                                "source_url": "",
+                                "source_title": "Perplexity AI Research Overview",
+                                "source_date": "",
+                                "word_count": len(content.split()),
+                                "result_rank": 0,  # Special rank for AI synthesis
+                                "is_ai_generated": True,
+                                "synthesis_sources": len(search_results)
+                            }
                         }
-                    }
+                    else:
+                        # Individual source metadata
+                        # Adjust index for search_results (account for AI synthesis being first)
+                        search_index = i - 1 if ai_synthesis and len(results) > 1 else i
+                        corresponding_search_result = search_results[search_index] if search_index < len(search_results) else {}
+                        
+                        result_with_metadata = {
+                            "content": content,
+                            "metadata": {
+                                "source_type": "individual_source",
+                                "source_url": corresponding_search_result.get("url", ""),
+                                "source_title": corresponding_search_result.get("title", ""),
+                                "source_date": corresponding_search_result.get("date", ""),
+                                "word_count": len(content.split()),
+                                "result_rank": i,
+                                "is_ai_generated": False,
+                                "search_result": corresponding_search_result
+                            }
+                        }
                     enhanced_results.append(result_with_metadata)
                 
                 return {
@@ -158,6 +182,8 @@ async def search_web(
                         "query": query,
                         "engine": "perplexity", 
                         "num_results": len(enhanced_results),
+                        "has_ai_synthesis": bool(ai_synthesis),
+                        "individual_sources": len(search_results),
                         "total_sources": len(search_results),
                         "ai_synthesis_available": bool(ai_synthesis),
                         "citations": citations
