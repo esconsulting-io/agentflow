@@ -201,27 +201,38 @@ class Agent(Executable):
         The LLM can always call these tools during conversation, regardless of capability settings.
         This design allows maximum flexibility - the LLM can decide when to use capabilities,
         and the frontend can control automatic pre-conversation execution.
+        
+        Uses shared tool instances from the global registry to prevent duplication.
         """
         try:
-            # Import capability tools directly (safer than dynamic imports)
-            from tools.internal import retrieval, planning, reasoning, reflection
+            # Import the global registry
+            from ..registry import global_tool_registry
             
-            # Simple mapping of capability names to their tool instances
-            capability_map = {
-                'retrieval': retrieval.retrieval._tool,
-                'planning': planning.planning._tool,
-                'reasoning': reasoning.reasoning._tool,
-                'reflection': reflection.reflection._tool,
-            }
+            # Get all capability tools from the global registry
+            capability_tools = global_tool_registry.get_capability_tools()
             
-            # Always register ALL capability tools - they're always available for LLM function calling
-            for capability_name, tool in capability_map.items():
-                self.tool_manager.register_tool(tool)
-                logger.debug(f"Registered capability tool '{capability_name}' for agent '{self.name}' "
-                           f"(always available for LLM calls)")
+            if not capability_tools:
+                # If no capability tools are registered yet, try to import them
+                # This handles the case where this method is called before tools are loaded
+                try:
+                    from tools.internal import retrieval, planning, reasoning, reflection
+                    
+                    # The import will trigger the decorators and register tools in global registry
+                    # Now get them from the registry
+                    capability_tools = global_tool_registry.get_capability_tools()
+                except ImportError as e:
+                    logger.warning(f"Failed to import capability tools for agent '{self.name}': {e}")
+                    return
+            
+            # Register all available capability tools with this agent
+            for capability_name, tool in capability_tools.items():
+                # Check if tool is already registered to avoid duplicate registration warnings
+                if not self.tool_manager.has_tool_id(tool.id):
+                    self.tool_manager.register_tool(tool)
+                    logger.debug(f"Registered shared capability tool '{capability_name}' (ID: {tool.id}) for agent '{self.name}'")
+                else:
+                    logger.debug(f"Capability tool '{capability_name}' already registered for agent '{self.name}'")
                         
-        except ImportError as e:
-            logger.warning(f"Failed to import capability tools for agent '{self.name}': {e}")
         except Exception as e:
             logger.warning(f"Error registering capability tools for agent '{self.name}': {e}")
 

@@ -122,35 +122,47 @@ def extract_examples_from_docstring(docstring: str) -> List[ToolExample]:
 
 
 def _parse_function_call(code: str) -> Optional[Dict[str, Any]]:
-    """Parse function call like 'func(x=1, y=2)' into {'x': 1, 'y': 2}"""
-    func_match = re.match(r"[a-zA-Z0-9_]+\((.*)\)", code)
-    if not func_match:
-        return None
-    
-    params_str = func_match.group(1).strip()
-    if not params_str:
-        return {}
-    
-    params = {}
-    # Simple parsing for key=value pairs
-    kwarg_matches = re.findall(r"(\w+)\s*=\s*([^,]+)", params_str)
-    
-    for key, value_str in kwarg_matches:
-        try:
-            params[key.strip()] = ast.literal_eval(value_str.strip())
-        except (ValueError, SyntaxError):
-            # If literal_eval fails, store as string
-            params[key.strip()] = value_str.strip().strip('"\'')
-    
-    return params
-
-
-def _parse_literal(code: str) -> Any:
-    """Parse a literal value from string"""
+    """Parse function call into argument dictionary."""
     try:
-        return ast.literal_eval(code)
-    except (ValueError, SyntaxError):
-        return code  # Return as string if parsing fails
+        # Handle function call format: func_name(arg1=val1, arg2=val2)
+        match = re.match(r'(\w+)\((.*)\)', code.strip())
+        if not match:
+            return None
+        
+        func_name, args_str = match.groups()
+        
+        if not args_str.strip():
+            return {}
+        
+        # Simple parsing for keyword arguments
+        args_dict = {}
+        for arg in args_str.split(','):
+            arg = arg.strip()
+            if '=' in arg:
+                key, value = arg.split('=', 1)
+                key = key.strip()
+                value = value.strip()
+                # Basic type conversion
+                args_dict[key] = _parse_literal(value)
+            else:
+                # Positional argument - skip for now
+                pass
+        
+        return args_dict
+    except Exception:
+        return None
+
+
+def _parse_literal(value: str) -> Any:
+    """Parse a literal value from string."""
+    value = value.strip()
+    
+    # Try to evaluate as Python literal
+    try:
+        return ast.literal_eval(value)
+    except Exception:
+        # Return as string if evaluation fails
+        return value
 
 
 # === Main Decorator ===
@@ -173,19 +185,22 @@ def tool(
     
     This decorator creates a Tool instance that can be registered with agents.
     The Tool class handles all schema generation and OpenAI compatibility.
+    
+    Uses the global tool registry to ensure shared tool instances across all agents,
+    preventing duplication and reducing memory usage.
 
     Args:
         func: Function to decorate (when used without parentheses)
         name: Tool name (defaults to function name)
         description: Tool description (defaults to first line of docstring)
-        agent: Target agent name (optional, for future use)
+        agent: Target agent name (optional, for targeting specific agents)
         tags: Tags for categorization
         group: Group for organization
         icon: Icon for UI display
         examples: Usage examples
     
     Returns:
-        The original function with a ._tool attribute containing the Tool instance
+        The original function with a ._tool attribute containing the shared Tool instance
     """
     
     def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
@@ -208,19 +223,36 @@ def tool(
         # Use provided examples or docstring examples
         tool_examples = examples or docstring_examples
         
-        # Create the Tool instance - it will handle schema generation internally
-        tool_instance = Tool(
-            name=func_name,
-            description=func_description,
-            func=func,
-            tags=tags or [],
-            group=group,
-            icon=icon,
-            examples=[ex.model_dump() if hasattr(ex, 'model_dump') else ex for ex in tool_examples],
-            param_descriptions=param_descriptions
-        )
+        # Import the global registry
+        from ..registry import global_tool_registry
         
-        # Store tool instance and agent target on function for easy access
+        # Check if tool already exists in global registry
+        existing_tool = global_tool_registry.get_tool(func_name)
+        
+        if existing_tool:
+            # Use existing shared tool instance
+            tool_instance = existing_tool
+            logger.debug(f"Using existing shared tool instance '{func_name}' (ID: {tool_instance.id})")
+        else:
+            # Create new Tool instance and register it globally
+            tool_instance = Tool(
+                name=func_name,
+                description=func_description,
+                func=func,
+                tags=tags or [],
+                group=group,
+                icon=icon,
+                examples=[ex.model_dump() if hasattr(ex, 'model_dump') else ex for ex in tool_examples],
+                param_descriptions=param_descriptions
+            )
+            
+            # Register with global registry
+            target_agents = [agent] if agent else None
+            tool_instance = global_tool_registry.register_tool(tool_instance, target_agents)
+            
+            logger.debug(f"Created and registered new tool '{func_name}' (ID: {tool_instance.id}) for agents: {target_agents or 'all'}")
+        
+        # Store shared tool instance and agent target on function for easy access
         func._tool = tool_instance  # type: ignore
         func._target_agent = agent  # type: ignore
         func._retry_config = retry_config  # type: ignore
@@ -235,10 +267,8 @@ def tool(
             """Register this tool with an agent."""
             tool_instance.register_with_agent(agent)
         
-        func.get = get  # type: ignore
+        func.get = get
         func.register_with_agent = register_with_agent  # type: ignore
-        
-        logger.debug(f"Created tool '{func_name}' with Tool class")
         
         return func
 

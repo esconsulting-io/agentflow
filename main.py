@@ -638,35 +638,69 @@ async def create_agent(
 
 @app.get("/tools")
 async def list_all_tools():
-    """List all tools across all agents."""
-    all_tools = []
-    
-    for agent_id, agent in agent_registry.list_all():
-        try:
-            # Use the same approach as the agent-specific endpoint
-            tools_internal = agent.tool_manager.list_tools(format="internal")
+    """List all tools across all agents using the global tool registry."""
+    try:
+        # Use global tool registry for efficient tool listing
+        from framework.registry import global_tool_registry
+        
+        all_tools = []
+        global_tools = global_tool_registry.list_all_tools()
+        
+        for tool in global_tools:
+            # Get target agents for this tool
+            target_agents = global_tool_registry._tool_target_agents.get(tool.name, set())
             
-            for tool_dict in tools_internal:
-                # Add agent context to each tool
-                tool_with_agent = {
-                    "id": tool_dict.get("id", tool_dict.get("name", "")),
-                    "name": tool_dict.get("name", ""),
-                    "description": tool_dict.get("description", ""),
-                    "parameters": tool_dict.get("input_schema_openai", {}),
-                    "group": tool_dict.get("group", None),
-                    "tags": tool_dict.get("tags", []),
-                    "icon": tool_dict.get("icon", None),
-                    "icon_variant": tool_dict.get("icon_variant", None),
-                    "icon_color": tool_dict.get("icon_color", None),
-                    "agent_id": agent_id,
-                    "agent_name": agent.name
-                }
-                all_tools.append(tool_with_agent)
-        except Exception as e:
-            logger.error(f"Error fetching tools for agent '{agent.name}': {e}", exc_info=True)
-    
-    logger.info(f"Returning {len(all_tools)} tools across all agents")
-    return all_tools
+            # Create tool entry with agent context
+            tool_entry = {
+                "id": tool.id,
+                "name": tool.name,
+                "description": tool.description or "",
+                "parameters": tool.input_schema_openai or {},
+                "group": getattr(tool, 'group', None),
+                "tags": getattr(tool, 'tags', []),
+                "icon": getattr(tool, 'icon', None),
+                "icon_variant": getattr(tool, 'icon_variant', None),
+                "icon_color": getattr(tool, 'icon_color', None),
+                "target_agents": list(target_agents) if target_agents else ["all"],
+                "is_capability_tool": global_tool_registry.is_capability_tool(tool.name)
+            }
+            all_tools.append(tool_entry)
+        
+        logger.info(f"Returning {len(all_tools)} tools from global registry")
+        return all_tools
+        
+    except Exception as e:
+        logger.error(f"Error listing tools from global registry: {e}", exc_info=True)
+        
+        # Fallback to old method if global registry fails
+        all_tools = []
+        
+        for agent_id, agent in agent_registry.list_all():
+            try:
+                # Use the same approach as the agent-specific endpoint
+                tools_internal = agent.tool_manager.list_tools(format="internal")
+                
+                for tool_dict in tools_internal:
+                    # Add agent context to each tool
+                    tool_with_agent = {
+                        "id": tool_dict.get("id", tool_dict.get("name", "")),
+                        "name": tool_dict.get("name", ""),
+                        "description": tool_dict.get("description", ""),
+                        "parameters": tool_dict.get("input_schema_openai", {}),
+                        "group": tool_dict.get("group", None),
+                        "tags": tool_dict.get("tags", []),
+                        "icon": tool_dict.get("icon", None),
+                        "icon_variant": tool_dict.get("icon_variant", None),
+                        "icon_color": tool_dict.get("icon_color", None),
+                        "agent_id": agent_id,
+                        "agent_name": agent.name
+                    }
+                    all_tools.append(tool_with_agent)
+            except Exception as e:
+                logger.error(f"Error fetching tools for agent '{agent.name}': {e}", exc_info=True)
+        
+        logger.info(f"Returning {len(all_tools)} tools via fallback method")
+        return all_tools
 
 @app.get("/system/info")
 async def get_system_info():

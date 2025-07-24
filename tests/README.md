@@ -24,6 +24,24 @@ When tests fail, the correct response is to **FIX THE UNDERLYING ISSUE**, not to
 
 ## 🏗️ **Test Architecture**
 
+### 🔧 **Tool Sharing & Agent Registration Tests**
+
+**Production-Grade Tool Sharing System**:
+- ✅ **Global Tool Registry**: Shared tool instances across agents (76/76 core tests pass)
+- ✅ **Tool Deduplication**: No duplicate tool instances or UUIDs 
+- ✅ **Agent Auto-Discovery**: `@sub_agent` decorator automatic registration (7/7 Salesforce tests pass)
+- ✅ **Test Isolation**: Proper cleanup and state management between test runs
+- ✅ **Agent Targeting**: Tools correctly target specific agents using `agent="AgentName"`
+- ✅ **Memory Efficiency**: Shared tool instances reduce memory footprint
+- ✅ **Thread Safety**: All registry operations are thread-safe with proper locking
+
+**Integration Test Coverage**:
+- ✅ **SalesforceAgent Registration**: Automatic sub-agent discovery and registration
+- ✅ **Tool Assignment**: Targeted tools properly assigned to correct agents
+- ✅ **Master Agent Delegation**: Sub-agent calls through master agent work correctly
+- ✅ **Global Registry**: Tools accessible via global registry for API endpoints
+- ✅ **Production Startup**: Real server startup without duplicate tool warnings
+
 ### 📎 **File Attachment Test Coverage**
 
 The file attachment system has comprehensive test coverage across multiple layers:

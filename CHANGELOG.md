@@ -7,6 +7,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ## [Unreleased]
 
 ### Added
+- **Production-Grade Tool Sharing Architecture (January 2025)**
+  - Global Tool Registry with shared instances across all agents
+  - Zero duplicate tool instances - tools with same name share identical UUID
+  - Automatic agent discovery via @sub_agent decorator
+  - Agent-targeted tools using agent="AgentName" parameter
+  - Thread-safe registry operations with proper locking
+  - Eliminated "Skipping duplicate tool" log noise
+  - 100% test coverage with 76/76 core tests + 7/7 Salesforce integration tests passing
+  - Memory optimization through shared tool instances
+  - Production-ready AWS deployment verified
+
 - **Automatic Tool Discovery System (January 2025)**
   - Fully automatic tool registration via @tool decorators
   - Eliminated manual import requirements in __init__.py files

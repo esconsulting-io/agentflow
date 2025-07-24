@@ -12,7 +12,6 @@ from openai import AsyncOpenAI
 # This prevents the warning about forking after parallelism has been used
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
-from framework.registry import auto_register_sub_agents, discover_and_register_sub_agents
 from framework.llm.llm_service import OpenAICompletionService
 from framework.services import ServiceRegistry
 from framework.models.enums import ExecutionType
@@ -87,75 +86,84 @@ def load_modules(package_name: str, recursive: bool = True) -> None:
 
 
 def process_deferred_registrations(services: Dict[str, Any], agent_registry) -> None:
-    """Process deferred registrations: tools and sub-agents."""
-    from framework.tools.tool import Tool
+    """
+    Process deferred registrations and initialize all agents.
     
-    master_agent = services["master_agent"]
+    This function:
+    1. Loads all module imports to trigger tool decorators
+    2. Registers shared tools with target agents via global registry
+    3. Processes sub-agent auto-registrations
+    4. Completes agent initialization
+    """
+    master_agent = services.get("master_agent")
+    if not master_agent:
+        logger.error("Master agent not found in services, skipping registration process")
+        return
+
+    logger.info("Processing deferred registrations...")
+
+    # === MODULE LOADING ===
+    logger.info("Loading modules to trigger decorators...")
+    load_modules("agents")
+    load_modules("tools") 
+    load_modules("tools.internal")
+    load_modules("tools.salesforce")
+    load_modules("tools.basic")
+    load_modules("tools.data")
+    load_modules("tools.research")
+    load_modules("tools.snowflake")
+
+    # === GLOBAL TOOL REGISTRATION ===
+    logger.info("Processing global tool registrations...")
+    from framework.registry import global_tool_registry
     
-    # Collect tools from new decorator system
-    def collect_new_tools():
-        """Collect tools created by the new @tool decorator."""
-        new_tools = []
+    # Get all tools from global registry
+    all_tools = global_tool_registry.list_all_tools()
+    logger.info(f"Found {len(all_tools)} unique tools in global registry")
+    
+    # Register tools with target agents
+    tools_registered = 0
+    for tool in all_tools:
+        # Get target agents for this tool (empty means available to all agents)
+        target_agents = global_tool_registry._tool_target_agents.get(tool.name, set())
         
-        # Scan for functions with _tool attribute (created by @tool decorator)
-        # Need to check sys.modules for all loaded modules since load_modules loads them
-        import sys
-        modules_to_scan = []
-        
-        # Add any loaded tool modules
-        for module_name in sys.modules.keys():
-            if module_name.startswith('tools.') and sys.modules[module_name] is not None:
-                modules_to_scan.append(module_name)
-        
-        for module_name in modules_to_scan:
+        if not target_agents:
+            # Tool available to all agents - register with master agent
             try:
-                module = __import__(module_name, fromlist=['*'])
-                for attr_name in dir(module):
-                    attr = getattr(module, attr_name)
-                    if hasattr(attr, '_tool') and hasattr(attr, '_target_agent'):
-                        new_tools.append({
-                            'func': attr,
-                            'tool_instance': attr._tool,
-                            'target_agent': attr._target_agent
-                        })
-            except ImportError:
-                logger.debug(f"Module {module_name} not found, skipping")
-        
-        return new_tools
+                if not master_agent.tool_manager.has_tool_id(tool.id):
+                    master_agent.tool_manager.register_tool(tool)
+                    tools_registered += 1
+                    logger.debug(f"Registered tool '{tool.name}' (ID: {tool.id}) with MasterAgent")
+            except Exception as e:
+                logger.warning(f"Failed to register tool '{tool.name}' with MasterAgent: {e}")
+        else:
+            # Tool targeted to specific agents
+            for agent_name in target_agents:
+                target_agent = None
+                if agent_name == MASTER_AGENT_NAME:
+                    target_agent = master_agent
+                else:
+                    target_agent = agent_registry.get_by_name(agent_name)
+                
+                if target_agent:
+                    try:
+                        if not target_agent.tool_manager.has_tool_id(tool.id):
+                            target_agent.tool_manager.register_tool(tool)
+                            tools_registered += 1
+                            logger.debug(f"Registered tool '{tool.name}' (ID: {tool.id}) with agent '{agent_name}'")
+                    except Exception as e:
+                        logger.warning(f"Failed to register tool '{tool.name}' with agent '{agent_name}': {e}")
+                else:
+                    logger.warning(f"Target agent '{agent_name}' not found for tool '{tool.name}'")
 
-    # --- SUB-AGENT AUTO-REGISTRATION ---
+    logger.info(f"Registered {tools_registered} tool instances with agents")
+
+    # === SUB-AGENT AUTO-REGISTRATION ===
     logger.info("Processing sub-agent auto-registrations...")
-    discover_and_register_sub_agents()
-    auto_register_sub_agents(agent_registry)
+    from framework.registry import process_pending_sub_agent_registrations
+    process_pending_sub_agent_registrations(agent_registry)
 
-    # --- TOOL REGISTRATION ---
-    new_tools = collect_new_tools()
-    if new_tools:
-        logger.info(f"Processing {len(new_tools)} tools from decorator system...")
-        for tool_info in new_tools:
-            target_agent_name = tool_info['target_agent']
-            
-            target_agent = None
-            if target_agent_name == MASTER_AGENT_NAME:
-                target_agent = master_agent
-            else:
-                target_agent = agent_registry.get_by_name(target_agent_name)
-            
-            if not target_agent:
-                logger.warning(f"Target agent '{target_agent_name}' not found for tool '{tool_info['tool_instance'].name}'. Skipping.")
-                continue
-            
-            # Check for duplicate tools before registering (using tool ID)
-            tool_instance = tool_info['tool_instance']
-            if target_agent.tool_manager.has_tool_id(tool_instance.id):
-                logger.info(f"Skipping duplicate tool '{tool_instance.name}' (ID: {tool_instance.id}) for agent '{target_agent_name}'")
-                continue
-            
-            target_agent.register_tool(tool_info['tool_instance'])
-            logger.info(f"Registered tool '{tool_info['tool_instance'].name}' with agent '{target_agent_name}'")
-    else:
-        logger.info("No tools found for registration.")
-    
+    # === FINAL STATISTICS ===
     # Log final tool counts for master agent
     tool_count = len(master_agent.tool_manager.list_tools())
     logger.info(f"Master agent '{MASTER_AGENT_NAME}' has {tool_count} tools.")
@@ -163,6 +171,10 @@ def process_deferred_registrations(services: Dict[str, Any], agent_registry) -> 
     # Log final sub-agent counts for master agent
     sub_agent_count = len(master_agent.list_sub_agents())
     logger.info(f"Master agent '{MASTER_AGENT_NAME}' has {sub_agent_count} sub-agents.")
+    
+    # Log global registry statistics
+    registry_stats = global_tool_registry.get_stats()
+    logger.info(f"Global tool registry stats: {registry_stats}")
 
 
 async def initialize_app() -> Dict[str, Any]:

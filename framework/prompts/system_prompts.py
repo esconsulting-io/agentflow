@@ -1,11 +1,19 @@
 """
-Prompt templates and utilities.
+System prompts for agents.
+
+This module provides system prompt templates and utilities for generating
+agent prompts with proper context, tools, and examples.
 """
+
+import json
+import uuid
+from typing import Dict, List, Any, Optional, Union, cast
 from datetime import datetime
-from typing import Any, List, Dict, Optional, cast
 from textwrap import dedent
 
 from framework.logging.enhanced_logger import get_logger
+from framework.models.enums import ExecutionType
+
 logger = get_logger()
 
 # ============================================================================
@@ -422,7 +430,7 @@ def format_context_section(context: dict[str, Any]) -> str:
     return context_section
 
 def format_tools_section(
-    tools_data: List[str] | List[Dict[str, Any]],
+    tools_data: Union[List[str], List[Dict[str, Any]]],
     detailed: bool = True,
 ) -> str:
     """
