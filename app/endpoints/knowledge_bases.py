@@ -472,8 +472,8 @@ async def create_knowledge_base(
             if dir.exists():
                 import shutil
                 shutil.rmtree(dir, ignore_errors=True)
-        except:
-            pass
+        except (OSError, PermissionError) as cleanup_error:
+            logger.warning(f"Failed to cleanup directory {dir}: {cleanup_error}")
         raise HTTPException(status_code=500, detail=f"Error creating knowledge base: {str(e)}")
 
 

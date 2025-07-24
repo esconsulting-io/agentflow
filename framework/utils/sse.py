@@ -53,14 +53,14 @@ def safe_json_serialize(obj: Any) -> Any:
         try:
             # Try to convert to dict
             return {k: safe_json_serialize(v) for k, v in obj.__dict__.items()}
-        except:
+        except (TypeError, ValueError, AttributeError):
             return f"<object: {type(obj).__name__}>"
     
     # Handle iterables (but not strings)
     if hasattr(obj, '__iter__') and not isinstance(obj, (str, bytes)):
         try:
             return [safe_json_serialize(item) for item in obj]
-        except:
+        except (TypeError, ValueError, AttributeError):
             return f"<iterable: {type(obj).__name__}>"
     
     # Try standard JSON serialization

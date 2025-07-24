@@ -129,7 +129,7 @@ class CSVParser:
                     try:
                         df = pd.read_csv(file_path, encoding=encoding)
                         break
-                    except:
+                    except (UnicodeDecodeError, UnicodeError):
                         continue
                 else:
                     raise ValueError("Could not decode CSV file")
