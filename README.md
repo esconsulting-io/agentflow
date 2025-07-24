@@ -50,7 +50,7 @@ Follow these steps to get a fully-functional local environment running in **≤1
    - **Node.js 18+** – recommended via [`nvm`](https://github.com/nvm-sh/nvm)
 3. **Create & activate a virtual environment** (backend)
    ```bash
-   python -m venv .venv
+   python3 -m venv .venv
    source .venv/bin/activate  # Windows: .venv\Scripts\activate
    ```
 4. **Install Python dependencies**
@@ -66,7 +66,7 @@ Follow these steps to get a fully-functional local environment running in **≤1
    ```
 6. **Start the backend (FastAPI + SSE streaming)**
    ```bash
-   python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+   python3 -m uvicorn main:app --host 0.0.0.0 --port 8000 --reload
    # Backend now live at http://localhost:8000
    ```
 7. **Launch the frontend (Vue 3 + Vite)**

@@ -64,7 +64,7 @@ class TestNestedToolEventStreaming:
                 self.register_tool(math_tool_instance)
         
         # Create master agent
-        class TestMasterAgent(Agent):
+        class _TestMasterAgent(Agent):
             def __init__(self):
                 super().__init__(
                     name="TestMasterAgent", 
@@ -72,7 +72,7 @@ class TestNestedToolEventStreaming:
                 )
         
         # Set up the agents
-        master_agent = TestMasterAgent()
+        master_agent = _TestMasterAgent()
         math_sub_agent = MathSubAgent()
         
         # Register sub-agent with master agent

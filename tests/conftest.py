@@ -489,14 +489,14 @@ def results():
     """
     Provides a unified TestResults fixture for knowledge base tests.
     
-    This fixture creates a TestResults instance that tracks test progress
+    This fixture creates a _TestResults instance that tracks test progress
     and results for both fundamental and search feature tests.
     """
     import time
     import logging
     from typing import Optional
     
-    class TestResults:
+    class _TestResults:
         """Track test results with logging support and optional performance monitoring"""
         
         def __init__(self, logger: logging.Logger):
@@ -562,7 +562,7 @@ def results():
         handler.setFormatter(formatter)
         logger.addHandler(handler)
     
-    return TestResults(logger)
+    return _TestResults(logger)
 
 
 @pytest.fixture(scope="function")
@@ -791,7 +791,7 @@ def multi_kb_fixture():
     from main import AgentRegistry
     
     # Simple test agent class
-    class TestAgent(Agent):
+    class _TestAgent(Agent):
         def __init__(self, name):
             super().__init__(name=name, description=f"Test agent: {name}")
             
@@ -807,7 +807,7 @@ def multi_kb_fixture():
         test_agent_registry = AgentRegistry()
         
         # Create and register a test agent
-        test_agent = TestAgent("MasterAgent")
+        test_agent = _TestAgent("MasterAgent")
         test_agent_registry.register(test_agent)
         
         # Create temporary files with distinct content

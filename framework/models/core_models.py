@@ -8,7 +8,7 @@ These are NOT exposed via the API - see api_models.py for API contracts.
 import uuid
 from datetime import datetime
 from typing import Any, List, Dict, Optional, Type
-from pydantic import BaseModel, Field, validator
+from pydantic import BaseModel, Field, field_validator
 
 from .enums import RetryStrategy, MessageRole, ExecutionType, SupportedModel
 

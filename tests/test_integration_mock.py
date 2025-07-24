@@ -577,8 +577,8 @@ async def test_basic_agent_functionality(
             assert len(content.strip()) >= 5, f"Response too short: {len(content)} characters"
     
     # Test 3: Decorated agent validation
-    master_agent = TestMasterAgent()
-    assert master_agent.name == "TestMasterAgent"
+    master_agent = _TestMasterAgent()
+    assert master_agent.name == "_TestMasterAgent"
 
 @pytest.mark.unit
 async def test_sub_agent_functionality(
@@ -655,7 +655,7 @@ async def test_sub_agent_integration(
     """Test sub-agent and agent integration."""
     
     # Create master agent with sub-agents
-    master_agent = TestMasterAgent()
+    master_agent = _TestMasterAgent()
     master_agent.register_sub_agent(MathHelperSubAgent())
     master_agent.register_sub_agent(DataAnalyzerSubAgent())
     
@@ -718,7 +718,7 @@ async def test_hierarchical_agent_tool_delegation_regression(
             return f"Unknown operation: {operation}"
     
     # Create sub-agent with the tool
-    class RegressionTestSubAgent(SubAgent):
+    class _RegressionTestSubAgent(SubAgent):
         def __init__(self):
             super().__init__(
                 name="RegressionTestSubAgent",
@@ -733,7 +733,7 @@ async def test_hierarchical_agent_tool_delegation_regression(
     )
     
     # Create and register sub-agent
-    regression_sub_agent = RegressionTestSubAgent()
+    regression_sub_agent = _RegressionTestSubAgent()
     master_agent.register_sub_agent(regression_sub_agent)
     
     # Test the exact delegation pattern that was broken

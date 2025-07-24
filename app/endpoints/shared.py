@@ -14,7 +14,7 @@ import time
 
 from fastapi import HTTPException, Path
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field, validator
+from pydantic import BaseModel, Field, field_validator
 
 # Import framework components
 from framework.agents.agent import Agent
@@ -100,7 +100,8 @@ class BaseAgentRequest(BaseModel):
     enable_reflection: Optional[bool] = None
     max_reflection_attempts: Optional[int] = None
     
-    @validator('model_override')
+    @field_validator('model_override')
+    @classmethod
     def validate_model_override(cls, v):
         """Validate that model_override is a supported model."""
         if v is not None and not SupportedModel.is_valid(v):
@@ -111,7 +112,8 @@ class BaseAgentRequest(BaseModel):
             )
         return v
     
-    @validator('image_detail')
+    @field_validator('image_detail')
+    @classmethod
     def validate_image_detail(cls, v):
         """Validate that image_detail is a supported value."""
         if v is not None and v not in ["low", "high", "auto"]:
