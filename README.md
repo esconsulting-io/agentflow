@@ -47,7 +47,7 @@ Follow these steps to get a fully-functional local environment running in **≤1
    ```
 2. **Install required runtimes**
    - **Python 3.11+** – recommended via [`pyenv`](https://github.com/pyenv/pyenv)
-   - **Node.js 18+** – recommended via [`nvm`](https://github.com/nvm-sh/nvm)
+   - **Node.js 24.3.0** – recommended via [`nvm`](https://github.com/nvm-sh/nvm)
 3. **Create & activate a virtual environment** (backend)
    ```bash
    python3 -m venv .venv
@@ -300,7 +300,7 @@ curl -X POST http://localhost:8000/cancel/all
 ### Prerequisites
 
 - **Python 3.11+** (Required for modern asyncio features)
-- **Node.js 18+** (For frontend development)
+- **Node.js 24.3.0** (For frontend development)
 - **OpenAI API Key** (For AI capabilities)
 
 ### Backend Setup
