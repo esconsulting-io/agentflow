@@ -11,6 +11,7 @@ from typing import Optional, List, Dict, Any, AsyncGenerator, Union
 from framework import tool
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.logging.enhanced_logger import get_logger
+from framework.models.agent_models import RetrievalResult
 
 logger = get_logger()
 
@@ -270,7 +271,7 @@ async def retrieval(
     neighboring_chunks_count: int = 0,
     metadata_filters: Optional[Dict[str, Any]] = None,
     **kwargs  # Framework-injected context
-) -> AsyncGenerator[Dict[str, Any], None]:
+) -> AsyncGenerator[RetrievalResult, None]:
     """
     Search knowledge bases for relevant information using advanced search capabilities.
     
@@ -317,11 +318,11 @@ async def retrieval(
         metadata_filters (Optional[Dict[str, Any]], optional):
             Filters for document metadata to narrow search scope.
             Defaults to None for no filtering.
-        **kwargs: Framework-injected context parameters.
-    
-    Returns:
-        AsyncGenerator[Dict[str, Any], None]: A generator yielding a single
-        dictionary with the KnowledgeBaseSearchResponse structure.
+            **kwargs: Framework-injected context parameters.
+
+Returns:
+    AsyncGenerator[RetrievalResult, None]: A generator yielding a single
+    RetrievalResult with structured knowledge base search results.
 
     Raises:
         Exception: Any errors during search are caught and returned in the 
@@ -344,4 +345,5 @@ async def retrieval(
         agent_name=agent_name
     )
     
-    yield result 
+    # Convert to Pydantic model for structured content type
+    yield RetrievalResult(**result) 
