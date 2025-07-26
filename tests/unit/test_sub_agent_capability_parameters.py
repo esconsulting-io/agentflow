@@ -154,11 +154,10 @@ class TestSubAgentCapabilityParameters:
         complete_initialization(services, agent_registry)
         
         # Get all agents and check sub-agents
-        all_agents = agent_registry.list_agents()
+        all_agents = agent_registry.list_all()
         sub_agents = []
         
-        for agent_info in all_agents:
-            agent = agent_registry.get(agent_info["id"])
+        for agent_id, agent in all_agents:
             if isinstance(agent, SubAgent):
                 sub_agents.append(agent)
         
