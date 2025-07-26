@@ -242,7 +242,13 @@ async def lifespan(app: FastAPI):
             agent_id = agent_registry.register(master_agent)
             logger.info(f"Registered master agent '{MASTER_AGENT_NAME}' with ID '{agent_id}'")
             
-            # Register any sub-agents
+            # Process pending sub-agent auto-registrations BEFORE complete_initialization
+            # This ensures sub-agents are available when tools try to register with them
+            from framework.registry import process_pending_sub_agent_registrations
+            logger.info("Processing pending sub-agent auto-registrations...")
+            process_pending_sub_agent_registrations(agent_registry)
+            
+            # Register any sub-agents that were just processed
             sub_agents = master_agent.get_sub_agents()
             for sub_agent in sub_agents:
                 if isinstance(sub_agent, Agent):

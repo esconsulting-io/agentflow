@@ -4,6 +4,9 @@ from typing import List
 from flashrank import Ranker, RerankRequest
 from ..base import BaseReranker, Document
 from framework.utils.timeout_utils import run_with_timeout
+from framework.logging.enhanced_logger import get_logger
+
+logger = get_logger()
 
 class SentenceTransformerReranker(BaseReranker):
     """

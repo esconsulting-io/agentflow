@@ -91,20 +91,21 @@ class TestMultiKBRetrieval:
         # Should get at least one result (the final aggregated result)
         assert len(results) > 0, "Retrieval tool returned no results"
         
-        # Get the final result (should be a dict with search metadata)
+        # Get the final result (should be a RetrievalResult object)
         final_result = results[-1]
-        assert isinstance(final_result, dict), f"Expected dict result, got {type(final_result)}"
+        from framework.models.agent_models import RetrievalResult
+        assert isinstance(final_result, RetrievalResult), f"Expected RetrievalResult, got {type(final_result)}"
         
-        # Verify it has the expected structure
-        assert "results" in final_result, "Result missing 'results' field"
-        assert "search_metadata" in final_result, "Result missing 'search_metadata' field"
+        # Verify it has the expected structure - accessing attributes directly since it's a Pydantic model
+        assert hasattr(final_result, 'results'), "Result missing 'results' attribute"
+        assert hasattr(final_result, 'search_metadata'), "Result missing 'search_metadata' attribute"
         
         # CRITICAL: Verify multiple KBs were searched
-        kbs_searched = final_result["search_metadata"]["knowledge_bases_searched"]
+        kbs_searched = final_result.search_metadata["knowledge_bases_searched"]
         assert len(kbs_searched) >= 2, f"Expected multiple KBs searched, got: {kbs_searched}"
         
-        # Verify we have results
-        results = final_result["results"]
+        # Verify we have results - accessing results attribute from RetrievalResult object
+        results = final_result.results
         assert len(results) > 0, "No results returned"
         
         print(f"✅ Retrieval tool searched {len(kbs_searched)} KBs: {kbs_searched}")
@@ -127,7 +128,9 @@ class TestMultiKBRetrieval:
             results.append(result)
         
         final_result = results[-1]
-        documents = final_result.get("results", [])
+        from framework.models.agent_models import RetrievalResult
+        assert isinstance(final_result, RetrievalResult), f"Expected RetrievalResult, got {type(final_result)}"
+        documents = final_result.results
         
         # Extract sources from documents
         sources = set()
@@ -168,7 +171,9 @@ class TestMultiKBRetrieval:
                 results.append(result)
             
             final_result = results[-1]
-            documents = final_result.get("results", [])
+            from framework.models.agent_models import RetrievalResult
+            assert isinstance(final_result, RetrievalResult), f"Expected RetrievalResult, got {type(final_result)}"
+            documents = final_result.results
             
             # Should return at least one result
             assert len(documents) > 0, f"No results for {expected_domain}-specific query: {query}"
@@ -247,7 +252,9 @@ class TestMultiKBRetrieval:
         # Should return results
         assert len(results) > 0
         final_result = results[-1]
-        documents = final_result.get("results", [])
+        from framework.models.agent_models import RetrievalResult
+        assert isinstance(final_result, RetrievalResult), f"Expected RetrievalResult, got {type(final_result)}"
+        documents = final_result.results
         assert len(documents) > 0
         
         print(f"🚀 Multi-KB search completed in {duration:.3f}s with {len(documents)} results")
@@ -277,15 +284,16 @@ class TestRetrievalToolIntegration:
         assert len(results) > 0, "No results returned for MT product highlights search"
         
         final_result = results[-1]
-        assert isinstance(final_result, dict), "Final result should be a dictionary"
+        from framework.models.agent_models import RetrievalResult
+        assert isinstance(final_result, RetrievalResult), f"Expected RetrievalResult, got {type(final_result)}"
         
-        # Check structure
-        assert "results" in final_result
-        assert "search_metadata" in final_result
+        # Check structure - accessing attributes from RetrievalResult object
+        assert hasattr(final_result, 'results'), "Result missing 'results' attribute"
+        assert hasattr(final_result, 'search_metadata'), "Result missing 'search_metadata' attribute"
         
         # Log what KBs were searched
-        kbs_searched = final_result.get("search_metadata", {}).get("knowledge_bases_searched", [])
-        documents = final_result.get("results", [])
+        kbs_searched = final_result.search_metadata.get("knowledge_bases_searched", [])
+        documents = final_result.results
         
         print(f"🔍 'MT product highlights' search results:")
         print(f"   - KBs searched: {kbs_searched}")

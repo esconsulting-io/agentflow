@@ -377,7 +377,7 @@ def error_prone_tool(operation: str) -> str:
     return f"Operation {operation} completed successfully"
 
 @agent
-class TestMasterAgent(Agent):
+class _TestMasterAgent(Agent):
     """A master agent for testing tool and sub-agent coordination."""
     pass
 

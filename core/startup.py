@@ -85,15 +85,20 @@ def load_modules(package_name: str, recursive: bool = True) -> None:
         logger.error(f"Error loading package {package_name}: {e}", exc_info=True)
 
 
-def process_deferred_registrations(services: Dict[str, Any], agent_registry) -> None:
+def process_deferred_registrations(services: Dict[str, Any], agent_registry, skip_sub_agent_registration: bool = False) -> None:
     """
     Process deferred registrations and initialize all agents.
     
     This function:
     1. Loads all module imports to trigger tool decorators
     2. Registers shared tools with target agents via global registry
-    3. Processes sub-agent auto-registrations
+    3. Processes sub-agent auto-registrations (if not already done)
     4. Completes agent initialization
+    
+    Args:
+        services: Services dictionary from initialize_app
+        agent_registry: Agent registry for sub-agent registration
+        skip_sub_agent_registration: If True, skips sub-agent auto-registration to prevent duplicates
     """
     master_agent = services.get("master_agent")
     if not master_agent:
@@ -159,9 +164,12 @@ def process_deferred_registrations(services: Dict[str, Any], agent_registry) -> 
     logger.info(f"Registered {tools_registered} tool instances with agents")
 
     # === SUB-AGENT AUTO-REGISTRATION ===
-    logger.info("Processing sub-agent auto-registrations...")
-    from framework.registry import process_pending_sub_agent_registrations
-    process_pending_sub_agent_registrations(agent_registry)
+    if not skip_sub_agent_registration:
+        logger.info("Processing sub-agent auto-registrations...")
+        from framework.registry import process_pending_sub_agent_registrations
+        process_pending_sub_agent_registrations(agent_registry)
+    else:
+        logger.debug("Skipping sub-agent auto-registration (already processed)")
 
     # === FINAL STATISTICS ===
     # Log final tool counts for master agent
@@ -201,5 +209,5 @@ async def initialize_app() -> Dict[str, Any]:
 
 def complete_initialization(services: Dict[str, Any], agent_registry) -> None:
     """Complete the initialization by processing deferred registrations."""
-    # Process deferred registrations
-    process_deferred_registrations(services, agent_registry)
+    # Process deferred registrations, skipping sub-agent registration if already done
+    process_deferred_registrations(services, agent_registry, skip_sub_agent_registration=True)
