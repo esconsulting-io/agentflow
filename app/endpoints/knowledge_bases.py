@@ -387,7 +387,7 @@ async def search_knowledge_base(
             enable_surrounding_chunks=search_request.enable_surrounding_chunks,
             neighboring_chunks_count=search_request.neighboring_chunks_count,
             metadata_filters=search_request.metadata_filters,
-            kb_filter=[id],  # Filter to only search this specific KB
+            kb_filter=[kb.id],  # Use the KB's actual UUID instead of name
             agent_name=None
         )
         

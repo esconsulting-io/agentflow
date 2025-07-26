@@ -33,7 +33,7 @@ class DetectedError:
         return f"[{self.severity.value.upper()}] {self.error_type}: {self.message}"
 
 
-class TestErrorDetector:
+class ErrorDetector:
     """
     Comprehensive error detection system for tests.
     
@@ -237,13 +237,13 @@ class TestErrorDetector:
         return "\n".join(summary)
 
 
-class TestValidator:
+class Validator:
     """
     Validates test execution and ensures proper error handling.
     """
     
     def __init__(self):
-        self.detector = TestErrorDetector()
+        self.detector = ErrorDetector()
         
     def validate_test_execution(
         self,

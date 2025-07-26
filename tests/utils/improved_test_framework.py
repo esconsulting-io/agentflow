@@ -14,7 +14,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from typing import List, Dict, Any, Optional, Callable, AsyncIterator
 from dataclasses import dataclass
 
-from .test_error_detection import TestValidator, DetectedError, ErrorSeverity
+from .test_error_detection import Validator, DetectedError, ErrorSeverity
 from framework.models.executable import Event
 
 
@@ -43,7 +43,7 @@ class ImprovedTestFramework:
     """
     
     def __init__(self):
-        self.validator = TestValidator()
+        self.validator = Validator()
         self.results: List[TestResult] = []
         
     async def run_test(
@@ -216,7 +216,7 @@ class TestEventCollector:
     """
     
     def __init__(self):
-        self.validator = TestValidator()
+        self.validator = Validator()
         
     async def collect_events_with_validation(
         self,

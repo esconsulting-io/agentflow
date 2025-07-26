@@ -10,7 +10,7 @@ from .test_factories import TestServiceFactory
 from .test_assertions import TestAssertions
 from .test_helpers import extract_final_result, run_agent_with_timeout
 from .test_utils import TestDataBuilders
-from .test_error_detection import TestValidator, DetectedError, ErrorSeverity
+from .test_error_detection import Validator, DetectedError, ErrorSeverity
 from .improved_test_framework import (
     ImprovedTestFramework,
     TestResult,
@@ -29,7 +29,7 @@ __all__ = [
     'run_agent_with_timeout',
     'TestDataBuilders',
     # Error detection
-    'TestValidator',
+    'Validator',
     'DetectedError',
     'ErrorSeverity',
     # Improved test framework

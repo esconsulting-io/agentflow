@@ -293,7 +293,7 @@ class PerformanceValidator:
         )
 
 
-class TestAssertionHelper:
+class AssertionHelper:
     """Helper class for enhanced test assertions."""
     
     def __init__(self):
@@ -356,7 +356,7 @@ class TestAssertionHelper:
 
 
 # Global helper instance for easy importing
-assertion_helper = TestAssertionHelper()
+assertion_helper = AssertionHelper()
 
 # Convenience functions for common assertions
 def assert_valid_agent_response(response: Dict[str, Any], **kwargs):

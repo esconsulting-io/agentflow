@@ -37,7 +37,7 @@ sys.path.append(str(agentflow_root))
 from framework.knowledge.knowledge_base import KnowledgeBase, SearchType, Document
 from tools.internal.retrieval import retrieval
 
-class MultiKBTestResults:
+class MultiKBResultsTracker:
     """Track multi-KB test results with detailed logging"""
     
     def __init__(self, logger: logging.Logger):
@@ -225,7 +225,7 @@ async def measure_search_time(operation: str, search_func, *args, **kwargs):
     return result, duration
 
 
-async def test_multi_kb_search_aggregation(results: MultiKBTestResults):
+async def test_multi_kb_search_aggregation(results: MultiKBResultsTracker):
     """Test that searches aggregate results from multiple KBs"""
     results.start_section("3. Multi-KB Search Aggregation")
     
@@ -287,7 +287,7 @@ async def test_multi_kb_search_aggregation(results: MultiKBTestResults):
     except Exception as e:
         results.test_failed("KB-specific term searches", str(e))
 
-async def test_retrieval_tool_multi_kb_integration(results: MultiKBTestResults):
+async def test_retrieval_tool_multi_kb_integration(results: MultiKBResultsTracker):
     """Test the retrieval tool with multiple KBs - THIS IS THE CRITICAL TEST"""
     results.start_section("4. Retrieval Tool Multi-KB Integration")
     
@@ -412,7 +412,7 @@ async def test_retrieval_tool_multi_kb_integration(results: MultiKBTestResults):
     except Exception as e:
         results.test_failed("Retrieval tool KB-specific queries", str(e))
 
-async def test_edge_cases_and_error_handling(results: MultiKBTestResults):
+async def test_edge_cases_and_error_handling(results: MultiKBResultsTracker):
     """Test edge cases and error handling in multi-KB scenarios"""
     results.start_section("5. Edge Cases and Error Handling")
     
@@ -504,7 +504,7 @@ async def run_all_multi_kb_tests(logger: logging.Logger) -> bool:
     cleanup_test_kbs(logger)
     logger.info("🚀 Starting Multi-Knowledge Base Search Tests...")
     
-    results = MultiKBTestResults(logger)
+    results = MultiKBResultsTracker(logger)
     multi_kb_fixture = None
     
     try:

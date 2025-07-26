@@ -506,7 +506,7 @@ async def test_fast_parameter_validation():
         raise
 
 @measure_time
-async def test_fast_integration():
+async def test_fast_integration(ensure_tools_loaded):
     """Test 7: Complex integration."""
     print_test("Complex integration")
     
@@ -517,6 +517,14 @@ async def test_fast_integration():
             enable_planning=True,
             llm_config={"max_tokens": FAST_CONFIG["max_tokens"], "temperature": FAST_CONFIG["temperature"]}
         )
+        
+        # Manually register planning tool if needed
+        from framework.registry import global_tool_registry
+        all_tools = global_tool_registry.list_all_tools()
+        planning_tool = next((tool for tool in all_tools if tool.name == "planning"), None)
+        
+        if planning_tool and not agent.tool_manager.has_tool_id(planning_tool.id):
+            agent.tool_manager.register_tool(planning_tool)
         
         agent.register_tool(fast_calculator._tool)
         agent.register_tool(fast_analyzer._tool)
