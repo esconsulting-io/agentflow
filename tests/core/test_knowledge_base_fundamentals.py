@@ -36,7 +36,7 @@ from framework.knowledge.knowledge_base import KnowledgeBase, SearchType, Docume
 TEST_FILES_DIR = Path(__file__).parent.parent / "fixtures" / "sample_documents"
 SAMPLE_FILES = ["sample1.txt", "sample2.md", "sample3.txt"]
 
-class _TestResults:
+class ResultsTracker:
     """Track test results with logging support"""
     
     def __init__(self, logger: logging.Logger):
@@ -99,7 +99,7 @@ def cleanup_test_kbs(logger: logging.Logger):
     except Exception as e:
         logger.warning(f"⚠️  Cleanup warning: {e}")
 
-async def test_kb_creation_initialization(results: _TestResults, sample_files: List[str]):
+async def test_kb_creation_initialization(results: ResultsTracker, sample_files: List[str]):
     """Test KnowledgeBase Creation & Initialization"""
     results.start_section("1. KnowledgeBase Creation & Initialization")
 
@@ -207,7 +207,7 @@ async def test_kb_creation_initialization(results: _TestResults, sample_files: L
     except Exception as e:
         results.test_failed("Empty source paths handling", str(e))
 
-async def test_registry_operations(results: _TestResults, sample_files: List[str]):
+async def test_registry_operations(results: ResultsTracker, sample_files: List[str]):
     """Test Registry Operations"""
     results.start_section("2. Registry Operations")
     
@@ -285,7 +285,7 @@ async def test_registry_operations(results: _TestResults, sample_files: List[str
     except Exception as e:
         results.test_failed("Registry cleanup", str(e))
 
-async def test_search_functionality(results: _TestResults, sample_files: List[str]):
+async def test_search_functionality(results: ResultsTracker, sample_files: List[str]):
     """Test Search Functionality"""
     results.start_section("3. Search Functionality")
     
@@ -359,7 +359,7 @@ async def test_search_functionality(results: _TestResults, sample_files: List[st
     except Exception as e:
         results.test_failed("Search with different search types", str(e))
 
-async def test_stats_metadata(results: _TestResults, kb_search):
+async def test_stats_metadata(results: ResultsTracker, kb_search):
     """Test Stats and Metadata"""
     results.start_section("4. Stats and Metadata")
 
@@ -413,7 +413,7 @@ async def test_stats_metadata(results: _TestResults, kb_search):
     except Exception as e:
         results.test_failed("Stats and Metadata section", f"Setup error: {str(e)}")
 
-async def test_error_handling(results: _TestResults, sample_files: List[str]):
+async def test_error_handling(results: ResultsTracker, sample_files: List[str]):
     """Test Error Handling"""
     results.start_section("5. Error Handling")
 
@@ -486,7 +486,7 @@ async def run_all_tests(logger: logging.Logger) -> bool:
     cleanup_test_kbs(logger)
     logger.info("🚀 Starting Knowledge Base Fundamentals Tests...")
 
-    results = _TestResults(logger)
+    results = ResultsTracker(logger)
     
     # Initialize kb_search for later tests
     kb_search = None

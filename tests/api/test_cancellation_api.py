@@ -180,10 +180,8 @@ class CancellationAPITests:
         if not result.success:
             print("❌ Server is not running or not accessible!")
             print("   Please start the server with: python3 -m uvicorn main:app --host 0.0.0.0 --port 8000 --reload")
-            return False
-        
-        return True
-    
+            assert False  # Test failed
+        assert True  # Test passed
     @measure_time
     def test_cancellation_endpoints_basic(self) -> bool:
         """Test basic cancellation endpoint functionality."""
@@ -199,15 +197,13 @@ class CancellationAPITests:
             data = result.response_data
             if not isinstance(data, dict) or "active_calls" not in data:
                 print("❌ Response format incorrect - missing 'active_calls'")
-                return False
+                assert False  # Test failed
             if data["active_calls"] != []:
                 print("❌ Expected empty active calls list")
-                return False
+                assert False  # Test failed
             if data["count"] != 0:
                 print("❌ Expected count to be 0")
-                return False
-        
-        # Test 2: Try to cancel non-existent call
+                assert False  # Test failed
         print_test("Cancel non-existent call")
         fake_call_id = f"fake-call-{uuid.uuid4().hex[:8]}"
         result = self.client.post(f"/cancel/{fake_call_id}")
@@ -216,12 +212,10 @@ class CancellationAPITests:
         
         if result.success:
             print("❌ Expected failure for non-existent call")
-            return False
+            assert False  # Test failed
         if result.status_code != 500:  # Error is wrapped in 500 due to exception handling
             print(f"❌ Expected status code 500, got {result.status_code}")
-            return False
-        
-        # Test 3: Cancel all calls (should be empty)
+            assert False  # Test failed
         print_test("Cancel all calls - empty state")
         result = self.client.post("/cancel/all")
         print_result(result, "Should succeed with 0 cancelled calls")
@@ -231,13 +225,11 @@ class CancellationAPITests:
             data = result.response_data
             if data["count"] != 0:
                 print("❌ Expected 0 cancelled calls")
-                return False
+                assert False  # Test failed
             if data["cancelled_calls"] != []:
                 print("❌ Expected empty cancelled calls list")
-                return False
-        
-        return True
-    
+                assert False  # Test failed
+        assert True  # Test passed
     @measure_time 
     def test_setup_test_agent(self) -> bool:
         """Set up a test agent for cancellation testing."""
@@ -250,19 +242,15 @@ class CancellationAPITests:
         self.record_result(result)
         
         if not result.success:
-            return False
-        
+            assert False  # Test failed
         agents = result.response_data
         if not agents or len(agents) == 0:
             print("❌ No agents available for testing")
-            return False
-        
-        # Use the first available agent
+            assert False  # Test failed
         self.test_agent_id = agents[0]["id"]
         print(f"✅ Using agent ID: {self.test_agent_id}")
         
-        return True
-    
+        assert True  # Test passed
     def start_long_running_agent_task(self, message: str = "Please calculate 10 + 20, then calculate 15 * 3, then calculate 100 / 4, then tell me a detailed story about each calculation") -> threading.Thread:
         """Start a long-running agent task in a background thread."""
         def run_agent():
@@ -353,9 +341,7 @@ class CancellationAPITests:
             if len(active_calls) == 0:
                 print("❌ Expected at least one active call")
                 task.cancel()
-                return False
-            
-            # Cancel the first active call
+                assert False  # Test failed
             call_to_cancel = active_calls[0]
             print(f"   Cancelling call: {call_to_cancel}")
             
@@ -365,9 +351,7 @@ class CancellationAPITests:
             if not cancelled:
                 print("❌ Failed to request cancellation")
                 task.cancel()
-                return False
-            
-            # Wait for task to complete (should be cancelled)
+                assert False  # Test failed
             try:
                 events = await asyncio.wait_for(task, timeout=5.0)
                 print(f"   Task completed with {len(events)} events")
@@ -381,17 +365,14 @@ class CancellationAPITests:
                 
                 if len(cancellation_events) > 0:
                     print(f"   ✅ Found cancellation event: {cancellation_events[0].content}")
-                    return True
+                    assert True  # Test passed
                 else:
                     print(f"   ❌ No cancellation event found. Error events: {len(error_events)}")
-                    return False
-                    
+                    assert False  # Test failed
             except asyncio.TimeoutError:
                 print("   ❌ Task did not complete in time")
                 task.cancel()
-                return False
-        
-        # Run the async test
+                assert False  # Test failed
         try:
             print_test("Testing direct cancellation flow")
             loop = asyncio.new_event_loop()
@@ -417,8 +398,7 @@ class CancellationAPITests:
             
         except Exception as e:
             print(f"❌ Test execution failed: {e}")
-            return False
-    
+            assert False  # Test failed
     @measure_time
     def test_cancel_all_functionality(self) -> bool:
         """Test cancel all functionality with multiple active calls."""
@@ -426,9 +406,7 @@ class CancellationAPITests:
         
         if not self.test_agent_id:
             print("❌ No test agent available")
-            return False
-        
-        # Start multiple tasks
+            assert False  # Test failed
         print_test("Starting multiple agent tasks")
         threads = []
         for i in range(2):
@@ -473,8 +451,7 @@ class CancellationAPITests:
             if final_count > 0:
                 print(f"⚠️  Still have {final_count} active calls after cancel all")
         
-        return True
-    
+        assert True  # Test passed
     @measure_time
     def test_error_handling(self) -> bool:
         """Test error handling in cancellation endpoints."""
@@ -500,8 +477,7 @@ class CancellationAPITests:
         print_result(result, "Should handle very long call ID gracefully")
         self.record_result(result)
         
-        return True
-    
+        assert True  # Test passed
     @measure_time
     def test_performance(self) -> bool:
         """Test cancellation endpoint performance."""
@@ -516,8 +492,7 @@ class CancellationAPITests:
             self.record_result(result)
             if not result.success:
                 print(f"❌ Call {i+1} failed")
-                return False
-        
+                assert False  # Test failed
         duration = time.time() - start_time
         avg_time = duration / 10
         
@@ -526,8 +501,7 @@ class CancellationAPITests:
         if avg_time > 1.0:  # More than 1 second average is too slow
             print("⚠️  Performance may be sub-optimal")
         
-        return True
-    
+        assert True  # Test passed
     def run_all_tests(self) -> bool:
         """Run all cancellation tests."""
         print("🚀 Starting Cancellation API Test Suite...")

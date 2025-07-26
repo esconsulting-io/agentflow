@@ -1,0 +1,434 @@
+"""
+Comprehensive unit tests for tool registration and management.
+
+This test suite covers:
+- Tool decorator functionality
+- Global tool registry operations
+- Agent tool registration
+- Tool target agent assignment
+- Tool deduplication and shared instances
+"""
+
+import pytest
+import asyncio
+from unittest.mock import Mock, patch
+from typing import Dict, Any, List, Optional
+
+from framework.decorators.tool import tool
+from framework.registry import global_tool_registry
+from framework.agents.agent import Agent
+from framework.services import ServiceRegistry
+from framework.tools.tool import Tool
+from tests.utils.enhanced_mock_service import EnhancedMockLLMService
+
+
+class TestToolDecorator:
+    """Test the @tool decorator functionality."""
+    
+    @pytest.fixture(autouse=True)
+    def setup(self):
+        """Clear global registry before each test."""
+        global_tool_registry.clear()
+        ServiceRegistry.clear()
+        yield
+        global_tool_registry.clear()
+        ServiceRegistry.clear()
+    
+    def test_basic_tool_decoration(self):
+        """Test basic tool decoration creates a Tool instance."""
+        
+        @tool(name="test_tool", description="A test tool")
+        async def my_test_tool(input_param: str) -> str:
+            return f"Processed: {input_param}"
+        
+        # Check that the function has tool attributes
+        assert hasattr(my_test_tool, '_tool')
+        assert hasattr(my_test_tool, 'get')
+        assert hasattr(my_test_tool, 'register_with_agent')
+        
+        # Check tool properties
+        tool_instance = my_test_tool.get()
+        assert tool_instance.name == "test_tool"
+        assert tool_instance.description == "A test tool"
+        assert callable(tool_instance.func)
+    
+    def test_tool_registration_in_global_registry(self):
+        """Test that decorated tools are registered in global registry."""
+        
+        @tool(name="registry_test_tool")
+        async def registry_tool():
+            return "test"
+        
+        # Tool should be in global registry
+        all_tools = global_tool_registry.list_all_tools()
+        tool_names = [t.name for t in all_tools]
+        assert "registry_test_tool" in tool_names
+    
+    def test_tool_agent_targeting(self):
+        """Test tool decoration with agent targeting."""
+        
+        @tool(name="targeted_tool", agent="SpecificAgent")
+        async def targeted_tool():
+            return "targeted"
+        
+        # Check that agent targeting is stored
+        tool_instance = targeted_tool.get()
+        target_agents = global_tool_registry._tool_target_agents.get(tool_instance.name, set())
+        assert "SpecificAgent" in target_agents
+    
+    def test_tool_with_tags_and_metadata(self):
+        """Test tool decoration with comprehensive metadata."""
+        
+        @tool(
+            name="metadata_tool",
+            description="Tool with metadata",
+            tags=["test", "metadata"],
+            group="Test Group",
+            icon="test_icon"
+        )
+        async def metadata_tool(param1: str, param2: int = 5):
+            return {"param1": param1, "param2": param2}
+        
+        tool_instance = metadata_tool.get()
+        assert tool_instance.tags == ["test", "metadata"]
+        assert tool_instance.group == "Test Group"
+        assert tool_instance.icon == "test_icon"
+    
+    def test_tool_shared_instance_deduplication(self):
+        """Test that tools with same name share instances."""
+        
+        @tool(name="shared_tool")
+        async def first_function():
+            return "first"
+        
+        @tool(name="shared_tool")  # Same name should share instance
+        async def second_function():
+            return "second"
+        
+        tool1 = first_function.get()
+        tool2 = second_function.get()
+        
+        # Should be the same instance
+        assert tool1.id == tool2.id
+        assert tool1 is tool2
+
+
+class TestGlobalToolRegistry:
+    """Test global tool registry operations."""
+    
+    @pytest.fixture(autouse=True)
+    def setup(self):
+        """Clear registry before each test."""
+        global_tool_registry.clear()
+        yield
+        global_tool_registry.clear()
+    
+    def test_registry_tool_registration(self):
+        """Test direct tool registration in registry."""
+        
+        tool_instance = Tool(
+            name="direct_tool",
+            description="Directly registered tool",
+            func=lambda: "direct"
+        )
+        
+        registered_tool = global_tool_registry.register_tool(tool_instance)
+        
+        # Tool should be in registry
+        all_tools = global_tool_registry.list_all_tools()
+        assert registered_tool in all_tools
+        assert registered_tool.name == "direct_tool"
+    
+    def test_registry_tool_targeting(self):
+        """Test tool registration with agent targeting."""
+        
+        tool_instance = Tool(name="targeted_direct", description="Test tool for targeting", func=lambda: "test")
+        
+        registered_tool = global_tool_registry.register_tool(
+            tool_instance, 
+            target_agents=["Agent1", "Agent2"]
+        )
+        
+        # Check targeting was stored
+        target_agents = global_tool_registry._tool_target_agents.get("targeted_direct", set())
+        assert "Agent1" in target_agents
+        assert "Agent2" in target_agents
+    
+    def test_registry_duplicate_prevention(self):
+        """Test that registry prevents duplicate tool registration."""
+        
+        tool1 = Tool(name="duplicate_test", description="First duplicate tool", func=lambda: "first")
+        tool2 = Tool(name="duplicate_test", description="Second duplicate tool", func=lambda: "second")
+        
+        registered1 = global_tool_registry.register_tool(tool1)
+        registered2 = global_tool_registry.register_tool(tool2)
+        
+        # Should return the same instance
+        assert registered1.id == registered2.id
+    
+    def test_registry_stats(self):
+        """Test registry statistics reporting."""
+        
+        # Register some tools
+        for i in range(3):
+            tool = Tool(name=f"stats_tool_{i}", description=f"Stats tool {i}", func=lambda: f"tool_{i}")
+            global_tool_registry.register_tool(tool)
+        
+        stats = global_tool_registry.get_stats()
+        assert stats["total_tools"] == 3
+        assert len(stats["tool_names"]) == 3
+
+
+class TestAgentToolRegistration:
+    """Test tool registration with agents."""
+    
+    @pytest.fixture(autouse=True)
+    def setup(self):
+        """Setup test environment."""
+        global_tool_registry.clear()
+        ServiceRegistry.clear()
+        
+        # Register mock LLM service
+        mock_llm = EnhancedMockLLMService()
+        ServiceRegistry.register("llm_service", mock_llm)
+        
+        yield
+        
+        global_tool_registry.clear()
+        ServiceRegistry.clear()
+    
+    def test_agent_tool_registration(self):
+        """Test registering tools with an agent."""
+        
+        # Create test tool
+        @tool(name="agent_test_tool")
+        async def agent_tool(message: str):
+            return f"Agent processed: {message}"
+        
+        # Create agent
+        agent = Agent(name="TestAgent")
+        
+        # Register tool with agent
+        tool_instance = agent_tool.get()
+        agent.tool_manager.register_tool(tool_instance)
+        
+        # Verify tool is registered
+        agent_tools = agent.tool_manager.list_tools()
+        tool_names = [t.name for t in agent_tools]
+        assert "agent_test_tool" in tool_names
+    
+    def test_agent_targeted_tool_registration(self):
+        """Test that agent-targeted tools are properly assigned."""
+        
+        @tool(name="master_tool", agent="MasterAgent")
+        async def master_only_tool():
+            return "master only"
+        
+        @tool(name="universal_tool")  # No agent specified
+        async def universal_tool():
+            return "universal"
+        
+        # Create agents
+        master_agent = Agent(name="MasterAgent")
+        other_agent = Agent(name="OtherAgent")
+        
+        # Simulate the startup registration process
+        all_tools = global_tool_registry.list_all_tools()
+        
+        for tool in all_tools:
+            target_agents = global_tool_registry._tool_target_agents.get(tool.name, set())
+            
+            if not target_agents:  # Universal tool
+                master_agent.tool_manager.register_tool(tool)
+                other_agent.tool_manager.register_tool(tool)
+            else:
+                if "MasterAgent" in target_agents:
+                    master_agent.tool_manager.register_tool(tool)
+        
+        # Check registrations
+        master_tools = [t.name for t in master_agent.tool_manager.list_tools()]
+        other_tools = [t.name for t in other_agent.tool_manager.list_tools()]
+        
+        assert "master_tool" in master_tools
+        assert "universal_tool" in master_tools
+        assert "master_tool" not in other_tools
+        assert "universal_tool" in other_tools
+    
+    def test_agent_tool_execution(self):
+        """Test executing registered tools through agent."""
+        
+        @tool(name="execution_test_tool")
+        async def execution_tool(value: str):
+            return f"Executed with: {value}"
+        
+        agent = Agent(name="ExecutionTestAgent")
+        tool_instance = execution_tool.get()
+        agent.tool_manager.register_tool(tool_instance)
+        
+        # Test tool execution through agent
+        result = asyncio.run(agent.call_tool(
+            "execution_test_tool",
+            {"value": "test_input"}
+        ))
+        
+        # Collect events from the async generator
+        events = []
+        async def collect_events():
+            async for event in agent.call_tool("execution_test_tool", {"value": "test_input"}):
+                events.append(event)
+        
+        asyncio.run(collect_events())
+        
+        # Should have received events from tool execution
+        assert len(events) > 0
+
+
+class TestToolCapabilityRegistration:
+    """Test capability tool registration (planning, reasoning, etc.)."""
+    
+    @pytest.fixture(autouse=True)
+    def setup(self):
+        """Setup test environment with capability tools."""
+        global_tool_registry.clear()
+        ServiceRegistry.clear()
+        
+        # Load tool modules to register capability tools
+        from core.startup import load_modules
+        load_modules("tools.internal")
+        
+        mock_llm = EnhancedMockLLMService()
+        ServiceRegistry.register("llm_service", mock_llm)
+        
+        yield
+        
+        global_tool_registry.clear()
+        ServiceRegistry.clear()
+    
+    def test_capability_tools_loaded(self):
+        """Test that capability tools are loaded and available."""
+        
+        all_tools = global_tool_registry.list_all_tools()
+        tool_names = [t.name for t in all_tools]
+        
+        # Check for key capability tools
+        expected_capabilities = ["planning", "reasoning", "reflection", "retrieval"]
+        
+        for capability in expected_capabilities:
+            if capability == "planning":
+                assert capability in tool_names, f"Capability tool '{capability}' should be loaded"
+    
+    def test_agent_capability_tool_registration(self):
+        """Test that agents with capabilities get the right tools."""
+        
+        agent = Agent(
+            name="CapabilityAgent",
+            enable_planning=True,
+            enable_reasoning=True
+        )
+        
+        # Get planning tool from global registry
+        all_tools = global_tool_registry.list_all_tools()
+        planning_tool = next((t for t in all_tools if t.name == "planning"), None)
+        
+        if planning_tool:
+            # Should be able to register and use planning tool
+            agent.tool_manager.register_tool(planning_tool)
+            
+            agent_tools = agent.tool_manager.list_tools()
+            tool_names = [t.name for t in agent_tools]
+            assert "planning" in tool_names
+
+
+class TestToolIntegration:
+    """Integration tests for complete tool workflow."""
+    
+    @pytest.fixture(autouse=True)
+    def setup(self):
+        """Setup complete test environment."""
+        global_tool_registry.clear()
+        ServiceRegistry.clear()
+        
+        mock_llm = EnhancedMockLLMService()
+        ServiceRegistry.register("llm_service", mock_llm)
+        
+        yield
+        
+        global_tool_registry.clear()
+        ServiceRegistry.clear()
+    
+    def test_complete_tool_workflow(self):
+        """Test complete workflow from decoration to execution."""
+        
+        # 1. Define and decorate tool
+        @tool(
+            name="workflow_tool",
+            description="Complete workflow test tool",
+            tags=["test", "workflow"],
+            agent="WorkflowAgent"
+        )
+        async def workflow_test_tool(input_data: str, multiplier: int = 2):
+            """A test tool for workflow testing."""
+            return {"result": input_data * multiplier, "success": True}
+        
+        # 2. Verify tool is in global registry
+        all_tools = global_tool_registry.list_all_tools()
+        workflow_tool = next((t for t in all_tools if t.name == "workflow_tool"), None)
+        assert workflow_tool is not None
+        
+        # 3. Create agent and register tool
+        agent = Agent(name="WorkflowAgent")
+        agent.tool_manager.register_tool(workflow_tool)
+        
+        # 4. Verify tool is available to agent
+        agent_tools = agent.tool_manager.list_tools()
+        # Handle both Tool objects and dictionaries
+        tool_names = []
+        for t in agent_tools:
+            if hasattr(t, 'name'):
+                tool_names.append(t.name)
+            elif isinstance(t, dict):
+                tool_names.append(t.get('name', ''))
+            else:
+                tool_names.append(str(t))
+        
+        assert "workflow_tool" in tool_names, f"workflow_tool not found in {tool_names}"
+        
+        # 5. Execute tool through agent
+        async def test_execution():
+            events = []
+            async for event in agent.call_tool("workflow_tool", {
+                "input_data": "test",
+                "multiplier": 3
+            }):
+                events.append(event)
+            return events
+        
+        events = asyncio.run(test_execution())
+        assert len(events) > 0
+    
+    def test_multiple_agents_shared_tools(self):
+        """Test that multiple agents can share the same tool instances."""
+        
+        @tool(name="shared_workflow_tool")
+        async def shared_tool():
+            return "shared_result"
+        
+        # Create multiple agents
+        agent1 = Agent(name="Agent1")
+        agent2 = Agent(name="Agent2")
+        
+        # Register same tool with both agents
+        tool_instance = shared_tool.get()
+        agent1.tool_manager.register_tool(tool_instance)
+        agent2.tool_manager.register_tool(tool_instance)
+        
+        # Tools should be the same instance
+        agent1_tool = agent1.tool_manager.get_tool("shared_workflow_tool")
+        agent2_tool = agent2.tool_manager.get_tool("shared_workflow_tool")
+        
+        assert agent1_tool.id == agent2_tool.id
+        assert agent1_tool is agent2_tool
+
+
+if __name__ == "__main__":
+    pytest.main([__file__, "-v"]) 

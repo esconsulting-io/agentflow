@@ -64,7 +64,7 @@ from tests.utils.enhanced_test_validators import (
     assert_mathematical_result,
     assert_valid_event_sequence,
     assert_performance_acceptable,
-    TestAssertionHelper
+    AssertionHelper
 )
 
 # ========================================
@@ -88,7 +88,7 @@ class DetectedError:
     details: Optional[Dict[str, Any]] = None
     exception: Optional[Exception] = None
 
-class TestErrorDetector:
+class ErrorDetector:
     """Enhanced error detection for tests."""
     
     def __init__(self):
@@ -377,7 +377,7 @@ def error_prone_tool(operation: str) -> str:
     return f"Operation {operation} completed successfully"
 
 @agent
-class _TestMasterAgent(Agent):
+class MockMasterAgent(Agent):
     """A master agent for testing tool and sub-agent coordination."""
     pass
 
@@ -577,8 +577,8 @@ async def test_basic_agent_functionality(
             assert len(content.strip()) >= 5, f"Response too short: {len(content)} characters"
     
     # Test 3: Decorated agent validation
-    master_agent = _TestMasterAgent()
-    assert master_agent.name == "_TestMasterAgent"
+    master_agent = MockMasterAgent()
+    assert master_agent.name == "MockMasterAgent"
 
 @pytest.mark.unit
 async def test_sub_agent_functionality(
@@ -655,7 +655,7 @@ async def test_sub_agent_integration(
     """Test sub-agent and agent integration."""
     
     # Create master agent with sub-agents
-    master_agent = _TestMasterAgent()
+    master_agent = MockMasterAgent()
     master_agent.register_sub_agent(MathHelperSubAgent())
     master_agent.register_sub_agent(DataAnalyzerSubAgent())
     
@@ -718,7 +718,7 @@ async def test_hierarchical_agent_tool_delegation_regression(
             return f"Unknown operation: {operation}"
     
     # Create sub-agent with the tool
-    class _RegressionTestSubAgent(SubAgent):
+    class RegressionTestSubAgent(SubAgent):
         def __init__(self):
             super().__init__(
                 name="RegressionTestSubAgent",
@@ -733,7 +733,7 @@ async def test_hierarchical_agent_tool_delegation_regression(
     )
     
     # Create and register sub-agent
-    regression_sub_agent = _RegressionTestSubAgent()
+    regression_sub_agent = RegressionTestSubAgent()
     master_agent.register_sub_agent(regression_sub_agent)
     
     # Test the exact delegation pattern that was broken
@@ -1042,8 +1042,7 @@ async def test_operation_edge_cases(
 
 @pytest.mark.performance
 async def test_performance_benchmarks(
-    isolated_service_registry,
-    enhanced_mock_llm_service,
+    agent_with_tools,
     performance_monitor
 ):
     """Test performance benchmarks."""
@@ -1051,15 +1050,8 @@ async def test_performance_benchmarks(
     # Test 1: Performance with all capabilities
     start_time = time.time()
     
-    perf_agent = Agent(
-        name="PerformanceAgent",
-        description="Agent for performance testing",
-        enable_retrieval=True,
-        enable_planning=True,
-        enable_reasoning=True,
-        enable_reflection=True
-    )
-    
+    # Use the agent fixture that has tools properly loaded
+    perf_agent = agent_with_tools
     perf_agent.register_tool(enhanced_calculator._tool)
     
     events = await collect_events(perf_agent.run(

@@ -239,17 +239,13 @@ class ComprehensiveAPITests:
         if not result.success:
             print("❌ Server is not running or not accessible!")
             print("   Please start the server with: python3 -m uvicorn main:app --host 0.0.0.0 --port 8000 --reload")
-            return False
-        
-        # Test API documentation endpoint
+            assert False  # Test failed
         print_test("API documentation endpoint")
         result = self.client.get("/docs")
         print_result(result, "OpenAPI documentation should be available")
         self.record_result(result)
         
-        return True
-    
-    # ========================================
+        assert True  # Test passed
     # MANAGEMENT ENDPOINTS TESTS
     # ========================================
     
@@ -318,9 +314,7 @@ class ComprehensiveAPITests:
         
         if not self.test_agent_id:
             print("❌ Failed to create test agent - cannot continue with agent-specific tests")
-            return False
-        
-        # Test 3: Get agent details
+            assert False  # Test failed
         print_test("Get agent details")
         result = self.client.get(f"/agent/{self.test_agent_id}")
         print_result(result)
@@ -411,9 +405,7 @@ class ComprehensiveAPITests:
                     self.test_tool_id = first_tool.get('id')
                     print(f"      First sub-agent tool: {self.test_tool_name} (ID: {self.test_tool_id})")
         
-        return True
-    
-    # ========================================
+        assert True  # Test passed
     # EXECUTION ENDPOINTS TESTS
     # ========================================
     
@@ -424,9 +416,7 @@ class ComprehensiveAPITests:
         
         if not self.test_agent_id:
             print("❌ No test agent available - skipping execution tests")
-            return False
-        
-        # Test 1: Agent execution (non-streaming)
+            assert False  # Test failed
         print_test("Agent execution - non-streaming")
         run_data = {
             "message": "Hello! Please respond with a brief greeting.",
@@ -493,9 +483,7 @@ class ComprehensiveAPITests:
             print_result(result)
             self.record_result(result)
         
-        return True
-    
-    # ========================================
+        assert True  # Test passed
     # CAPABILITY ENDPOINTS TESTS
     # ========================================
     
@@ -506,9 +494,7 @@ class ComprehensiveAPITests:
         
         if not self.test_agent_id:
             print("❌ No test agent available - skipping capability tests")
-            return False
-        
-        # Test 1: Retrieve capability
+            assert False  # Test failed
         print_test("Retrieve capability")
         retrieve_data = {
             "query": "artificial intelligence machine learning",
@@ -566,9 +552,7 @@ class ComprehensiveAPITests:
             response_content = result.response_data.get('result', '')
             print(f"      Reflection length: {len(str(response_content))} characters")
         
-        return True
-    
-    # ========================================
+        assert True  # Test passed
     # KNOWLEDGE BASE ENDPOINTS TESTS
     # ========================================
     
@@ -637,9 +621,7 @@ class ComprehensiveAPITests:
         if result.success and isinstance(result.response_data, list):
             print(f"      Found {len(result.response_data)} agent knowledge bases")
         
-        return True
-    
-    # ========================================
+        assert True  # Test passed
     # ERROR HANDLING TESTS
     # ========================================
     
@@ -710,9 +692,7 @@ class ComprehensiveAPITests:
             print_result(result, "Should handle large payloads appropriately")
             self.record_result(result)  # Expect success (200) for large payload handling
         
-        return True
-    
-    # ========================================
+        assert True  # Test passed
     # PERFORMANCE TESTS
     # ========================================
     
@@ -723,9 +703,7 @@ class ComprehensiveAPITests:
         
         if not self.test_agent_id:
             print("❌ No test agent available - skipping performance tests")
-            return False
-        
-        # Test 1: Response time for simple requests
+            assert False  # Test failed
         print_test("Response time - simple requests")
         simple_data = {
             "message": "Hello",
@@ -781,9 +759,7 @@ class ComprehensiveAPITests:
             avg_concurrent_time = sum(r.response_time for r in concurrent_results) / len(concurrent_results)
             print(f"      Average concurrent response time: {avg_concurrent_time:.0f}ms")
         
-        return True
-    
-    # ========================================
+        assert True  # Test passed
     # SCHEMA VALIDATION TESTS
     # ========================================
     
@@ -868,8 +844,7 @@ class ComprehensiveAPITests:
             print_result(cleanup_result, "Should successfully delete schema test agent")
             # Don't record this result in stats as it's cleanup
         
-        return True
-
+        assert True  # Test passed
     def _test_model_validation(self):
         """Test model validation in API endpoints."""
         print_test("Model validation - Valid OpenAI models")
@@ -978,9 +953,7 @@ class ComprehensiveAPITests:
             print_result(result, "Should successfully delete test agent")
             self.record_result(result)
         
-        return True
-    
-    # ========================================
+        assert True  # Test passed
     # MAIN TEST RUNNER
     # ========================================
     

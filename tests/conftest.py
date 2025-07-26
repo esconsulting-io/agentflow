@@ -29,7 +29,7 @@ if parent_dir not in sys.path:
 # Framework imports
 from framework.services import ServiceRegistry
 from framework.models.executable import Event, EventType
-from tests.utils.enhanced_test_validators import TestAssertionHelper
+from tests.utils.enhanced_test_validators import AssertionHelper
 from tests.utils.mock_services import MockLLMService
 
 
@@ -290,7 +290,7 @@ def test_assertion_helper():
     This fixture provides access to the enhanced validation utilities
     for stronger test assertions.
     """
-    return TestAssertionHelper()
+    return AssertionHelper()
 
 
 @pytest.fixture(scope="function")
@@ -988,3 +988,86 @@ async def test_kbs(sample_files):
         KnowledgeBase.clear()
     except:
         pass
+
+
+@pytest.fixture(scope="function")
+def ensure_tools_loaded():
+    """
+    Ensure all tools are loaded and registered in the test environment.
+    This fixture loads all tool modules to trigger @tool decorator registrations,
+    which is necessary for capability tools like planning to be available.
+    """
+    # Load all tool modules to trigger decorators
+    from core.startup import load_modules
+    from framework.logging.enhanced_logger import get_logger
+    logger = get_logger()
+    
+    try:
+        load_modules("tools")
+        load_modules("tools.internal")
+        load_modules("tools.salesforce")
+        load_modules("tools.basic")
+        load_modules("tools.data")
+        load_modules("tools.research")
+        load_modules("tools.snowflake")
+        
+        # Verify planning tool is available
+        from framework.registry import global_tool_registry
+        all_tools = global_tool_registry.list_all_tools()
+        planning_tool = next((tool for tool in all_tools if tool.name == "planning"), None)
+        
+        if planning_tool:
+            logger.debug(f"Planning tool loaded successfully: {planning_tool.name} (ID: {planning_tool.id})")
+        else:
+            logger.warning("Planning tool not found in global registry after loading modules")
+            
+    except Exception as e:
+        logger.error(f"Failed to load tool modules: {e}")
+        
+    yield
+    
+    # No cleanup needed - tools remain in global registry for test session
+
+
+@pytest.fixture(scope="function")
+def agent_with_tools(isolated_service_registry, ensure_tools_loaded):
+    """
+    Create a test agent with all capability tools properly registered.
+    This fixture ensures tools are loaded and creates an agent with capabilities enabled.
+    """
+    from framework.agents.agent import Agent
+    from framework.services import ServiceRegistry
+    from tests.utils.enhanced_mock_service import EnhancedMockLLMService
+    from framework.logging.enhanced_logger import get_logger
+    logger = get_logger()
+    
+    # Create mock LLM service
+    mock_llm = EnhancedMockLLMService()
+    ServiceRegistry.register("llm_service", mock_llm)
+    
+    # Create agent with all capabilities enabled
+    agent = Agent(
+        name="TestAgent",
+        description="Test agent with all capabilities",
+        enable_planning=True,
+        enable_reasoning=True,
+        enable_reflection=True,
+        enable_retrieval=True
+    )
+    
+    # Manually register tools from global registry if needed
+    from framework.registry import global_tool_registry
+    
+    # Get planning tool specifically
+    all_tools = global_tool_registry.list_all_tools()
+    planning_tool = next((tool for tool in all_tools if tool.name == "planning"), None)
+    
+    if planning_tool:
+        # Register planning tool with agent if not already registered
+        if not agent.tool_manager.has_tool_id(planning_tool.id):
+            agent.tool_manager.register_tool(planning_tool)
+            logger.debug(f"Manually registered planning tool with test agent")
+    
+    yield agent
+    
+    # No cleanup needed

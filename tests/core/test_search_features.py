@@ -35,7 +35,7 @@ from framework.knowledge.knowledge_base import KnowledgeBase, SearchType, Docume
 TEST_FILES_DIR = Path(__file__).parent.parent / "fixtures" / "sample_documents"
 SAMPLE_FILES = ["sample1.txt", "sample2.md", "sample3.txt"]
 
-class SearchTestResults:
+class SearchResultsTracker:
     """Track search test results with logging and performance monitoring"""
     
     def __init__(self, logger: logging.Logger):
@@ -115,7 +115,7 @@ async def measure_search_time(kb, query: str, search_type: str, **kwargs) -> tup
     duration = time.time() - start_time
     return results, duration
 
-async def setup_test_kbs(results: SearchTestResults, sample_files: List[str]) -> Dict[str, KnowledgeBase]:
+async def setup_test_kbs(results: SearchResultsTracker, sample_files: List[str]) -> Dict[str, KnowledgeBase]:
     """Create and initialize test knowledge bases"""
     results.start_section("0. Test Knowledge Base Setup")
     
@@ -194,7 +194,7 @@ async def setup_test_kbs(results: SearchTestResults, sample_files: List[str]) ->
     
     return test_kbs
 
-async def test_search_type_validation(results: SearchTestResults, test_kbs: Dict[str, KnowledgeBase]):
+async def test_search_type_validation(results: SearchResultsTracker, test_kbs: Dict[str, KnowledgeBase]):
     """Test Search Type Validation"""
     results.start_section("1. Search Type Validation")
 
@@ -314,7 +314,7 @@ async def test_search_type_validation(results: SearchTestResults, test_kbs: Dict
     else:
         results.test_failed("Search type switching", "Semantic KB not available")
 
-async def test_advanced_search_features(results: SearchTestResults, test_kbs: Dict[str, KnowledgeBase]):
+async def test_advanced_search_features(results: SearchResultsTracker, test_kbs: Dict[str, KnowledgeBase]):
     """Test Advanced Search Features"""
     results.start_section("2. Advanced Search Features")
 
@@ -397,7 +397,7 @@ async def test_advanced_search_features(results: SearchTestResults, test_kbs: Di
     else:
         results.test_failed("Advanced Search Features", "No test KB available")
 
-async def test_search_parameters_performance(results: SearchTestResults, test_kbs: Dict[str, KnowledgeBase]):
+async def test_search_parameters_performance(results: SearchResultsTracker, test_kbs: Dict[str, KnowledgeBase]):
     """Test Search Parameters and Performance"""
     results.start_section("3. Search Parameters and Performance")
 
@@ -502,7 +502,7 @@ async def run_all_tests(logger: logging.Logger) -> bool:
     cleanup_test_kbs(logger)
     logger.info("🚀 Starting Knowledge Base Search Features Tests...")
 
-    results = SearchTestResults(logger)
+    results = SearchResultsTracker(logger)
     
     try:
         # Setup test KBs
