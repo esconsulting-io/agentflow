@@ -124,7 +124,7 @@ ENV LOG_LEVEL=INFO \
     PORT=8000
 
 # Run the application
-CMD ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
+CMD ["python", "-m", "uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
 
 # =============================================================================
 # Development stage (optional, for development use)
@@ -148,5 +148,5 @@ USER agentflow
 # Set working directory
 WORKDIR /app
 
-# Development command with hot reload
-CMD ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"] 
+# Development command
+CMD ["python", "-m", "uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
