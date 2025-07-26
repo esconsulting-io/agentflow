@@ -162,4 +162,47 @@ Real API tests **SHOULD FAIL** when:
 
 **Do not mock or skip tests to make them pass** - fix the underlying issues instead.
 
-This ensures our testing validates the **actual production system** that clients will use. 
+This ensures our testing validates the **actual production system** that clients will use.
+
+## 🚀 **NEW: Advanced Test Runner**
+
+We now provide a comprehensive, parallelized test runner with enhanced capabilities:
+
+### **Quick Start**
+```bash
+# Fast development feedback (recommended for daily use)
+python3 tests/run_comprehensive_tests.py --categories unit core --speeds fast --no-server
+
+# Pre-commit validation
+python3 tests/run_comprehensive_tests.py --speeds fast medium --no-api-key
+
+# Full production validation
+python3 tests/run_comprehensive_tests.py
+```
+
+### **Key Features**
+- **3.6x Faster**: Intelligent parallel execution for independent tests
+- **Real-time Progress**: Visual indicators and timing for each test
+- **Smart Filtering**: By category (unit, core, integration, api, real), speed, and dependencies
+- **Comprehensive Analytics**: Performance metrics, failure analysis, and timing breakdown
+- **Developer Friendly**: Clear output, progress tracking, and detailed failure reports
+
+### **Test Categories**
+- **Unit Tests**: Fast, isolated component testing (no external dependencies)
+- **Core Tests**: Framework functionality validation (minimal dependencies)
+- **Integration Tests**: Component interaction validation (mock services)
+- **API Tests**: HTTP endpoint validation (requires running server)
+- **Real Tests**: External service integration (requires API keys)
+
+📖 **[Complete Documentation](../tests/COMPREHENSIVE_TEST_RUNNER.md)**
+
+### **Migration from Legacy Runners**
+```bash
+# Old way
+python3 tests/run_tests.py --mock
+
+# New way (faster and more informative)
+python3 tests/run_comprehensive_tests.py --categories unit core integration --no-server --no-api-key
+```
+
+The legacy test runners still work, but the new comprehensive runner provides significantly better performance and developer experience. 

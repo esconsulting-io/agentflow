@@ -11,7 +11,7 @@ logger = get_logger()
     enable_planning=False,
     enable_reasoning=False,
     enable_reflection=False,
-    icon="sparkles",
+    icon="command-line",
     # knowledge_bases=[
     #     {
     #         "name": "playbook",

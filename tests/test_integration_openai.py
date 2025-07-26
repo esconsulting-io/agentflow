@@ -241,6 +241,9 @@ async def collect_events_fast(generator, timeout=FAST_CONFIG["timeout"]):
 
 def measure_time(func):
     """Decorator to measure execution time."""
+    import functools
+    
+    @functools.wraps(func)
     async def wrapper(*args, **kwargs):
         start_time = time.time()
         result = await func(*args, **kwargs)

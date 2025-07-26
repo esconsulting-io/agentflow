@@ -428,6 +428,7 @@ class EnhancedMockLLMService:
                 choices=[
                     SimpleNamespace(
                         delta=SimpleNamespace(
+                            content=None,
                             tool_calls=tool_calls
                         ),
                         finish_reason="tool_calls"
@@ -449,7 +450,8 @@ class EnhancedMockLLMService:
                         choices=[
                             SimpleNamespace(
                                 delta=SimpleNamespace(
-                                    content=word + " " if i < len(words) - 1 else word
+                                    content=word + " " if i < len(words) - 1 else word,
+                                    tool_calls=None
                                 ),
                                 finish_reason=None
                             )
@@ -461,7 +463,10 @@ class EnhancedMockLLMService:
                 final_chunk = SimpleNamespace(
                     choices=[
                         SimpleNamespace(
-                            delta=SimpleNamespace(content=""),
+                            delta=SimpleNamespace(
+                                content="",
+                                tool_calls=None
+                            ),
                             finish_reason="stop"
                         )
                     ]

@@ -381,14 +381,39 @@ RIGHT FIX: Investigate why OpenAI gave unexpected response:
 - ✅ Enhanced all real tests with strict mock detection
 - ✅ Added comprehensive real test coverage
 
+## 🚀 **NEW: Comprehensive Test Runner** ⭐
+
+We now have an **advanced, parallelized test runner** that provides enhanced progress feedback, intelligent categorization, and detailed analytics:
+
+### **Quick Usage**
+```bash
+# Fast development feedback (80s, 100% parallel)
+python3 tests/run_comprehensive_tests.py --categories unit core --speeds fast --no-server
+
+# Pre-commit validation (~3-5min)
+python3 tests/run_comprehensive_tests.py --speeds fast medium --no-api-key
+
+# Full production validation (~6-8min)
+python3 tests/run_comprehensive_tests.py
+```
+
+### **Key Benefits**
+- ✅ **3.6x Faster**: Smart parallel execution for independent tests  
+- ✅ **Real-time Progress**: Visual indicators and timing for each test
+- ✅ **Intelligent Filtering**: By category, speed, and dependencies
+- ✅ **Comprehensive Analytics**: Performance metrics and failure analysis
+- ✅ **Production Ready**: 201 tests with 100% core test reliability
+
+📖 **[Complete Documentation](COMPREHENSIVE_TEST_RUNNER.md)**
+
 ## 🛠️ **Development Workflow**
 
 ### **Daily Development**
 ```bash
-# 1. Quick feedback during development
-python3 tests/test_integration_mock.py
+# 1. Quick feedback during development (NEW - much faster!)
+python3 tests/run_comprehensive_tests.py --categories unit --speeds fast
 
-# 2. Validate specific components
+# 2. Validate specific components (LEGACY - still works)
 python3 tests/core/test_knowledge_base_fundamentals.py
 ```
 
