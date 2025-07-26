@@ -138,6 +138,8 @@ def create_sse_response(
                             "icon": event.metadata.icon if event.metadata else None,
                             "display_name": event.metadata.display_name if event.metadata else None,
                             "description": event.metadata.description if event.metadata else None,
+                            "content_type": event.metadata.content_type if event.metadata else None,
+                            "icon_color": event.metadata.icon_color if event.metadata else None,
                         } if event.metadata else None
                     }
                     

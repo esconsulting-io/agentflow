@@ -10,6 +10,7 @@ import re
 from typing import Optional, List, Dict, Any, AsyncGenerator
 
 from framework import tool
+from framework.models.agent_models import PlanningResult
 from framework.utils.serialization import safe_json_loads
 from framework.logging.enhanced_logger import get_logger
 from framework.models.core_models import LLMParams
@@ -31,7 +32,7 @@ async def planning(
     conversation_history: Optional[List[Dict]] = None,
     agent_name: Optional[str] = None,
     **kwargs  # Framework-injected context
-) -> AsyncGenerator[Any, None]:
+) -> AsyncGenerator[Any, None]:  # Keep Any since this streams strings and ends with PlanningResult
     """Generate a structured plan for complex queries with detailed progress tracking."""
     
     # -----------------------------------------------------------------------------

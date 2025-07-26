@@ -38,10 +38,13 @@ class EventMetadata:
     """Metadata for events."""
     
     def __init__(self, icon: Optional[str] = None, display_name: Optional[str] = None, 
-                 description: Optional[str] = None):
+                 description: Optional[str] = None, content_type: Optional[str] = None,
+                 icon_color: Optional[str] = None):
         self.icon = icon
         self.display_name = display_name
         self.description = description
+        self.content_type = content_type
+        self.icon_color = icon_color
 
 class ExecutionContext:
     """Context object containing all execution-related information and metrics collection."""

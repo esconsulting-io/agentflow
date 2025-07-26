@@ -11,12 +11,12 @@ import asyncio
 import time
 import ast
 import uuid
-from typing import Any, Dict, List, Optional, Callable, AsyncIterator, Type, get_type_hints
+from typing import Any, Dict, List, Optional, Callable, AsyncIterator, AsyncGenerator, Type, get_type_hints
 from dataclasses import dataclass
 
 from pydantic import BaseModel, Field, create_model
 
-from ..models.executable import Executable, Event, ExecutionContext
+from ..models.executable import Executable, Event, ExecutionContext, EventMetadata
 from ..models.enums import ExecutionType, RetryStrategy
 from ..logging.enhanced_logger import get_logger
 from ..utils.schema_utils import create_enhanced_pydantic_model_from_signature
@@ -259,6 +259,7 @@ class Tool(Executable):
         function_code: Optional[str] = None,
         tags: Optional[List[str]] = None,
         group: Optional[str] = None,
+        icon_color: Optional[str] = None,
         examples: Optional[List[Dict[str, Any]]] = None,
         param_descriptions: Optional[Dict[str, str]] = None,
         # Security options
@@ -310,6 +311,7 @@ class Tool(Executable):
         self.function_code = function_code
         self.tags = tags or []
         self.group = group
+        self.icon_color = icon_color
         self.examples = examples or []
         self.param_descriptions = param_descriptions or {}
         
@@ -347,6 +349,9 @@ class Tool(Executable):
         else:
             # Generate enhanced schema from function signature
             self.args_schema = self._generate_enhanced_schema()
+        
+        # Infer content type from return type annotation
+        self.inferred_content_type = self._infer_content_type()
         
         # Setup retry configuration
         self._retry_config = self._setup_retry_config()
@@ -428,6 +433,37 @@ class Tool(Executable):
             retry_on_exceptions=retry_exceptions,
             max_retry_time=self.max_retry_time
         )
+    
+    def _infer_content_type(self) -> Optional[str]:
+        """Infer content type from function return type annotation."""
+        if not self.func:
+            return None
+            
+        try:
+            type_hints = get_type_hints(self.func)
+            return_type = type_hints.get('return')
+            
+            if not return_type:
+                return None
+                
+            # Extract type name from the annotation
+            if hasattr(return_type, '__name__'):
+                return return_type.__name__  # e.g., "dict", "str", "SearchWebResult"
+            elif hasattr(return_type, '_name'):
+                return return_type._name  # e.g., "List", "Dict" for generic types
+            else:
+                # Fallback for complex types
+                type_str = str(return_type)
+                # Extract the main type name for complex types like "List[Dict[str, Any]]"
+                if hasattr(return_type, '__origin__'):
+                    origin = getattr(return_type, '__origin__', None)
+                    if hasattr(origin, '__name__'):
+                        return origin.__name__
+                return type_str
+                
+        except Exception as e:
+            logger.debug(f"Failed to infer content type for tool '{self.name}': {e}")
+            return None
     
     def validate_parameters(self, args: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -583,6 +619,52 @@ class Tool(Executable):
             agent.register_executable(self)
         else:
             raise ValueError(f"Agent does not support tool registration")
+    
+    async def run(
+        self,
+        input: str,
+        stream: bool = True,
+        verbose: bool = False,
+        call_id: Optional[str] = None,
+        parent_call_id: Optional[str] = None,
+        root_call_id: Optional[str] = None,
+        metadata: Optional[EventMetadata] = None,
+        conversation_id: Optional[str] = None,
+        message_id: Optional[str] = None,
+        conversation_history: Optional[List[Dict[str, Any]]] = None,
+        **kwargs
+    ) -> AsyncGenerator[Event, None]:
+        """
+        Execute tool with enhanced metadata including content_type and icon_color.
+        
+        Overrides the base Executable.run() method to provide enhanced metadata
+        that includes inferred content_type and explicit icon_color.
+        """
+        # Create enhanced metadata if not provided
+        if metadata is None:
+            metadata = EventMetadata(
+                icon=self.icon,
+                display_name=self.name,
+                description=self.description,
+                content_type=self.inferred_content_type,
+                icon_color=self.icon_color
+            )
+        
+        # Call the parent run method with enhanced metadata
+        async for event in super().run(
+            input=input,
+            stream=stream,
+            verbose=verbose,
+            call_id=call_id,
+            parent_call_id=parent_call_id,
+            root_call_id=root_call_id,
+            metadata=metadata,
+            conversation_id=conversation_id,
+            message_id=message_id,
+            conversation_history=conversation_history,
+            **kwargs
+        ):
+            yield event
     
     def register_with_agents(self, agents: List) -> None:
         """Register this tool with multiple agents."""

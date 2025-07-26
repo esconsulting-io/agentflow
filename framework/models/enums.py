@@ -160,6 +160,15 @@ class FileType(str, Enum):
         return [ft.value for ft in cls]
 
 
+# === VISION ENUMS ===
+
+class VisionDetailLevel(str, Enum):
+    """OpenAI vision API detail levels."""
+    LOW = "low"
+    HIGH = "high"
+    AUTO = "auto"
+
+
 # === OPERATIONAL ENUMS ===
 
 class RetryStrategy(str, Enum):

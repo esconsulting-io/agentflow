@@ -10,6 +10,7 @@ import uuid
 from typing import Optional, List, Dict, Any, AsyncGenerator
 
 from framework import tool
+from framework.models.agent_models import ReflectionResult
 
 from framework.utils.serialization import safe_json_loads
 from framework.models.core_models import LLMParams
@@ -33,7 +34,7 @@ async def reflection(
     conversation_history: Optional[List[Dict]] = None,
     agent_name: Optional[str] = None,
     **kwargs
-) -> AsyncGenerator[Any, None]:
+) -> AsyncGenerator[ReflectionResult, None]:
     """
     Single LLM call to assess response adequacy and provide critique if inadequate.
     
@@ -127,10 +128,10 @@ async def reflection(
     
     logger.info(f"Reflection assessment: adequate={is_adequate}, critique='{critique[:100] if critique else 'None'}...'")
     
-    # Create standardized result
-    result = {
-        "adequate": is_adequate,
-        "critique": critique
-    }
+    # Create standardized result using Pydantic model
+    result = ReflectionResult(
+        adequate=is_adequate,
+        critique=critique
+    )
     
     yield result

@@ -4,16 +4,9 @@ Vision Types and Constants
 Defines all vision-specific types, enums, and configuration constants.
 """
 
-from enum import Enum
 from typing import Dict, List, Optional, Any, Union, Literal
 from pydantic import BaseModel, Field
-
-
-class VisionDetailLevel(str, Enum):
-    """OpenAI vision API detail levels."""
-    LOW = "low"
-    HIGH = "high"
-    AUTO = "auto"
+from ..models.enums import VisionDetailLevel
 
 
 # Supported image formats for vision processing

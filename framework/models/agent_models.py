@@ -134,3 +134,38 @@ class DeepResearchOutcome(BaseModel):
     search_queries_tried: List[str]
     knowledge_gaps_identified: List[str]
     research_metadata: Dict[str, Any]
+
+
+class RetrievalResult(BaseModel):
+    """Model for knowledge base retrieval results."""
+    results: List[Dict[str, Any]]
+    total_results: int
+    search_metadata: Dict[str, Any]
+
+
+class ReflectionResult(BaseModel):
+    """Model for reflection tool outcomes."""
+    adequate: bool
+    critique: str
+    
+    
+class PlanningResult(BaseModel):
+    """Model for planning tool outcomes."""
+    requires_plan: bool
+    plan_steps: Optional[List[str]] = None
+    reasoning: Optional[str] = None
+
+
+class LocationResult(BaseModel):
+    """Model for user location detection results."""
+    latitude: float
+    longitude: float
+    city: Optional[str] = None
+    region: Optional[str] = None
+    country: Optional[str] = None
+    country_code: Optional[str] = None
+    timezone: Optional[str] = None
+    accuracy_meters: Optional[float] = None
+    detection_method: str  # "browser_geolocation", "ip_geolocation", "session_storage", "manual"
+    formatted_address: Optional[str] = None
+    map_url: Optional[str] = None

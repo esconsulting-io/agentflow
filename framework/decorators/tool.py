@@ -176,6 +176,7 @@ def tool(
     tags: Optional[List[str]] = None,
     group: Optional[str] = None,
     icon: Optional[str] = None,
+    icon_color: Optional[str] = None,
     examples: Optional[List[ToolExample]] = None,
     retry_config: Optional[Any] = None,
     inject_context_on_error: bool = False
@@ -197,6 +198,7 @@ def tool(
         tags: Tags for categorization
         group: Group for organization
         icon: Icon for UI display
+        icon_color: Optional color for the icon (e.g., "blue", "red", "green")
         examples: Usage examples
     
     Returns:
@@ -242,6 +244,7 @@ def tool(
                 tags=tags or [],
                 group=group,
                 icon=icon,
+                icon_color=icon_color,
                 examples=[ex.model_dump() if hasattr(ex, 'model_dump') else ex for ex in tool_examples],
                 param_descriptions=param_descriptions
             )
