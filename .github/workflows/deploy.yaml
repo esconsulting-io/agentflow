@@ -22,7 +22,7 @@ env:
   AWS_DEFAULT_REGION: us-east-1
   PRODUCTION_URL: 'https://agenticrm.app'
   DEVELOPMENT_URL: 'https://agenticrm.app'
-  IMAGE_TAG: agentflow-${{ inputs.environment }}:latest
+  IMAGE_TAG: agentflow-${{ inputs.environment == 'production' && 'prod' || 'dev' }}:latest
 
 jobs:
   build-push-image:
