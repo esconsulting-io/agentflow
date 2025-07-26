@@ -4,7 +4,7 @@
 # =============================================================================
 
 # Multi-stage build for optimization
-FROM python:3.11-slim as base
+FROM python:3.11-slim AS base
 
 # Set environment variables for production
 ENV PYTHONUNBUFFERED=1 \
@@ -27,7 +27,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # =============================================================================
 # Dependencies stage - for layer caching optimization
 # =============================================================================
-FROM base as dependencies
+FROM base AS dependencies
 
 # Create non-root user for security
 RUN groupadd --gid 1000 agentflow \
@@ -86,7 +86,7 @@ RUN pip install -r config/requirements.txt
 # =============================================================================
 # Production stage
 # =============================================================================
-FROM base as production
+FROM base AS production
 
 # Create non-root user for security
 RUN groupadd --gid 1000 agentflow \
@@ -129,7 +129,7 @@ CMD ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "
 # =============================================================================
 # Development stage (optional, for development use)
 # =============================================================================
-FROM dependencies as development
+FROM dependencies AS development
 
 # Install development dependencies
 RUN pip install \
@@ -142,9 +142,7 @@ RUN pip install \
 # Copy application code
 COPY --chown=agentflow:agentflow . .
 
-# Create non-root user and switch
-RUN groupadd --gid 1000 agentflow \
-    && useradd --uid 1000 --gid agentflow --shell /bin/bash --create-home agentflow
+# Switch to non-root user (already created in dependencies stage)
 USER agentflow
 
 # Set working directory

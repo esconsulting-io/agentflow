@@ -1,0 +1,57 @@
+name: Deploy
+
+on:
+  workflow_dispatch:
+
+permissions:
+  id-token: write # This is required for aws-actions/configure-aws-credentials@v1
+  packages: write
+  contents: read
+
+# We need to set some environment variables for the rest of the workflow
+env:
+  AWS_DEFAULT_REGION: us-east-1
+  PRODUCTION_URL: 'https://agenticrm.app'
+  DEVELOPMENT_URL: 'https://agenticrm.app'
+  # IMAGE_TAG: agentflow-${{ github.ref == 'refs/heads/main' && 'production' || 'development' }}:latest
+  IMAGE_TAG: agentflow-dev:latest
+
+jobs:
+  build-push-image:
+    runs-on: ubuntu-latest
+    environment:
+      # name: ${{ github.ref == 'refs/heads/main' && 'production' || 'development' }}
+      # url: ${{ github.ref == 'refs/heads/main' && env.PRODUCTION_URL || env.DEVELOPMENT_URL }}
+      name: development
+      url: ${{ env.DEVELOPMENT_URL }}
+
+    steps:
+      - name: Check out the repo
+        id: checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        id: setup-buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Configure AWS credentials
+        id: configure-aws-credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_GITHUB_ROLE }}
+          role-session-name: ${{ github.run_id }}
+          aws-region: ${{ env.AWS_DEFAULT_REGION }}
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build, tag, and push docker image to Amazon ECR
+        id: build-image
+        env:
+          REGISTRY: ${{ vars.AWS_ECR_REGISTRY }}
+          # ENV: ${{ github.ref == 'refs/heads/main' && 'production' || 'development' }}
+          ENV: development
+        run: |
+          docker build -t $REGISTRY/$IMAGE_TAG .
+          docker push $REGISTRY/$IMAGE_TAG
