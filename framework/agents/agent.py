@@ -1640,5 +1640,5 @@ class Agent(Executable):
             "knowledge_base_count": kb_count,
             "capabilities": capabilities,
             "llm_config": getattr(self, '_config_overrides', {}).get('llm_config', {}),
-            "system_prompt": getattr(self, '_config_overrides', {}).get('system_prompt', None)
+            "system_prompt": self.system_prompt
         }
