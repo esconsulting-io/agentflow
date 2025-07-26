@@ -60,6 +60,35 @@ async def get_agent_info(
         logger.error(f"Error getting agent info: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
+@router.get("/", response_model=List[AgentInfo])
+async def list_agents():
+    """List all registered agents."""
+    try:
+        registry = get_agent_registry()
+        agents_info = []
+        for agent_id, agent in registry.list_all():
+            tool_count = len(agent.list_tools()) if hasattr(agent, 'list_tools') else 0
+            sub_agent_count = len(agent.list_sub_agents()) if hasattr(agent, 'list_sub_agents') else 0
+            capabilities = {
+                "retrieval": getattr(agent.config, 'enable_retrieval', False),
+                "planning": getattr(agent.config, 'enable_planning', False),
+                "reasoning": getattr(agent.config, 'enable_reasoning', False),
+                "reflection": getattr(agent.config, 'enable_reflection', False)
+            }
+            agents_info.append(AgentInfo(
+                id=agent_id,
+                name=agent.name,
+                description=getattr(agent, 'description', None),
+                icon=getattr(agent, 'icon', None),
+                tool_count=tool_count,
+                sub_agent_count=sub_agent_count,
+                capabilities=capabilities
+            ))
+        return agents_info
+    except Exception as e:
+        logger.error(f"Error listing agents: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
 @router.delete("/{agent_id}")
 async def remove_agent(
     agent_id: str = Path(..., description="The agent ID")
