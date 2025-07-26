@@ -18,7 +18,7 @@
 
 ### Agent Management
 ```
-GET    /agents                                    # List all agents
+GET    /agent                                     # List all agents
 POST   /agents                                    # Create new agent
 GET    /agent/{agent_id}                          # Get agent details
 DELETE /agent/{agent_id}                          # Delete agent
