@@ -25,6 +25,51 @@ DELETE /agent/{agent_id}                          # Delete agent
 GET    /agent/{agent_id}/config                   # Get agent configuration
 ```
 
+#### List All Agents API
+
+**Endpoint:** `GET /agent/`
+
+**Description:** Retrieve a list of all registered agents with their metadata, capabilities, and statistics.
+
+**Response Structure:**
+```json
+[
+  {
+    "id": "cad07da8-df6f-415d-98d6-dcd0faad3b18",
+    "name": "MasterAgent",
+    "description": "The primary agent that orchestrates and coordinates with specialized sub-agents",
+    "icon": "command-line",
+    "tool_count": 25,
+    "sub_agent_count": 1,
+    "capabilities": {
+      "retrieval": false,
+      "planning": false,
+      "reasoning": false,
+      "reflection": false
+    }
+  },
+  {
+    "id": "90372642-ace5-44f6-b6e4-5a19b5dfb11d",
+    "name": "SalesforceAgent", 
+    "description": "A specialized AI assistant for interacting with Salesforce data...",
+    "icon": "cloud",
+    "tool_count": 40,
+    "sub_agent_count": 0,
+    "capabilities": {
+      "retrieval": false,
+      "planning": false,
+      "reasoning": false,
+      "reflection": false
+    }
+  }
+]
+```
+
+**Example Usage:**
+```bash
+curl -X GET http://localhost:8000/agent/
+```
+
 ### Tool Management
 ```
 GET    /agent/{agent_id}/tools                    # List agent tools
