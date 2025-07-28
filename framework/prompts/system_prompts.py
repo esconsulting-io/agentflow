@@ -755,28 +755,36 @@ def format_file_attachments(
     if not file_contents:
         return user_message
     
-    message_parts = []
+    # Create filename to document number mapping
+    filename_to_doc_num = {}
+    for i, file_info in enumerate(file_contents, 1):
+        metadata = file_info['metadata']
+        filename_to_doc_num[metadata['original_name']] = i
+    
+    # Process the user message to replace file references with document numbers
+    processed_message = user_message
+    for filename, doc_num in filename_to_doc_num.items():
+        # Replace @[filename] references with "Document N" to match numbered files
+        processed_message = processed_message.replace(f"@[{filename}]", f"Document {doc_num}")
+    
+    message_parts = ["You have been provided with the following documents:\n"]
     
     # Add each file with clear delimiters
     for i, file_info in enumerate(file_contents, 1):
         metadata = file_info['metadata']
         content = file_info['content']
         
-        file_header = f"### Document {i}: {metadata['original_name']} ###"
         message_parts.extend([
-            file_header,
-            "",  # Empty line
+            f"**Document {i}: {metadata['original_name']}**",
+            "---",
             content['text'],
-            "",  # Empty line
-            f"### End of {metadata['original_name']} ###",
-            ""   # Empty line between files
+            "---",
+            ""  # Empty line between files
         ])
     
-    # Add the user's actual query
+    # Add the user's processed query
     message_parts.extend([
-        "### User Query ###",
-        "",
-        user_message
+        f"User's question: {processed_message}"
     ])
     
     return "\n".join(message_parts)
@@ -799,11 +807,16 @@ def format_single_file_attachment(
     metadata = file_content['metadata']
     content = file_content['content']
     
+    # Replace @[filename] references with "Document 1" for consistency
+    processed_message = user_message.replace(f"@[{metadata['original_name']}]", "Document 1")
+    
     return (
-        f"### Document Content ###\n\n"
-        f"{content['text']}\n\n"
-        f"### End of Document ###\n\n"
-        f"Query: {user_message}"
+        f"You have been provided with the following document:\n\n"
+        f"**Document 1: {metadata['original_name']}**\n"
+        f"---\n"
+        f"{content['text']}\n"
+        f"---\n\n"
+        f"User's question: {processed_message}"
     )
 
 

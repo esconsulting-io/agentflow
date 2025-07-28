@@ -385,7 +385,7 @@ async def _cleanup_agents():
 def _cleanup_services():
     """Clean up service registry resources."""
     try:
-        services = ServiceRegistry.get_all()
+        services = ServiceRegistry.all()
         for service_name, service in services.items():
             try:
                 if hasattr(service, 'cleanup'):
@@ -665,6 +665,17 @@ async def list_all_tools():
             # Get target agents for this tool
             target_agents = global_tool_registry._tool_target_agents.get(tool.name, set())
             
+            # Determine primary agent name for grouping in UI
+            if target_agents:
+                # If MasterAgent is in target_agents, use it as primary, otherwise use first agent
+                if "MasterAgent" in target_agents:
+                    primary_agent_name = "MasterAgent"
+                else:
+                    primary_agent_name = next(iter(target_agents))  # Get first agent from set
+            else:
+                # Tool available to all agents - default to MasterAgent
+                primary_agent_name = "MasterAgent"
+            
             # Create tool entry with agent context
             tool_entry = {
                 "id": tool.id,
@@ -677,6 +688,7 @@ async def list_all_tools():
                 "icon_variant": getattr(tool, 'icon_variant', None),
                 "icon_color": getattr(tool, 'icon_color', None),
                 "target_agents": list(target_agents) if target_agents else ["all"],
+                "agent_name": primary_agent_name,  # Add missing agent_name field
                 "is_capability_tool": global_tool_registry.is_capability_tool(tool.name)
             }
             all_tools.append(tool_entry)
