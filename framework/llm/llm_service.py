@@ -260,6 +260,7 @@ class OpenAICompletionService:
             api_call_params.pop("tools", None)
 
         operation_type = "stream" if stream else "completion"
+        logger.debug(f"Creating {operation_type} with model '{model}' and temperature {temperature}")
         logger.debug(f"Creating {operation_type} with API call params: {api_call_params}")
         
         try:

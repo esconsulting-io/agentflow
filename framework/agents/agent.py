@@ -897,10 +897,16 @@ class Agent(Executable):
         
         # Get LLM config with overrides
         llm_config = self.llm_config.copy()
+        original_model = llm_config["model"]
+        original_temp = llm_config["temperature"]
+        
         if model_override:
             llm_config["model"] = model_override
         if temperature_override is not None:
             llm_config["temperature"] = temperature_override
+        
+        # Log model selection for debugging
+        logger.debug(f"Agent {self.name} using model '{llm_config['model']}' (override: {model_override}, default: {original_model}) with temperature {llm_config['temperature']} (override: {temperature_override}, default: {original_temp})")
         
         # Validate required configuration keys exist
         self._validate_llm_config(llm_config)

@@ -115,9 +115,20 @@ def build_llm_overrides(request: BaseModel) -> Dict[str, Any]:
         request: Pydantic model with LLM override fields
         
     Returns:
-        Dictionary of LLM overrides
+        Dictionary of LLM overrides with _override suffix preserved
     """
-    return build_overrides(request, ['model', 'temperature'])
+    # Build overrides with full parameter names (keeping _override suffix)
+    overrides = {}
+    
+    # Handle model_override
+    if hasattr(request, 'model_override') and request.model_override is not None:
+        overrides['model_override'] = request.model_override
+    
+    # Handle temperature_override  
+    if hasattr(request, 'temperature_override') and request.temperature_override is not None:
+        overrides['temperature_override'] = request.temperature_override
+    
+    return overrides
 
 
 def build_execution_kwargs(request: BaseModel, 

@@ -468,7 +468,80 @@ class ComprehensiveAPITests:
         if result.success:
             print("      Streaming response received successfully")
         
-        # Test 4: Sub-agent run
+        # Test 4: Model override functionality (regression test for model override bug)
+        print_test("Model override - gpt-4o-mini")
+        model_override_data = {
+            "message": "Just say hello briefly",
+            "model_override": "gpt-4o-mini",
+            "temperature_override": 0.9,
+            "stream": False,
+            "verbose": False,
+            "conversation_id": str(uuid.uuid4()),
+            "message_id": str(uuid.uuid4())
+        }
+        
+        result = self.client.post(f"/agent/{self.test_agent_id}/chat", json=model_override_data)
+        print_result(result)
+        self.record_result(result)
+        
+        if result.success and result.response_data:
+            events = result.response_data.get('events', [])
+            for event in events:
+                if event.get('type') == 'end' and 'result' in event.get('content', {}):
+                    models_used = event['content'].get('models_used', [])
+                    if 'gpt-4o-mini' in models_used:
+                        print("      ✅ Model override working correctly - gpt-4o-mini used")
+                    else:
+                        print(f"      ❌ Model override failed - models used: {models_used}")
+                        print("      This indicates the model override bug has regressed!")
+                    break
+        
+        # Test 5: Temperature override functionality
+        print_test("Temperature override - 0.0")
+        temp_override_data = {
+            "message": "Just say OK",
+            "temperature_override": 0.0,  # Test edge case of 0.0
+            "stream": False,
+            "verbose": False,
+            "conversation_id": str(uuid.uuid4()),
+            "message_id": str(uuid.uuid4())
+        }
+        
+        result = self.client.post(f"/agent/{self.test_agent_id}/chat", json=temp_override_data)
+        print_result(result)
+        self.record_result(result)
+        
+        if result.success:
+            print("      ✅ Temperature override (0.0) processed without error")
+        
+        # Test 6: Both model and temperature overrides
+        print_test("Both model and temperature overrides")
+        both_override_data = {
+            "message": "Say hello",
+            "model_override": "gpt-4o",
+            "temperature_override": 0.5,
+            "stream": False,
+            "verbose": False,
+            "conversation_id": str(uuid.uuid4()),
+            "message_id": str(uuid.uuid4())
+        }
+        
+        result = self.client.post(f"/agent/{self.test_agent_id}/chat", json=both_override_data)
+        print_result(result)
+        self.record_result(result)
+        
+        if result.success and result.response_data:
+            events = result.response_data.get('events', [])
+            for event in events:
+                if event.get('type') == 'end' and 'result' in event.get('content', {}):
+                    models_used = event['content'].get('models_used', [])
+                    if 'gpt-4o' in models_used:
+                        print("      ✅ Both overrides working correctly")
+                    else:
+                        print(f"      ❌ Override failed - models used: {models_used}")
+                    break
+        
+        # Test 7: Sub-agent run
         if self.test_sub_agent_name:
             print_test("Sub-agent run")
             sub_call_data = {
