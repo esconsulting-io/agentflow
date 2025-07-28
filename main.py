@@ -56,7 +56,8 @@ try:
         kb_router as agent_kb_router,
         cancellation_router,
         attachments_router,
-        universal_attachments_router
+        universal_attachments_router,
+        prompts_router
     )
 except ImportError:
     # For testing when run as standalone script, try relative import
@@ -74,7 +75,8 @@ except ImportError:
             kb_router as agent_kb_router,
             cancellation_router,
             attachments_router,
-            universal_attachments_router
+            universal_attachments_router,
+            prompts_router
         )
     except ImportError:
         management_router = None
@@ -84,6 +86,7 @@ except ImportError:
         cancellation_router = None
         attachments_router = None
         universal_attachments_router = None
+        prompts_router = None
 
 # Import enhanced documentation
 try:
@@ -485,6 +488,10 @@ app = FastAPI(
             "description": "Tool management and execution"
         },
         {
+            "name": "prompt-configuration",
+            "description": "Agent prompt configuration and customization"
+        },
+        {
             "name": "system",
             "description": "System information and health checks"
         }
@@ -532,6 +539,8 @@ if attachments_router:
     app.include_router(attachments_router)
 if universal_attachments_router:
     app.include_router(universal_attachments_router)
+if prompts_router:
+    app.include_router(prompts_router)
 
 # Set the agent registry reference for endpoints
 try:

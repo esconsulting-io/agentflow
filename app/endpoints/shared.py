@@ -262,6 +262,32 @@ class AgentListResponse(BaseModel):
     agents: List[AgentInfoResponse]
 
 # =============================================================================
+# PROMPT CONFIGURATION MODELS
+# =============================================================================
+
+class PromptConfigurationRequest(BaseModel):
+    """Request model for saving prompt configuration."""
+    selected_blocks: List[str]
+    include_datetime: bool = True
+    include_tools: bool = True
+    custom_instructions: Optional[str] = None
+
+class PromptConfigurationResponse(BaseModel):
+    """Response model for prompt configuration."""
+    agent_name: str
+    selected_blocks: List[str]
+    include_datetime: bool
+    include_tools: bool
+    custom_instructions: Optional[str] = None
+    last_updated: Optional[str] = None
+
+class PromptBlocksResponse(BaseModel):
+    """Response model for listing prompt blocks."""
+    blocks: List[Dict[str, Any]]  # Will contain PromptBlockMetadata serialized
+    agent_defaults: List[str]
+    available_categories: List[str]
+
+# =============================================================================
 # HELPER FUNCTIONS
 # =============================================================================
 

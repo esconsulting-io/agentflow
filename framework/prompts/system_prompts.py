@@ -589,6 +589,53 @@ Conversation history:
 # MAIN SYSTEM PROMPT CONSTRUCTION FUNCTION
 # ============================================================================
 
+def get_modular_system_prompt(
+    agent_name: str,
+    tool_manager: Any, 
+    examples: Optional[List[Dict[str, Any]]] = None,
+    custom_instructions: Optional[str] = None,
+    additional_context: Optional[Dict[str, Any]] = None, 
+    include_date: bool = True,
+    use_agent_defaults: bool = True
+) -> str:
+    """
+    Get the system prompt using the new modular system.
+    
+    Args:
+        agent_name: Specific agent name (e.g., "MasterAgent").
+        tool_manager: The ToolManager instance for this agent.
+        examples: List of examples for the prompt.
+        custom_instructions: Custom instructions to add to the prompt.
+        additional_context: Additional custom context for the prompt.
+        include_date: Whether to include current date/time.
+        use_agent_defaults: Whether to use agent-specific defaults from registry.
+
+    Returns:
+        str: The customized system prompt
+    """
+    from .builder.prompt_builder import PromptBuilder
+    from .builder.registry import AgentRegistry
+    
+    # Create builder (automatically loads agent-specific defaults)
+    builder = PromptBuilder(agent_name)
+    
+    # Configure builder options
+    builder.set_datetime(include_date)
+    builder.set_tools(True)
+    
+    if custom_instructions:
+        builder.set_custom_instructions(custom_instructions)
+    
+    # Build the prompt
+    result = builder.build(
+        tool_manager=tool_manager,
+        examples=examples,
+        additional_context=additional_context
+    )
+    
+    return result.prompt
+
+
 def get_system_prompt(
     agent_name: str,
     tool_manager: Any, 
@@ -596,6 +643,7 @@ def get_system_prompt(
     custom_instructions: Optional[str] = None,
     additional_context: Optional[Dict[str, Any]] = None, 
     include_date: bool = True,
+    use_modular_system: bool = False,
 ) -> str:
     """
     Get the system prompt for the agent.
@@ -607,10 +655,22 @@ def get_system_prompt(
         custom_instructions: Custom instructions to add to the prompt.
         additional_context: Additional custom context for the prompt.
         include_date: Whether to include current date/time.
+        use_modular_system: Whether to use the new modular prompt system.
 
     Returns:
         str: The customized system prompt
     """
+    # Use new modular system if requested
+    if use_modular_system:
+        return get_modular_system_prompt(
+            agent_name=agent_name,
+            tool_manager=tool_manager,
+            examples=examples,
+            custom_instructions=custom_instructions,
+            additional_context=additional_context,
+            include_date=include_date,
+            use_agent_defaults=True
+        )
     prompt_lines = [DEFAULT_BASE_SYSTEM_PROMPT]
 
     # Check for placeholders in base prompt and fill them

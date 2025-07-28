@@ -2,6 +2,7 @@
 from .system_prompts import (
     # Base system prompt
     get_system_prompt,
+    get_modular_system_prompt,
     DEFAULT_BASE_SYSTEM_PROMPT,
     
     # Capability execution prompts  
@@ -36,10 +37,44 @@ from .system_prompts import (
     format_tools_section,
 )
 
+# Modular prompt system
+from .builder import (
+    PromptBuilder,
+    AgentRegistry,
+    get_agent_defaults
+)
+
+from .models import (
+    PromptBlock,
+    PromptBlockMetadata,
+    PromptBuilderConfig,
+    PromptAssemblyResult,
+    PromptBlockType,
+    PromptBlockCategory,
+    PromptContext,
+    UserContext,
+    TeamContext,
+    ProductContext,
+    CompanyContext,
+    TaskContext
+)
+
+# API functions for frontend
+from .api import (
+    list_prompt_blocks,
+    get_agent_defaults as api_get_agent_defaults,
+    build_prompt_preview,
+    validate_prompt_configuration,
+    export_prompt_configuration,
+    import_prompt_configuration,
+    get_block_details
+)
+
 # Complete list of exports
 __all__ = [
     # Base system prompt
     "get_system_prompt",
+    "get_modular_system_prompt",
     "DEFAULT_BASE_SYSTEM_PROMPT",
     
     # Capability execution prompts
@@ -72,4 +107,35 @@ __all__ = [
     "format_examples",
     "format_context_section",
     "format_tools_section",
+    
+    # Modular prompt system
+    "PromptBuilder",
+    "AgentRegistry", 
+    "get_agent_defaults",
+    
+    # Models
+    "PromptBlock",
+    "PromptBlockMetadata",
+    "PromptBuilderConfig",
+    "PromptAssemblyResult",
+    "PromptBlockType",
+    "PromptBlockCategory",
+    "PromptContext",
+    "UserContext",
+    "TeamContext",
+    "ProductContext",
+    "CompanyContext",
+    "TaskContext",
+    "SalesforceOrgContext",
+    "SalesforceOperationContext",
+    "SalesforceDataContext",
+    
+    # API functions
+    "list_prompt_blocks",
+    "api_get_agent_defaults",
+    "build_prompt_preview",
+    "validate_prompt_configuration",
+    "export_prompt_configuration",
+    "import_prompt_configuration",
+    "get_block_details",
 ]

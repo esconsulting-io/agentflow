@@ -88,6 +88,26 @@ GET    /agent/{agent_id}/subagents/{subagent_name}/tools  # Get sub-agent tools
 GET    /agent/{agent_id}/subagents/{subagent_name}/config # Get sub-agent config
 ```
 
+### Prompt Configuration Management
+```
+GET    /agent/{agent_id}/prompts/blocks                   # List available prompt blocks
+GET    /agent/{agent_id}/prompts/config                   # Get current prompt configuration
+POST   /agent/{agent_id}/prompts/config                   # Save prompt configuration
+PUT    /agent/{agent_id}/prompts/config                   # Update prompt configuration
+DELETE /agent/{agent_id}/prompts/config                   # Reset to default configuration
+POST   /agent/{agent_id}/prompts/preview                  # Generate prompt preview
+POST   /agent/{agent_id}/prompts/validate                 # Validate prompt configuration
+GET    /agent/{agent_id}/prompts/blocks/{block_id}        # Get block details
+
+# Sub-agent prompt configuration
+GET    /agent/{agent_id}/subagents/{subagent_id}/prompts/blocks   # List sub-agent prompt blocks
+GET    /agent/{agent_id}/subagents/{subagent_id}/prompts/config   # Get sub-agent prompt config
+POST   /agent/{agent_id}/subagents/{subagent_id}/prompts/config   # Save sub-agent prompt config
+PUT    /agent/{agent_id}/subagents/{subagent_id}/prompts/config   # Update sub-agent prompt config
+DELETE /agent/{agent_id}/subagents/{subagent_id}/prompts/config   # Reset sub-agent prompt config
+POST   /agent/{agent_id}/subagents/{subagent_id}/prompts/preview  # Sub-agent prompt preview
+```
+
 ### Execution Endpoints
 ```
 POST   /agent/{agent_id}/chat                             # Execute agent with full control
@@ -340,4 +360,211 @@ DELETE /attachments/file_xyz789
 # Delete agent-specific attachment
 DELETE /agents/123e4567-e89b-12d3-a456-426614174000/attachments/file_abc123
 # Response: {"success": true, "message": "File attachment deleted successfully"}
+``` 
+
+## Prompt Configuration Endpoints
+
+### Overview
+The prompt configuration endpoints allow you to customize agent and sub-agent system prompts using a modular block-based system. You can select from available prompt blocks, customize instructions, and generate previews before saving configurations.
+
+### Get Available Prompt Blocks
+
+**Endpoint:** `GET /agent/{agent_id}/prompts/blocks`
+
+**Description:** Retrieve all available prompt blocks for an agent with metadata for building custom prompts.
+
+**Response Structure:**
+```json
+{
+  "blocks": [
+    {
+      "id": "role",
+      "label": "Agent Role",
+      "description": "Basic agent identity and role definition", 
+      "category": "core",
+      "type": "static",
+      "tags": ["identity", "core"],
+      "priority": 1000,
+      "enabled": true,
+      "configurable": false,
+      "preview": "You are a highly capable, helpful, and expert AI assistant..."
+    },
+    {
+      "id": "ui_formatting",
+      "label": "UI Formatting",
+      "description": "Rich UI rendering instructions",
+      "category": "capabilities", 
+      "type": "static",
+      "tags": ["ui", "formatting"],
+      "priority": 500,
+      "enabled": true,
+      "configurable": false,
+      "preview": "Embed XML-style tags for rich UI rendering..."
+    }
+  ],
+  "agent_defaults": ["role", "background", "communication", "instructions", "ui_formatting"],
+  "available_categories": ["core", "capabilities", "execution", "context"]
+}
+```
+
+**Example Usage:**
+```bash
+curl -X GET http://localhost:8000/agent/123e4567-e89b-12d3-a456-426614174000/prompts/blocks
+```
+
+### Get Current Prompt Configuration
+
+**Endpoint:** `GET /agent/{agent_id}/prompts/config`
+
+**Description:** Retrieve the current prompt configuration for an agent.
+
+**Response Structure:**
+```json
+{
+  "agent_name": "MasterAgent",
+  "selected_blocks": ["role", "background", "communication", "ui_formatting"],
+  "include_datetime": true,
+  "include_tools": true,
+  "custom_instructions": "Focus on providing helpful and accurate responses",
+  "last_updated": "2024-01-15T10:30:00Z"
+}
+```
+
+### Save Prompt Configuration
+
+**Endpoint:** `POST /agent/{agent_id}/prompts/config`
+
+**Description:** Save a new prompt configuration for an agent.
+
+**Request Body:**
+```json
+{
+  "selected_blocks": ["role", "background", "communication", "ui_formatting", "tool_guidance"],
+  "include_datetime": true,
+  "include_tools": true,
+  "custom_instructions": "Always provide step-by-step explanations when possible"
+}
+```
+
+**Response:** Same structure as GET configuration endpoint.
+
+**Example Usage:**
+```bash
+curl -X POST http://localhost:8000/agent/123e4567-e89b-12d3-a456-426614174000/prompts/config \
+  -H "Content-Type: application/json" \
+  -d '{
+    "selected_blocks": ["role", "background", "ui_formatting"],
+    "include_datetime": true,
+    "include_tools": true,
+    "custom_instructions": "Be concise and direct in responses"
+  }'
+```
+
+### Generate Prompt Preview
+
+**Endpoint:** `POST /agent/{agent_id}/prompts/preview`
+
+**Description:** Generate a live preview of the prompt with current selections without saving.
+
+**Request Body:** Same as save configuration.
+
+**Response Structure:**
+```json
+{
+  "preview": "You are a highly capable AI assistant...",
+  "full_prompt": "Complete assembled prompt text...",
+  "blocks_used": ["role", "background", "ui_formatting"],
+  "estimated_tokens": 450,
+  "metadata": {
+    "total_blocks": 3,
+    "categories_used": ["core", "capabilities"],
+    "has_custom_instructions": true
+  }
+}
+```
+
+### Validate Prompt Configuration
+
+**Endpoint:** `POST /agent/{agent_id}/prompts/validate`
+
+**Description:** Validate a prompt configuration before saving.
+
+**Request Body:** Same as save configuration.
+
+**Response Structure:**
+```json
+{
+  "valid": true,
+  "errors": [],
+  "warnings": ["Missing recommended core block: instructions"]
+}
+```
+
+### Reset Prompt Configuration
+
+**Endpoint:** `DELETE /agent/{agent_id}/prompts/config`
+
+**Description:** Reset agent prompt configuration to defaults.
+
+**Response:** Default configuration structure.
+
+### Sub-Agent Prompt Configuration
+
+All prompt configuration endpoints are also available for sub-agents using the pattern:
+`/agent/{agent_id}/subagents/{subagent_id}/prompts/*`
+
+**Example:**
+```bash
+# Get sub-agent prompt blocks
+GET /agent/123/subagents/456/prompts/blocks
+
+# Save sub-agent prompt configuration  
+POST /agent/123/subagents/456/prompts/config
+{
+  "selected_blocks": ["role", "communication"],
+  "include_datetime": false,
+  "include_tools": true,
+  "custom_instructions": "Specialized instructions for sub-agent"
+}
+```
+
+### Working with Prompt Configurations
+
+```bash
+# Complete workflow example
+# 1. Get available blocks
+GET /agent/123/prompts/blocks
+
+# 2. Preview configuration
+POST /agent/123/prompts/preview
+{
+  "selected_blocks": ["role", "background", "ui_formatting"],
+  "include_datetime": true,
+  "include_tools": false,
+  "custom_instructions": "Test configuration"
+}
+
+# 3. Validate before saving
+POST /agent/123/prompts/validate  
+{
+  "selected_blocks": ["role", "background", "ui_formatting"],
+  "include_datetime": true,
+  "include_tools": false,
+  "custom_instructions": "Test configuration"
+}
+
+# 4. Save if valid
+POST /agent/123/prompts/config
+{
+  "selected_blocks": ["role", "background", "ui_formatting"], 
+  "include_datetime": true,
+  "include_tools": false,
+  "custom_instructions": "Final configuration"
+}
+
+# 5. Get current configuration
+GET /agent/123/prompts/config
+
+# 6. Reset when needed
+DELETE /agent/123/prompts/config
 ``` 
