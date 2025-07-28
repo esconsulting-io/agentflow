@@ -1,25 +1,44 @@
 """
 Tool Decorator
 
-A decorator for creating tools.
+A decorator for creating tools with modern type safety, robust docstring parsing,
+and proper method binding support.
 
 Usage:
     @tool
     def add_numbers(x: int, y: int) -> int:
-        '''Add two numbers together.'''
+        '''Add two numbers together.
+        
+        Args:
+            x: First number to add
+            y: Second number to add
+            
+        Returns:
+            Sum of the two numbers
+        '''
         return x + y
     
     @tool(name="calculator", description="Math operations")
     def multiply(a: float, b: float) -> float:
-        '''Multiply two numbers.'''
+        '''Multiply two numbers.
+        
+        Args:
+            a: First number
+            b: Second number
+        '''
         return a * b
 """
 
 import inspect
-import re
 import ast
-from typing import Any, Dict, List, Optional, Callable
+from typing import Any, Dict, List, Optional, Callable, Type, TypeVar, Union, overload
 
+try:
+    from typing import ParamSpec
+except ImportError:
+    from typing_extensions import ParamSpec
+
+import docstring_parser
 from pydantic import BaseModel
 
 from ..tools.tool import Tool
@@ -27,6 +46,10 @@ from ..models.enums import ExecutionType
 from ..logging.enhanced_logger import get_logger
 
 logger = get_logger()
+
+# Modern typing for better type safety
+P = ParamSpec("P")  # Captures function parameters
+R = TypeVar("R")    # Captures return type
 
 
 # === Simple Data Models ===
@@ -38,34 +61,64 @@ class ToolExample(BaseModel):
     description: Optional[str] = None
 
 
-# === Helper Functions ===
+# === Enhanced Helper Functions ===
 
 def extract_param_descriptions(docstring: str) -> Dict[str, str]:
     """
-    Extract parameter descriptions from docstring.
+    Extract parameter descriptions from docstring using docstring_parser.
     
-    Supports Google-style and simple formats:
+    This replaces the fragile regex-based approach with a robust library
+    that handles multiple docstring formats (Google, NumPy, Sphinx).
     
     Args:
-        param_name: Description here
-        another_param: Another description
+        docstring: Function docstring to parse
+        
+    Returns:
+        Dictionary mapping parameter names to descriptions
     """
     if not docstring:
         return {}
     
+    try:
+        parsed = docstring_parser.parse(docstring)
+        
+        # Extract parameter descriptions
+        param_descriptions = {}
+        for param in parsed.params:
+            if param.arg_name and param.description:
+                param_descriptions[param.arg_name] = param.description.strip()
+            elif param.arg_name:
+                param_descriptions[param.arg_name] = f"Parameter {param.arg_name}"
+        
+        return param_descriptions
+        
+    except Exception as e:
+        logger.debug(f"Failed to parse docstring with docstring_parser: {e}")
+        # Fallback to basic parsing if library fails
+        return _fallback_param_extraction(docstring)
+
+
+def _fallback_param_extraction(docstring: str) -> Dict[str, str]:
+    """Fallback parameter extraction for malformed docstrings."""
+    import re
+    
     param_descriptions = {}
     
-    # Look for Args: section
+    # Simple fallback pattern for Args: sections
     args_match = re.search(
-        r"Args:(.*?)(?:$|(?:\n\s*\n)|\Z|Returns:|Yields:|Raises:)", 
+        r"Args:(.*?)(?:Returns:|Yields:|Raises:|$)", 
         docstring, 
-        re.DOTALL
+        re.DOTALL | re.IGNORECASE
     )
     
     if args_match:
         args_text = args_match.group(1).strip()
         # Parse param: description lines
-        param_lines = re.findall(r"^\s*(\w+):\s*(.+?)(?=\n\s*\w+:|$)", args_text, re.MULTILINE | re.DOTALL)
+        param_lines = re.findall(
+            r"^\s*(\w+):\s*(.+?)(?=\n\s*\w+:|$)", 
+            args_text, 
+            re.MULTILINE | re.DOTALL
+        )
         
         for param_name, description in param_lines:
             param_descriptions[param_name.strip()] = description.strip()
@@ -75,55 +128,65 @@ def extract_param_descriptions(docstring: str) -> Dict[str, str]:
 
 def extract_examples_from_docstring(docstring: str) -> List[ToolExample]:
     """
-    Extract examples from docstring in simple format:
+    Extract examples from docstring using docstring_parser.
     
-    Examples:
-        >>> add_numbers(x=5, y=3)
-        8
+    Args:
+        docstring: Function docstring to parse
+        
+    Returns:
+        List of ToolExample instances
     """
     if not docstring:
         return []
     
-    examples = []
-    
-    # Find Examples section
-    match = re.search(
-        r"Examples?:(.*?)(?:$|(?:\n\s*\n)|\Z)", 
-        docstring, 
-        re.DOTALL | re.IGNORECASE
-    )
-    
-    if not match:
+    try:
+        parsed = docstring_parser.parse(docstring)
+        examples = []
+        
+        # Check if there are examples in the parsed docstring
+        if parsed.examples:
+            for example in parsed.examples:
+                if example.description:
+                    # Try to parse simple examples
+                    example_dict = _parse_simple_example(example.description)
+                    if example_dict:
+                        examples.append(ToolExample(**example_dict))
+        
+        return examples
+        
+    except Exception as e:
+        logger.debug(f"Failed to parse examples from docstring: {e}")
         return []
-    
-    examples_text = match.group(1).strip()
-    
-    # Parse doctest-style examples
-    doctest_examples = re.findall(
-        r">>>(.+?)\n(.+?)(?=\n\s*>>>|\n\s*\n|\Z)", 
-        examples_text, 
-        re.DOTALL
-    )
-    
-    for input_code, output_code in doctest_examples:
-        try:
+
+
+def _parse_simple_example(example_text: str) -> Optional[Dict[str, Any]]:
+    """Parse simple example text into input/output format."""
+    try:
+        # Look for >>> function_call pattern
+        import re
+        
+        match = re.search(r">>>(.+?)\n(.+?)(?=\n>>>|\n\s*\n|\Z)", example_text, re.DOTALL)
+        if match:
+            input_code, output_code = match.groups()
             input_dict = _parse_function_call(input_code.strip())
             output_val = _parse_literal(output_code.strip())
             
             if input_dict is not None:
-                examples.append(ToolExample(
-                    input=input_dict,
-                    output=output_val
-                ))
-        except Exception as e:
-            logger.debug(f"Failed to parse example from docstring: {e}")
+                return {
+                    "input": input_dict,
+                    "output": output_val
+                }
+    except Exception:
+        pass
     
-    return examples
+    return None
 
 
 def _parse_function_call(code: str) -> Optional[Dict[str, Any]]:
     """Parse function call into argument dictionary."""
     try:
+        import re
+        
         # Handle function call format: func_name(arg1=val1, arg2=val2)
         match = re.match(r'(\w+)\((.*)\)', code.strip())
         if not match:
@@ -142,11 +205,7 @@ def _parse_function_call(code: str) -> Optional[Dict[str, Any]]:
                 key, value = arg.split('=', 1)
                 key = key.strip()
                 value = value.strip()
-                # Basic type conversion
                 args_dict[key] = _parse_literal(value)
-            else:
-                # Positional argument - skip for now
-                pass
         
         return args_dict
     except Exception:
@@ -157,18 +216,89 @@ def _parse_literal(value: str) -> Any:
     """Parse a literal value from string."""
     value = value.strip()
     
-    # Try to evaluate as Python literal
     try:
         return ast.literal_eval(value)
     except Exception:
-        # Return as string if evaluation fails
         return value
 
 
-# === Main Decorator ===
+# === Enhanced Decorator with Method Binding Support ===
 
+class DecoratedToolFunction:
+    """
+    A function wrapper that supports both direct calls and method binding.
+    
+    This class implements the descriptor protocol to properly handle method binding
+    when the decorated function is used as a class method.
+    """
+    
+    def __init__(
+        self, 
+        func: Callable[P, R],
+        tool_instance: Tool,
+        target_agent: Optional[str] = None,
+        retry_config: Optional[Any] = None,
+        inject_context_on_error: bool = False
+    ):
+        self.func = func
+        self.tool_instance = tool_instance
+        self.target_agent = target_agent
+        self.retry_config = retry_config
+        self.inject_context_on_error = inject_context_on_error
+        
+        # Preserve function metadata
+        self.__name__ = func.__name__
+        self.__doc__ = func.__doc__
+        self.__annotations__ = getattr(func, '__annotations__', {})
+        self.__module__ = getattr(func, '__module__', None)
+        self.__qualname__ = getattr(func, '__qualname__', None)
+        
+        # Store tool reference for easy access
+        self._tool = tool_instance
+    
+    def __call__(self, *args: P.args, **kwargs: P.kwargs) -> R:
+        """Call the original function directly."""
+        return self.func(*args, **kwargs)
+    
+    def __get__(self, instance: Any, owner: Optional[Type] = None) -> "DecoratedToolFunction":
+        """
+        Descriptor protocol implementation for proper method binding.
+        
+        This enables the decorated function to work correctly when used as a class method.
+        """
+        if instance is not None and not inspect.ismethod(self.func):
+            # Create a bound method
+            bound_func = self.func.__get__(instance, owner)
+            return DecoratedToolFunction(
+                bound_func,
+                self.tool_instance,
+                self.target_agent,
+                self.retry_config,
+                self.inject_context_on_error
+            )
+        return self
+    
+    def get(self) -> Tool:
+        """Get the Tool instance from this function."""
+        return self.tool_instance
+    
+    def register_with_agent(self, agent) -> None:
+        """Register this tool with an agent."""
+        self.tool_instance.register_with_agent(agent)
+    
+    # Preserve original function attributes for introspection
+    def __getattr__(self, name: str) -> Any:
+        """Delegate attribute access to the original function."""
+        return getattr(self.func, name)
+
+
+# === Main Decorator with Overloads ===
+
+@overload
+def tool(func: Callable[P, R]) -> "DecoratedToolFunction[P, R]": ...
+
+@overload
 def tool(
-    func: Optional[Callable] = None,
     *,
     name: Optional[str] = None,
     description: Optional[str] = None,
@@ -180,12 +310,28 @@ def tool(
     examples: Optional[List[ToolExample]] = None,
     retry_config: Optional[Any] = None,
     inject_context_on_error: bool = False
-) -> Callable:
+) -> "Callable[[Callable[P, R]], DecoratedToolFunction[P, R]]": ...
+
+def tool(
+    func: Optional[Callable[P, R]] = None,
+    *,
+    name: Optional[str] = None,
+    description: Optional[str] = None,
+    agent: Optional[str] = None,
+    tags: Optional[List[str]] = None,
+    group: Optional[str] = None,
+    icon: Optional[str] = None,
+    icon_color: Optional[str] = None,
+    examples: Optional[List[ToolExample]] = None,
+    retry_config: Optional[Any] = None,
+    inject_context_on_error: bool = False
+) -> "Union[DecoratedToolFunction[P, R], Callable[[Callable[P, R]], DecoratedToolFunction[P, R]]]":
     """
-    Decorator to create a Tool from a function.
+    Decorator to create a Tool from a function with enhanced type safety and method binding.
     
-    This decorator creates a Tool instance that can be registered with agents.
-    The Tool class handles all schema generation and OpenAI compatibility.
+    This decorator creates a Tool instance that can be registered with agents while
+    maintaining proper type safety and method binding support. The Tool class handles
+    all schema generation and OpenAI compatibility.
     
     Uses the global tool registry to ensure shared tool instances across all agents,
     preventing duplication and reducing memory usage.
@@ -200,12 +346,45 @@ def tool(
         icon: Icon for UI display
         icon_color: Optional color for the icon (e.g., "blue", "red", "green")
         examples: Usage examples
+        retry_config: Retry configuration for error handling
+        inject_context_on_error: Whether to inject context on errors
     
     Returns:
-        The original function with a ._tool attribute containing the shared Tool instance
+        DecoratedToolFunction that maintains type safety and supports method binding
+        
+    Example:
+        ```python
+        @tool
+        def add_numbers(x: int, y: int) -> int:
+            '''Add two numbers together.
+            
+            Args:
+                x: First number to add
+                y: Second number to add
+            '''
+            return x + y
+            
+        # Works as a regular function
+        result = add_numbers(5, 3)  # Returns 8
+        
+        # Also works as a tool
+        tool_instance = add_numbers.get()
+        ```
+        
+    Example with class methods:
+        ```python
+        class Calculator:
+            @tool
+            def multiply(self, a: float, b: float) -> float:
+                '''Multiply two numbers.'''
+                return a * b
+                
+        calc = Calculator()
+        result = calc.multiply(2.5, 4.0)  # Works correctly with binding
+        ```
     """
     
-    def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
+    def decorator(func: Callable[P, R]) -> "DecoratedToolFunction[P, R]":
         # Extract information from function
         func_name = name or func.__name__
         docstring = inspect.getdoc(func) or ""
@@ -214,7 +393,17 @@ def tool(
         if description:
             func_description = description
         elif docstring:
-            func_description = docstring.split('\n')[0].strip()
+            # Use docstring_parser to get clean description
+            try:
+                parsed = docstring_parser.parse(docstring)
+                if parsed.short_description:
+                    func_description = parsed.short_description
+                elif parsed.long_description:
+                    func_description = parsed.long_description.split('\n')[0].strip()
+                else:
+                    func_description = docstring.split('\n')[0].strip()
+            except Exception:
+                func_description = docstring.split('\n')[0].strip()
         else:
             func_description = f"Tool: {func_name}"
         
@@ -255,25 +444,16 @@ def tool(
             
             logger.debug(f"Created and registered new tool '{func_name}' (ID: {tool_instance.id}) for agents: {target_agents or 'all'}")
         
-        # Store shared tool instance and agent target on function for easy access
-        func._tool = tool_instance  # type: ignore
-        func._target_agent = agent  # type: ignore
-        func._retry_config = retry_config  # type: ignore
-        func._inject_context_on_error = inject_context_on_error  # type: ignore
+        # Create the enhanced decorated function with method binding support
+        decorated_func = DecoratedToolFunction(
+            func=func,
+            tool_instance=tool_instance,
+            target_agent=agent,
+            retry_config=retry_config,
+            inject_context_on_error=inject_context_on_error
+        )
         
-        # Add convenience methods
-        def get() -> Tool:
-            """Get the Tool instance from this function."""
-            return tool_instance
-        
-        def register_with_agent(agent) -> None:
-            """Register this tool with an agent."""
-            tool_instance.register_with_agent(agent)
-        
-        func.get = get
-        func.register_with_agent = register_with_agent  # type: ignore
-        
-        return func
+        return decorated_func
 
     # Handle both @tool and @tool() syntax
     if func is None:
@@ -288,22 +468,32 @@ def tool(
 
 def get_tool_from_function(func: Callable) -> Optional[Tool]:
     """Get the Tool instance from a decorated function."""
+    if isinstance(func, DecoratedToolFunction):
+        return func.tool_instance
     return getattr(func, '_tool', None)
 
 
 def register_tool_with_agent(func: Callable, agent) -> None:
     """Register a decorated function's tool with an agent."""
-    tool_instance = get_tool_from_function(func)
-    if tool_instance:
-        tool_instance.register_with_agent(agent)
+    if isinstance(func, DecoratedToolFunction):
+        func.register_with_agent(agent)
     else:
-        raise ValueError(f"Function '{func.__name__}' is not a decorated tool. Use @tool decorator first.")
+        tool_instance = getattr(func, '_tool', None)
+        if tool_instance:
+            tool_instance.register_with_agent(agent)
+        else:
+            raise ValueError(f"Function '{func.__name__}' is not a decorated tool. Use @tool decorator first.")
 
 
 def register_tool_with_agents(func: Callable, agents: List) -> None:
     """Register a decorated function's tool with multiple agents."""
-    tool_instance = get_tool_from_function(func)
-    if tool_instance:
-        tool_instance.register_with_agents(agents)
+    if isinstance(func, DecoratedToolFunction):
+        for agent in agents:
+            func.register_with_agent(agent)
     else:
-        raise ValueError(f"Function '{func.__name__}' is not a decorated tool. Use @tool decorator first.") 
+        tool_instance = getattr(func, '_tool', None)
+        if tool_instance:
+            for agent in agents:
+                tool_instance.register_with_agent(agent)
+        else:
+            raise ValueError(f"Function '{func.__name__}' is not a decorated tool. Use @tool decorator first.") 

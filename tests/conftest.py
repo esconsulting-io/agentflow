@@ -144,7 +144,7 @@ def enhanced_mock_llm_service():
             model: str,
             temperature: float,
             stream: bool = True,
-            tools: list[dict] | None = None,
+            tools: Optional[List[Dict]] = None,
             tool_choice: str = "auto",
             response_format: Optional[Dict[str, str]] = None,
             context: Optional[Any] = None,

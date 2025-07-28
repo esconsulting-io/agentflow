@@ -146,12 +146,30 @@ class TestSubAgentCapabilityParameters:
     @pytest.mark.asyncio
     async def test_all_sub_agents_have_compatible_signatures(self):
         """Test that all registered sub-agents have compatible _do() signatures."""
-        from main import agent_registry
-        from core.startup import initialize_app, complete_initialization
+        # Clear registries first
+        from framework.registry import global_tool_registry
+        from framework.services import ServiceRegistry
+        global_tool_registry.clear()
+        ServiceRegistry.clear()
         
-        # Initialize system to get all agents registered
-        services = await initialize_app()
-        complete_initialization(services, agent_registry)
+        # Import the main agent registry
+        from main import agent_registry
+        
+        # Clear the agent registry
+        agent_registry._agents.clear()
+        agent_registry._name_to_id.clear()
+        
+        # Import agent modules to trigger decorators
+        import agents.master_agent
+        import agents.salesforce_agent
+        
+        # Manually register master agent first (required for sub-agent registration)
+        master_agent_instance = agents.master_agent.MasterAgent()
+        agent_registry.register(master_agent_instance)
+        
+        # Process pending sub-agent registrations
+        from framework.registry import process_pending_sub_agent_registrations
+        process_pending_sub_agent_registrations(agent_registry)
         
         # Get all agents and check sub-agents
         all_agents = agent_registry.list_all()
@@ -160,6 +178,10 @@ class TestSubAgentCapabilityParameters:
         for agent_id, agent in all_agents:
             if isinstance(agent, SubAgent):
                 sub_agents.append(agent)
+            # Also check master agent's sub-agents
+            elif hasattr(agent, 'get_sub_agents'):
+                master_sub_agents = agent.get_sub_agents()
+                sub_agents.extend(master_sub_agents)
         
         if not sub_agents:
             pytest.skip("No sub-agents found in registry")

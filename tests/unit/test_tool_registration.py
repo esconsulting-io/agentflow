@@ -317,26 +317,37 @@ class TestAgentToolRegistration:
 class TestToolCapabilityRegistration:
     """Test capability tool registration (planning, reasoning, etc.)."""
     
-    @pytest.fixture(autouse=True)
-    def setup(self):
-        """Setup test environment with capability tools."""
+    def test_capability_tools_loaded(self, ensure_tools_loaded):
+        """Test that capability tools are loaded and available."""
+        # Clear registry first to ensure clean state
         global_tool_registry.clear()
         ServiceRegistry.clear()
         
         # Load tool modules to register capability tools
         from core.startup import load_modules
+        import importlib
+        import sys
+        
+        # Force reload modules to re-execute decorators after clearing registry
+        modules_to_reload = [
+            'tools.internal.planning',
+            'tools.internal.reasoning', 
+            'tools.internal.reflection',
+            'tools.internal.retrieval'
+        ]
+        
+        for module_name in modules_to_reload:
+            if module_name in sys.modules:
+                importlib.reload(sys.modules[module_name])
+        
+        # Also load all modules fresh
         load_modules("tools.internal")
-        
-        mock_llm = EnhancedMockLLMService()
-        ServiceRegistry.register("llm_service", mock_llm)
-        
-        yield
-        
-        global_tool_registry.clear()
-        ServiceRegistry.clear()
-    
-    def test_capability_tools_loaded(self, ensure_tools_loaded):
-        """Test that capability tools are loaded and available."""
+        load_modules("tools")
+        load_modules("tools.salesforce")
+        load_modules("tools.basic")
+        load_modules("tools.data")
+        load_modules("tools.research")
+        load_modules("tools.snowflake")
         
         all_tools = global_tool_registry.list_all_tools()
         tool_names = [t.name for t in all_tools]
@@ -356,6 +367,13 @@ class TestToolCapabilityRegistration:
     
     def test_agent_capability_tool_registration(self):
         """Test that agents with capabilities get the right tools."""
+        # Ensure tools are loaded for this test
+        from core.startup import load_modules
+        load_modules("tools.internal")
+        
+        # Register mock LLM service
+        mock_llm = EnhancedMockLLMService()
+        ServiceRegistry.register("llm_service", mock_llm)
         
         agent = Agent(
             name="CapabilityAgent",
@@ -371,7 +389,7 @@ class TestToolCapabilityRegistration:
             # Should be able to register and use planning tool
             agent.tool_manager.register_tool(planning_tool)
             
-            agent_tools = agent.tool_manager.list_tools()
+            agent_tools = agent.get_tools()  # Use get_tools() instead of tool_manager.list_tools()
             tool_names = [t.name for t in agent_tools]
             assert "planning" in tool_names
 

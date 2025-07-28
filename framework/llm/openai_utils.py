@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any
+from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
 from pydantic import BaseModel, Field, ValidationError, create_model
@@ -57,7 +57,7 @@ def convert_to_openai_messages(messages: list[dict]) -> list[dict]:
     return openai_messages
 
 
-def parse_tool_calls(tool_calls: list[dict] | None) -> dict[str, dict[str, str]]:
+def parse_tool_calls(tool_calls: Optional[List[Dict]]) -> Dict[str, Dict[str, str]]:
     """
     Parse tool calls from LLM response into a format suitable for concurrent execution.
     

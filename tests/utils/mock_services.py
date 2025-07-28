@@ -196,9 +196,9 @@ class MockLLMService:
         model: str,
         temperature: float,
         stream: bool = True,
-        tools: list[dict] | None = None,
+        tools: Optional[List[Dict]] = None,
         tool_choice: str = "auto",
-        response_format: dict[str, str] | None = None,
+        response_format: Optional[Dict[str, str]] = None,
         context: Optional[Any] = None,
     ):
         """Create a mock completion response - matches real service interface exactly."""
@@ -256,9 +256,9 @@ class MockLLMService:
         messages: list[dict],
         model: str,
         temperature: float,
-        tools: list[dict] | None = None,
+        tools: Optional[List[Dict]] = None,
         tool_choice: str = "auto",
-        response_format: dict[str, str] | None = None,
+        response_format: Optional[Dict[str, str]] = None,
         context: Optional[Any] = None,
     ):
         """Create a streaming mock response."""

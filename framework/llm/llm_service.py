@@ -14,6 +14,7 @@ from typing import (
     Optional,
     Dict,
     Any,
+    List,
 )
 
 from openai import APIConnectionError, APITimeoutError, AsyncOpenAI
@@ -51,7 +52,7 @@ class LLMService(Protocol):
         model: str,
         temperature: float,
         stream: bool = True,
-        tools: list[dict] | None = None,
+        tools: Optional[List[Dict]] = None,
         tool_choice: str = "auto",
         response_format: Optional[Dict[str, str]] = None,
         context: Optional[Any] = None,
