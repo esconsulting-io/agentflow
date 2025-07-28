@@ -13,9 +13,10 @@ from fastapi import APIRouter, HTTPException, Path
 from .shared import (
     AgentInfo, ToolInfo, SubAgentInfo, AgentInfoResponse, ToolInfoResponse, 
     SubAgentInfoResponse, AgentConfigResponse, SubAgentConfigResponse,
-    ToolRegistrationRequest, SubAgentRegistrationRequest,
+    ToolRegistrationRequest, SubAgentRegistrationRequest, SubAgentToolRegistrationRequest,
     get_agent_by_id, get_agent_registry, logger
 )
+from framework.agents.sub_agent import SubAgent
 
 # Create router
 router = APIRouter(prefix="/agent", tags=["agent-management"])
@@ -346,6 +347,39 @@ async def unregister_tool(
         raise HTTPException(status_code=500, detail=str(e))
 
 # =============================================================================
+# SUB-AGENT DYNAMIC CREATION
+# =============================================================================
+
+def create_dynamic_sub_agent(request: SubAgentRegistrationRequest) -> SubAgent:
+    """
+    Create a SubAgent instance from frontend configuration.
+    
+    This function creates a sub-agent on-the-fly based on the configuration
+    provided by the frontend, mimicking what the @sub_agent decorator does.
+    
+    Args:
+        request: SubAgentRegistrationRequest with configuration
+        
+    Returns:
+        SubAgent instance ready for registration
+    """
+    # Create dynamic class (mimics @sub_agent decorator behavior)
+    class DynamicSubAgent(SubAgent):
+        pass
+    
+    # Instantiate with all the configuration from frontend
+    return DynamicSubAgent(
+        name=request.name,
+        description=request.description,
+        icon=request.icon,
+        llm_config=request.llm_config,
+        enable_retrieval=request.enable_retrieval,
+        enable_planning=request.enable_planning,
+        enable_reasoning=request.enable_reasoning,
+        enable_reflection=request.enable_reflection
+    )
+
+# =============================================================================
 # SUB-AGENT REGISTRATION
 # =============================================================================
 
@@ -354,17 +388,24 @@ async def register_sub_agent(
     request: SubAgentRegistrationRequest,
     agent_id: str = Path(..., description="The agent ID")
 ):
-    """Register a new sub-agent with an agent."""
+    """Register a sub-agent with an agent (registry-based or dynamic creation)."""
     try:
         agent = get_agent_by_id(agent_id)
         
-        # Get the sub-agent from registry
-        registry = get_agent_registry()
-        sub_agent = registry.get_by_name(request.name)
-        if not sub_agent:
-            raise HTTPException(status_code=404, detail=f"Sub-agent '{request.name}' not found in registry")
+        # DETECTION LOGIC: llm_config presence indicates dynamic creation
+        if request.llm_config:
+            # Dynamic creation mode - create sub-agent from frontend config
+            sub_agent = create_dynamic_sub_agent(request)
+            logger.info(f"Created dynamic sub-agent '{request.name}' with config: {request.llm_config}")
+        else:
+            # Registry lookup mode - existing behavior
+            registry = get_agent_registry()
+            sub_agent = registry.get_by_name(request.name)
+            if not sub_agent:
+                raise HTTPException(status_code=404, detail=f"Sub-agent '{request.name}' not found in registry")
+            logger.info(f"Retrieved sub-agent '{request.name}' from registry")
         
-        # Register with agent
+        # Common registration path (unchanged)
         agent.register_sub_agent(sub_agent)
         
         return {"message": f"Sub-agent '{request.name}' registered successfully with agent '{agent_id}'"}
@@ -418,6 +459,122 @@ async def get_subagent_tools(agent_id: str, subagent_identifier: str) -> List[To
         tools = [ToolInfoResponse(**tool_dict) for tool_dict in tools_api]
     
     return tools
+
+@router.post("/{agent_id}/subagents/{subagent_identifier}/tools")
+async def register_subagent_tool(
+    request: SubAgentToolRegistrationRequest,
+    agent_id: str = Path(..., description="The agent ID"),
+    subagent_identifier: str = Path(..., description="The sub-agent ID or name")
+):
+    """Register an existing tool with a sub-agent.
+    
+    This endpoint registers existing tools (from the master agent) to sub-agents.
+    For creating new tools for sub-agents, use the separate tool creation endpoint.
+    """
+    try:
+        agent = get_agent_by_id(agent_id)
+        
+        # Find the sub-agent using either ID or name
+        sub_agent = agent.get_sub_agent_by_identifier(subagent_identifier)
+        
+        if not sub_agent:
+            raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_identifier}' not found")
+        
+        # Look up the existing tool from the master agent
+        tool = agent.tool_manager.get_tool_by_identifier(request.tool_identifier)
+        
+        if not tool:
+            raise HTTPException(status_code=404, detail=f"Tool '{request.tool_identifier}' not found on master agent")
+        
+        # Check if tool is already registered to sub-agent
+        if sub_agent.tool_manager.has_tool_id(tool.id):
+            raise HTTPException(status_code=400, detail=f"Tool '{tool.name}' is already registered to sub-agent '{subagent_identifier}'")
+        
+        # Register the existing tool instance with sub-agent
+        sub_agent.register_tool(tool)
+        
+        return {"message": f"Tool '{tool.name}' registered successfully with sub-agent '{subagent_identifier}'"}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error registering tool to sub-agent: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@router.post("/{agent_id}/subagents/{subagent_identifier}/tools/create")
+async def create_subagent_tool(
+    request: ToolRegistrationRequest,
+    agent_id: str = Path(..., description="The agent ID"),
+    subagent_identifier: str = Path(..., description="The sub-agent ID or name")
+):
+    """Create a new tool and register it with a sub-agent.
+    
+    This endpoint creates brand new tools specifically for sub-agents.
+    For registering existing tools to sub-agents, use the main tools endpoint.
+    """
+    try:
+        agent = get_agent_by_id(agent_id)
+        
+        # Find the sub-agent using either ID or name
+        sub_agent = agent.get_sub_agent_by_identifier(subagent_identifier)
+        
+        if not sub_agent:
+            raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_identifier}' not found")
+        
+        # Import Tool class
+        from framework.tools.tool import Tool
+        
+        # Create tool instance
+        tool = Tool(
+            name=request.name,
+            description=request.description,
+            function_code=request.function_code,
+            tags=request.tags,
+            group=request.group
+        )
+        
+        # Register with sub-agent (SubAgent inherits register_tool from Agent)
+        sub_agent.register_tool(tool)
+        
+        return {"message": f"Tool '{request.name}' created and registered successfully with sub-agent '{subagent_identifier}'"}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error creating tool for sub-agent: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@router.delete("/{agent_id}/subagents/{subagent_identifier}/tools/{tool_identifier}")
+async def unregister_subagent_tool(
+    agent_id: str = Path(..., description="The agent ID"),
+    subagent_identifier: str = Path(..., description="The sub-agent ID or name"),
+    tool_identifier: str = Path(..., description="The tool ID or name")
+):
+    """Unregister a tool from a sub-agent."""
+    try:
+        agent = get_agent_by_id(agent_id)
+        
+        # Find the sub-agent using either ID or name
+        sub_agent = agent.get_sub_agent_by_identifier(subagent_identifier)
+        
+        if not sub_agent:
+            raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_identifier}' not found")
+        
+        # Get the tool first to find its name for removal
+        tool = sub_agent.tool_manager.get_tool_by_identifier(tool_identifier)
+        if not tool:
+            raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found on sub-agent '{subagent_identifier}'")
+        
+        # Remove tool from sub-agent using its name (internal storage key)
+        success = sub_agent.tool_manager.remove_tool(tool.name)
+        
+        if success:
+            return {"message": f"Tool '{tool.name}' unregistered successfully from sub-agent '{subagent_identifier}'"}
+        else:
+            raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found on sub-agent '{subagent_identifier}'")
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error unregistering tool from sub-agent: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
 
 @router.get("/{agent_id}/subagents/{subagent_identifier}/config", response_model=SubAgentConfigResponse)
 async def get_subagent_config(agent_id: str, subagent_identifier: str) -> SubAgentConfigResponse:

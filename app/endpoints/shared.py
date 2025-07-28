@@ -168,6 +168,10 @@ class SubAgentRegistrationRequest(BaseModel):
     enable_reasoning: bool = True
     enable_reflection: bool = True
 
+class SubAgentToolRegistrationRequest(BaseModel):
+    """Request model for registering existing tools to sub-agents."""
+    tool_identifier: str  # Tool ID or name to lookup from master agent
+
 class KnowledgeBaseSearchRequest(BaseModel):
     """Request model for KB search."""
     query: str
