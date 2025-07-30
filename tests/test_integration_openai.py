@@ -304,7 +304,15 @@ async def test_fast_tool_calling():
             llm_config={"max_tokens": FAST_CONFIG["max_tokens"], "temperature": FAST_CONFIG["temperature"]}
         )
         
-        agent.register_tool(fast_calculator._tool)
+        # Create unique tool instance
+        import uuid
+        import copy
+        
+        calc_tool = copy.deepcopy(fast_calculator._tool)
+        calc_tool._id = str(uuid.uuid4())
+        calc_tool.name = f"fast_tool_calculator_{id(agent)}"
+        
+        agent.register_tool(calc_tool)
         
         events = await collect_events_fast(agent.run(
             input="Please calculate 15 + 27 using the calculator",
@@ -378,7 +386,15 @@ async def test_fast_error_handling():
             llm_config={"max_tokens": FAST_CONFIG["max_tokens"], "temperature": FAST_CONFIG["temperature"]}
         )
         
-        agent.register_tool(fast_calculator._tool)
+        # Create unique tool instance
+        import uuid
+        import copy
+        
+        calc_tool = copy.deepcopy(fast_calculator._tool)
+        calc_tool._id = str(uuid.uuid4())
+        calc_tool.name = f"fast_error_calculator_{id(agent)}"
+        
+        agent.register_tool(calc_tool)
         
         # Test with division by zero
         events = await collect_events_fast(agent.run(
@@ -418,7 +434,14 @@ async def test_fast_capabilities():
         )
         
         # Add a simple tool to test tool calling capability
-        agent.register_tool(fast_calculator._tool)
+        import uuid
+        import copy
+        
+        calc_tool = copy.deepcopy(fast_calculator._tool)
+        calc_tool._id = str(uuid.uuid4())
+        calc_tool.name = f"fast_capability_calculator_{id(agent)}"
+        
+        agent.register_tool(calc_tool)
         
         # Test basic agent functionality with tool calling
         events = await collect_events_fast(agent.run(
@@ -480,7 +503,15 @@ async def test_fast_parameter_validation():
             llm_config={"max_tokens": FAST_CONFIG["max_tokens"], "temperature": FAST_CONFIG["temperature"]}
         )
         
-        agent.register_tool(strict_tool._tool)
+        # Create unique tool instance
+        import uuid
+        import copy
+        
+        strict_tool_instance = copy.deepcopy(strict_tool._tool)
+        strict_tool_instance._id = str(uuid.uuid4())
+        strict_tool_instance.name = f"fast_validation_strict_{id(agent)}"
+        
+        agent.register_tool(strict_tool_instance)
         
         events = await collect_events_fast(agent.run(
             input="Use the strict tool with name='John', age=25",
@@ -529,8 +560,20 @@ async def test_fast_integration(ensure_tools_loaded):
         if planning_tool and not agent.tool_manager.has_tool_id(planning_tool.id):
             agent.tool_manager.register_tool(planning_tool)
         
-        agent.register_tool(fast_calculator._tool)
-        agent.register_tool(fast_analyzer._tool)
+        # Create unique tool instances
+        import uuid
+        import copy
+        
+        calc_tool = copy.deepcopy(fast_calculator._tool)
+        calc_tool._id = str(uuid.uuid4())
+        calc_tool.name = f"fast_integration_calculator_{id(agent)}"
+        
+        analyzer_tool = copy.deepcopy(fast_analyzer._tool)
+        analyzer_tool._id = str(uuid.uuid4())
+        analyzer_tool.name = f"fast_integration_analyzer_{id(agent)}"
+        
+        agent.register_tool(calc_tool)
+        agent.register_tool(analyzer_tool)
         agent.register_sub_agent(FastHelperSubAgent())
         
         events = await collect_events_fast(agent.run(

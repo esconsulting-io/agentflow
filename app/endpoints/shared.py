@@ -81,6 +81,12 @@ class BaseAgentRequest(BaseModel):
     # File attachments
     attachment_ids: Optional[List[str]] = None  # List of file IDs from upload
     
+    # Knowledge base integration
+    knowledge_base_ids: Optional[List[str]] = None  # List of knowledge base IDs to search
+    
+    # Tracked data points integration
+    tracked_data_point_ids: Optional[List[str]] = None  # List of tracked data point IDs to resolve
+    
     # Execution control
     stream: bool = True
     verbose: bool = False
@@ -271,6 +277,11 @@ class PromptConfigurationRequest(BaseModel):
     include_datetime: bool = True
     include_tools: bool = True
     custom_instructions: Optional[str] = None
+    
+    # Enhanced fields for block editing and reordering
+    block_overrides: Optional[Dict[str, Dict[str, Any]]] = None  # Modified block content
+    block_order: Optional[List[str]] = None  # Explicit block ordering
+    custom_blocks: Optional[List[Dict[str, Any]]] = None  # User-created blocks
 
 class PromptConfigurationResponse(BaseModel):
     """Response model for prompt configuration."""
@@ -280,6 +291,26 @@ class PromptConfigurationResponse(BaseModel):
     include_tools: bool
     custom_instructions: Optional[str] = None
     last_updated: Optional[str] = None
+    
+    # Enhanced fields for block editing and reordering
+    block_overrides: Optional[Dict[str, Dict[str, Any]]] = None
+    block_order: Optional[List[str]] = None
+    custom_blocks: Optional[List[Dict[str, Any]]] = None
+
+
+class SystemPromptPreviewRequest(BaseModel):
+    """Request model for previewing the full system prompt."""
+    message: Optional[str] = ""
+    attachment_ids: Optional[List[str]] = None
+    knowledge_base_ids: Optional[List[str]] = None
+    custom_instructions: Optional[str] = None
+    additional_context: Optional[Dict[str, Any]] = None
+
+
+class SystemPromptPreviewResponse(BaseModel):
+    """Response model for the full system prompt."""
+    system_prompt: str
+    tokens_estimated: int
 
 class PromptBlocksResponse(BaseModel):
     """Response model for listing prompt blocks."""

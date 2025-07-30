@@ -1,0 +1,11 @@
+This is a test file for verifying the file attachment functionality.
+
+The file contains some sample text that can be used to test:
+1. File upload and parsing
+2. @[filename] mention resolution
+3. Content injection into agent conversations
+
+Line endings and special characters: !@#$%^&*()
+Unicode support: 🚀 ✅ 📁 ��
+
+End of test file. 

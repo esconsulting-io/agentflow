@@ -404,8 +404,11 @@ class TestVisionIntegration:
             "content": {
                 "text": "File content"
             },
-            "text": "File content",
-            "metadata": {"file_type": ".jpg"}
+            "text": "File content", 
+            "metadata": {
+                "file_type": ".jpg",
+                "original_name": "test_image.jpg"
+            }
         }]
         
         result = create_vision_message(

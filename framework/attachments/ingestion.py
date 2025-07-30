@@ -114,7 +114,7 @@ async def ingest_file(
     try:
         # Parse file using appropriate parser
         parser = get_parser(file_path)
-        parsed_content = parser.parse(file_path)
+        parsed_content = await parser.parse(file_path)
         
         # Estimate tokens and validate context size
         estimated_tokens = estimate_tokens(parsed_content["text"])
@@ -174,12 +174,12 @@ def get_attachment_metadata(file_id: str) -> Optional[Dict[str, Any]]:
     return all_metadata["attachments"].get(file_id)
 
 
-def get_attachment_content(file_id: str) -> Optional[Dict[str, Any]]:
+async def get_attachment_content(file_id: str) -> Optional[Dict[str, Any]]:
     """
     Get full content (metadata + parsed content) for an attachment.
     
     Returns:
-        Dict with 'metadata' and 'content' keys, or None if not found
+        Dict with keys: 'metadata' and 'content', or None if not found
     """
     metadata = get_attachment_metadata(file_id)
     if not metadata:
@@ -193,7 +193,7 @@ def get_attachment_content(file_id: str) -> Optional[Dict[str, Any]]:
     try:
         # Re-parse the file to get current content
         parser = get_parser(file_path)
-        content = parser.parse(file_path)
+        content = await parser.parse(file_path)
         
         return {
             "metadata": metadata,

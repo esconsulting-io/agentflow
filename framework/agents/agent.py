@@ -235,6 +235,35 @@ class Agent(Executable):
                         
         except Exception as e:
             logger.warning(f"Error registering capability tools for agent '{self.name}': {e}")
+        
+        # Also register agent-specific tools
+        self._register_agent_specific_tools()
+    
+    def _register_agent_specific_tools(self) -> None:
+        """
+        Register agent-specific tools that are decorated with this agent's name.
+        
+        This automatically loads all tools that have been decorated with 
+        @tool(agent="ThisAgentName") from the global registry.
+        """
+        try:
+            # Import the global registry
+            from ..registry import global_tool_registry
+            
+            # Get all tools targeted to this specific agent
+            agent_tools = global_tool_registry.get_tools_for_agent(self.name)
+            
+            # Register each tool with this agent
+            for tool in agent_tools:
+                # Check if tool is already registered to avoid duplicate registration warnings
+                if not self.tool_manager.has_tool_id(tool.id):
+                    self.tool_manager.register_tool(tool)
+                    logger.debug(f"Registered agent-specific tool '{tool.name}' (ID: {tool.id}) for agent '{self.name}'")
+                else:
+                    logger.debug(f"Agent-specific tool '{tool.name}' already registered for agent '{self.name}'")
+                        
+        except Exception as e:
+            logger.warning(f"Error registering agent-specific tools for agent '{self.name}': {e}")
 
     @cached_property
     def config(self) -> AgentConfig:
@@ -319,13 +348,46 @@ class Agent(Executable):
         return self.config.llm_config
     
     @property
+    def identifier(self) -> str:
+        """Get the unique identifier for this agent from the registry."""
+        return getattr(self, '_registry_id', None) or f"agent_{self.name}"
+    
+    @property
     def system_prompt(self) -> str:
         """Get the agent system prompt."""
         # Check if user provided a custom system prompt
         if self.config.system_prompt:
             return self.config.system_prompt
         
-        # Use the sophisticated prompt builder
+        # Check for saved prompt builder configuration
+        try:
+            from app.endpoints.prompts import _saved_configurations
+            
+            # Check if this agent has a saved prompt configuration
+            agent_config_key = self.identifier
+            if agent_config_key in _saved_configurations:
+                config = _saved_configurations[agent_config_key]
+                
+                # Use the enhanced prompt builder with saved configuration
+                from framework.prompts.api import build_prompt_preview
+                result = build_prompt_preview(
+                    agent_name=self.name,
+                    selected_blocks=config.get("selected_blocks", []),
+                    include_datetime=config.get("include_datetime", True),
+                    include_tools=config.get("include_tools", True),
+                    custom_instructions=config.get("custom_instructions"),
+                    block_overrides=config.get("block_overrides"),
+                    custom_blocks=config.get("custom_blocks"),
+                    block_order=config.get("block_order"),
+                    agent_instance=self
+                )
+                return result.get("full_prompt", result.get("preview", ""))
+        
+        except Exception as e:
+            # If anything goes wrong with prompt builder config, fall back to default
+            logger.debug(f"Failed to load prompt builder config for agent {self.name}: {e}")
+        
+        # Use the sophisticated prompt builder (fallback)
         from framework.prompts.system_prompts import get_system_prompt
         
         return get_system_prompt(

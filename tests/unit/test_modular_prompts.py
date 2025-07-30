@@ -193,7 +193,8 @@ class TestAPIFunctions:
             agent_name="test_agent",
             selected_blocks=selected_blocks,
             include_datetime=True,
-            custom_instructions="Test instructions"
+            custom_instructions="Test instructions",
+            agent_instance=None  # No agent instance for test
         )
         
         assert isinstance(preview, dict)

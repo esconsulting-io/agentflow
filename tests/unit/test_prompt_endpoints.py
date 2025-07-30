@@ -271,7 +271,11 @@ class TestPromptConfigurationEndpoints:
                 selected_blocks=["role", "ui_formatting"],
                 include_datetime=True,
                 include_tools=True,
-                custom_instructions="Test instructions"
+                custom_instructions="Test instructions",
+                block_overrides=None,
+                custom_blocks=None,
+                block_order=None,
+                agent_instance=mock_get_agent.return_value
             )
     
     @pytest.mark.asyncio

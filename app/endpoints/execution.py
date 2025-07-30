@@ -89,7 +89,7 @@ async def chat_with_agent(
             # Get file contents
             file_contents = []
             for file_id in request.attachment_ids:
-                file_content = get_attachment_content(file_id)
+                file_content = await get_attachment_content(file_id)
                 if file_content:
                     file_contents.append(file_content)
                     
@@ -154,19 +154,179 @@ async def chat_with_agent(
                 if has_images:
                     enhanced_message += "\n\n[Note: This message includes image attachments that will be processed by the vision model]"
             
-            # Simple token validation
-            total_tokens = default_token_counter.count_tokens(enhanced_message)
-            if total_tokens > 100_000:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Context too large: {total_tokens:,} tokens (max: 100,000). "
-                           f"Consider reducing file count or size."
+            logger.info(f"Enhanced message with {len(file_contents)} attachments")
+        
+        # Handle knowledge base search - search and add results if knowledge_base_ids are provided
+        kb_results = None
+        if request.knowledge_base_ids:
+            try:
+                # Import centralized retrieval functionality
+                from tools.internal.retrieval import search_knowledge_bases
+                from config.settings import (
+                    DEFAULT_RETRIEVAL_TOP_K, DEFAULT_RETRIEVAL_SEARCH_TYPE,
+                    DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD
                 )
-            
-            logger.info(
-                f"Enhanced message with {len(file_contents)} attachments "
-                f"({total_tokens:,} tokens total)"
+                
+                # Perform knowledge base search using centralized defaults
+                search_result = await search_knowledge_bases(
+                    query=request.message,  # Use the user's message as the search query
+                    top_k=DEFAULT_RETRIEVAL_TOP_K,
+                    search_type="hybrid",  # Use hybrid for best results (overrides semantic default)
+                    similarity_threshold=DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
+                    enable_query_rewrite=True,  # Enable query enhancement for better results
+                    enable_query_expansion=False,
+                    enable_hyde=False,
+                    enable_surrounding_chunks=False,
+                    neighboring_chunks_count=0,
+                    metadata_filters=None,
+                    kb_filter=request.knowledge_base_ids,  # Search only specified KBs
+                    agent_name=agent.name if hasattr(agent, 'name') else None
+                )
+                
+                # Store results for later formatting
+                if search_result.get('results') and search_result['total_results'] > 0:
+                    kb_results = search_result
+                    logger.info(
+                        f"Found {search_result['total_results']} knowledge base results "
+                        f"from {len(request.knowledge_base_ids)} knowledge bases"
+                    )
+                else:
+                    logger.info(f"No relevant results found in specified knowledge bases")
+                    
+            except Exception as e:
+                logger.error(f"Error searching knowledge bases: {e}")
+                # Don't fail the entire request - just log the error and continue without KB context
+                # This ensures the chat functionality continues to work even if KB search fails
+        
+        # Handle tracked data points - resolve values if tracked_data_point_ids are provided
+        tracked_data_resolved = None
+        if request.tracked_data_point_ids:
+            try:
+                import httpx
+                from app.endpoints.tracked_data_points import ResolveDataPointsRequest
+                
+                # Prepare request for tracked data point resolution
+                resolve_request = ResolveDataPointsRequest(
+                    tracked_data_point_ids=request.tracked_data_point_ids
+                )
+                
+                # Call the resolution endpoint internally
+                async with httpx.AsyncClient() as client:
+                    # In production, this would be a more robust service call
+                    # For now, we'll call the resolution function directly
+                    from app.endpoints.tracked_data_points import resolve_tracked_data_points
+                    resolve_response = await resolve_tracked_data_points(resolve_request)
+                    
+                    if resolve_response.resolved_data_points:
+                        tracked_data_resolved = resolve_response.resolved_data_points
+                        logger.info(f"Resolved {len(tracked_data_resolved)} tracked data points")
+                        
+                        # Replace @[data_point_name] placeholders in the enhanced message
+                        for data_point in tracked_data_resolved:
+                            placeholder = f"@[{data_point.name}]"
+                            if placeholder in enhanced_message:
+                                enhanced_message = enhanced_message.replace(placeholder, data_point.value)
+                                logger.debug(f"Replaced {placeholder} with resolved value")
+                    else:
+                        logger.info("No tracked data points were resolved")
+                        
+            except Exception as e:
+                logger.error(f"Error resolving tracked data points: {e}")
+                # Don't fail the entire request - just log the error and continue
+                # This ensures the chat functionality continues to work even if data point resolution fails
+        
+        # Combine contexts: Use combined prompt if both files and KB results, otherwise use individual formats
+        if request.attachment_ids and file_contents and kb_results:
+            # Both files and knowledge base results - use combined template
+            from framework.prompts.system_prompts import (
+                DEFAULT_COMBINED_CONTEXT_PROMPT, format_documents, format_file_documents_for_context
             )
+            
+            # Transform KB results to format expected by format_documents function
+            kb_formatted_results = []
+            kb_sources = set()
+            for result in kb_results['results']:
+                chunk = result.get('chunk', {})
+                content = chunk.get('content', '')
+                source_file = chunk.get('source_file', 'unknown')
+                kb_name = result.get('kb_name', 'Unknown KB')
+                
+                kb_formatted_results.append({
+                    'content': content,
+                    'source': f"{kb_name}: {source_file}"
+                })
+                kb_sources.add(kb_name)
+            
+            # Format both contexts
+            formatted_kb_documents = format_documents(kb_formatted_results)
+            formatted_file_documents = format_file_documents_for_context(file_contents)
+            
+            # Use combined context prompt
+            enhanced_message = DEFAULT_COMBINED_CONTEXT_PROMPT.format(
+                kb_source_count=len(kb_sources),
+                kb_doc_count=kb_results['total_results'],
+                formatted_kb_documents=formatted_kb_documents,
+                file_count=len(file_contents),
+                formatted_file_documents=formatted_file_documents,
+                user_message=request.message
+            )
+            
+        elif kb_results:
+            # Only knowledge base results - use existing KB template
+            from framework.prompts.system_prompts import DEFAULT_RETRIEVAL_CONTEXT_PROMPT, format_documents
+            
+            # Transform results to format expected by format_documents function
+            formatted_results = []
+            kb_sources = set()
+            for result in kb_results['results']:
+                chunk = result.get('chunk', {})
+                content = chunk.get('content', '')
+                source_file = chunk.get('source_file', 'unknown')
+                kb_name = result.get('kb_name', 'Unknown KB')
+                
+                formatted_results.append({
+                    'content': content,
+                    'source': f"{kb_name}: {source_file}"
+                })
+                kb_sources.add(kb_name)
+            
+            # Use the standardized retrieval context prompt
+            formatted_documents = format_documents(formatted_results)
+            kb_context = DEFAULT_RETRIEVAL_CONTEXT_PROMPT.format(
+                source_count=len(kb_sources),
+                doc_count=kb_results['total_results'], 
+                formatted_documents=formatted_documents
+            )
+            
+            # Prepend knowledge base context to the enhanced message
+            enhanced_message = kb_context + "\n\n" + enhanced_message
+        
+        # Final token validation for the complete enhanced message
+        total_tokens = default_token_counter.count_tokens(enhanced_message)
+        if total_tokens > 100_000:
+            context_details = []
+            if request.attachment_ids and file_contents:
+                context_details.append(f"{len(file_contents)} file attachments")
+            if kb_results:
+                context_details.append(f"{kb_results['total_results']} knowledge base results")
+            
+            raise HTTPException(
+                status_code=400,
+                detail=f"Context too large: {total_tokens:,} tokens (max: 100,000). "
+                       f"Consider reducing {' and '.join(context_details)}."
+            )
+        
+        # Log final context summary
+        context_summary = []
+        if request.attachment_ids and file_contents:
+            context_summary.append(f"{len(file_contents)} attachments")
+        if kb_results:
+            context_summary.append(f"{kb_results['total_results']} KB results")
+        if tracked_data_resolved:
+            context_summary.append(f"{len(tracked_data_resolved)} tracked data points")
+        
+        if context_summary:
+            logger.info(f"Final enhanced message with {', '.join(context_summary)} ({total_tokens:,} tokens total)")
         
         # Build execution kwargs WITHOUT capability overrides (they need special handling)
         kwargs = build_execution_kwargs(

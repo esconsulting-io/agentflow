@@ -112,6 +112,7 @@ def build_prompt_preview(
         "preview": result.prompt,  # Show full prompt in preview for prompt builder
         "full_prompt": result.prompt,
         "blocks_used": result.blocks_used,
+        "estimated_tokens": result.tokens_estimated,  # Include at top level for backward compatibility
         "metadata": {
             **result.metadata,
             "total_tokens": result.tokens_estimated

@@ -7,7 +7,7 @@ and more consistent across the test suite.
 
 import asyncio
 from typing import List, Dict, Any, Optional, Callable, Awaitable
-from .test_factories import TestServiceFactory
+from .unified_test_utils import TestServiceFactory
 from .test_assertions import TestAssertions
 
 

@@ -446,6 +446,9 @@ async def get_subagent_prompt_blocks(agent_id: str, subagent_id: str):
             agent_defaults=_get_default_blocks(sub_agent.name),
             available_categories=sorted(categories)
         )
+    except HTTPException:
+        # Re-raise HTTP exceptions as-is
+        raise
     except Exception as e:
         logger.error(f"Error getting prompt blocks for sub-agent {subagent_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e))

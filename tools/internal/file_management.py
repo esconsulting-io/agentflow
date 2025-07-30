@@ -6,6 +6,7 @@ Tools for agents to interact with uploaded file attachments.
 
 from typing import Dict, Any, Optional
 
+from framework.decorators import tool
 from framework.tools.tool import Tool
 from framework.attachments import get_attachment_content, search_attachment_files
 from framework.logging.enhanced_logger import get_logger
@@ -95,13 +96,17 @@ class SearchFilesTool(Tool):
             return f"Error searching files: {str(e)}"
 
 
+# Note: Attachment file reading is now handled by the enhanced read_file tool in tools/basic/file_operations.py
+# which supports both filesystem paths and attachment UUIDs in a unified interface.
+
+
 class ReadFileTool(Tool):
-    """Tool for reading the full content of an uploaded file by its ID."""
+    """DEPRECATED: Tool for reading the full content of an uploaded file by its ID."""
     
     def __init__(self):
         super().__init__(
-            name="read_file", 
-            description="Read the full content of an uploaded file by its file ID",
+            name="read_file_deprecated", 
+            description="DEPRECATED: Use read_uploaded_file instead",
             parameters={
                 "type": "object",
                 "properties": {
@@ -119,7 +124,7 @@ class ReadFileTool(Tool):
         
         try:
             # Get file content
-            file_content = get_attachment_content(file_id)
+            file_content = await get_attachment_content(file_id)
             
             if not file_content:
                 return f"File with ID '{file_id}' not found. Use search_files to find available files."

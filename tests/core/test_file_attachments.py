@@ -14,8 +14,9 @@ This is a minimal test suite to validate the core components work correctly.
 import pytest
 import tempfile
 import json
+import asyncio
 from framework.attachments.ingestion import estimate_tokens
-from framework.attachments.parsers import get_parser
+from framework.attachments.parsers import get_parser, TextParser, CSVParser, JSONParser, ImageParser
 from framework.models.enums import FileType
 
 
@@ -30,67 +31,75 @@ def test_token_estimation():
 
 
 def test_text_parser():
-    """Test text file parser"""
-    parser = get_parser(FileType.TXT)
+    """Test text file parsing."""
+    parser = TextParser()
     
     with tempfile.NamedTemporaryFile(mode='w', suffix='.txt', delete=False) as f:
-        test_content = "This is a test document.\nIt has multiple lines."
-        f.write(test_content)
+        f.write("Hello, world!\nThis is a test file.")
         f.flush()
         
-        result = parser.parse(f.name)
+        # Use asyncio.run to handle async parser
+        result = asyncio.run(parser.parse(f.name))
         
-    # Verify basic structure
-    assert "text" in result
-    assert "summary" in result
-    assert test_content in result["text"]
-    
-    print("✅ Text parser tests passed")
-
-
-def test_json_parser():
-    """Test JSON file parser"""
-    parser = get_parser(FileType.JSON)
-    
-    test_data = {"name": "test", "value": 123}
-    
-    with tempfile.NamedTemporaryFile(mode='w', suffix='.json', delete=False) as f:
-        json.dump(test_data, f)
-        f.flush()
-        
-        result = parser.parse(f.name)
-        
-    # Verify basic structure
-    assert "text" in result
-    assert "summary" in result
-    assert "structured" in result
-    
-    print("✅ JSON parser tests passed")
+        assert "text" in result
+        assert "Hello, world!" in result["text"]
+        assert result["summary"].startswith("Text file with")
 
 
 def test_csv_parser():
-    """Test CSV file parser"""
-    try:
-        parser = get_parser(FileType.CSV)
+    """Test CSV file parsing."""
+    parser = CSVParser()
+    
+    with tempfile.NamedTemporaryFile(mode='w', suffix='.csv', delete=False) as f:
+        f.write("name,age,city\nJohn,25,NYC\nJane,30,SF")
+        f.flush()
         
-        csv_content = "Name,Age\nJohn,25\nJane,30"
+        # Use asyncio.run to handle async parser
+        result = asyncio.run(parser.parse(f.name))
         
-        with tempfile.NamedTemporaryFile(mode='w', suffix='.csv', delete=False) as f:
-            f.write(csv_content)
-            f.flush()
-            
-            result = parser.parse(f.name)
-            
-        # Verify basic structure
         assert "text" in result
-        assert "summary" in result
-        # CSV might be parsed differently depending on dependencies
-        assert len(result["text"]) > 0
+        assert "CSV File" in result["text"]
+        assert "structured" in result
+        assert result["structured"]["row_count"] == 2
+
+
+def test_json_parser():
+    """Test JSON file parsing."""
+    parser = JSONParser()
+    
+    with tempfile.NamedTemporaryFile(mode='w', suffix='.json', delete=False) as f:
+        f.write('{"name": "John", "age": 25}')
+        f.flush()
         
-        print("✅ CSV parser tests passed")
-    except Exception as e:
-        print(f"⚠️  CSV parser test skipped (missing dependencies): {e}")
-        # This is OK - CSV parsing might require pandas
+        # Use asyncio.run to handle async parser
+        result = asyncio.run(parser.parse(f.name))
+        
+        assert "text" in result
+        assert "JSON File" in result["text"]
+        assert "structured" in result
+        assert result["structured"]["data"]["name"] == "John"
+
+
+def test_image_parser_basic():
+    """Test image parser with basic functionality (no vision analysis)."""
+    parser = ImageParser()
+    
+    # Create a simple test image
+    from PIL import Image
+    import tempfile
+    
+    with tempfile.NamedTemporaryFile(suffix='.png', delete=False) as f:
+        img = Image.new('RGB', (100, 100), color='red')
+        img.save(f.name)
+        
+        # Use asyncio.run to handle async parser
+        result = asyncio.run(parser.parse(f.name))
+        
+        assert "text" in result
+        assert "Image:" in result["text"]
+        assert "structured" in result
+        assert result["structured"]["width"] == 100
+        assert result["structured"]["height"] == 100
 
 
 def test_unsupported_file_type():

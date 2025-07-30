@@ -26,6 +26,7 @@ tiktoken>=0.8.0  # Essential for accurate token counting with OpenAI models
 wasm_exec>=0.1.9
 wasmtime>=9.0.0,<10.0.0
 RestrictedPython>=8.0
+
 # Data analysis - minimal new dependencies
 duckdb>=0.10.0  # Fast analytical database for SQL queries
 pandas>=2.0.0  # Data manipulation and analysis
@@ -33,3 +34,12 @@ pytest>=7.0.0  # Testing framework
 rich>=13.0.0  # Rich text and beautiful formatting for terminal output
 docstring_parser>=0.15  # Robust docstring parsing
 typing_extensions>=4.0.0  # Backport typing features for Python < 3.10
+
+# Enhanced PDF Processing with Aryn Integration
+sycamore-ai>=0.1.33  # Aryn's document processing engine
+pdf2image>=1.17.0  # PDF to image conversion for Vision API
+pytesseract>=0.3.10  # OCR engine Python wrapper
+ray>=2.8.0  # Distributed processing backend for Sycamore
+transformers>=4.30.0  # For local DETR model (if not using cloud service)
+pillow>=9.0.0  # Image processing
+PyMuPDF>=1.23.0  # Enhanced PDF processing (already installed as fitz)

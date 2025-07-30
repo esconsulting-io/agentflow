@@ -174,7 +174,8 @@ def demo_api_functions():
         agent_name="demo_agent",
         selected_blocks=selected_blocks,
         include_datetime=True,
-        custom_instructions="Focus on data visualization and reporting."
+        custom_instructions="Focus on data visualization and reporting.",
+        agent_instance=None  # No agent instance for demo
     )
     
     print(f"API Preview:")

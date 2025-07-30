@@ -1,9 +1,12 @@
 import asyncio
 import os
 import uuid
+import logging
 from typing import List, AsyncGenerator
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from framework.knowledge.base import BaseKnowledgeSource, Document
+
+logger = logging.getLogger(__name__)
 
 class FileKnowledgeSource(BaseKnowledgeSource):
     """

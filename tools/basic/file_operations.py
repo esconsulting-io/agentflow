@@ -8,6 +8,7 @@ from pathlib import Path
 import logging
 
 from framework.decorators import tool
+from framework.attachments import get_attachment_content
 
 # Setup logger for this module
 logger = logging.getLogger(__name__)
@@ -20,15 +21,16 @@ QUERY_RESULTS_DIR = "uploads/query_results"
 @tool(
     agent="MasterAgent",
     name="read_file",
-    description="Read the contents of a file with optional line limits. Supports file paths and SQL query result UUIDs.",
-    tags=["file", "filesystem", "read", "uuid"],
-    group="File Operations"
+    description="Read the contents of a file with optional line limits. Supports file paths, attachment UUIDs, and SQL query result UUIDs.",
+    tags=["file", "filesystem", "read", "uuid", "attachment"],
+    group="File Operations",
+    icon="document-text"
 )
 async def read_file(path: str, max_lines: int = 0) -> str:
     """Read a file from disk.
     
     Args:
-        path: Path to the file to read OR UUID of a saved SQL query result
+        path: Path to the file to read OR UUID of an uploaded attachment OR UUID of a saved SQL query result
         max_lines: Maximum number of lines to read (0 means read entire file)
         
     Returns:
@@ -38,13 +40,49 @@ async def read_file(path: str, max_lines: int = 0) -> str:
         # Regular file path
         read_file("/path/to/file.txt")
         
+        # Uploaded attachment UUID  
+        read_file("b2ecd2c6-3039-4110-bf52-b623a8bf8bd4")
+        
         # SQL query result UUID
         read_file("550e8400-e29b-41d4-a716-446655440000")
     """
     try:
-        # Check if path looks like a UUID (from SQL query results)
+        # Check if path looks like a UUID 
         if UUID_PATTERN.match(path):
-            # This is a UUID - look for query result files
+            # This is a UUID - check for uploaded attachments first
+            try:
+                file_content = await get_attachment_content(path)
+                if file_content:
+                    # Found attachment - return formatted content
+                    metadata = file_content['metadata']
+                    content = file_content['content']
+                    
+                    result_parts = [
+                        f"**Uploaded File:** {metadata['original_name']} ({metadata['file_type']})",
+                        f"**Size:** {metadata['file_size']:,} bytes",
+                        f"**Uploaded:** {metadata['uploaded_at'][:19].replace('T', ' ')}",
+                        f"**Summary:** {content['summary']}",
+                        "",
+                        "**Content:**",
+                        content['text']
+                    ]
+                    
+                    full_content = "\n".join(result_parts)
+                    
+                    # Apply max_lines limit if specified
+                    if max_lines > 0:
+                        lines = full_content.split('\n')
+                        if len(lines) > max_lines:
+                            limited_lines = lines[:max_lines]
+                            limited_lines.append(f"... [truncated, showing first {max_lines} lines] ...")
+                            full_content = '\n'.join(limited_lines)
+                    
+                    logger.info(f"Read uploaded attachment: {metadata['original_name']} (ID: {path})")
+                    return full_content
+            except Exception as e:
+                logger.debug(f"Not an attachment UUID or error reading attachment {path}: {e}")
+            
+            # Not an attachment - try SQL query results
             query_results_path = Path(QUERY_RESULTS_DIR)
             
             # Try both JSON and CSV formats
@@ -53,12 +91,12 @@ async def read_file(path: str, max_lines: int = 0) -> str:
             
             if json_file.exists():
                 file_path = json_file
-                file_type = "JSON"
+                file_type = "JSON query result"
             elif csv_file.exists():
                 file_path = csv_file
-                file_type = "CSV"
+                file_type = "CSV query result"
             else:
-                return f"Error: Query result file not found for UUID '{path}'. The file may have been cleaned up or the UUID is invalid."
+                return f"Error: No file found for UUID '{path}'. Checked both uploaded attachments and query results."
                 
             logger.info(f"Reading query result file: {file_path} ({file_type})")
         else:
@@ -104,21 +142,48 @@ async def read_file(path: str, max_lines: int = 0) -> str:
 @tool(
     agent="MasterAgent",
     name="list_files",
-    description="List files and directories in a directory with optional pattern matching",
-    tags=["file", "filesystem", "list", "directory"],
+    description="List files and directories in a directory with optional pattern matching. Also supports attachment UUIDs to list the directory containing an uploaded file.",
+    tags=["file", "filesystem", "list", "directory", "attachment"],
     group="File Operations"
 )
 async def list_files(directory: str, pattern: str = "*") -> str:
     """List files in a directory.
     
     Args:
-        directory: Path to the directory to list
+        directory: Path to the directory to list OR UUID of an uploaded attachment (will list the directory containing that file)
         pattern: File pattern to match (default: "*" for all files)
         
     Returns:
         List of files and directories as formatted string
+        
+    Examples:
+        # Regular directory path
+        list_files("/home/user/documents")
+        
+        # Uploaded attachment UUID (lists directory containing the file)
+        list_files("b2ecd2c6-3039-4110-bf52-b623a8bf8bd4")
     """
     try:
+        # Check if directory parameter is a UUID (attachment ID)
+        if UUID_PATTERN.match(directory):
+            try:
+                file_content = await get_attachment_content(directory)
+                if file_content:
+                    # Found attachment - get its file path and list that directory
+                    metadata = file_content['metadata']
+                    attachment_file_path = metadata.get('file_path', '')
+                    if attachment_file_path:
+                        # Get the directory containing the attachment
+                        directory = str(Path(attachment_file_path).parent)
+                        logger.info(f"Listing directory for attachment '{metadata['original_name']}': {directory}")
+                    else:
+                        return f"Error: No file path found for attachment {directory}"
+                else:
+                    return f"Error: Attachment not found for UUID '{directory}'"
+            except Exception as e:
+                logger.debug(f"Not an attachment UUID or error reading attachment {directory}: {e}")
+                return f"Error: Invalid UUID or attachment not found: {directory}"
+        
         dir_path = Path(directory)
 
         if not dir_path.exists():

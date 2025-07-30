@@ -58,7 +58,8 @@ from framework.utils.kwargs_utils import build_call_id
 from framework.services import ServiceRegistry
 
 # Test utilities
-from tests.utils.test_utils import TestServiceFactory, TestDataBuilders, MockLLMService
+from tests.utils.unified_test_utils import TestServiceFactory, TestDataBuilders
+from tests.utils.mock_services import MockLLMService
 from tests.utils.enhanced_test_validators import (
     assert_valid_agent_response,
     assert_mathematical_result,
@@ -387,9 +388,21 @@ class MathHelperSubAgent(SubAgent):
     
     def __init__(self):
         super().__init__()
-        # Register math tools
-        self.register_tool(enhanced_calculator._tool)
-        self.register_tool(edge_case_calculator._tool)
+        # Create new tool instances with unique IDs to avoid conflicts
+        import uuid
+        import copy
+        
+        # Create deep copies of tools with unique IDs
+        calc_tool = copy.deepcopy(enhanced_calculator._tool)
+        calc_tool._id = str(uuid.uuid4())
+        calc_tool.name = f"calculator_{id(self)}"
+        
+        edge_tool = copy.deepcopy(edge_case_calculator._tool)
+        edge_tool._id = str(uuid.uuid4())
+        edge_tool.name = f"edge_calculator_{id(self)}"
+        
+        self.register_tool(calc_tool)
+        self.register_tool(edge_tool)
 
 @sub_agent(name="DataAnalyzer", description="Specialized agent for data analysis and insights")
 class DataAnalyzerSubAgent(SubAgent):
@@ -397,8 +410,15 @@ class DataAnalyzerSubAgent(SubAgent):
     
     def __init__(self):
         super().__init__()
-        # Register analysis tools - for now just use calculator as placeholder
-        self.register_tool(enhanced_calculator._tool)
+        # Create unique tool instance for this agent
+        import uuid
+        import copy
+        
+        calc_tool = copy.deepcopy(enhanced_calculator._tool)
+        calc_tool._id = str(uuid.uuid4())
+        calc_tool.name = f"data_calculator_{id(self)}"
+        
+        self.register_tool(calc_tool)
 
 # ========================================
 # UTILITY FUNCTIONS
@@ -454,7 +474,7 @@ def validate_event_sequence(events: List[Event], stream: bool, verbose: bool) ->
 async def test_basic_tool_functionality(
     isolated_service_registry,
     enhanced_mock_llm_service,
-    test_assertion_helper,
+    test_assertions,
     performance_monitor,
     event_collector
 ):
@@ -535,7 +555,7 @@ async def test_basic_tool_functionality(
 async def test_basic_agent_functionality(
     isolated_service_registry,
     enhanced_mock_llm_service,
-    test_assertion_helper,
+    test_assertions,
     performance_monitor,
     event_collector
 ):
@@ -584,7 +604,7 @@ async def test_basic_agent_functionality(
 async def test_sub_agent_functionality(
     isolated_service_registry,
     enhanced_mock_llm_service,
-    test_assertion_helper,
+    test_assertions,
     performance_monitor
 ):
     """Test sub-agent creation and execution."""
@@ -617,7 +637,7 @@ async def test_sub_agent_functionality(
 async def test_tool_agent_integration(
     isolated_service_registry,
     enhanced_mock_llm_service,
-    test_assertion_helper,
+    test_assertions,
     performance_monitor,
     event_collector
 ):
@@ -625,8 +645,21 @@ async def test_tool_agent_integration(
     
     # Create agent with tools
     agent = Agent(name="ToolAgent", description="Agent with calculation tools")
-    agent.register_tool(enhanced_calculator._tool)
-    agent.register_tool(edge_case_calculator._tool)
+    
+    # Create unique tool instances
+    import uuid
+    import copy
+    
+    calc_tool = copy.deepcopy(enhanced_calculator._tool)
+    calc_tool._id = str(uuid.uuid4())
+    calc_tool.name = f"tool_agent_calculator_{id(agent)}"
+    
+    edge_tool = copy.deepcopy(edge_case_calculator._tool)
+    edge_tool._id = str(uuid.uuid4())
+    edge_tool.name = f"tool_agent_edge_{id(agent)}"
+    
+    agent.register_tool(calc_tool)
+    agent.register_tool(edge_tool)
     
     # Verify tools are registered
     tool_names = agent.list_tools()
@@ -648,7 +681,7 @@ async def test_tool_agent_integration(
 async def test_sub_agent_integration(
     isolated_service_registry,
     enhanced_mock_llm_service,
-    test_assertion_helper,
+    test_assertions,
     performance_monitor,
     event_collector
 ):
@@ -689,7 +722,7 @@ async def test_sub_agent_integration(
 async def test_hierarchical_agent_tool_delegation_regression(
     isolated_service_registry,
     enhanced_mock_llm_service,
-    test_assertion_helper,
+    test_assertions,
     performance_monitor,
     event_collector
 ):
@@ -724,7 +757,8 @@ async def test_hierarchical_agent_tool_delegation_regression(
                 name="RegressionTestSubAgent",
                 description="Sub-agent for testing the exact scenario that was broken"
             )
-            self.register_tool(regression_calculator._tool)
+            from tests.conftest import create_unique_tool_copy
+            self.register_tool(create_unique_tool_copy(regression_calculator))
     
     # Create master agent
     master_agent = Agent(
@@ -844,7 +878,16 @@ async def test_streaming_modes_comprehensive(
     """Test all streaming and verbose combinations."""
     
     agent = Agent(name="StreamingTestAgent", description="Agent for streaming tests")
-    agent.register_tool(enhanced_calculator._tool)
+    
+    # Create unique tool instance
+    import uuid
+    import copy
+    
+    calc_tool = copy.deepcopy(enhanced_calculator._tool)
+    calc_tool._id = str(uuid.uuid4())
+    calc_tool.name = f"streaming_calculator_{id(agent)}"
+    
+    agent.register_tool(calc_tool)
     
     events = await collect_events(agent.run(
         input="Calculate 10 + 5",
@@ -857,7 +900,9 @@ async def test_streaming_modes_comprehensive(
     assert is_valid, f"Invalid event sequence for stream={stream}, verbose={verbose}"
     
     # Performance validation
-    execution_time = performance_monitor.get_execution_time()
+    import time
+    end_time = time.time()
+    execution_time = end_time - performance_monitor.get("start_time", end_time)
     assert_performance_acceptable(execution_time, max_time=5.0, warn_time=2.0)
 
 # ========================================
@@ -874,7 +919,8 @@ async def test_error_handling_comprehensive(
     
     # Test 1: Agent handles tool execution failures gracefully
     agent = Agent(name="ErrorAgent", description="Agent for error testing")
-    agent.register_tool(error_prone_tool._tool)
+    from tests.conftest import create_unique_tool_copy
+    agent.register_tool(create_unique_tool_copy(error_prone_tool))
     
     # Test that agent handles tool failures gracefully during conversation
     events = await collect_events(agent.run(
@@ -889,10 +935,11 @@ async def test_error_handling_comprehensive(
     # Test 2: Duplicate registrations
     try:
         duplicate_agent = Agent(name="DuplicateAgent", description="Agent for duplicate testing")
-        calculator_tool = enhanced_calculator._tool
+        # Create a unique tool for the first registration
+        calculator_tool = create_unique_tool_copy(enhanced_calculator)
         duplicate_agent.register_tool(calculator_tool)
         
-        # Try to register same tool again
+        # Try to register same tool again - this should fail
         with pytest.raises(ValueError):
             duplicate_agent.register_tool(calculator_tool)
     except Exception as e:
@@ -1042,17 +1089,29 @@ async def test_operation_edge_cases(
 
 @pytest.mark.performance
 async def test_performance_benchmarks(
-    agent_with_tools,
-    performance_monitor
+    performance_monitor,
+    enhanced_mock_llm_service
 ):
     """Test performance benchmarks."""
     
     # Test 1: Performance with all capabilities
     start_time = time.time()
     
-    # Use the agent fixture that has tools properly loaded
-    perf_agent = agent_with_tools
-    perf_agent.register_tool(enhanced_calculator._tool)
+    # Create a completely isolated agent for this test
+    perf_agent = Agent(
+        name=f"PerfTestAgent_{id(performance_monitor)}",
+        description="Isolated agent for performance testing",
+        enable_planning=True,
+        enable_reasoning=True,
+        enable_reflection=True,
+        enable_retrieval=True
+    )
+    
+    # Create unique tool instance for performance test
+    from tests.conftest import create_unique_tool_copy
+    
+    perf_calc_tool = create_unique_tool_copy(enhanced_calculator)
+    perf_agent.register_tool(perf_calc_tool)
     
     events = await collect_events(perf_agent.run(
         input="Calculate 10 + 5 efficiently",
@@ -1073,7 +1132,9 @@ async def test_performance_benchmarks(
         # All capabilities disabled by default
     )
     
-    baseline_agent.register_tool(enhanced_calculator._tool)
+    # Create unique tool instance for baseline test  
+    baseline_calc_tool = create_unique_tool_copy(enhanced_calculator)
+    baseline_agent.register_tool(baseline_calc_tool)
     
     events = await collect_events(baseline_agent.run(
         input="Calculate 10 + 5",

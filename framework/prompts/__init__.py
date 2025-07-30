@@ -14,6 +14,7 @@ from .system_prompts import (
     
     # Context integration prompts
     DEFAULT_RETRIEVAL_CONTEXT_PROMPT,
+    DEFAULT_COMBINED_CONTEXT_PROMPT,
     DEFAULT_PLANNING_CONTEXT_PROMPT,
     DEFAULT_REASONING_CONTEXT_PROMPT,
     DEFAULT_REFLECTION_CONTEXT_PROMPT,
@@ -23,6 +24,7 @@ from .system_prompts import (
     format_reasoning_steps,
     format_key_insights,
     format_documents,
+    format_file_documents_for_context,
     
     # File attachment formatting
     format_file_attachments,
@@ -86,6 +88,7 @@ __all__ = [
     
     # Context integration prompts
     "DEFAULT_RETRIEVAL_CONTEXT_PROMPT",
+    "DEFAULT_COMBINED_CONTEXT_PROMPT",
     "DEFAULT_PLANNING_CONTEXT_PROMPT",
     "DEFAULT_REASONING_CONTEXT_PROMPT",
     "DEFAULT_REFLECTION_CONTEXT_PROMPT",
@@ -95,6 +98,7 @@ __all__ = [
     "format_reasoning_steps",
     "format_key_insights",
     "format_documents",
+    "format_file_documents_for_context",
     
     # File attachment formatting
     "format_file_attachments",

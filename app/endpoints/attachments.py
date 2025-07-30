@@ -224,7 +224,7 @@ async def get_attachment_details(
     
     try:
         # Get attachment content
-        file_content = get_attachment_content(file_id)
+        file_content = await get_attachment_content(file_id)
         
         if not file_content:
             raise HTTPException(status_code=404, detail=f"Attachment not found: {file_id}")
@@ -277,7 +277,7 @@ async def update_attachment_metadata_endpoint(
     
     try:
         # Get attachment metadata to verify ownership
-        file_content = get_attachment_content(file_id)
+        file_content = await get_attachment_content(file_id)
         
         if not file_content:
             raise HTTPException(status_code=404, detail=f"Attachment not found: {file_id}")
@@ -305,7 +305,7 @@ async def update_attachment_metadata_endpoint(
         logger.info(f"Updated attachment metadata {file_id} for agent {agent_id}")
         
         # Return updated metadata
-        updated_file_content = get_attachment_content(file_id)
+        updated_file_content = await get_attachment_content(file_id)
         return {
             "message": f"Attachment {file_id} metadata updated successfully",
             "updated_metadata": updated_file_content["metadata"] if updated_file_content else None
@@ -333,7 +333,7 @@ async def delete_attachment_endpoint(
     
     try:
         # Get attachment metadata to verify ownership
-        file_content = get_attachment_content(file_id)
+        file_content = await get_attachment_content(file_id)
         
         if not file_content:
             raise HTTPException(status_code=404, detail=f"Attachment not found: {file_id}")
@@ -376,7 +376,7 @@ async def get_attachment_content_endpoint(
     
     try:
         # Get attachment content
-        file_content = get_attachment_content(file_id)
+        file_content = await get_attachment_content(file_id)
         
         if not file_content:
             raise HTTPException(status_code=404, detail=f"Attachment not found: {file_id}")
@@ -423,7 +423,7 @@ async def download_attachment(
     
     try:
         # Get attachment metadata
-        file_content = get_attachment_content(file_id)
+        file_content = await get_attachment_content(file_id)
         
         if not file_content:
             raise HTTPException(status_code=404, detail=f"Attachment not found: {file_id}")
@@ -627,7 +627,7 @@ async def get_universal_attachment_details(
     
     try:
         # Get attachment content (universal - no agent validation)
-        file_content = get_attachment_content(file_id)
+        file_content = await get_attachment_content(file_id)
         
         if not file_content:
             raise HTTPException(status_code=404, detail=f"Attachment not found: {file_id}")
@@ -669,7 +669,7 @@ async def get_universal_attachment_content(
     
     try:
         # Get attachment content (universal - no agent validation)
-        file_content = get_attachment_content(file_id)
+        file_content = await get_attachment_content(file_id)
         
         if not file_content:
             raise HTTPException(status_code=404, detail=f"Attachment not found: {file_id}")
@@ -705,7 +705,7 @@ async def delete_universal_attachment(
     
     try:
         # Get attachment metadata first to verify it exists
-        file_content = get_attachment_content(file_id)
+        file_content = await get_attachment_content(file_id)
         
         if not file_content:
             raise HTTPException(status_code=404, detail=f"Attachment not found: {file_id}")
@@ -737,7 +737,7 @@ async def download_universal_attachment(
     
     try:
         # Get attachment metadata
-        file_content = get_attachment_content(file_id)
+        file_content = await get_attachment_content(file_id)
         
         if not file_content:
             raise HTTPException(status_code=404, detail=f"Attachment not found: {file_id}")
