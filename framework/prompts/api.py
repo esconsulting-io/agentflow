@@ -52,7 +52,11 @@ def build_prompt_preview(
     selected_blocks: List[str],
     include_datetime: bool = True,
     include_tools: bool = True,
-    custom_instructions: Optional[str] = None
+    custom_instructions: Optional[str] = None,
+    block_overrides: Optional[Dict[str, Dict[str, Any]]] = None,
+    custom_blocks: Optional[List[Dict[str, Any]]] = None,
+    block_order: Optional[List[str]] = None,
+    agent_instance: Optional[Any] = None
 ) -> Dict[str, Any]:
     """
     Build a prompt preview for the frontend.
@@ -63,6 +67,10 @@ def build_prompt_preview(
         include_datetime: Whether to include datetime context
         include_tools: Whether to include tool information
         custom_instructions: Custom instructions to append
+        block_overrides: Modified block content
+        custom_blocks: User-created blocks
+        block_order: Explicit block ordering
+        agent_instance: Optional agent instance for tool access
         
     Returns:
         Dictionary with prompt preview and metadata
@@ -78,19 +86,88 @@ def build_prompt_preview(
     builder.set_datetime(include_datetime)
     builder.set_tools(include_tools)
     
+    # Configure enhanced features
+    if block_overrides:
+        builder.set_block_overrides(block_overrides)
+    if custom_blocks:
+        builder.set_custom_blocks(custom_blocks)
+    if block_order:
+        builder.set_block_order(block_order)
+    
     if custom_instructions:
         builder.set_custom_instructions(custom_instructions)
     
-    # Build preview (without tool manager for preview)
-    result = builder.build(tool_manager=None)
+    # Get tool manager from agent if available and tools are enabled
+    tool_manager = None
+    if include_tools and agent_instance:
+        try:
+            tool_manager = agent_instance.tool_manager
+        except Exception as e:
+            logger.warning(f"Failed to get tool manager from agent: {e}")
+    
+    # Build preview with tool manager if available
+    result = builder.build(tool_manager=tool_manager)
     
     return {
-        "preview": result.preview(max_length=2000),
+        "preview": result.prompt,  # Show full prompt in preview for prompt builder
         "full_prompt": result.prompt,
         "blocks_used": result.blocks_used,
-        "estimated_tokens": result.tokens_estimated,
-        "metadata": result.metadata
+        "metadata": {
+            **result.metadata,
+            "total_tokens": result.tokens_estimated
+        },
+        # Enhanced dynamic/static analysis
+        "dynamic_analysis": {
+            "dynamic_sections": result.metadata.get("dynamic_sections", {}),
+            "static_sections": result.metadata.get("static_sections", {}),
+            "summary": {
+                "total_dynamic_sections": len(result.metadata.get("dynamic_sections", {})),
+                "total_static_sections": len(result.metadata.get("static_sections", {})),
+                "has_time_dependent_content": include_datetime,
+                "has_tool_dependent_content": include_tools and tool_manager is not None,
+                "has_user_content": bool(custom_instructions) or bool(custom_blocks),
+                "variability_score": _calculate_variability_score(
+                    result.metadata.get("dynamic_sections", {}),
+                    include_datetime,
+                    include_tools and tool_manager is not None,
+                    bool(custom_instructions)
+                )
+            }
+        }
     }
+
+def _calculate_variability_score(dynamic_sections: Dict[str, Any], has_datetime: bool, has_tools: bool, has_custom: bool) -> float:
+    """
+    Calculate a variability score (0.0 to 1.0) indicating how much the prompt content changes.
+    
+    Args:
+        dynamic_sections: Dictionary of dynamic sections
+        has_datetime: Whether datetime is included
+        has_tools: Whether tools are included  
+        has_custom: Whether custom instructions are included
+        
+    Returns:
+        Float between 0.0 (completely static) and 1.0 (highly dynamic)
+    """
+    score = 0.0
+    
+    # Base score for different types of dynamic content
+    if has_datetime:
+        score += 0.2  # Datetime changes frequently
+    if has_tools:
+        score += 0.3  # Tools can change but less frequently
+    if has_custom:
+        score += 0.1  # Custom content is user-controlled
+        
+    # Add score for generator-based dynamic blocks
+    generator_blocks = [
+        section for section in dynamic_sections.values() 
+        if section.get("type") == "generator_block"
+    ]
+    score += len(generator_blocks) * 0.15
+    
+    # Cap at 1.0
+    return min(score, 1.0)
 
 
 def validate_prompt_configuration(

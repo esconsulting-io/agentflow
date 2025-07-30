@@ -57,6 +57,13 @@ class PromptBlockMetadata(BaseModel):
     tags: List[str] = Field(default_factory=list, description="Tags for filtering")
     configurable: bool = Field(False, description="Whether the block accepts configuration")
     required_context: List[str] = Field(default_factory=list, description="Required context types")
+    
+    # New fields for better dynamic/static communication
+    is_dynamic: bool = Field(False, description="Whether content changes at runtime")
+    generator_function: Optional[str] = Field(None, description="Name of generator function for dynamic blocks")
+    context_dependencies: List[str] = Field(default_factory=list, description="Context variables this block depends on")
+    sample_output: Optional[str] = Field(None, description="Sample of what dynamic content looks like")
+    variability_description: Optional[str] = Field(None, description="Description of how content varies")
 
 
 class PromptBuilderConfig(BaseModel):

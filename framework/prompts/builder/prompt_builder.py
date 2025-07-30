@@ -1,29 +1,34 @@
 """
-PromptBuilder class for assembling modular prompts.
+Prompt builder for assembling modular prompts from blocks.
 
-This class provides a flexible way to build system prompts by combining
-modular blocks with dynamic context injection.
+This module provides the core PromptBuilder class for creating modular,
+customizable prompts from individual blocks.
 """
 
 import re
-from typing import Dict, List, Any, Optional, Union, Callable
-from framework.logging.enhanced_logger import get_logger
+from typing import Dict, List, Optional, Any, Callable
+from datetime import datetime
 
 from ..models.builder_models import (
     PromptBlock, 
-    PromptBlockMetadata, 
-    PromptBuilderConfig, 
+    PromptBlockType, 
+    PromptBlockCategory, 
+    PromptBuilderConfig,
     PromptAssemblyResult,
-    PromptBlockType,
-    PromptBlockCategory
+    PromptBlockMetadata,
+    PromptContext
 )
-from ..models.prompt_models import PromptContext
-from ..blocks import *
-from ..blocks.core.background import get_background
-from ..blocks.context.datetime import get_datetime_context
-from ..blocks.context.examples import get_examples_context
-from ..blocks.context.custom import get_custom_context
-from ..blocks.capabilities.salesforce_operations import SALESFORCE_OPERATIONS
+
+# Import all blocks from the main blocks module
+from ..blocks import (
+    ROLE, BACKGROUND, COMMUNICATION, 
+    INSTRUCTIONS, ANSWER_FORMAT, UI_FORMATTING,
+    SALESFORCE_OPERATIONS, DATA_ANALYSIS_WORKFLOW, 
+    TOOL_GUIDANCE, ERROR_HANDLING,
+    get_datetime_context, get_examples_context, get_custom_context, get_background
+)
+
+from ...logging.enhanced_logger import get_logger
 
 logger = get_logger()
 
@@ -54,6 +59,11 @@ class PromptBuilder:
         self.include_datetime = True
         self.include_tools = True
         self.custom_instructions: Optional[str] = None
+        
+        # Enhanced prompt builder features
+        self.block_overrides: Dict[str, Dict[str, Any]] = {}
+        self.custom_blocks: List[Dict[str, Any]] = []
+        self.block_order: Optional[List[str]] = None
         
         # Block generators registry
         self._block_generators: Dict[str, Callable] = {}
@@ -202,6 +212,21 @@ class PromptBuilder:
         """Set whether to include tool information."""
         self.include_tools = include
         return self
+    
+    def set_block_overrides(self, overrides: Dict[str, Dict[str, Any]]) -> "PromptBuilder":
+        """Set block content overrides for modified blocks."""
+        self.block_overrides = overrides or {}
+        return self
+    
+    def set_custom_blocks(self, custom_blocks: List[Dict[str, Any]]) -> "PromptBuilder":
+        """Set custom user-created blocks."""
+        self.custom_blocks = custom_blocks or []
+        return self
+    
+    def set_block_order(self, block_order: List[str]) -> "PromptBuilder":
+        """Set explicit block ordering."""
+        self.block_order = block_order
+        return self
 
     def set_custom_instructions(self, instructions: Optional[str]) -> "PromptBuilder":
         """Set custom instructions."""
@@ -228,21 +253,66 @@ class PromptBuilder:
         prompt_parts = []
         blocks_used = []
         
-        # Get enabled blocks sorted by priority (higher priority first)
+        # Get enabled blocks
         enabled_blocks = [
             block for block in self.blocks.values() 
             if block.enabled
         ]
-        enabled_blocks.sort(key=lambda x: x.priority, reverse=True)
+        
+        # Apply custom blocks if provided
+        all_blocks = enabled_blocks.copy()
+        if self.custom_blocks:
+            for custom_block_data in self.custom_blocks:
+                # Create a PromptBlock from custom block data
+                from ..models.builder_models import PromptBlock, PromptBlockType, PromptBlockCategory
+                custom_block = PromptBlock(
+                    id=custom_block_data.get('id', f"custom_{len(all_blocks)}"),
+                    name=custom_block_data.get('name', 'Custom Block'),
+                    category=PromptBlockCategory.CORE,  # Default category
+                    block_type=PromptBlockType.STATIC,
+                    content=custom_block_data.get('content', ''),
+                    description=custom_block_data.get('description', ''),
+                    priority=custom_block_data.get('priority', 0),
+                    enabled=True
+                )
+                all_blocks.append(custom_block)
+        
+        # Apply block ordering if specified, otherwise use priority sorting
+        if self.block_order:
+            # Create a mapping for quick lookup
+            block_map = {block.id: block for block in all_blocks}
+            ordered_blocks = []
+            
+            # Add blocks in specified order
+            for block_id in self.block_order:
+                if block_id in block_map:
+                    ordered_blocks.append(block_map[block_id])
+            
+            # Add any remaining enabled blocks not in the order
+            ordered_block_ids = set(self.block_order)
+            for block in all_blocks:
+                if block.id not in ordered_block_ids:
+                    ordered_blocks.append(block)
+                    
+            all_blocks = ordered_blocks
+        else:
+            # Use default priority sorting (higher priority first)
+            all_blocks.sort(key=lambda x: x.priority, reverse=True)
         
         # Process each block
-        for block in enabled_blocks:
+        for block in all_blocks:
             try:
                 content = self._render_block(block)
                 if content:
-                    # Wrap content in XML tags with block ID for frontend parsing
-                    wrapped_content = f"<{block.id}>\n{content}\n</{block.id}>"
-                    prompt_parts.append(wrapped_content)
+                    # Only wrap content if it doesn't already have XML tags
+                    content_stripped = content.strip()
+                    if content_stripped.startswith(f"<{block.id}>") and content_stripped.endswith(f"</{block.id}>"):
+                        # Content already has proper XML tags, use as-is
+                        prompt_parts.append(content)
+                    else:
+                        # Wrap content in XML tags with block ID for frontend parsing
+                        wrapped_content = f"<{block.id}>\n{content}\n</{block.id}>"
+                        prompt_parts.append(wrapped_content)
                     blocks_used.append(block.id)
             except Exception as e:
                 logger.warning(f"Failed to render block '{block.id}': {e}")
@@ -305,8 +375,8 @@ class PromptBuilder:
             except Exception as e:
                 logger.warning(f"Failed to add tool information: {e}")
 
-        # Assemble final prompt
-        final_prompt = "\n".join(prompt_parts).strip()
+        # Assemble final prompt with proper spacing between sections
+        final_prompt = "\n\n".join(prompt_parts).strip()
         
         # Estimate tokens (rough approximation: 1 token ≈ 4 characters)
         estimated_tokens = len(final_prompt) // 4
@@ -318,9 +388,75 @@ class PromptBuilder:
             metadata={
                 "agent_name": self.agent_name,
                 "total_blocks": len(enabled_blocks),
-                "context_data_count": len(self.context_data)
+                "context_data_count": len(self.context_data),
+                "dynamic_sections": self._get_dynamic_sections_info(blocks_used, tool_manager),
+                "static_sections": self._get_static_sections_info(blocks_used),
+                "build_timestamp": datetime.now().isoformat()
             }
         )
+        
+    def _get_dynamic_sections_info(self, blocks_used: List[str], tool_manager: Any = None) -> Dict[str, Any]:
+        """Get information about dynamic sections that were included in the prompt."""
+        dynamic_info = {}
+        
+        # Check for dynamic blocks
+        for block_id in blocks_used:
+            if block_id in self.blocks:
+                block = self.blocks[block_id]
+                if block.block_type == PromptBlockType.DYNAMIC or block.generator:
+                    dynamic_info[block_id] = {
+                        "type": "generator_block",
+                        "generator": block.generator,
+                        "description": f"Dynamic content via {block.generator}()" if block.generator else "Dynamic block"
+                    }
+        
+        # Check for built-in dynamic sections
+        if "datetime_context" in blocks_used or self.include_datetime:
+            dynamic_info["datetime_context"] = {
+                "type": "built_in_dynamic",
+                "description": "Current date and time information",
+                "updates": "every_build"
+            }
+            
+        if "tools" in blocks_used or (self.include_tools and tool_manager):
+            tool_count = 0
+            if tool_manager and hasattr(tool_manager, 'list_tools'):
+                try:
+                    tools = tool_manager.list_tools(format="openai")
+                    tool_count = len(tools) if tools else 0
+                except Exception:
+                    pass
+                    
+            dynamic_info["tools"] = {
+                "type": "built_in_dynamic", 
+                "description": f"Available tools and their definitions ({tool_count} tools)",
+                "updates": "when_tools_change"
+            }
+            
+        if "custom_instructions" in blocks_used:
+            dynamic_info["custom_instructions"] = {
+                "type": "user_provided",
+                "description": "Custom instructions provided by user",
+                "updates": "when_user_modifies"
+            }
+        
+        return dynamic_info
+    
+    def _get_static_sections_info(self, blocks_used: List[str]) -> Dict[str, Any]:
+        """Get information about static sections that were included in the prompt."""
+        static_info = {}
+        
+        for block_id in blocks_used:
+            if block_id in self.blocks:
+                block = self.blocks[block_id]
+                if block.block_type == PromptBlockType.STATIC and not block.generator:
+                    static_info[block_id] = {
+                        "type": "static_block",
+                        "category": str(block.category),
+                        "description": block.description or f"{block.name} - static content"
+                    }
+        
+        return static_info
 
     def _render_block(self, block: PromptBlock) -> str:
         """
@@ -332,6 +468,15 @@ class PromptBuilder:
         Returns:
             Rendered content string
         """
+        # Check for block overrides first
+        if block.id in self.block_overrides:
+            override_data = self.block_overrides[block.id]
+            # If content is overridden, use the override
+            if 'content' in override_data:
+                return override_data['content'] or ""
+            # If name/description is overridden, we still use the original content logic
+            # but could extend this to modify the block object temporarily
+        
         if block.block_type == PromptBlockType.STATIC:
             return block.content or ""
         
@@ -401,13 +546,28 @@ class PromptBuilder:
         for block in self.blocks.values():
             # Generate preview
             preview = ""
+            sample_output = None
+            variability_description = None
+            context_dependencies = []
+            
             if block.content:
                 preview = block.content[:100] + "..." if len(block.content) > 100 else block.content
             elif block.generator:
                 preview = f"Dynamic content via {block.generator}()"
+                
+                # Analyze the generator function to understand its behavior
+                generator_info = self._analyze_generator_function(block.generator)
+                sample_output = generator_info.get("sample_output")
+                variability_description = generator_info.get("variability_description")
+                context_dependencies = generator_info.get("context_dependencies", [])
             
             # Remove XML tags from preview for cleaner display
             preview = re.sub(r'<[^>]+>', '', preview).strip()
+            
+            # Determine if block is truly dynamic
+            is_dynamic = (block.block_type == PromptBlockType.DYNAMIC or 
+                         block.generator is not None or 
+                         block.id in ['tools', 'datetime_context'])  # Special built-in dynamic blocks
             
             metadata.append(PromptBlockMetadata(
                 id=block.id,
@@ -418,7 +578,73 @@ class PromptBuilder:
                 block_type=block.block_type,
                 tags=block.tags,
                 configurable=block.block_type == PromptBlockType.DYNAMIC,
-                required_context=[]  # Could be enhanced to detect required context
+                required_context=[],  # Could be enhanced to detect required context
+                
+                # Enhanced dynamic/static information
+                is_dynamic=is_dynamic,
+                generator_function=block.generator,
+                context_dependencies=context_dependencies,
+                sample_output=sample_output,
+                variability_description=variability_description
             ))
         
-        return metadata 
+        return metadata
+        
+    def _analyze_generator_function(self, generator_name: str) -> Dict[str, Any]:
+        """
+        Analyze a generator function to understand its behavior and dependencies.
+        
+        Args:
+            generator_name: Name of the generator function
+            
+        Returns:
+            Dictionary with analysis results
+        """
+        analysis = {
+            "sample_output": None,
+            "variability_description": None,
+            "context_dependencies": []
+        }
+        
+        # Get the generator function
+        generator = self._block_generators.get(generator_name)
+        if not generator:
+            return analysis
+        
+        # Analyze specific known generators
+        if generator_name == "get_datetime_context":
+            analysis.update({
+                "sample_output": "Current date: 2024-01-15\nCurrent time: 14:30:22\nDay of week: Monday",
+                "variability_description": "Updates with current date and time every time the prompt is built",
+                "context_dependencies": ["system_time"]
+            })
+        elif generator_name == "get_examples_context":
+            analysis.update({
+                "sample_output": "Example 1:\nInput: query=calculate revenue\nOutput: Total revenue: $50,000",
+                "variability_description": "Content depends on examples provided during prompt assembly",
+                "context_dependencies": ["examples_list"]
+            })
+        elif generator_name == "get_custom_context":
+            analysis.update({
+                "sample_output": "User info:\n  name: John Doe\n  role: Account Manager",
+                "variability_description": "Content depends on additional context data provided",
+                "context_dependencies": ["additional_context", "user_data"]
+            })
+        elif generator_name == "get_background":
+            analysis.update({
+                "sample_output": "Developed by Syncly, Inc. and integrated into the Syncly platform",
+                "variability_description": "Can be customized with different company and platform information",
+                "context_dependencies": ["company_info", "platform_info"]
+            })
+        else:
+            # Generic analysis for unknown generators
+            try:
+                import inspect
+                sig = inspect.signature(generator)
+                params = list(sig.parameters.keys())
+                analysis["context_dependencies"] = params
+                analysis["variability_description"] = f"Dynamic content generated by {generator_name} function"
+            except Exception:
+                pass
+        
+        return analysis 
