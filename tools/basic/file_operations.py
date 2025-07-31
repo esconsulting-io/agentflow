@@ -9,6 +9,7 @@ import logging
 
 from framework.decorators import tool
 from framework.attachments import get_attachment_content
+from framework.services import ServiceRegistry
 
 # Setup logger for this module
 logger = logging.getLogger(__name__)

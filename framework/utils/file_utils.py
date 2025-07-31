@@ -32,6 +32,7 @@ except ImportError:
             super().__init__(detail)
 
 from framework.logging.enhanced_logger import get_logger
+from framework.services import ServiceRegistry
 
 logger = get_logger()
 
@@ -184,6 +185,26 @@ async def save_uploaded_files(files: List[UploadFile], kb_name: str) -> List[str
     
     for file in files:
         file_path = await save_uploaded_file(file, kb_dir)
+        
+        # Upload to S3 if available
+        if ServiceRegistry.has('s3_service'):
+            try:
+                s3_service = ServiceRegistry.get('s3_service')
+                s3_key = await s3_service.upload_file(
+                    str(file_path),
+                    "knowledge_bases",
+                    kb_name,
+                    file_path.name,
+                    metadata={
+                        "kb_name": kb_name,
+                        "original_name": file.filename,
+                        "file_type": "knowledge_base_source"
+                    }
+                )
+                logger.info(f"Uploaded knowledge base file to S3: {s3_key}")
+            except Exception as e:
+                logger.warning(f"Failed to upload knowledge base file to S3: {e}")
+        
         saved_files.append(str(file_path))
     
     return saved_files
@@ -202,7 +223,7 @@ def determine_source_type(file_paths: List[str]) -> str:
         return "file"
 
 
-def cleanup_kb_data(kb_name: str) -> None:
+async def cleanup_kb_data(kb_name: str) -> None:
     """Clean up all data associated with a knowledge base."""
     try:
         # Remove uploaded files directory
@@ -211,6 +232,21 @@ def cleanup_kb_data(kb_name: str) -> None:
         if kb_dir.exists():
             import shutil
             shutil.rmtree(kb_dir)
+        
+        # Clean up S3 files if available
+        if ServiceRegistry.has('s3_service'):
+            try:
+                s3_service = ServiceRegistry.get('s3_service')
+                prefix = f"knowledge_bases/{kb_name}/"
+                
+                # List and delete all files with this prefix
+                files = await s3_service.list_files(prefix=prefix)
+                for file_info in files:
+                    await s3_service.delete_file(file_info['key'])
+                
+                logger.info(f"Cleaned up {len(files)} S3 files for KB '{kb_name}'")
+            except Exception as e:
+                logger.warning(f"Error cleaning up S3 files for KB '{kb_name}': {e}")
         
         logger.debug(f"Cleaned up data for KB '{kb_name}'")
         

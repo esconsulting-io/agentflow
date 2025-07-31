@@ -553,7 +553,7 @@ async def delete_knowledge_base(
             del KnowledgeBase._name_to_id[kb.name]
         
         # Clean up files and data
-        cleanup_kb_data(kb.name)
+        await cleanup_kb_data(kb.name)
         
         logger.info(f"Deleted knowledge base '{id}'")
         return {"message": f"Knowledge base '{id}' deleted successfully"}

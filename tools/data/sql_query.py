@@ -15,6 +15,7 @@ import duckdb
 
 from framework.decorators import tool
 from framework.logging.enhanced_logger import get_logger
+from framework.services import ServiceRegistry
 from .load_data import get_duckdb_connection
 
 logger = get_logger()
@@ -32,10 +33,10 @@ def ensure_results_directory() -> str:
     return str(results_path)
 
 
-def save_query_result(df, query: str, format: str = "json") -> Optional[Dict[str, Any]]:
+async def save_query_result(df, query: str, format: str = "json") -> Optional[Dict[str, Any]]:
     """
     Save query results to file and return file info + summary.
-    Ready for S3/blob storage integration later.
+    Now includes S3 integration for cloud storage.
     """
     try:
         # Generate UUID for this result
@@ -51,6 +52,27 @@ def save_query_result(df, query: str, format: str = "json") -> Optional[Dict[str
         else:  # Default to CSV
             file_path = os.path.join(results_dir, f"{result_uuid}.csv") 
             df.to_csv(file_path, index=False)
+        
+        # Upload to S3 if available
+        s3_key = None
+        if ServiceRegistry.has('s3_service'):
+            try:
+                s3_service = ServiceRegistry.get('s3_service')
+                s3_key = await s3_service.upload_file(
+                    file_path,
+                    "query_results",
+                    f"{result_uuid}.{format}",
+                    metadata={
+                        "result_uuid": result_uuid,
+                        "query_hash": str(hash(query)),
+                        "format": format,
+                        "row_count": str(len(df)),
+                        "column_count": str(len(df.columns))
+                    }
+                )
+                logger.info(f"Uploaded query result to S3: {s3_key}")
+            except Exception as e:
+                logger.warning(f"Failed to upload query result to S3: {e}")
         
         # Generate summary for agent
         row_count = len(df)
@@ -77,7 +99,8 @@ def save_query_result(df, query: str, format: str = "json") -> Optional[Dict[str
             "file_path": file_path,
             "format": format,
             "size_bytes": os.path.getsize(file_path),
-            "created_at": time.time()
+            "created_at": time.time(),
+            "s3_key": s3_key  # Include S3 key if available
         }
         
         summary = {
@@ -108,7 +131,7 @@ def save_query_result(df, query: str, format: str = "json") -> Optional[Dict[str
     tags=["data", "sql", "duckdb", "query"],
     group="data_analysis"
 )
-def sql_query(query: str, limit: Optional[int] = 100, save_results: bool = True) -> Dict[str, Any]:
+async def sql_query(query: str, limit: Optional[int] = 100, save_results: bool = True) -> Dict[str, Any]:
     """
     Execute a SQL query on DuckDB tables.
     
@@ -206,7 +229,7 @@ def sql_query(query: str, limit: Optional[int] = 100, save_results: bool = True)
         summary_data = None
         
         if save_results:
-            result_info = save_query_result(result_df, query)
+            result_info = await save_query_result(result_df, query)
             if result_info:
                 file_uuid = result_info["file_info"]["uuid"]
                 summary_data = result_info["summary"]
