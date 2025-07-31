@@ -25,17 +25,16 @@ logger = get_logger()
 
 
 async def create_services() -> Dict[str, Any]:
-    """Create and register core services."""
-    if not settings or not settings.OPENAI_API_KEY:
-        logger.error("OpenAI API key not configured. Application cannot start LLM services.")
-        raise ValueError("OpenAI API key not configured. Please set OPENAI_API_KEY environment variable.")
+    """Create and register core services with support for multiple LLM providers."""
     
-    logger.debug("Creating core services: LLMService.")
-    openai_client = AsyncOpenAI(api_key=settings.OPENAI_API_KEY)
-    llm_service = OpenAICompletionService(client=openai_client)
+    # Get LLM provider configuration
+    llm_provider = os.getenv("LLM_PROVIDER", "openai").lower()
+    logger.info(f"Initializing LLM provider: {llm_provider}")
     
-    ServiceRegistry.register('llm_service', llm_service)
-    logger.debug("Core services registered in ServiceRegistry.")
+    if llm_provider == "litellm":
+        await _create_litellm_service()
+    else:
+        await _create_openai_service()
     
     # Initialize S3 service if credentials are available
     try:
@@ -53,7 +52,7 @@ async def create_services() -> Dict[str, Any]:
     logger.debug(f"MasterAgent '{MASTER_AGENT_NAME}' instance created.")
     
     services = {
-        "llm_service": llm_service,
+        "llm_service": ServiceRegistry.get('llm_service'),
         "master_agent": master_agent
     }
     
@@ -62,6 +61,98 @@ async def create_services() -> Dict[str, Any]:
         services["s3_service"] = s3_service
     
     return services
+
+
+async def _create_openai_service():
+    """Create and register OpenAI service."""
+    if not settings or not settings.OPENAI_API_KEY:
+        logger.error("OpenAI API key not configured. Application cannot start LLM services.")
+        raise ValueError("OpenAI API key not configured. Please set OPENAI_API_KEY environment variable.")
+    
+    logger.debug("Creating OpenAI LLM service.")
+    openai_client = AsyncOpenAI(api_key=settings.OPENAI_API_KEY)
+    llm_service = OpenAICompletionService(client=openai_client)
+    
+    ServiceRegistry.register('llm_service', llm_service)
+    logger.info("OpenAI LLM service registered in ServiceRegistry.")
+
+
+async def _create_litellm_service():
+    """Create and register LiteLLM service with multi-provider support."""
+    try:
+        from framework.llm.litellm_service import LiteLLMService
+    except ImportError:
+        logger.error("LiteLLM not installed. Run: pip install litellm")
+        raise ValueError("LiteLLM not installed. Please install with: pip install litellm")
+    
+    # Get LiteLLM configuration from environment variables
+    default_model = os.getenv("LITELLM_DEFAULT_MODEL", "openai/gpt-4o")
+    fallback_models = os.getenv("LITELLM_FALLBACK_MODELS", "").strip()
+    fallback_list = [model.strip() for model in fallback_models.split(",") if model.strip()] if fallback_models else []
+    
+    enable_fallbacks = os.getenv("LITELLM_ENABLE_FALLBACKS", "true").lower() == "true"
+    request_timeout = int(os.getenv("LITELLM_TIMEOUT", "60"))
+    
+    logger.debug(f"Creating LiteLLM service with model: {default_model}")
+    if fallback_list:
+        logger.debug(f"Fallback models: {fallback_list}")
+    
+    # Validate required API keys based on the models being used
+    _validate_litellm_api_keys(default_model, fallback_list)
+    
+    llm_service = LiteLLMService(
+        default_model=default_model,
+        fallback_models=fallback_list,
+        enable_fallbacks=enable_fallbacks,
+        request_timeout=request_timeout
+    )
+    
+    ServiceRegistry.register('llm_service', llm_service)
+    logger.info(f"LiteLLM service registered with model: {default_model}")
+
+
+def _validate_litellm_api_keys(default_model: str, fallback_models: list):
+    """Validate that required API keys are set for the configured models."""
+    all_models = [default_model] + fallback_models
+    required_keys = set()
+    
+    for model in all_models:
+        provider = model.split("/")[0].lower()
+        
+        if provider == "openai":
+            required_keys.add(("OPENAI_API_KEY", "OpenAI"))
+        elif provider == "anthropic":
+            required_keys.add(("ANTHROPIC_API_KEY", "Anthropic"))
+        elif provider == "google" or provider == "gemini":
+            required_keys.add(("GOOGLE_API_KEY", "Google"))
+        elif provider == "vertex_ai":
+            required_keys.add(("GOOGLE_APPLICATION_CREDENTIALS", "Google Vertex AI"))
+        elif provider == "azure":
+            required_keys.add(("AZURE_API_KEY", "Azure OpenAI"))
+            required_keys.add(("AZURE_API_BASE", "Azure OpenAI Base URL"))
+        elif provider == "bedrock":
+            required_keys.add(("AWS_ACCESS_KEY_ID", "AWS Bedrock"))
+            required_keys.add(("AWS_SECRET_ACCESS_KEY", "AWS Bedrock"))
+        elif provider == "cohere":
+            required_keys.add(("COHERE_API_KEY", "Cohere"))
+        elif provider == "together":
+            required_keys.add(("TOGETHER_API_KEY", "Together AI"))
+        elif provider == "groq":
+            required_keys.add(("GROQ_API_KEY", "Groq"))
+        elif provider == "ollama":
+            # Ollama typically runs locally without API key
+            pass
+        
+        # Add more providers as needed
+    
+    missing_keys = []
+    for key, provider_name in required_keys:
+        if not os.getenv(key):
+            missing_keys.append(f"{key} (for {provider_name})")
+    
+    if missing_keys:
+        logger.warning(f"Missing API keys for LiteLLM providers: {', '.join(missing_keys)}")
+        logger.warning("Some models may not work without proper API keys.")
 
 
 def load_modules(package_name: str, recursive: bool = True) -> None:
@@ -98,7 +189,41 @@ def load_modules(package_name: str, recursive: bool = True) -> None:
     except ImportError:
         logger.warning(f"Package {package_name} not found for module loading.")
     except Exception as e:
-        logger.error(f"Error loading package {package_name}: {e}", exc_info=True)
+        logger.error(f"Error loading modules from package {package_name}: {e}", exc_info=True)
+
+
+async def startup_sequence() -> Dict[str, Any]:
+    """Complete startup sequence for the application."""
+    logger.info("🚀 Starting AgentFlow application...")
+    
+    # Load all modules to trigger decorators
+    logger.info("📦 Loading agent and tool modules...")
+    load_modules("agents", recursive=True)
+    load_modules("tools", recursive=True)
+    
+    # Create and register services
+    logger.info("🔧 Creating core services...")
+    services = await create_services()
+    
+    logger.info("✅ AgentFlow startup completed successfully!")
+    return services
+
+
+# Optional: Function to switch LLM provider at runtime
+async def switch_llm_provider(provider: str, **kwargs):
+    """Switch LLM provider at runtime (useful for testing)."""
+    current_service = ServiceRegistry.get('llm_service', raise_if_missing=False)
+    if current_service:
+        logger.info(f"Switching from current LLM service to: {provider}")
+    
+    if provider.lower() == "openai":
+        await _create_openai_service()
+    elif provider.lower() == "litellm":
+        await _create_litellm_service()
+    else:
+        raise ValueError(f"Unsupported LLM provider: {provider}")
+    
+    logger.info(f"Successfully switched to {provider} LLM service")
 
 
 def process_deferred_registrations(services: Dict[str, Any], agent_registry, skip_sub_agent_registration: bool = False) -> None:

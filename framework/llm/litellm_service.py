@@ -1,0 +1,320 @@
+"""
+LiteLLM Service Implementation
+
+Drop-in replacement for OpenAICompletionService that supports 100+ LLM providers
+while maintaining the exact same interface and features.
+"""
+
+from __future__ import annotations
+import asyncio
+import os
+from typing import Optional, Dict, Any, List
+
+import litellm
+from litellm import acompletion, completion
+
+from framework.models.core_models import LLMParams
+from framework.logging.enhanced_logger import get_logger
+from .llm_service import LLMService
+from .token_counter import TokenCounter, default_token_counter
+from .cost_calculator import CostCalculator, default_cost_calculator
+
+logger = get_logger()
+
+
+class LiteLLMService:
+    """
+    LiteLLM service implementation supporting 100+ LLM providers.
+    
+    Drop-in replacement for OpenAICompletionService with multi-provider support:
+    - OpenAI: openai/gpt-4o, openai/gpt-3.5-turbo
+    - Anthropic: anthropic/claude-3-5-sonnet-20241022
+    - Google: vertex_ai/gemini-pro, gemini/gemini-pro
+    - Azure: azure/gpt-4
+    - AWS Bedrock: bedrock/anthropic.claude-v2
+    - Ollama: ollama/llama2, ollama/codellama
+    - And many more...
+    """
+    
+    def __init__(
+        self,
+        default_model: str = "openai/gpt-4o",
+        retry_attempts: int = 3,
+        retry_multiplier: int = 1,
+        retry_min: int = 1,
+        retry_max: int = 10,
+        # Existing features from OpenAICompletionService
+        enable_token_counting: bool = True,
+        enable_cost_tracking: bool = True,
+        token_counter: Optional[TokenCounter] = None,
+        cost_calculator: Optional[CostCalculator] = None,
+        # LiteLLM specific features
+        fallback_models: Optional[List[str]] = None,
+        request_timeout: int = 60,
+        enable_fallbacks: bool = True
+    ):
+        """
+        Initialize LiteLLM service.
+        
+        Args:
+            default_model: Default model to use (e.g., "openai/gpt-4o")
+            fallback_models: List of fallback models if primary fails
+            enable_fallbacks: Whether to enable automatic fallbacks
+            Other args: Same as OpenAICompletionService for compatibility
+        """
+        self.default_model = default_model
+        self.fallback_models = fallback_models or []
+        self.enable_fallbacks = enable_fallbacks
+        self.request_timeout = request_timeout
+        
+        # Configure LiteLLM settings
+        litellm.num_retries = retry_attempts
+        litellm.request_timeout = request_timeout
+        
+        # Configure fallbacks if enabled
+        if self.enable_fallbacks and self.fallback_models:
+            litellm.set_verbose = False  # Reduce noise in logs
+        
+        # Token counting and cost tracking (same as OpenAI service)
+        self.enable_token_counting = enable_token_counting
+        self.enable_cost_tracking = enable_cost_tracking
+        self.token_counter = token_counter or default_token_counter
+        self.cost_calculator = cost_calculator or default_cost_calculator
+        
+        # Statistics tracking
+        self.total_requests = 0
+        self.total_tokens = 0
+        self.total_cost = 0.0
+        
+        logger.info(f"LiteLLMService initialized with model: {default_model}")
+        if self.fallback_models:
+            logger.info(f"Fallback models configured: {self.fallback_models}")
+    
+    def _prepare_llm_params(
+        self,
+        messages: list[dict],
+        model: str,
+        temperature: float,
+        stream: bool,
+        tools: Optional[list[dict]] = None,
+        tool_choice: str = "auto",
+        response_format: Optional[Dict[str, str]] = None,
+    ) -> LLMParams:
+        """Prepare parameters for LLM request (same interface as OpenAI service)."""
+        return LLMParams(
+            model=model,
+            temperature=temperature,
+            messages=messages,
+            stream=stream,
+            tools=tools,
+            tool_choice=tool_choice,
+            response_format=response_format,
+        )
+    
+    def _calculate_usage_metrics(
+        self, 
+        messages: list, 
+        response_tokens: int, 
+        model: str
+    ) -> Dict[str, Any]:
+        """Calculate token usage and cost metrics (same as OpenAI service)."""
+        metrics = {
+            "input_tokens": 0,
+            "output_tokens": response_tokens,
+            "total_tokens": response_tokens,
+            "cost": 0.0,
+            "model": model
+        }
+        
+        if self.enable_token_counting:
+            input_tokens = self.token_counter.count_message_tokens(messages, model)
+            metrics["input_tokens"] = input_tokens
+            metrics["total_tokens"] = input_tokens + response_tokens
+            
+            if self.enable_cost_tracking:
+                cost = self.cost_calculator.calculate_cost(input_tokens, response_tokens, model)
+                metrics["cost"] = cost
+                
+                # Update running totals
+                self.total_tokens += metrics["total_tokens"]
+                self.total_cost += cost
+        
+        self.total_requests += 1
+        return metrics
+    
+    def get_usage_stats(self) -> Dict[str, Any]:
+        """Get usage statistics for this service instance."""
+        return {
+            "total_requests": self.total_requests,
+            "total_tokens": self.total_tokens,
+            "total_cost": self.total_cost,
+            "avg_tokens_per_request": self.total_tokens / self.total_requests if self.total_requests > 0 else 0,
+            "avg_cost_per_request": self.total_cost / self.total_requests if self.total_requests > 0 else 0.0,
+            "token_counting_enabled": self.enable_token_counting,
+            "cost_tracking_enabled": self.enable_cost_tracking,
+            "default_model": self.default_model,
+            "fallback_models": self.fallback_models
+        }
+    
+    def reset_usage_stats(self):
+        """Reset usage statistics."""
+        self.total_requests = 0
+        self.total_tokens = 0
+        self.total_cost = 0.0
+        logger.info("LiteLLM usage statistics reset")
+    
+    async def _wrap_stream_with_metrics(self, stream_generator, messages, model, context):
+        """Wrap streaming response to calculate metrics (same as OpenAI service)."""
+        output_tokens = 0
+        input_tokens_added = False
+        
+        # Calculate input tokens once
+        if self.enable_token_counting:
+            input_tokens = self.token_counter.count_message_tokens(messages, model)
+        else:
+            input_tokens = 0
+        
+        # Wrap the generator to count tokens and add metrics incrementally
+        async for chunk in stream_generator:
+            yield chunk
+            
+            # Add input tokens on first chunk (only once)
+            if not input_tokens_added and self.enable_token_counting and input_tokens > 0:
+                if self.enable_cost_tracking:
+                    input_cost = self.cost_calculator.calculate_cost(input_tokens, 0, model)
+                    context.add_llm_metrics(input_tokens, 0, input_cost, model)
+                else:
+                    context.add_llm_metrics(input_tokens, 0, 0.0, model)
+                input_tokens_added = True
+            
+            # Count tokens in the chunk and update context immediately
+            if hasattr(chunk, 'choices') and chunk.choices and self.enable_token_counting:
+                choice = chunk.choices[0]
+                if hasattr(choice, 'delta') and choice.delta and hasattr(choice.delta, 'content') and choice.delta.content:
+                    # Estimate tokens from content (for streaming we can't get exact count)
+                    token_count = self.token_counter.count_tokens(choice.delta.content, model)
+                    output_tokens += token_count
+                    
+                    # Add incremental output metrics to context immediately
+                    if self.enable_cost_tracking:
+                        # Calculate incremental cost for this chunk
+                        incremental_cost = self.cost_calculator.calculate_cost(0, token_count, model)
+                        context.add_llm_metrics(0, token_count, incremental_cost, model)
+                    else:
+                        context.add_llm_metrics(0, token_count, 0.0, model)
+    
+    async def create_chat_completion(
+        self,
+        messages: list[dict],
+        model: str,
+        temperature: float,
+        stream: bool = True,
+        tools: Optional[list[dict]] = None,
+        tool_choice: str = "auto",
+        response_format: Optional[Dict[str, str]] = None,
+        context: Optional[Any] = None,
+    ) -> Any:
+        """
+        Create chat completions using LiteLLM (supports 100+ providers).
+        
+        Maintains exact same interface as OpenAICompletionService for drop-in replacement.
+        """
+        # Use provided model or fall back to default
+        target_model = model or self.default_model
+        
+        # Prepare parameters (same interface as OpenAI service)
+        params = self._prepare_llm_params(
+            messages=messages,
+            model=target_model,
+            temperature=temperature,
+            stream=stream,
+            tools=tools,
+            tool_choice=tool_choice,
+            response_format=response_format,
+        )
+        
+        # Convert to LiteLLM parameters
+        litellm_params = {
+            "model": target_model,
+            "messages": messages,
+            "temperature": temperature,
+            "stream": stream,
+        }
+        
+        # Add optional parameters
+        if tools:
+            litellm_params["tools"] = tools
+            if tool_choice and tool_choice != "auto":
+                litellm_params["tool_choice"] = tool_choice
+        
+        if response_format:
+            litellm_params["response_format"] = response_format
+        
+        operation_type = "stream" if stream else "completion"
+        logger.debug(f"Creating {operation_type} with LiteLLM model '{target_model}' and temperature {temperature}")
+        
+        try:
+            # Create models list for fallbacks
+            models = [target_model] + self.fallback_models if self.enable_fallbacks else [target_model]
+            
+            if stream:
+                # For streaming, use acompletion
+                result = await acompletion(**litellm_params)
+            else:
+                # For non-streaming, use acompletion without stream
+                result = await acompletion(**litellm_params)
+            
+            logger.debug(f"Successfully created {operation_type} with LiteLLM")
+            
+            # Add metrics to context if available (same as OpenAI service)
+            if context and hasattr(context, 'add_llm_metrics'):
+                if stream:
+                    # For streaming, we need to wrap the result to count tokens
+                    return self._wrap_stream_with_metrics(result, messages, target_model, context)
+                else:
+                    # For non-streaming, calculate metrics immediately
+                    if hasattr(result, 'usage') and result.usage:
+                        input_tokens = result.usage.prompt_tokens
+                        output_tokens = result.usage.completion_tokens
+                        cost = self.cost_calculator.calculate_cost(input_tokens, output_tokens, target_model)
+                        context.add_llm_metrics(input_tokens, output_tokens, cost, target_model)
+            
+            return result
+            
+        except Exception as e:
+            logger.error(f"LiteLLM {operation_type} failed with model '{target_model}': {e}")
+            
+            # Try fallback models if enabled
+            if self.enable_fallbacks and self.fallback_models:
+                for fallback_model in self.fallback_models:
+                    try:
+                        logger.info(f"Trying fallback model: {fallback_model}")
+                        fallback_params = litellm_params.copy()
+                        fallback_params["model"] = fallback_model
+                        
+                        if stream:
+                            result = await acompletion(**fallback_params)
+                        else:
+                            result = await acompletion(**fallback_params)
+                        
+                        logger.info(f"Fallback successful with model: {fallback_model}")
+                        
+                        # Add metrics with fallback model
+                        if context and hasattr(context, 'add_llm_metrics'):
+                            if stream:
+                                return self._wrap_stream_with_metrics(result, messages, fallback_model, context)
+                            else:
+                                if hasattr(result, 'usage') and result.usage:
+                                    input_tokens = result.usage.prompt_tokens
+                                    output_tokens = result.usage.completion_tokens
+                                    cost = self.cost_calculator.calculate_cost(input_tokens, output_tokens, fallback_model)
+                                    context.add_llm_metrics(input_tokens, output_tokens, cost, fallback_model)
+                        
+                        return result
+                        
+                    except Exception as fallback_error:
+                        logger.warning(f"Fallback model '{fallback_model}' also failed: {fallback_error}")
+                        continue
+            
+            # If all models failed, raise the original error
+            raise e 
