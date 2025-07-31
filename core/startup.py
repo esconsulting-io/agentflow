@@ -37,15 +37,31 @@ async def create_services() -> Dict[str, Any]:
     ServiceRegistry.register('llm_service', llm_service)
     logger.debug("Core services registered in ServiceRegistry.")
     
+    # Initialize S3 service if credentials are available
+    try:
+        from framework.services.s3_service import get_s3_service
+        s3_service = get_s3_service()
+        ServiceRegistry.register('s3_service', s3_service)
+        logger.info("S3Service successfully initialized and registered.")
+    except Exception as e:
+        logger.warning(f"S3Service not available: {e}. File operations will use local storage only.")
+        s3_service = None
+    
     # Create master agent with minimal setup
     master_agent = MasterAgent(name=MASTER_AGENT_NAME)
     
     logger.debug(f"MasterAgent '{MASTER_AGENT_NAME}' instance created.")
     
-    return {
+    services = {
         "llm_service": llm_service,
         "master_agent": master_agent
     }
+    
+    # Add S3 service if available
+    if s3_service:
+        services["s3_service"] = s3_service
+    
+    return services
 
 
 def load_modules(package_name: str, recursive: bool = True) -> None:

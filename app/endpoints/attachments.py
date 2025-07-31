@@ -345,7 +345,7 @@ async def delete_attachment_endpoint(
             raise HTTPException(status_code=403, detail="Attachment belongs to different agent")
         
         # Delete the attachment
-        success = delete_attachment(file_id)
+        success = await delete_attachment(file_id)
         
         if not success:
             raise HTTPException(status_code=500, detail="Failed to delete attachment")
@@ -434,31 +434,49 @@ async def download_attachment(
         if metadata["agent_id"] != agent_id:
             raise HTTPException(status_code=403, detail="Attachment belongs to different agent")
         
-        # Find the original file path
-        # The file should be stored in uploads/attachments/{agent_id}_{conversation_id}/
-        conversation_id = metadata.get("conversation_id", "unknown")
-        upload_dir = f"uploads/attachments/{agent_id}_{conversation_id}"
+        # Try to find local file first
+        file_path = metadata.get("file_path")
+        local_file_found = file_path and os.path.exists(file_path)
         
-        # Look for files that match the original name pattern
-        import glob
-        pattern = os.path.join(upload_dir, f"*{metadata['original_name']}")
-        matching_files = glob.glob(pattern)
+        if not local_file_found:
+            # Look for files that match the original name pattern as fallback
+            conversation_id = metadata.get("conversation_id", "unknown")
+            upload_dir = f"uploads/attachments/{agent_id}_{conversation_id}"
+            
+            import glob
+            pattern = os.path.join(upload_dir, f"*{metadata['original_name']}")
+            matching_files = glob.glob(pattern)
+            
+            if matching_files and os.path.exists(matching_files[0]):
+                file_path = matching_files[0]
+                local_file_found = True
         
-        if not matching_files:
-            raise HTTPException(status_code=404, detail="Original file not found on disk")
+        if local_file_found:
+            logger.info(f"Downloading attachment {file_id} from local file: {file_path}")
+            return FileResponse(
+                path=file_path,
+                filename=metadata["original_name"],
+                media_type='application/octet-stream'
+            )
         
-        file_path = matching_files[0]  # Use the first match
+        # Try S3 if local file not found
+        s3_key = metadata.get("s3_key")
+        if s3_key and ServiceRegistry.has('s3_service'):
+            try:
+                from framework.services import ServiceRegistry
+                s3_service = ServiceRegistry.get('s3_service')
+                
+                # Generate presigned URL for direct download
+                presigned_url = s3_service.generate_presigned_url(s3_key, expiration=300)  # 5 minutes
+                
+                from fastapi.responses import RedirectResponse
+                logger.info(f"Redirecting download for attachment {file_id} to S3: {s3_key}")
+                return RedirectResponse(url=presigned_url)
+                
+            except Exception as e:
+                logger.error(f"Error generating S3 download URL: {e}")
         
-        if not os.path.exists(file_path):
-            raise HTTPException(status_code=404, detail="Original file not found on disk")
-        
-        logger.info(f"Downloading attachment {file_id} from {file_path}")
-        
-        return FileResponse(
-            path=file_path,
-            filename=metadata["original_name"],
-            media_type='application/octet-stream'
-        )
+        raise HTTPException(status_code=404, detail="Original file not found in local storage or S3")
         
     except HTTPException:
         raise
@@ -711,7 +729,7 @@ async def delete_universal_attachment(
             raise HTTPException(status_code=404, detail=f"Attachment not found: {file_id}")
         
         # Delete the attachment (universal - no agent validation)
-        success = delete_attachment(file_id)
+        success = await delete_attachment(file_id)
         
         if not success:
             raise HTTPException(status_code=500, detail="Failed to delete attachment")
@@ -744,37 +762,58 @@ async def download_universal_attachment(
         
         metadata = file_content["metadata"]
         
-        # Handle both universal and agent-specific file storage
-        conversation_id = metadata.get("conversation_id", "unknown")
-        agent_id = metadata.get("agent_id", "unknown")
+        # Try to find local file first
+        file_path = metadata.get("file_path")
+        local_file_found = file_path and os.path.exists(file_path)
         
-        # Try universal path first, then agent-specific paths
-        possible_dirs = [
-            f"uploads/attachments/universal/{conversation_id}",
-            f"uploads/attachments/{agent_id}_{conversation_id}"
-        ]
-        
-        file_path = None
-        for upload_dir in possible_dirs:
-            # Look for files that match the original name pattern
-            import glob
-            pattern = os.path.join(upload_dir, f"*{metadata['original_name']}")
-            matching_files = glob.glob(pattern)
+        if not local_file_found:
+            # Handle both universal and agent-specific file storage as fallback
+            conversation_id = metadata.get("conversation_id", "unknown")
+            agent_id = metadata.get("agent_id", "unknown")
             
-            if matching_files and os.path.exists(matching_files[0]):
-                file_path = matching_files[0]
-                break
+            # Try universal path first, then agent-specific paths
+            possible_dirs = [
+                f"uploads/attachments/universal/{conversation_id}",
+                f"uploads/attachments/{agent_id}_{conversation_id}"
+            ]
+            
+            for upload_dir in possible_dirs:
+                # Look for files that match the original name pattern
+                import glob
+                pattern = os.path.join(upload_dir, f"*{metadata['original_name']}")
+                matching_files = glob.glob(pattern)
+                
+                if matching_files and os.path.exists(matching_files[0]):
+                    file_path = matching_files[0]
+                    local_file_found = True
+                    break
         
-        if not file_path:
-            raise HTTPException(status_code=404, detail="Original file not found on disk")
+        if local_file_found:
+            logger.info(f"Downloading universal attachment {file_id} from local file: {file_path}")
+            return FileResponse(
+                path=file_path,
+                filename=metadata["original_name"],
+                media_type='application/octet-stream'
+            )
         
-        logger.info(f"Downloading universal attachment {file_id} from {file_path}")
+        # Try S3 if local file not found
+        s3_key = metadata.get("s3_key")
+        if s3_key and ServiceRegistry.has('s3_service'):
+            try:
+                from framework.services import ServiceRegistry
+                s3_service = ServiceRegistry.get('s3_service')
+                
+                # Generate presigned URL for direct download
+                presigned_url = s3_service.generate_presigned_url(s3_key, expiration=300)  # 5 minutes
+                
+                from fastapi.responses import RedirectResponse
+                logger.info(f"Redirecting universal download for attachment {file_id} to S3: {s3_key}")
+                return RedirectResponse(url=presigned_url)
+                
+            except Exception as e:
+                logger.error(f"Error generating S3 download URL: {e}")
         
-        return FileResponse(
-            path=file_path,
-            filename=metadata["original_name"],
-            media_type='application/octet-stream'
-        )
+        raise HTTPException(status_code=404, detail="Original file not found in local storage or S3")
         
     except HTTPException:
         raise

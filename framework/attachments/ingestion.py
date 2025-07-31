@@ -14,6 +14,7 @@ from pathlib import Path
 from framework.models.enums import FileType
 from framework.logging.enhanced_logger import get_logger
 from framework.llm.token_counter import default_token_counter
+from framework.services import ServiceRegistry
 from .parsers import get_parser
 
 logger = get_logger()
@@ -127,6 +128,45 @@ async def ingest_file(
         # Generate unique file ID
         file_id = str(uuid.uuid4())
         
+        # Upload to S3 if available
+        s3_key = None
+        try:
+            if ServiceRegistry.has('s3_service'):
+                s3_service = ServiceRegistry.get('s3_service')
+                
+                # Determine S3 path structure
+                if agent_id == "universal":
+                    s3_key = await s3_service.upload_file(
+                        file_path,
+                        "attachments",
+                        "universal",
+                        conversation_id,
+                        f"{file_id}_{original_filename}",
+                        metadata={
+                            "file_id": file_id,
+                            "agent_id": agent_id,
+                            "conversation_id": conversation_id,
+                            "original_name": original_filename
+                        }
+                    )
+                else:
+                    s3_key = await s3_service.upload_file(
+                        file_path,
+                        "attachments",
+                        f"{agent_id}_{conversation_id}",
+                        f"{file_id}_{original_filename}",
+                        metadata={
+                            "file_id": file_id,
+                            "agent_id": agent_id,
+                            "conversation_id": conversation_id,
+                            "original_name": original_filename
+                        }
+                    )
+                
+                logger.info(f"Uploaded file to S3: {s3_key}")
+        except Exception as e:
+            logger.warning(f"Failed to upload to S3, keeping local file: {e}")
+
         # Create file metadata
         metadata = {
             "file_id": file_id,
@@ -138,7 +178,8 @@ async def ingest_file(
             "uploaded_at": datetime.utcnow().isoformat(),
             "estimated_tokens": estimated_tokens,
             "summary": parsed_content["summary"],
-            "file_path": file_path  # Store for retrieval
+            "file_path": file_path,  # Keep local path for backward compatibility
+            "s3_key": s3_key  # Store S3 key if available
         }
         
         # Store metadata
@@ -186,22 +227,51 @@ async def get_attachment_content(file_id: str) -> Optional[Dict[str, Any]]:
         return None
     
     file_path = metadata.get("file_path")
-    if not file_path or not os.path.exists(file_path):
-        logger.warning(f"File not found for attachment {file_id}: {file_path}")
-        return None
+    s3_key = metadata.get("s3_key")
     
-    try:
-        # Re-parse the file to get current content
-        parser = get_parser(file_path)
-        content = await parser.parse(file_path)
-        
-        return {
-            "metadata": metadata,
-            "content": content
-        }
-    except Exception as e:
-        logger.error(f"Error reading attachment content {file_id}: {e}")
-        return None
+    # Try local file first
+    if file_path and os.path.exists(file_path):
+        try:
+            # Re-parse the file to get current content
+            parser = get_parser(file_path)
+            content = await parser.parse(file_path)
+            
+            return {
+                "metadata": metadata,
+                "content": content
+            }
+        except Exception as e:
+            logger.warning(f"Error reading local file for attachment {file_id}: {e}")
+    
+    # Try S3 if local file not available and S3 key exists
+    if s3_key and ServiceRegistry.has('s3_service'):
+        try:
+            s3_service = ServiceRegistry.get('s3_service')
+            
+            # Download file from S3 to temp location
+            temp_file_path = await s3_service.download_file(s3_key)
+            
+            # Parse the downloaded file
+            parser = get_parser(temp_file_path)
+            content = await parser.parse(temp_file_path)
+            
+            logger.info(f"Successfully retrieved attachment {file_id} from S3")
+            
+            # Clean up temp file
+            try:
+                os.remove(temp_file_path)
+            except Exception:
+                pass  # Don't fail if cleanup fails
+            
+            return {
+                "metadata": metadata,
+                "content": content
+            }
+        except Exception as e:
+            logger.error(f"Error reading attachment from S3 {file_id}: {e}")
+    
+    logger.warning(f"File not found for attachment {file_id} in local storage or S3")
+    return None
 
 
 def search_attachment_files(
@@ -256,7 +326,7 @@ def search_attachment_files(
     return filtered[:limit]
 
 
-def delete_attachment(file_id: str) -> bool:
+async def delete_attachment(file_id: str) -> bool:
     """
     Delete an attachment and its metadata.
     
@@ -268,11 +338,21 @@ def delete_attachment(file_id: str) -> bool:
         return False
     
     try:
-        # Delete file if it exists
+        # Delete local file if it exists
         file_path = metadata.get("file_path")
         if file_path and os.path.exists(file_path):
             os.remove(file_path)
-            logger.debug(f"Deleted file: {file_path}")
+            logger.debug(f"Deleted local file: {file_path}")
+        
+        # Delete from S3 if S3 key exists
+        s3_key = metadata.get("s3_key")
+        if s3_key and ServiceRegistry.has('s3_service'):
+            try:
+                s3_service = ServiceRegistry.get('s3_service')
+                await s3_service.delete_file(s3_key)
+                logger.debug(f"Deleted S3 file: {s3_key}")
+            except Exception as e:
+                logger.warning(f"Failed to delete from S3: {e}")
         
         # Remove from metadata
         all_metadata = load_metadata()
