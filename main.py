@@ -58,7 +58,8 @@ try:
         attachments_router,
         universal_attachments_router,
         prompts_router,
-        tracked_data_points_router
+        tracked_data_points_router,
+        s3_management_router
     )
 except ImportError:
     # For testing when run as standalone script, try relative import
@@ -78,7 +79,8 @@ except ImportError:
             attachments_router,
             universal_attachments_router,
             prompts_router,
-            tracked_data_points_router
+            tracked_data_points_router,
+            s3_management_router
         )
     except ImportError:
         management_router = None
@@ -90,6 +92,7 @@ except ImportError:
         universal_attachments_router = None
         prompts_router = None
         tracked_data_points_router = None
+        s3_management_router = None
 
 # Import enhanced documentation
 try:
@@ -547,8 +550,10 @@ if universal_attachments_router:
     app.include_router(universal_attachments_router)
 if prompts_router:
     app.include_router(prompts_router)
-if tracked_data_points_router:
-    app.include_router(tracked_data_points_router)
+    if tracked_data_points_router:
+        app.include_router(tracked_data_points_router)
+    if s3_management_router:
+        app.include_router(s3_management_router)
 
 # Set the agent registry reference for endpoints
 try:

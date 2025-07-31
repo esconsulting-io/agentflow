@@ -15,6 +15,7 @@ from framework.utils.file_utils import (
     determine_source_type, cleanup_kb_data, SUPPORTED_FILE_TYPES,
     MAX_FILE_SIZE, MAX_TOTAL_SIZE
 )
+from framework.services import ServiceRegistry
 
 logger = get_logger()
 
@@ -35,6 +36,8 @@ class FileInfo(BaseModel):
     chunk_count: Optional[int] = None
     last_modified: str
     processing_status: str
+    s3_status: str = "unknown"  # "uploaded", "local_only", "unknown"
+    s3_key: Optional[str] = None
 
 
 class SearchRequest(BaseModel):
@@ -236,6 +239,27 @@ async def list_kb_files(id: str = Path(...)):
         for file_path in kb.source_paths:
             try:
                 file_info = await get_file_metadata(file_path)
+                
+                # Check S3 status
+                s3_status = "local_only"
+                s3_key = None
+                
+                if ServiceRegistry.has('s3_service'):
+                    try:
+                        s3_service = ServiceRegistry.get('s3_service')
+                        # Try to find corresponding S3 file
+                        from pathlib import Path as PathLibPath
+                        filename = PathLibPath(file_path).name
+                        potential_s3_key = f"knowledge_bases/{kb.name}/{filename}"
+                        
+                        if await s3_service.file_exists(potential_s3_key):
+                            s3_status = "uploaded"
+                            s3_key = potential_s3_key
+                    except Exception:
+                        s3_status = "unknown"
+                else:
+                    s3_status = "s3_not_available"
+                
                 files_data.append(FileInfo(
                     filename=file_info["filename"],
                     filepath=file_info["filepath"],
@@ -244,7 +268,9 @@ async def list_kb_files(id: str = Path(...)):
                     file_type=file_info["file_type"],
                     chunk_count=file_info.get("chunk_count"),
                     last_modified=file_info["last_modified"],
-                    processing_status=file_info.get("processing_status", "unknown")
+                    processing_status=file_info.get("processing_status", "unknown"),
+                    s3_status=s3_status,
+                    s3_key=s3_key
                 ))
             except Exception as e:
                 logger.warning(f"Could not get file info for '{file_path}': {e}")
