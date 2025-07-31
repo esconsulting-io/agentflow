@@ -139,6 +139,10 @@ def _validate_litellm_api_keys(default_model: str, fallback_models: list):
             required_keys.add(("TOGETHER_API_KEY", "Together AI"))
         elif provider == "groq":
             required_keys.add(("GROQ_API_KEY", "Groq"))
+        elif provider == "xai":
+            # Support both XAI_API_KEY and GROK_API_KEY for flexibility
+            if not (os.getenv("XAI_API_KEY") or os.getenv("GROK_API_KEY")):
+                required_keys.add(("XAI_API_KEY", "XAI Grok"))
         elif provider == "ollama":
             # Ollama typically runs locally without API key
             pass

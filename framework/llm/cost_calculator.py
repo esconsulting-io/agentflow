@@ -38,8 +38,29 @@ MODEL_PRICING: Dict[str, ModelPricing] = {
     "claude-3-haiku": ModelPricing(0.00025, 0.00125),
     "claude-3-5-sonnet": ModelPricing(0.003, 0.015),
     
+    # XAI Grok family (estimated pricing - update with actual when available)
+    "grok-beta": ModelPricing(0.005, 0.015),  # Similar to GPT-4o pricing
+    "grok-2": ModelPricing(0.004, 0.012),
+    "grok-3": ModelPricing(0.008, 0.024),     # Assumed higher for newer model
+    "grok-4": ModelPricing(0.010, 0.030),    # Premium pricing for latest
+    
+    # LiteLLM format pricing (provider/model)
+    "openai/gpt-4o": ModelPricing(0.005, 0.015),
+    "openai/gpt-4o-mini": ModelPricing(0.00015, 0.0006),
+    "openai/gpt-4": ModelPricing(0.03, 0.06),
+    "openai/gpt-3.5-turbo": ModelPricing(0.001, 0.002),
+    
+    "xai/grok-beta": ModelPricing(0.005, 0.015),
+    "xai/grok-2": ModelPricing(0.004, 0.012),
+    "xai/grok-3": ModelPricing(0.008, 0.024),
+    "xai/grok-4": ModelPricing(0.010, 0.030),
+    
+    "anthropic/claude-3-5-sonnet-20241022": ModelPricing(0.003, 0.015),
+    "anthropic/claude-3-opus-20240229": ModelPricing(0.015, 0.075),
+    "anthropic/claude-3-haiku-20240307": ModelPricing(0.00025, 0.00125),
+    
     # Other models can be added here
-    # Google, Cohere, etc.
+    # Google, Groq, etc.
 }
 
 class CostCalculator:

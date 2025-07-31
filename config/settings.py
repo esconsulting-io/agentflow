@@ -6,7 +6,8 @@ Constants are defined BEFORE imports to avoid circular dependencies.
 from typing import Dict, Any, Optional, List
 
 # ============ CORE LLM DEFAULTS ============
-DEFAULT_AGENT_LLM_MODEL = "gpt-4o"
+# Using LiteLLM format for multi-provider support
+DEFAULT_AGENT_LLM_MODEL = "openai/gpt-4o"
 DEFAULT_AGENT_LLM_TEMPERATURE = 0.1
 DEFAULT_AGENT_MAX_TOKENS = 2048
 
@@ -27,18 +28,18 @@ DEFAULT_ENABLE_REFLECTION = False
 # ============ CAPABILITY-SPECIFIC CONFIGURATIONS ============
 
 # Reflection Configuration
-DEFAULT_REFLECTION_LLM_MODEL = "gpt-4o"
+DEFAULT_REFLECTION_LLM_MODEL = "openai/gpt-4o"
 DEFAULT_REFLECTION_LLM_TEMPERATURE = 0.0
 DEFAULT_REFLECTION_MAX_TOKENS = 1024
 DEFAULT_MAX_REFLECTION_ATTEMPTS = 1
 
 # Planning Configuration
-DEFAULT_PLANNING_LLM_MODEL = "gpt-4o"
+DEFAULT_PLANNING_LLM_MODEL = "openai/gpt-4o"
 DEFAULT_PLANNING_LLM_TEMPERATURE = 0.5
 DEFAULT_PLANNING_MAX_TOKENS = 768
 
 # Reasoning Configuration
-DEFAULT_REASONING_LLM_MODEL = "gpt-4o"
+DEFAULT_REASONING_LLM_MODEL = "openai/gpt-4o"
 DEFAULT_REASONING_LLM_TEMPERATURE = 1.0
 DEFAULT_REASONING_MAX_TOKENS = 4000
 
@@ -55,12 +56,12 @@ DEFAULT_RESEARCH_SOURCES_PER_ITERATION = 3
 
 # Research Phase LLM Configurations
 DEFAULT_RESEARCH_PLANNING_LLM_CONFIG: Dict[str, Any] = {
-    "model": "gpt-4",
+    "model": "openai/gpt-4",
     "temperature": 0.5,  # Creative for diverse search strategies
 }
 
 DEFAULT_RESEARCH_REASONING_LLM_CONFIG: Dict[str, Any] = {
-    "model": "gpt-4o",
+    "model": "openai/gpt-4o",
     "temperature": 0.7,
     "max_tokens": 4000,
     "top_p": 1.0,
@@ -70,12 +71,12 @@ DEFAULT_RESEARCH_REASONING_LLM_CONFIG: Dict[str, Any] = {
 }
 
 DEFAULT_RESEARCH_REFLECTION_LLM_CONFIG: Dict[str, Any] = {
-    "model": "gpt-4", 
+    "model": "openai/gpt-4", 
     "temperature": 0.1,  # Conservative for evaluation
 }
 
 DEFAULT_RESEARCH_SYNTHESIS_LLM_CONFIG: Dict[str, Any] = {
-    "model": "gpt-4",
+    "model": "openai/gpt-4",
     "temperature": 0.2,  # Balanced for synthesis
 }
 

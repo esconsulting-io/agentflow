@@ -31,24 +31,62 @@ class ExecutionType(str, Enum):
 # === LLM MODEL ENUMS ===
 
 class SupportedModel(str, Enum):
-    """Supported OpenAI models (no Anthropic models since we only have OpenAI service)."""
-    # Current OpenAI Models
+    """Supported LLM models across multiple providers via LiteLLM."""
+    
+    # === OpenAI Models (via LiteLLM format) ===
+    OPENAI_GPT_4O = "openai/gpt-4o"
+    OPENAI_GPT_4O_MINI = "openai/gpt-4o-mini"
+    OPENAI_GPT_4_TURBO = "openai/gpt-4-turbo"
+    OPENAI_GPT_4_TURBO_PREVIEW = "openai/gpt-4-turbo-preview"
+    OPENAI_GPT_4V = "openai/gpt-4-vision-preview"
+    OPENAI_GPT_4 = "openai/gpt-4"
+    OPENAI_GPT_3_5_TURBO = "openai/gpt-3.5-turbo"
+    OPENAI_GPT_3_5_TURBO_INSTRUCT = "openai/gpt-3.5-turbo-instruct"
+    
+    # OpenAI Future/Preview Models
+    OPENAI_O3 = "openai/o3"
+    OPENAI_O4_MINI = "openai/o4-mini"
+    OPENAI_GPT_4_1 = "openai/gpt-4.1"
+    OPENAI_GPT_4_1_MINI = "openai/gpt-4.1-mini"
+    OPENAI_GPT_4_1_NANO = "openai/gpt-4.1-nano"
+    OPENAI_GPT_4_5_PREVIEW = "openai/gpt-4.5-preview"
+    
+    # === XAI Grok Models ===
+    XAI_GROK_BETA = "xai/grok-beta"
+    XAI_GROK_2 = "xai/grok-2"
+    XAI_GROK_3 = "xai/grok-3"
+    XAI_GROK_4 = "xai/grok-4"
+    
+    # === Anthropic Claude Models ===
+    ANTHROPIC_CLAUDE_3_5_SONNET = "anthropic/claude-3-5-sonnet-20241022"
+    ANTHROPIC_CLAUDE_3_5_HAIKU = "anthropic/claude-3-5-haiku-20241022"
+    ANTHROPIC_CLAUDE_3_OPUS = "anthropic/claude-3-opus-20240229"
+    ANTHROPIC_CLAUDE_3_SONNET = "anthropic/claude-3-sonnet-20240229"
+    ANTHROPIC_CLAUDE_3_HAIKU = "anthropic/claude-3-haiku-20240307"
+    
+    # === Google Models ===
+    GOOGLE_GEMINI_PRO = "gemini/gemini-pro"
+    GOOGLE_GEMINI_PRO_VISION = "gemini/gemini-pro-vision"
+    GOOGLE_GEMINI_1_5_FLASH = "gemini/gemini-1.5-flash"
+    GOOGLE_GEMINI_1_5_PRO = "gemini/gemini-1.5-pro"
+    
+    # === High-Speed Providers ===
+    GROQ_LLAMA2_70B = "groq/llama2-70b-4096"
+    GROQ_MIXTRAL_8X7B = "groq/mixtral-8x7b-32768"
+    TOGETHER_LLAMA2_70B = "together_ai/llama-2-70b-chat"
+    
+    # === Local Models ===
+    OLLAMA_LLAMA2 = "ollama/llama2"
+    OLLAMA_CODELLAMA = "ollama/codellama"
+    OLLAMA_MISTRAL = "ollama/mistral"
+    
+    # === Legacy Compatibility (OpenAI direct format) ===
+    # These are kept for backward compatibility with existing configs
     GPT_4O = "gpt-4o"
     GPT_4O_MINI = "gpt-4o-mini"
     GPT_4_TURBO = "gpt-4-turbo"
-    GPT_4_TURBO_PREVIEW = "gpt-4-turbo-preview"
-    GPT_4V = "gpt-4-vision-preview"
     GPT_4 = "gpt-4"
     GPT_3_5_TURBO = "gpt-3.5-turbo"
-    GPT_3_5_TURBO_INSTRUCT = "gpt-3.5-turbo-instruct"
-    
-    # Future/Preview Models
-    O3 = "o3"
-    O4_MINI = "o4-mini"
-    GPT_4_1 = "gpt-4.1"
-    GPT_4_1_MINI = "gpt-4.1-mini"
-    GPT_4_1_NANO = "gpt-4.1-nano"
-    GPT_4_5_PREVIEW = "gpt-4.5-preview"
     
     @classmethod
     def is_valid(cls, model: str) -> bool:
@@ -64,17 +102,36 @@ class SupportedModel(str, Enum):
     def supports_vision(cls, model: str) -> bool:
         """Check if a model supports vision/image input."""
         vision_models = {
-            # Current vision-capable models
+            # OpenAI vision-capable models (LiteLLM format)
+            cls.OPENAI_GPT_4O.value,
+            cls.OPENAI_GPT_4O_MINI.value,
+            cls.OPENAI_GPT_4_TURBO.value,
+            cls.OPENAI_GPT_4_TURBO_PREVIEW.value,
+            cls.OPENAI_GPT_4V.value,
+            cls.OPENAI_O3.value,
+            cls.OPENAI_GPT_4_1.value,
+            cls.OPENAI_GPT_4_1_MINI.value,
+            cls.OPENAI_GPT_4_5_PREVIEW.value,
+            
+            # XAI Grok vision models
+            cls.XAI_GROK_3.value,
+            cls.XAI_GROK_4.value,
+            
+            # Anthropic Claude vision models
+            cls.ANTHROPIC_CLAUDE_3_5_SONNET.value,
+            cls.ANTHROPIC_CLAUDE_3_OPUS.value,
+            cls.ANTHROPIC_CLAUDE_3_SONNET.value,
+            
+            # Google vision models
+            cls.GOOGLE_GEMINI_PRO_VISION.value,
+            cls.GOOGLE_GEMINI_1_5_FLASH.value,
+            cls.GOOGLE_GEMINI_1_5_PRO.value,
+            
+            # Legacy compatibility (OpenAI direct format)
             cls.GPT_4O.value,
             cls.GPT_4O_MINI.value,
             cls.GPT_4_TURBO.value,
-            cls.GPT_4_TURBO_PREVIEW.value,
-            cls.GPT_4V.value,
-            # Future vision models
-            cls.O3.value,
-            cls.GPT_4_1.value,
-            cls.GPT_4_1_MINI.value,
-            cls.GPT_4_5_PREVIEW.value,
+            cls.GPT_4.value,
         }
         return model in vision_models
     
@@ -96,12 +153,39 @@ class SupportedModel(str, Enum):
     @classmethod
     def get_default_vision_model(cls) -> str:
         """Get the default vision model to use when images are detected."""
-        return cls.GPT_4O.value
+        return cls.OPENAI_GPT_4O.value
     
     @classmethod 
     def get_default_text_model(cls) -> str:
         """Get the default text-only model for non-vision tasks."""
-        return cls.GPT_4_TURBO.value
+        return cls.OPENAI_GPT_4O.value
+        
+    @classmethod
+    def get_provider_models(cls, provider: str) -> list[str]:
+        """Get all models for a specific provider."""
+        provider_models = []
+        for model in cls.get_supported_models():
+            if model.startswith(f"{provider}/"):
+                provider_models.append(model)
+        return provider_models
+    
+    @classmethod
+    def normalize_model_name(cls, model: str) -> str:
+        """Normalize model name to LiteLLM format if needed."""
+        # If already in provider/model format, return as is
+        if "/" in model:
+            return model
+            
+        # Map legacy OpenAI models to LiteLLM format
+        legacy_mappings = {
+            "gpt-4o": "openai/gpt-4o",
+            "gpt-4o-mini": "openai/gpt-4o-mini", 
+            "gpt-4-turbo": "openai/gpt-4-turbo",
+            "gpt-4": "openai/gpt-4",
+            "gpt-3.5-turbo": "openai/gpt-3.5-turbo",
+        }
+        
+        return legacy_mappings.get(model, f"openai/{model}")
 
 
 # === VISUAL & UI ENUMS ===
