@@ -9,7 +9,8 @@ Add these lines to your `.env` file:
 ```bash
 # LiteLLM Multi-Provider Configuration
 LLM_PROVIDER=litellm
-LITELLM_DEFAULT_MODEL=openai/gpt-4o
+# Note: Default model is set in config/settings.py (openai/gpt-4o)
+# Only override fallbacks and timeout settings here
 LITELLM_FALLBACK_MODELS=xai/grok-beta,openai/gpt-3.5-turbo
 LITELLM_ENABLE_FALLBACKS=true
 LITELLM_TIMEOUT=60
@@ -37,8 +38,8 @@ OPENAI_API_KEY=your_openai_api_key_here
 LLM_PROVIDER=litellm
 
 # Primary Model Configuration  
-# Format: provider/model_name
-LITELLM_DEFAULT_MODEL=openai/gpt-4o
+# Note: Default model is set in config/settings.py (openai/gpt-4o)
+# Environment variables control fallbacks and behavior only
 
 # Fallback Models (High Availability)
 # Comma-separated list of backup models if primary fails
@@ -85,21 +86,23 @@ BUCKET=your_s3_bucket_name
 
 ## 🎯 Model Selection Examples
 
-### Switch to XAI Grok as Primary:
+**Note:** Primary model is set in `config/settings.py`. These examples show fallback configurations:
+
+### XAI Grok Primary with OpenAI Fallback:
 ```bash
-LITELLM_DEFAULT_MODEL=xai/grok-beta
+# In config/settings.py: DEFAULT_AGENT_LLM_MODEL = "xai/grok-beta"
 LITELLM_FALLBACK_MODELS=openai/gpt-4o,openai/gpt-3.5-turbo
 ```
 
-### Use Anthropic Claude as Primary:
+### Claude Primary with Multi-Provider Fallback:
 ```bash
-LITELLM_DEFAULT_MODEL=anthropic/claude-3-5-sonnet-20241022
+# In config/settings.py: DEFAULT_AGENT_LLM_MODEL = "anthropic/claude-3-5-sonnet-20241022"
 LITELLM_FALLBACK_MODELS=openai/gpt-4o,xai/grok-beta
 ```
 
-### Cost-Optimized Setup:
+### Cost-Optimized with Fast Fallbacks:
 ```bash
-LITELLM_DEFAULT_MODEL=openai/gpt-3.5-turbo
+# In config/settings.py: DEFAULT_AGENT_LLM_MODEL = "openai/gpt-3.5-turbo"
 LITELLM_FALLBACK_MODELS=groq/llama2-70b-4096,xai/grok-beta
 ```
 
@@ -120,7 +123,7 @@ After updating your `.env` file, test with:
 ```bash
 # Set environment variables
 export LLM_PROVIDER=litellm
-export LITELLM_DEFAULT_MODEL=xai/grok-beta  # or your chosen model
+# Note: Primary model is configured in config/settings.py
 
 # Test the integration
 python -c "
@@ -145,8 +148,8 @@ asyncio.run(test())
 
 1. **Add XAI API key** to your `.env` file
 2. **Set LLM_PROVIDER=litellm** to enable multi-provider support
-3. **Choose your primary model** with `LITELLM_DEFAULT_MODEL`
-4. **Configure fallbacks** for high availability
+3. **Choose your primary model** by updating `DEFAULT_AGENT_LLM_MODEL` in `config/settings.py`
+4. **Configure fallbacks** for high availability with `LITELLM_FALLBACK_MODELS`
 5. **Test the setup** - your agents will work exactly the same!
 
 Your AgentFlow framework will now seamlessly switch between providers based on your configuration. No code changes needed! 🎉 

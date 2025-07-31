@@ -85,8 +85,12 @@ async def _create_litellm_service():
         logger.error("LiteLLM not installed. Run: pip install litellm")
         raise ValueError("LiteLLM not installed. Please install with: pip install litellm")
     
-    # Get LiteLLM configuration from environment variables
-    default_model = os.getenv("LITELLM_DEFAULT_MODEL", "openai/gpt-4o")
+    # Get LiteLLM configuration - default model from config, overrides from environment
+    from config.settings import DEFAULT_AGENT_LLM_MODEL
+    
+    default_model = DEFAULT_AGENT_LLM_MODEL  # Use config file default (openai/gpt-4o)
+    
+    # Optional environment overrides for fallbacks and settings
     fallback_models = os.getenv("LITELLM_FALLBACK_MODELS", "").strip()
     fallback_list = [model.strip() for model in fallback_models.split(",") if model.strip()] if fallback_models else []
     
@@ -140,9 +144,7 @@ def _validate_litellm_api_keys(default_model: str, fallback_models: list):
         elif provider == "groq":
             required_keys.add(("GROQ_API_KEY", "Groq"))
         elif provider == "xai":
-            # Support both XAI_API_KEY and GROK_API_KEY for flexibility
-            if not (os.getenv("XAI_API_KEY") or os.getenv("GROK_API_KEY")):
-                required_keys.add(("XAI_API_KEY", "XAI Grok"))
+            required_keys.add(("XAI_API_KEY", "XAI Grok"))
         elif provider == "ollama":
             # Ollama typically runs locally without API key
             pass
