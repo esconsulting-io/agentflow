@@ -50,10 +50,9 @@ MODEL_PRICING: Dict[str, ModelPricing] = {
     "openai/gpt-4": ModelPricing(0.03, 0.06),
     "openai/gpt-3.5-turbo": ModelPricing(0.001, 0.002),
     
-    "xai/grok-beta": ModelPricing(0.005, 0.015),
-    "xai/grok-2": ModelPricing(0.004, 0.012),
-    "xai/grok-3": ModelPricing(0.008, 0.024),
-    "xai/grok-4": ModelPricing(0.010, 0.030),
+    "xai/grok-3-beta": ModelPricing(0.008, 0.024),
+    "xai/grok-3-mini-beta": ModelPricing(0.004, 0.012),
+    "xai/grok-4": ModelPricing(0.003, 0.015),  # Updated pricing: $3/1M input, $15/1M output
     
     "anthropic/claude-3-5-sonnet-20241022": ModelPricing(0.003, 0.015),
     "anthropic/claude-3-opus-20240229": ModelPricing(0.015, 0.075),

@@ -664,6 +664,125 @@ async def create_agent(
         logger.error(f"Error creating agent: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Failed to create agent: {str(e)}")
 
+def format_model_display_name(model_name: str, provider: str) -> str:
+    """Format model name for proper display."""
+    if provider == "openai":
+        # Handle OpenAI model naming specifically
+        if model_name == "gpt-4o":
+            return "GPT-4o"
+        elif model_name == "gpt-4o-mini":
+            return "GPT-4o mini"
+        elif model_name.startswith("gpt-4"):
+            return model_name.replace("gpt-", "GPT-").replace("-", " ").replace("turbo", "Turbo").replace("vision", "Vision").replace("preview", "Preview")
+        elif model_name.startswith("gpt-3.5"):
+            return model_name.replace("gpt-", "GPT-").replace("-", " ").replace("turbo", "Turbo").replace("instruct", "Instruct")
+        elif model_name == "o3":
+            return "o3"
+        elif model_name == "o4-mini":
+            return "o4-mini"
+        else:
+            # Fallback for other OpenAI models
+            return model_name.replace("-", " ").title()
+    elif provider == "xai":
+        # XAI Grok models
+        return model_name.replace("grok-", "Grok ").title()
+    elif provider == "anthropic":
+        # Anthropic Claude models  
+        return model_name.replace("claude-", "Claude ").replace("-", " ").title()
+    elif provider == "gemini":
+        # Google Gemini models
+        return model_name.replace("gemini-", "Gemini ").replace("-", " ").title()
+    elif provider == "groq":
+        # Groq models
+        return model_name.replace("-", " ").upper()
+    elif provider == "together_ai":
+        # Together AI models
+        return model_name.replace("-", " ").title()
+    elif provider == "ollama":
+        # Ollama models
+        return model_name.title()
+    else:
+        # Default formatting
+        return model_name.replace("-", " ").title()
+
+@app.get("/models",
+         tags=["models"],
+         summary="List Available Models", 
+         description="Get list of all supported LLM models that are currently configured and available.",
+         response_description="Array of available model information")
+async def list_available_models():
+    """
+    List all available LLM models.
+    
+    Returns models from the SupportedModel enum along with their configuration status.
+    
+    Returns:
+        List[Dict]: Array of model information containing:
+            - id: Model identifier (LiteLLM format)
+            - name: Human-readable model name
+            - provider: Model provider (openai, anthropic, etc.)
+            - available: Whether the model is currently available/configured
+    """
+    from framework.models.enums import SupportedModel
+    from framework.services.service_registry import ServiceRegistry
+    
+    try:
+        # Get LLM service to check availability (optional, just for future use)
+        try:
+            llm_service = ServiceRegistry.get("llm_service")
+        except ValueError:
+            llm_service = None  # Service not available, that's okay
+        
+        # Define providers that have SVG assets available
+        providers_with_svgs = {'openai', 'xai', 'anthropic', 'gemini'}
+        
+        available_models = []
+        
+        # Get all supported models, but only include those with SVG assets
+        for model in SupportedModel:
+            # Parse provider from model name (e.g., "openai/gpt-4o" -> "openai")
+            provider = model.value.split('/')[0] if '/' in model.value else 'unknown'
+            
+            # Skip models from providers without SVG assets
+            if provider not in providers_with_svgs:
+                continue
+            
+            # Extract display name from model value
+            model_name = model.value.split('/')[-1] if '/' in model.value else model.value
+            display_name = format_model_display_name(model_name, provider)
+            
+            model_info = {
+                "id": model.value,
+                "name": display_name,
+                "provider": provider,
+                "available": True  # For now, assume all are available
+            }
+            
+            # Only add models that have proper LiteLLM format or are legacy
+            if '/' in model.value or model.value in ['gpt-4o', 'gpt-4o-mini']:
+                available_models.append(model_info)
+        
+        logger.info(f"Returning {len(available_models)} available models")
+        return available_models
+        
+    except Exception as e:
+        logger.error(f"Error fetching available models: {e}", exc_info=True)
+        # Return basic OpenAI models as fallback
+        return [
+            {
+                "id": "openai/gpt-4o",
+                "name": "GPT-4o",
+                "provider": "openai", 
+                "available": True
+            },
+            {
+                "id": "openai/gpt-4o-mini",
+                "name": "GPT-4o Mini",
+                "provider": "openai",
+                "available": True
+            }
+        ]
+
 @app.get("/tools")
 async def list_all_tools():
     """List all tools across all agents using the global tool registry."""

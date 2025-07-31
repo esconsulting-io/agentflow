@@ -52,9 +52,8 @@ class SupportedModel(str, Enum):
     OPENAI_GPT_4_5_PREVIEW = "openai/gpt-4.5-preview"
     
     # === XAI Grok Models ===
-    XAI_GROK_BETA = "xai/grok-beta"
-    XAI_GROK_2 = "xai/grok-2"
-    XAI_GROK_3 = "xai/grok-3"
+    XAI_GROK_3_BETA = "xai/grok-3-beta"
+    XAI_GROK_3_MINI_BETA = "xai/grok-3-mini-beta"
     XAI_GROK_4 = "xai/grok-4"
     
     # === Anthropic Claude Models ===
@@ -80,13 +79,7 @@ class SupportedModel(str, Enum):
     OLLAMA_CODELLAMA = "ollama/codellama"
     OLLAMA_MISTRAL = "ollama/mistral"
     
-    # === Legacy Compatibility (OpenAI direct format) ===
-    # These are kept for backward compatibility with existing configs
-    GPT_4O = "gpt-4o"
-    GPT_4O_MINI = "gpt-4o-mini"
-    GPT_4_TURBO = "gpt-4-turbo"
-    GPT_4 = "gpt-4"
-    GPT_3_5_TURBO = "gpt-3.5-turbo"
+
     
     @classmethod
     def is_valid(cls, model: str) -> bool:
@@ -114,7 +107,8 @@ class SupportedModel(str, Enum):
             cls.OPENAI_GPT_4_5_PREVIEW.value,
             
             # XAI Grok vision models
-            cls.XAI_GROK_3.value,
+            cls.XAI_GROK_3_BETA.value,
+            cls.XAI_GROK_3_MINI_BETA.value,
             cls.XAI_GROK_4.value,
             
             # Anthropic Claude vision models
@@ -126,12 +120,6 @@ class SupportedModel(str, Enum):
             cls.GOOGLE_GEMINI_PRO_VISION.value,
             cls.GOOGLE_GEMINI_1_5_FLASH.value,
             cls.GOOGLE_GEMINI_1_5_PRO.value,
-            
-            # Legacy compatibility (OpenAI direct format)
-            cls.GPT_4O.value,
-            cls.GPT_4O_MINI.value,
-            cls.GPT_4_TURBO.value,
-            cls.GPT_4.value,
         }
         return model in vision_models
     
@@ -171,21 +159,13 @@ class SupportedModel(str, Enum):
     
     @classmethod
     def normalize_model_name(cls, model: str) -> str:
-        """Normalize model name to LiteLLM format if needed."""
-        # If already in provider/model format, return as is
+        """Ensure model name is in LiteLLM format."""
+        # All models should already be in provider/model format
         if "/" in model:
             return model
-            
-        # Map legacy OpenAI models to LiteLLM format
-        legacy_mappings = {
-            "gpt-4o": "openai/gpt-4o",
-            "gpt-4o-mini": "openai/gpt-4o-mini", 
-            "gpt-4-turbo": "openai/gpt-4-turbo",
-            "gpt-4": "openai/gpt-4",
-            "gpt-3.5-turbo": "openai/gpt-3.5-turbo",
-        }
         
-        return legacy_mappings.get(model, f"openai/{model}")
+        # For any model without provider prefix, assume OpenAI (fallback only)
+        return f"openai/{model}"
 
 
 # === VISUAL & UI ENUMS ===
