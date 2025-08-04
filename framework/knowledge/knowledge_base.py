@@ -70,6 +70,17 @@ from .vectordb.chroma_db import ChromaVectorDB
 
 # Import Embedder types
 from .embedders.sentence_transformer import SentenceTransformerEmbedder
+from .embedders.openai_embedder import OpenAIEmbedder
+
+# Import Query Processors
+from .query_processors import ModularQueryPipeline, MultiQueryProcessor
+
+# Import Query Rewriters  
+from .query_rewriters.llm_rewriter import LLMQueryRewriter
+
+# Import Contextual Processor
+from .processors import ContextualProcessor, ContextualConfig
+
 from ..logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -121,6 +132,13 @@ class KnowledgeBase:
         enable_query_rewriting: bool = False,
         reranker_model: str = "sentence-transformers/all-MiniLM-L6-v2",
         reranker_top_n: int = 10,
+        # Query processing features
+        enable_query_processors: bool = False,
+        query_processor_config: Optional[Dict[str, Any]] = None,
+        # Contextual retrieval features
+        enable_contextual_retrieval: bool = False,
+        contextual_model: str = "anthropic/claude-3-haiku-20240307",
+        contextual_batch_size: int = 10,
         # UI configuration
         icon_variant: str = "outline",
         icon_color: str = "blue",
@@ -182,12 +200,23 @@ class KnowledgeBase:
         self.reranker_model = reranker_model
         self.reranker_top_n = reranker_top_n
         
+        # Query processing features
+        self.enable_query_processors = enable_query_processors
+        self.query_processor_config = query_processor_config or {}
+        
+        # Contextual retrieval features
+        self.enable_contextual_retrieval = enable_contextual_retrieval
+        self.contextual_model = contextual_model
+        self.contextual_batch_size = contextual_batch_size
+        
         # Runtime state
         self._source = None
         self._embedder = None
         self._vector_db = None
         self._reranker = None
         self._query_rewriter = None
+        self._query_pipeline = None
+        self._contextual_processor = None
         self._initialized = False
         
         # Cache configuration
@@ -265,16 +294,48 @@ class KnowledgeBase:
         if not self.source_paths:
             raise ValueError(f"No source paths provided for knowledge base '{self.name}'")
             
+        # Import the knowledge sources here to avoid circular imports
+        from framework.knowledge.sources.file import FileKnowledgeSource
+        from framework.knowledge.sources.pdf import PdfKnowledgeSource
+        from framework.knowledge.sources.docx import DocxKnowledgeSource
+        from framework.knowledge.sources.url import UrlKnowledgeSource
+        from framework.knowledge.chunking import get_document_type_config
+        
+        # Create chunking config based on document type
+        chunking_config = get_document_type_config(self.source_type)
+        
+        # Override with current settings for backward compatibility
+        chunking_config.chunk_size = self.chunk_size
+        chunking_config.chunk_overlap = self.chunk_overlap
+        
+        # Create source with enhanced chunking
         if self.source_type == "file":
-            return FileKnowledgeSource(self.source_paths, self.chunk_size, self.chunk_overlap)
+            return FileKnowledgeSource(
+                paths=self.source_paths,
+                chunking_config=chunking_config
+            )
         elif self.source_type == "pdf":
-            return PdfKnowledgeSource(self.source_paths, self.chunk_size, self.chunk_overlap)
+            return PdfKnowledgeSource(
+                paths=self.source_paths,
+                chunking_config=chunking_config
+            )
         elif self.source_type == "docx":
-            return DocxKnowledgeSource(self.source_paths, self.chunk_size, self.chunk_overlap)
+            return DocxKnowledgeSource(
+                paths=self.source_paths,
+                chunking_config=chunking_config
+            )
         elif self.source_type == "url":
-            return UrlKnowledgeSource(urls=self.source_paths, chunk_size=self.chunk_size, chunk_overlap=self.chunk_overlap)
+            return UrlKnowledgeSource(
+                urls=self.source_paths,
+                chunking_config=chunking_config
+            )
         else:
-            raise ValueError(f"Unsupported knowledge source type: {self.source_type}")
+            # Fallback to file source with legacy parameters for backward compatibility
+            return FileKnowledgeSource(
+                paths=self.source_paths,
+                chunk_size=self.chunk_size,
+                chunk_overlap=self.chunk_overlap
+            )
     
     @property
     def embedder(self):
@@ -316,6 +377,55 @@ class KnowledgeBase:
         return self._query_rewriter
     
     @property
+    def query_pipeline(self):
+        """Get the query processing pipeline, creating if needed."""
+        if self._query_pipeline is None and self.enable_query_processors:
+            try:
+                # Create the modular query pipeline
+                self._query_pipeline = ModularQueryPipeline()
+                
+                # Add default processors based on configuration
+                config = self.query_processor_config
+                
+                # Add Multi-Query processor if enabled (default)
+                if config.get('multi_query', {}).get('enabled', True):
+                    multi_config = config.get('multi_query', {})
+                    from .query_processors.base import QueryProcessorConfig
+                    processor_config = QueryProcessorConfig(
+                        enabled=True,
+                        parallel=True,
+                        priority=50,
+                        config=multi_config
+                    )
+                    multi_processor = MultiQueryProcessor(config=processor_config)
+                    self._query_pipeline.add_processor(multi_processor)
+                    logger.info("Added MultiQueryProcessor to pipeline")
+                
+                # Future: Add other processors here (decomposition, step-back, etc.)
+                
+                logger.info(f"Initialized query pipeline with {len(self._query_pipeline.processors)} processors")
+                
+            except Exception as e:
+                logger.warning(f"Failed to initialize query pipeline: {e}")
+        return self._query_pipeline
+
+    @property
+    def contextual_processor(self):
+        """Get the contextual processor, creating if needed."""
+        if self._contextual_processor is None and self.enable_contextual_retrieval:
+            try:
+                config = ContextualConfig(
+                    model=self.contextual_model,
+                    batch_size=self.contextual_batch_size,
+                    enable_prompt_caching=True
+                )
+                self._contextual_processor = ContextualProcessor(config)
+                logger.info(f"Initialized contextual processor with model: {self.contextual_model}")
+            except Exception as e:
+                logger.warning(f"Failed to initialize contextual processor: {e}")
+        return self._contextual_processor
+    
+    @property
     def id(self) -> str:
         """Get the unique ID of the knowledge base."""
         return self._id
@@ -353,11 +463,91 @@ class KnowledgeBase:
                 docs_to_embed.append(doc)
 
             if docs_to_embed:
-                contents = [doc.content for doc in docs_to_embed]
+                # Apply contextual processing if enabled
+                final_docs = await self._apply_contextual_processing(docs_to_embed)
+                
+                contents = [doc.content for doc in final_docs]
                 embeddings = await self.embedder.embed_documents(contents)
-                await self.vector_db.add_documents(docs_to_embed, embeddings)
+                await self.vector_db.add_documents(final_docs, embeddings)
                 await self.vector_db.save(self.cache_path)
                 logger.info(f"Knowledge base '{self.name}' built and cached successfully.")
+
+    async def _apply_contextual_processing(self, documents: List[BaseDocument]) -> List[BaseDocument]:
+        """
+        Apply contextual processing to documents if enabled.
+        
+        This groups chunks by document and generates contextual information
+        for each chunk using the full document content.
+        """
+        if not self.enable_contextual_retrieval or not self.contextual_processor:
+            return documents
+
+        logger.info(f"Applying contextual retrieval to {len(documents)} chunks")
+        
+        try:
+            # Group chunks by source document
+            doc_groups = {}
+            for doc in documents:
+                source_file = doc.metadata.get("source_file", "unknown")
+                if source_file not in doc_groups:
+                    doc_groups[source_file] = {
+                        "chunks": [],
+                        "content": ""
+                    }
+                doc_groups[source_file]["chunks"].append(doc)
+                
+                # Try to get original document content from metadata
+                original_content = doc.metadata.get("original_document_content")
+                if original_content and not doc_groups[source_file]["content"]:
+                    doc_groups[source_file]["content"] = original_content
+
+            # Process each document group
+            contextualized_docs = []
+            
+            for source_file, group_data in doc_groups.items():
+                chunks = group_data["chunks"]
+                document_content = group_data["content"]
+                
+                # If we don't have full document content, reconstruct from chunks
+                if not document_content:
+                    # Sort chunks by chunk_number to reconstruct document order
+                    sorted_chunks = sorted(chunks, key=lambda x: x.metadata.get("chunk_number", 0))
+                    document_content = "\n\n".join([chunk.content for chunk in sorted_chunks])
+                    logger.debug(f"Reconstructed document content from {len(sorted_chunks)} chunks for {source_file}")
+
+                if document_content:
+                    try:
+                        # Process chunks with contextual information
+                        processed_chunks = await self.contextual_processor.process_document(
+                            document_content=document_content,
+                            chunks=chunks,
+                            document_id=source_file
+                        )
+                        contextualized_docs.extend(processed_chunks)
+                        
+                        # Show cost estimate for user awareness
+                        if len(chunks) > 5:  # Only for larger documents
+                            cost_info = self.contextual_processor.get_cost_estimate(
+                                num_chunks=len(chunks),
+                                avg_document_tokens=len(document_content.split()) * 1.3  # Rough token estimate
+                            )
+                            logger.info(f"Processed {len(chunks)} chunks for {source_file}. "
+                                      f"Estimated cost: ${cost_info['estimated_cost_usd']:.4f}")
+                        
+                    except Exception as e:
+                        logger.error(f"Failed to process document {source_file} with contextual retrieval: {e}")
+                        # Fall back to original chunks
+                        contextualized_docs.extend(chunks)
+                else:
+                    logger.warning(f"No document content available for contextual processing: {source_file}")
+                    contextualized_docs.extend(chunks)
+
+            logger.info(f"Contextual processing completed. Processed {len(contextualized_docs)} chunks")
+            return contextualized_docs
+
+        except Exception as e:
+            logger.error(f"Error in contextual processing, falling back to original documents: {e}")
+            return documents
     
     async def search(
         self,
@@ -372,8 +562,17 @@ class KnowledgeBase:
         enable_hyde: bool = False,
         enable_surrounding_chunks: bool = False,
         neighboring_chunks_count: int = 0,
+        # Modular query processing
+        enable_query_processors: Optional[bool] = None,
+        query_processor_config: Optional[Dict[str, Dict[str, Any]]] = None,
         # Filters and context
         metadata_filters: Optional[Dict] = None,
+        # Enhanced filtering options
+        filter_by_document_type: Optional[str] = None,
+        filter_by_author: Optional[str] = None,
+        filter_by_date_range: Optional[tuple] = None,
+        filter_by_language: Optional[str] = None,
+        filter_by_file_size_range: Optional[tuple] = None,
         **kwargs
     ) -> List[Document]:
         """
@@ -416,6 +615,32 @@ class KnowledgeBase:
         if not self._initialized:
             await self.initialize()
         
+        # Build enhanced metadata filters
+        enhanced_filters = {}
+        if metadata_filters:
+            enhanced_filters.update(metadata_filters)
+        
+        # Add enhanced filtering options
+        if filter_by_document_type:
+            enhanced_filters["document_type"] = filter_by_document_type
+        if filter_by_author:
+            enhanced_filters["author"] = filter_by_author
+        if filter_by_language:
+            enhanced_filters["language"] = filter_by_language
+        if filter_by_date_range:
+            enhanced_filters["date"] = {
+                "$gte": filter_by_date_range[0], 
+                "$lte": filter_by_date_range[1]
+            }
+        if filter_by_file_size_range:
+            enhanced_filters["file_size"] = {
+                "$gte": filter_by_file_size_range[0], 
+                "$lte": filter_by_file_size_range[1]
+            }
+        
+        # Use None if no filters to avoid empty dict
+        enhanced_filters = enhanced_filters if enhanced_filters else None
+        
         # Process query with search-time features
         final_query = query
         
@@ -432,45 +657,85 @@ class KnowledgeBase:
         if enable_hyde:
             final_query = await self._apply_hyde(query, final_query)
 
-        # Search vector database
-        query_embedding = await self.embedder.embed_query(final_query)
+        # Modular query processing (search-time feature)
+        search_queries = [final_query]  # Default: single query
+        use_query_processors = enable_query_processors if enable_query_processors is not None else self.enable_query_processors
         
-        # Handle different search types with appropriate threshold application
-        if validated_search_type.value == "keyword":
-            # For keyword-only search: use hybrid with BM25 emphasis, no similarity threshold
-            # This ensures keyword results aren't filtered by semantic similarity thresholds
-            results = await self.vector_db.search(
-                query_embedding=query_embedding,
-                top_k=top_k * 2,
-                threshold=0.0,  # No similarity threshold for keyword search
-                query=final_query,
-                search_type="hybrid",
-                context_window=neighboring_chunks_count if enable_surrounding_chunks else 0,
-                metadata_filters=metadata_filters
-            )
-        elif validated_search_type.value == "semantic":
-            # For semantic search: apply similarity threshold to filter low-quality results
-            results = await self.vector_db.search(
-                query_embedding=query_embedding,
-                top_k=top_k * 2,
-                threshold=similarity_threshold,
-                query=final_query,
-                search_type="semantic",
-                context_window=neighboring_chunks_count if enable_surrounding_chunks else 0,
-                metadata_filters=metadata_filters
-            )
-        else:  # hybrid search
-            # For hybrid search: apply similarity threshold only to semantic results
-            # BM25/keyword results are not filtered by similarity threshold (handled in vector DB)
-            results = await self.vector_db.search(
-                query_embedding=query_embedding,
-                top_k=top_k * 2,
-                threshold=similarity_threshold,  # Applied only to semantic results
-                query=final_query,
-                search_type="hybrid",
-                context_window=neighboring_chunks_count if enable_surrounding_chunks else 0,
-                metadata_filters=metadata_filters
-            )
+        if use_query_processors and self.query_pipeline:
+            try:
+                logger.debug(f"Processing query with modular pipeline: '{final_query}'")
+                processor_results = await self.query_pipeline.process(
+                    final_query, 
+                    processor_config=query_processor_config,
+                    **kwargs
+                )
+                
+                if processor_results:
+                    # Get all unique queries from processors
+                    search_queries = self.query_pipeline.get_all_queries(processor_results)
+                    logger.debug(f"Query processors generated {len(search_queries)} queries: {search_queries}")
+                else:
+                    logger.debug("No results from query processors, using original query")
+                    
+            except Exception as e:
+                logger.warning(f"Query processing failed, falling back to original query: {e}")
+                search_queries = [final_query]
+
+        # Search vector database with all queries
+        all_results = []
+        
+        for search_query in search_queries:
+            query_embedding = await self.embedder.embed_query(search_query)
+            
+            # Direct mapping of search types to their actual implementation
+            if validated_search_type.value == "keyword":
+                # Pure keyword search using BM25 only
+                query_results = await self.vector_db.search(
+                    query_embedding=query_embedding,
+                    top_k=top_k * 2,
+                    threshold=0.0,  # No similarity threshold for keyword search
+                    query=search_query,
+                    search_type="keyword",  # Use actual keyword search, not hybrid
+                    context_window=neighboring_chunks_count if enable_surrounding_chunks else 0,
+                    metadata_filters=enhanced_filters
+                )
+            elif validated_search_type.value == "semantic":
+                # Pure semantic search using embeddings only
+                query_results = await self.vector_db.search(
+                    query_embedding=query_embedding,
+                    top_k=top_k * 2,
+                    threshold=similarity_threshold,
+                    query=search_query,
+                    search_type="semantic",
+                    context_window=neighboring_chunks_count if enable_surrounding_chunks else 0,
+                    metadata_filters=enhanced_filters
+                )
+            else:  # hybrid search
+                # True hybrid search combining semantic + keyword with RRF
+                query_results = await self.vector_db.search(
+                    query_embedding=query_embedding,
+                    top_k=top_k * 2,
+                    threshold=similarity_threshold,
+                    query=search_query,
+                    search_type="hybrid",
+                    context_window=neighboring_chunks_count if enable_surrounding_chunks else 0,
+                    metadata_filters=enhanced_filters
+                )
+            
+            # Add results with query information
+            for result in query_results:
+                if isinstance(result, tuple) and len(result) == 2:
+                    doc, score = result
+                    all_results.append((doc, score, search_query))
+                else:
+                    all_results.append((result, 1.0, search_query))
+        
+        # Apply Reciprocal Rank Fusion (RRF) for proper result merging
+        results = self._apply_reciprocal_rank_fusion(all_results)
+        
+        # Sort by score and limit results
+        results.sort(key=lambda x: x[1], reverse=True)
+        results = results[:top_k * 2]  # Keep more results for potential reranking
         
         # Convert results to Document format
         documents = []
@@ -631,6 +896,65 @@ class KnowledgeBase:
             all_results.extend(results)
         return self._deduplicate_results(all_results)
     
+    def _apply_reciprocal_rank_fusion(self, all_results: List[tuple], k: float = 60.0) -> List[tuple]:
+        """
+        Apply Reciprocal Rank Fusion (RRF) to merge results from multiple queries.
+        
+        RRF is a robust rank aggregation method that combines rankings from different 
+        retrieval methods by using the reciprocal of their ranks.
+        
+        Args:
+            all_results: List of (doc, score, source_query) tuples
+            k: RRF parameter (typically 60)
+            
+        Returns:
+            List of (doc, score) tuples with RRF scores
+        """
+        if not all_results:
+            return []
+        
+        # Group results by source query to create separate rankings
+        query_rankings = {}
+        for doc, score, source_query in all_results:
+            if source_query not in query_rankings:
+                query_rankings[source_query] = []
+            query_rankings[source_query].append((doc, score))
+        
+        # Sort each query's results by score (descending)
+        for query in query_rankings:
+            query_rankings[query].sort(key=lambda x: x[1], reverse=True)
+        
+        # Build document universe and calculate RRF scores
+        doc_universe = {}  # doc_id -> Document
+        rrf_scores = {}    # doc_id -> RRF score
+        
+        for query, ranked_results in query_rankings.items():
+            for rank, (doc, score) in enumerate(ranked_results, 1):  # rank starts at 1
+                doc_id = doc.id  # Use document.id for deduplication, not object id
+                
+                # Store document (first occurrence)
+                if doc_id not in doc_universe:
+                    doc_universe[doc_id] = doc
+                
+                # Calculate RRF contribution: 1 / (k + rank)
+                rrf_contribution = 1.0 / (k + rank)
+                
+                if doc_id not in rrf_scores:
+                    rrf_scores[doc_id] = 0.0
+                rrf_scores[doc_id] += rrf_contribution
+        
+        # Create final results with RRF scores
+        final_results = []
+        for doc_id, rrf_score in rrf_scores.items():
+            doc = doc_universe[doc_id]
+            final_results.append((doc, rrf_score))
+        
+        # Sort by RRF score (descending)
+        final_results.sort(key=lambda x: x[1], reverse=True)
+        
+        logger.debug(f"RRF merged {len(all_results)} results from {len(query_rankings)} queries into {len(final_results)} unique results")
+        return final_results
+
     def _deduplicate_results(self, documents: List[Document]) -> List[Document]:
         """Remove duplicate documents based on content similarity."""
         if not documents:

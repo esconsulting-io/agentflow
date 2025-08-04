@@ -1,62 +1,141 @@
 import asyncio
 import os
 import uuid
-from typing import List, AsyncGenerator
+import logging
+from typing import List, AsyncGenerator, Optional
 import docx
-from langchain_text_splitters import RecursiveCharacterTextSplitter
 from framework.knowledge.base import BaseKnowledgeSource, Document
+from framework.knowledge.chunking import DocumentSplitter, ChunkingConfig, get_document_type_config
+
+logger = logging.getLogger(__name__)
 
 class DocxKnowledgeSource(BaseKnowledgeSource):
     """
-    A knowledge source that loads text from DOCX files.
+    A knowledge source that loads text from DOCX files using enhanced chunking strategies.
     """
     def __init__(
         self,
         paths: List[str],
+        chunking_config: Optional[ChunkingConfig] = None,
+        # Legacy parameters for backward compatibility
         chunk_size: int = 1000,
         chunk_overlap: int = 200,
     ):
         self.paths = paths
-        self.text_splitter = RecursiveCharacterTextSplitter(
-            chunk_size=chunk_size,
-            chunk_overlap=chunk_overlap,
-        )
+        
+        # Use provided config or create DOCX-specific default
+        if chunking_config:
+            self.chunking_config = chunking_config
+        else:
+            # Create DOCX-specific config with legacy parameters
+            self.chunking_config = get_document_type_config('docx')
+            self.chunking_config.chunk_size = chunk_size
+            self.chunking_config.chunk_overlap = chunk_overlap
+        
+        # Create appropriate chunker
+        self.chunker = DocumentSplitter.create_chunker(self.chunking_config)
 
-    async def _read_docx(self, file_path: str) -> str:
-        """Reads a DOCX file and returns its text content."""
+    async def _read_docx(self, file_path: str) -> tuple[str, dict]:
+        """Reads a DOCX file and returns its text content with metadata."""
         def read_sync():
             doc = docx.Document(file_path)
-            return "\n".join([para.text for para in doc.paragraphs])
+            text_parts = []
+            metadata = {
+                "paragraph_count": len(doc.paragraphs),
+                "has_tables": len(doc.tables) > 0,
+                "table_count": len(doc.tables),
+                "has_headers": False,
+                "has_footers": False
+            }
+            
+            # Check for headers and footers
+            if doc.sections:
+                section = doc.sections[0]
+                if section.header.paragraphs:
+                    metadata["has_headers"] = any(p.text.strip() for p in section.header.paragraphs)
+                if section.footer.paragraphs:
+                    metadata["has_footers"] = any(p.text.strip() for p in section.footer.paragraphs)
+            
+            # Extract text from paragraphs with structure preservation
+            current_section = None
+            for para in doc.paragraphs:
+                text = para.text.strip()
+                if not text:
+                    continue
+                
+                # Detect potential headers based on style or formatting
+                if para.style.name.startswith('Heading') or len(text) < 100:
+                    if current_section != text:
+                        current_section = text
+                        text_parts.append(f"\n\n## {text}\n\n")
+                    continue
+                else:
+                    text_parts.append(text)
+            
+            # Extract table content
+            for table_idx, table in enumerate(doc.tables):
+                text_parts.append(f"\n\n--- Table {table_idx + 1} ---\n")
+                for row in table.rows:
+                    row_cells = [cell.text.strip() for cell in row.cells]
+                    if any(row_cells):  # Only add non-empty rows
+                        text_parts.append(" | ".join(row_cells))
+                text_parts.append("\n")
+            
+            return "\n".join(text_parts), metadata
 
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(None, read_sync)
 
     async def load(self) -> AsyncGenerator[Document, None]:
         """
-        Reads DOCX files, extracts text, chunks it, and yields Documents.
+        Reads DOCX files from the specified paths, extracts text, chunks using enhanced strategies, and yields Documents.
         """
         for file_path in self.paths:
-            if not os.path.exists(file_path) or not os.path.isfile(file_path):
-                print(f"Warning: DOCX path {file_path} does not exist. Skipping.")
+            if not os.path.isfile(file_path) or not file_path.lower().endswith('.docx'):
+                logger.warning(f"Path {file_path} is not a valid DOCX file. Skipping.")
                 continue
 
             try:
-                text_content = await self._read_docx(file_path)
-                if not text_content:
+                # Read DOCX asynchronously
+                content, docx_metadata = await self._read_docx(file_path)
+                
+                if not content.strip():
+                    logger.warning(f"No text content found in DOCX {file_path}. Skipping.")
                     continue
 
+                # Get file metadata
                 file_mod_time = os.path.getmtime(file_path)
-                chunks = self.text_splitter.split_text(text_content)
+                file_size = os.path.getsize(file_path)
 
-                for i, chunk_content in enumerate(chunks):
+                # Prepare metadata for chunking
+                chunking_metadata = {
+                    "source_file": file_path,
+                    "source_type": "docx",
+                    "last_modified": file_mod_time,
+                    "file_size": file_size,
+                    "file_extension": ".docx",
+                    **docx_metadata  # Include DOCX-specific metadata
+                }
+
+                # Split content into enhanced chunks
+                enhanced_chunks = self.chunker.chunk_text(content, chunking_metadata)
+
+                for enhanced_doc in enhanced_chunks:
+                    # Convert to base Document format for compatibility
                     yield Document(
-                        id=str(uuid.uuid4()),
-                        content=chunk_content,
+                        id=enhanced_doc.id,
+                        content=enhanced_doc.content,
                         metadata={
-                            "source_file": file_path,
-                            "chunk_number": i + 1,
-                            "last_modified": file_mod_time,
-                        },
+                            **enhanced_doc.metadata,
+                            "chunk_quality": enhanced_doc.quality_metrics.dict() if enhanced_doc.quality_metrics else None,
+                            "chunking_strategy": self.chunking_config.strategy.value,
+                            "token_count": enhanced_doc.quality_metrics.token_count if enhanced_doc.quality_metrics else None,
+                            "character_count": enhanced_doc.quality_metrics.character_count if enhanced_doc.quality_metrics else None,
+                        }
                     )
+                    
+                logger.info(f"Successfully processed DOCX {file_path} into {len(enhanced_chunks)} chunks using {self.chunking_config.strategy.value} strategy")
+                
             except Exception as e:
-                print(f"Error processing DOCX file {file_path}: {e}") 
+                logger.error(f"Error processing DOCX file {file_path}: {e}")
+                continue 

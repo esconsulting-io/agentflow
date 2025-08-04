@@ -22,6 +22,7 @@ class FaissVectorDB(BaseVectorDB):
         self.doc_map: Dict[int, Document] = {}
         self.source_doc_map: Dict[str, List[Document]] = {}
         self.bm25_index: Optional[BM25Okapi] = None
+        self.bm25_corpus: List[List[str]] = []  # Store tokenized corpus for incremental updates
 
     def _get_paths(self, path: str) -> Tuple[str, str, str]:
         """Helper to get standardized file paths for index and doc map."""
@@ -78,16 +79,24 @@ class FaissVectorDB(BaseVectorDB):
         for source_file in self.source_doc_map:
             self.source_doc_map[source_file].sort(key=lambda d: d.metadata.get("chunk_number", 0))
 
-        # --- BM25 Indexing ---
-        # Rebuild from the entire doc_map to ensure it's always complete
-        all_docs_content = [doc.content for doc in self.doc_map.values()]
-        tokenized_corpus = [self._tokenize_text(doc) for doc in all_docs_content]
-        if tokenized_corpus:
-            self.bm25_index = BM25Okapi(tokenized_corpus)
+        # --- BM25 Incremental Indexing ---
+        # Add new documents to existing BM25 corpus instead of rebuilding
+        new_tokenized_docs = [self._tokenize_text(doc.content) for doc in documents]
+        
+        if self.bm25_index is None:
+            # First time: build initial index
+            self.bm25_corpus = new_tokenized_docs
+            self.bm25_index = BM25Okapi(self.bm25_corpus)
+        else:
+            # Incremental update: extend corpus and rebuild index
+            # Note: BM25Okapi doesn't support true incremental updates,
+            # but we minimize work by only rebuilding when necessary
+            self.bm25_corpus.extend(new_tokenized_docs)
+            self.bm25_index = BM25Okapi(self.bm25_corpus)
 
     async def search(
         self, query_embedding: List[float], top_k: int, threshold: float, query: Optional[str] = None,
-        search_type: Literal["semantic", "hybrid"] = "semantic", context_window: int = 0, metadata_filters: Optional[Dict] = None
+        search_type: Literal["semantic", "keyword", "hybrid"] = "semantic", context_window: int = 0, metadata_filters: Optional[Dict] = None
     ) -> List[Tuple[Document, float]]:
         if self.index is None: return []
 
@@ -96,22 +105,25 @@ class FaissVectorDB(BaseVectorDB):
         if metadata_filters:
             logger.debug(f"Metadata filters: {metadata_filters}")
 
-        # Step 1: Semantic Search
-        query_array = np.array([query_embedding], dtype=np.float32)
-        distances, ids = self.index.search(query_array, top_k)  # type: ignore 
-        
+        # Initialize result containers
         semantic_results: Dict[int, float] = {}
-        for id_, dist in zip(ids[0], distances[0]):
-            if id_ != -1:
-                score = 1.0 / (1.0 + np.sqrt(dist))
-                semantic_results[int(id_)] = score
+        bm25_results = []
+        
+        # Step 1: Semantic Search (for semantic and hybrid modes)
+        if search_type in ["semantic", "hybrid"]:
+            query_array = np.array([query_embedding], dtype=np.float32)
+            distances, ids = self.index.search(query_array, top_k)  # type: ignore 
+            
+            for id_, dist in zip(ids[0], distances[0]):
+                if id_ != -1:
+                    score = 1.0 / (1.0 + np.sqrt(dist))
+                    semantic_results[int(id_)] = score
 
-        # Filter by threshold
-        filtered_semantic_results = {id_: s for id_, s in semantic_results.items() if s >= threshold}
+            # Filter by threshold
+            semantic_results = {id_: s for id_, s in semantic_results.items() if s >= threshold}
 
-        # Step 2 & 3: Hybrid Search (if applicable)
-        bm25_results = []  # Initialize as empty list
-        if search_type == "hybrid" and query and self.bm25_index:
+        # Step 2: Keyword/BM25 Search (for keyword and hybrid modes)
+        if search_type in ["keyword", "hybrid"] and query and self.bm25_index:
             # Get BM25 scores for all documents using proper tokenization
             tokenized_query = self._tokenize_text(query)
             bm25_scores = self.bm25_index.get_scores(tokenized_query)
@@ -121,19 +133,20 @@ class FaissVectorDB(BaseVectorDB):
             bm25_results = [(doc_ids[i], score) for i, score in enumerate(bm25_scores)]
             bm25_results.sort(key=lambda x: x[1], reverse=True)
             bm25_results = bm25_results[:top_k]
-            
-            # Combine results from both methods
+        
+        # Step 3: Combine results based on search type
+        if search_type == "semantic":
+            primary_doc_ids = set(semantic_results.keys())
+        elif search_type == "keyword":
+            primary_doc_ids = set(doc_id for doc_id, _ in bm25_results)
+        else:  # hybrid
             primary_doc_ids = set()
-            # Add semantic results (already filtered by threshold)
-            for doc_id in filtered_semantic_results:
+            # Add semantic results
+            for doc_id in semantic_results:
                 primary_doc_ids.add(doc_id)
-            # Add BM25 results (NOT filtered by similarity threshold - they use different scoring)
+            # Add BM25 results (NOT filtered by similarity threshold)
             for doc_id, _ in bm25_results:
                 primary_doc_ids.add(doc_id)
-            
-
-        else:
-            primary_doc_ids = set(filtered_semantic_results.keys())
 
         # Step 3.5: Apply metadata filtering
         if metadata_filters:
@@ -179,12 +192,22 @@ class FaissVectorDB(BaseVectorDB):
                 
                 # Add metadata about which search method found this result
                 metadata = doc.metadata.copy()
-                if search_type == "hybrid":
+                
+                if search_type == "semantic":
+                    # Pure semantic search
+                    metadata['source'] = 'semantic'
+                    score = semantic_results.get(doc_id, 0.0)
+                elif search_type == "keyword":
+                    # Pure keyword search
+                    metadata['source'] = 'keyword'
+                    raw_bm25_score = bm25_score_map.get(doc_id, 0.0)
+                    metadata['bm25_score'] = raw_bm25_score
+                    # Normalize BM25 score to 0-1 range for consistency
+                    score = min(raw_bm25_score / 10.0, 1.0)  # Simple normalization
+                else:  # hybrid search
                     # Determine if this was found by semantic search, BM25, or both
-                    found_by_semantic = doc_id in filtered_semantic_results
+                    found_by_semantic = doc_id in semantic_results
                     found_by_bm25 = doc_id in bm25_score_map
-                    
-
                     
                     if found_by_semantic and found_by_bm25:
                         metadata['source'] = 'both'
@@ -203,18 +226,8 @@ class FaissVectorDB(BaseVectorDB):
                         score = min(raw_bm25_score / 10.0, 1.0)  # Simple normalization
                     else:
                         # For neighboring chunks, inherit from the primary search result
-                        # Don't add a separate 'context' category - they inherit semantic or keyword
-                        metadata['source'] = 'semantic'  # Default to semantic for context expansion
-                        score = semantic_results.get(doc_id, 0.0)
-                else:
-                    # For non-hybrid searches, set source based on search type
-                    if search_type == "semantic":
-                        metadata['source'] = 'semantic'
-                        score = semantic_results.get(doc_id, 0.0)
-                    else:
-                        # This shouldn't happen since keyword searches use hybrid mode
-                        metadata['source'] = search_type
-                        score = semantic_results.get(doc_id, 0.0)
+                        metadata['source'] = 'context'
+                        score = 0.5  # Default score for context chunks
                 
                 # Create a new document with updated metadata
                 updated_doc = Document(
@@ -295,7 +308,7 @@ class FaissVectorDB(BaseVectorDB):
             pickle.dump({"doc_map": self.doc_map, "source_doc_map": self.source_doc_map}, f)
         if self.bm25_index:
             with open(bm25_path, "wb") as f:
-                pickle.dump(self.bm25_index, f)
+                pickle.dump({"bm25_index": self.bm25_index, "bm25_corpus": self.bm25_corpus}, f)
 
     async def load(self, path: str):
         index_path, doc_map_path, bm25_path = self._get_paths(path)
@@ -310,7 +323,15 @@ class FaissVectorDB(BaseVectorDB):
             self.source_doc_map = data.get("source_doc_map", {}) # Handle legacy cache
         if os.path.exists(bm25_path):
             with open(bm25_path, "rb") as f:
-                self.bm25_index = pickle.load(f)
+                bm25_data = pickle.load(f)
+                # Handle both old format (just BM25 index) and new format (index + corpus)
+                if isinstance(bm25_data, dict):
+                    self.bm25_index = bm25_data.get("bm25_index")
+                    self.bm25_corpus = bm25_data.get("bm25_corpus", [])
+                else:
+                    # Legacy format: just the BM25 index
+                    self.bm25_index = bm25_data
+                    self.bm25_corpus = []
 
     def index_exists(self, path: str) -> bool:
         index_path, doc_map_path, bm25_path = self._get_paths(path)

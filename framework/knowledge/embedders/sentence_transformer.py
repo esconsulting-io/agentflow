@@ -17,6 +17,7 @@ class SentenceTransformerEmbedder(BaseEmbedder):
         except Exception:
             # If torch is not available or these functions are unsupported, silently continue.
             pass
+        self.model_name = model_name  # Store model name for ChromaDB compatibility
         self.model = SentenceTransformer(model_name)
 
     async def _run_in_executor(self, func, *args):
@@ -52,5 +53,5 @@ class SentenceTransformerEmbedder(BaseEmbedder):
     def get_chroma_embedding_function(self):
         from chromadb.utils import embedding_functions
         return embedding_functions.SentenceTransformerEmbeddingFunction(
-            model_name=self.model.model_name_or_path
+            model_name=self.model_name
         ) 

@@ -1,75 +1,157 @@
 import asyncio
+import aiohttp
 import uuid
-from typing import List, AsyncGenerator
-import httpx
+import logging
+from typing import List, AsyncGenerator, Optional
 from bs4 import BeautifulSoup
-from langchain_text_splitters import RecursiveCharacterTextSplitter
 from framework.knowledge.base import BaseKnowledgeSource, Document
+from framework.knowledge.chunking import DocumentSplitter, ChunkingConfig, get_document_type_config
+
+logger = logging.getLogger(__name__)
 
 class UrlKnowledgeSource(BaseKnowledgeSource):
     """
-    A knowledge source that loads and chunks text from web URLs.
+    A knowledge source that loads and chunks text from URLs using enhanced chunking strategies.
     """
     def __init__(
-        self,
+        self, 
         urls: List[str],
+        chunking_config: Optional[ChunkingConfig] = None,
+        # Legacy parameters for backward compatibility
         chunk_size: int = 1000,
         chunk_overlap: int = 200,
     ):
         self.urls = urls
-        self.text_splitter = RecursiveCharacterTextSplitter(
-            chunk_size=chunk_size,
-            chunk_overlap=chunk_overlap,
-        )
+        
+        # Use provided config or create HTML-specific default
+        if chunking_config:
+            self.chunking_config = chunking_config
+        else:
+            # Create HTML-specific config with legacy parameters
+            self.chunking_config = get_document_type_config('html')
+            self.chunking_config.chunk_size = chunk_size
+            self.chunking_config.chunk_overlap = chunk_overlap
+        
+        # Create appropriate chunker
+        self.chunker = DocumentSplitter.create_chunker(self.chunking_config)
 
-    async def _fetch_and_parse(self, client: httpx.AsyncClient, url: str) -> str:
-        """Fetches content from a URL and parses it into clean text."""
+    async def _fetch_url_content(self, session: aiohttp.ClientSession, url: str) -> tuple[str, dict]:
+        """Fetches content from a URL and returns text with metadata."""
         try:
-            response = await client.get(url, follow_redirects=True)
-            response.raise_for_status()
-            
-            # Use BeautifulSoup to parse HTML and extract text
-            soup = BeautifulSoup(response.text, "html.parser")
-            
-            # Remove script and style elements
-            for script_or_style in soup(["script", "style"]):
-                script_or_style.decompose()
-            
-            # Get text, strip leading/trailing whitespace, and reduce multiple newlines
-            text = soup.get_text()
-            lines = (line.strip() for line in text.splitlines())
-            chunks = (phrase.strip() for line in lines for phrase in line.split("  "))
-            text = "\n".join(chunk for chunk in chunks if chunk)
-            
-            return text
-        except httpx.HTTPStatusError as e:
-            logger.error(f"HTTP error fetching {url}: {e}")
+            async with session.get(url) as response:
+                if response.status != 200:
+                    logger.warning(f"Failed to fetch {url}: HTTP {response.status}")
+                    return "", {}
+                
+                content = await response.text()
+                soup = BeautifulSoup(content, 'html.parser')
+                
+                # Extract metadata
+                metadata = {
+                    "url": url,
+                    "status_code": response.status,
+                    "content_type": response.headers.get('content-type', ''),
+                    "content_length": len(content),
+                    "title": "",
+                    "description": "",
+                    "keywords": "",
+                    "author": "",
+                    "published_date": ""
+                }
+                
+                # Extract page metadata
+                title_tag = soup.find('title')
+                if title_tag:
+                    metadata["title"] = title_tag.get_text().strip()
+                
+                # Meta tags
+                meta_description = soup.find('meta', attrs={'name': 'description'})
+                if meta_description:
+                    metadata["description"] = meta_description.get('content', '')
+                
+                meta_keywords = soup.find('meta', attrs={'name': 'keywords'})
+                if meta_keywords:
+                    metadata["keywords"] = meta_keywords.get('content', '')
+                
+                meta_author = soup.find('meta', attrs={'name': 'author'})
+                if meta_author:
+                    metadata["author"] = meta_author.get('content', '')
+                
+                # Remove unwanted elements
+                for element in soup(['script', 'style', 'nav', 'footer', 'header', 'aside']):
+                    element.decompose()
+                
+                # Extract main content with structure
+                text_parts = []
+                
+                # Add title if available
+                if metadata["title"]:
+                    text_parts.append(f"# {metadata['title']}\n\n")
+                
+                # Extract headings and content
+                for element in soup.find_all(['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'div', 'article', 'section']):
+                    text = element.get_text().strip()
+                    if not text:
+                        continue
+                    
+                    # Format headings
+                    if element.name.startswith('h'):
+                        level = int(element.name[1])
+                        text_parts.append(f"\n{'#' * level} {text}\n\n")
+                    elif len(text) > 20:  # Only include substantial paragraphs
+                        text_parts.append(f"{text}\n\n")
+                
+                # If no structured content found, fall back to all text
+                if not text_parts:
+                    text_parts.append(soup.get_text())
+                
+                return "\n".join(text_parts), metadata
+                
         except Exception as e:
-            logger.error(f"Error processing URL {url}: {e}")
-        return ""
-
+            logger.error(f"Error fetching {url}: {e}")
+            return "", {}
 
     async def load(self) -> AsyncGenerator[Document, None]:
         """
-        Fetches web pages, extracts text, chunks it, and yields Documents.
+        Fetches content from URLs, chunks using enhanced strategies, and yields Documents.
         """
-        async with httpx.AsyncClient() as client:
-            tasks = [self._fetch_and_parse(client, url) for url in self.urls]
-            contents = await asyncio.gather(*tasks)
+        async with aiohttp.ClientSession() as session:
+            for url in self.urls:
+                try:
+                    # Fetch content asynchronously
+                    content, url_metadata = await self._fetch_url_content(session, url)
+                    
+                    if not content.strip():
+                        logger.warning(f"No text content found at URL {url}. Skipping.")
+                        continue
 
-            for i, text_content in enumerate(contents):
-                if not text_content:
-                    continue
-                
-                url = self.urls[i]
-                chunks = self.text_splitter.split_text(text_content)
+                    # Prepare metadata for chunking
+                    chunking_metadata = {
+                        "source_file": url,
+                        "source_type": "html",
+                        "url": url,
+                        **url_metadata  # Include URL-specific metadata
+                    }
 
-                for j, chunk_content in enumerate(chunks):
-                    yield Document(
-                        id=str(uuid.uuid4()),
-                        content=chunk_content,
-                        metadata={
-                            "source_url": url,
-                            "chunk_number": j + 1,
-                        },
-                    ) 
+                    # Split content into enhanced chunks
+                    enhanced_chunks = self.chunker.chunk_text(content, chunking_metadata)
+
+                    for enhanced_doc in enhanced_chunks:
+                        # Convert to base Document format for compatibility
+                        yield Document(
+                            id=enhanced_doc.id,
+                            content=enhanced_doc.content,
+                            metadata={
+                                **enhanced_doc.metadata,
+                                "chunk_quality": enhanced_doc.quality_metrics.dict() if enhanced_doc.quality_metrics else None,
+                                "chunking_strategy": self.chunking_config.strategy.value,
+                                "token_count": enhanced_doc.quality_metrics.token_count if enhanced_doc.quality_metrics else None,
+                                "character_count": enhanced_doc.quality_metrics.character_count if enhanced_doc.quality_metrics else None,
+                            }
+                        )
+                        
+                    logger.info(f"Successfully processed URL {url} into {len(enhanced_chunks)} chunks using {self.chunking_config.strategy.value} strategy")
+                    
+                except Exception as e:
+                    logger.error(f"Error processing URL {url}: {e}")
+                    continue 
