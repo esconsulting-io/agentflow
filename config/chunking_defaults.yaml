@@ -1,0 +1,86 @@
+# Default chunking configurations for different document types
+# These can be overridden by providing custom ChunkingConfig objects
+
+document_types:
+  pdf:
+    strategy: "recursive"
+    chunk_size: 800
+    overlap_percentage: 0.2
+    preserve_paragraph_boundaries: true
+    min_tokens_per_chunk: 75
+    length_function: "token"
+    preserve_headers: true
+    add_document_context: true
+    
+  docx:
+    strategy: "recursive"
+    chunk_size: 1000
+    overlap_percentage: 0.15
+    preserve_headers: true
+    min_tokens_per_chunk: 50
+    length_function: "token"
+    preserve_paragraph_boundaries: true
+    add_document_context: true
+    
+  markdown:
+    strategy: "markdown"
+    chunk_size: 1200
+    overlap_percentage: 0.1
+    preserve_headers: true
+    preserve_code_blocks: true
+    length_function: "token"
+    min_tokens_per_chunk: 40
+    add_document_context: true
+    
+  code:
+    strategy: "code"
+    chunk_size: 1500
+    overlap_percentage: 0.05
+    preserve_code_blocks: true
+    min_tokens_per_chunk: 25
+    length_function: "token"
+    preserve_headers: true
+    add_document_context: true
+    
+  html:
+    strategy: "html"
+    chunk_size: 1000
+    overlap_percentage: 0.15
+    preserve_headers: true
+    length_function: "token"
+    min_tokens_per_chunk: 50
+    preserve_paragraph_boundaries: true
+    add_document_context: true
+    
+  text:
+    strategy: "recursive"
+    chunk_size: 1000
+    overlap_percentage: 0.15
+    preserve_sentence_boundaries: true
+    length_function: "token"
+    min_tokens_per_chunk: 50
+    preserve_paragraph_boundaries: true
+    add_document_context: true
+    
+  json:
+    strategy: "json"
+    chunk_size: 800
+    overlap_percentage: 0.1
+    length_function: "character"
+    min_tokens_per_chunk: 30
+    add_document_context: true
+
+# Global defaults (applied if not specified in document type config)
+global_defaults:
+  encoding_name: "cl100k_base"
+  min_chunk_size: 100
+  max_chunk_size: 2000
+  max_tokens_per_chunk: 1500
+  overlap_strategy: "percentage"
+  chunk_overlap: 200
+  discard_short_chunks: true
+  merge_small_chunks: true
+  semantic_similarity_threshold: 0.76
+  semantic_buffer_size: 1
+  include_chunk_position: true
+ 

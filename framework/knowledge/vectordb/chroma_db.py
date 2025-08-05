@@ -1,53 +1,75 @@
+"""
+ChromaDB vector database implementation using shared hybrid search components.
+
+This implementation leverages the HybridSearchMixin to provide consistent
+search behavior while using ChromaDB for persistent vector storage.
+"""
+
 import chromadb
 from chromadb.utils import embedding_functions
 from typing import List, Tuple, Any, Dict, Optional, Literal
-import uuid
-import re
-from rank_bm25 import BM25Okapi
+import os
 
 from framework.knowledge.base import BaseVectorDB, Document, BaseEmbedder
+from framework.knowledge.mixins import HybridSearchMixin
+from framework.knowledge.exceptions import VectorDBError, IndexingError, SearchError, log_and_handle_error
 from framework.logging.enhanced_logger import get_logger
+from framework.knowledge.search_config import distance_to_similarity
 
 logger = get_logger()
 
-class ChromaVectorDB(BaseVectorDB):
+
+class ChromaVectorDB(BaseVectorDB, HybridSearchMixin):
     """
-    A vector database using ChromaDB for persistent storage and search.
+    ChromaDB vector database with shared hybrid search functionality.
+    
+    This implementation combines ChromaDB for persistent semantic search with
+    shared BM25 keyword search and result fusion capabilities.
     """
-    def __init__(self, path: str, collection_name: str, embedder: BaseEmbedder):
+
+    def __init__(self, path: str, collection_name: str, embedder: BaseEmbedder, 
+                 content_type: str = "general", fusion_strategy: str = "rrf"):
+        """
+        Initialize ChromaDB vector database.
+        
+        Args:
+            path: Path for ChromaDB persistent storage
+            collection_name: Name of the collection
+            embedder: Embedder instance for ChromaDB
+            content_type: Type of content for appropriate tokenization
+            fusion_strategy: Strategy for fusing semantic and keyword results
+        """
+        # Initialize the mixin first
+        super().__init__(content_type=content_type, fusion_strategy=fusion_strategy)
+        
+        # ChromaDB-specific setup
         self.client = chromadb.PersistentClient(path=path)
         self.embedder = embedder  # Store for manual embedding calculations
         
         embedding_function = embedder.get_chroma_embedding_function()
         if embedding_function is None:
-            raise ValueError("The provided embedder is not compatible with ChromaDB.")
+            raise VectorDBError(
+                message="Embedder not compatible with ChromaDB",
+                db_type="chroma",
+                operation="initialization",
+                details={"embedder_type": type(embedder).__name__}
+            )
 
         self.collection = self.client.get_or_create_collection(
             name=collection_name,
             embedding_function=embedding_function
         )
         
-        # Add BM25 support for hybrid search
-        self.bm25_index: Optional[BM25Okapi] = None
-        self.bm25_corpus: List[List[str]] = []
-        self.doc_content_map: Dict[str, str] = {}  # doc_id -> content mapping
-
-    def _tokenize_text(self, text: str) -> List[str]:
-        """
-        Proper tokenization for BM25 that handles case, punctuation, and word boundaries.
-        """
-        # Convert to lowercase
-        text = text.lower()
-        # Remove punctuation and split on whitespace/punctuation
-        tokens = re.findall(r'\b\w+\b', text)
-        # Filter out very short tokens (optional)
-        tokens = [token for token in tokens if len(token) > 1]
-        return tokens
+        self.path = path
+        self.collection_name = collection_name
 
     async def add_documents(self, documents: List[Document], embeddings: List[List[float]]):
         """
-        Adds documents to the Chroma collection.
-        Now also builds BM25 index for hybrid search support.
+        Add documents to both ChromaDB collection and BM25 index.
+        
+        Args:
+            documents: List of documents to add
+            embeddings: List of embeddings corresponding to documents
         """
         if not documents:
             return
@@ -59,222 +81,272 @@ class ChromaVectorDB(BaseVectorDB):
             metadatas=[doc.metadata for doc in documents],
         )
         
-        # Build BM25 index for keyword search
+        # Update source document mapping for context expansion
         for doc in documents:
-            self.doc_content_map[doc.id] = doc.content
-            tokenized_content = self._tokenize_text(doc.content)
-            self.bm25_corpus.append(tokenized_content)
+            source_file = doc.metadata.get("source_file")
+            if source_file:
+                if source_file not in self.source_doc_map:
+                    self.source_doc_map[source_file] = []
+                self.source_doc_map[source_file].append(doc)
+
+        # Sort source documents by chunk number for context expansion
+        for source_file in self.source_doc_map:
+            self.source_doc_map[source_file].sort(
+                key=lambda d: d.metadata.get("chunk_number", 0)
+            )
+
+        # Add documents to BM25 index using the mixin
+        self.add_documents_to_bm25(documents)
+
+    async def _semantic_search(self, 
+                              query_embedding: List[float], 
+                              top_k: int, 
+                              threshold: float,
+                              metadata_filters: Optional[Dict] = None) -> List[Tuple[Document, float]]:
+        """
+        Perform semantic search using ChromaDB.
         
-        # Rebuild BM25 index with updated corpus
-        if self.bm25_corpus:
-            self.bm25_index = BM25Okapi(self.bm25_corpus)
+        Args:
+            query_embedding: Query vector embedding
+            top_k: Number of results to return
+            threshold: Minimum similarity threshold
+            metadata_filters: Optional metadata filters
+            
+        Returns:
+            List of (document, score) tuples from semantic search
+        """
+        try:
+            # Prepare query parameters
+            query_params = {
+                "query_embeddings": [query_embedding],
+                "n_results": top_k,
+            }
+            
+            # Add metadata filtering using ChromaDB format
+            if metadata_filters:
+                chroma_filters = self.convert_filters_to_chroma_format(metadata_filters)
+                if chroma_filters:
+                    query_params["where"] = chroma_filters
+
+            # Execute search
+            results = self.collection.query(**query_params)
+
+            semantic_results = []
+            if results and results["ids"]:
+                ids = results["ids"][0]
+                docs = results["documents"][0]
+                metadatas = results["metadatas"][0]
+                distances = results["distances"][0]
+
+                for i, doc_id in enumerate(ids):
+                    # Convert distance to similarity score using centralized function
+                    similarity = distance_to_similarity(distances[i])
+                    
+                    if similarity >= threshold:
+                        metadata = metadatas[i].copy() if metadatas[i] else {}
+                        
+                        # Apply additional metadata filtering if ChromaDB filtering wasn't sufficient
+                        if not metadata_filters or self.matches_metadata_filters(metadata, metadata_filters):
+                            # Add semantic search metadata
+                            metadata.update({
+                                'source': 'semantic',
+                                'semantic_score': similarity,
+                                'chroma_distance': float(distances[i])
+                            })
+                            
+                            doc = Document(id=doc_id, content=docs[i], metadata=metadata)
+                            semantic_results.append((doc, similarity))
+
+            logger.debug(f"ChromaDB semantic search: query returned {len(semantic_results)} results above threshold {threshold}")
+            return semantic_results
+            
+        except Exception as e:
+            error_info = log_and_handle_error(e, {
+                "operation": "semantic_search",
+                "db_type": "chroma", 
+                "threshold": threshold,
+                "top_k": top_k
+            }, level="warning")
+            
+            # For search operations, return empty results rather than crash
+            return []
+
+    async def _create_document_from_id(self, doc_id: str) -> Document:
+        """
+        Create a Document object from document ID by querying ChromaDB.
+        
+        Args:
+            doc_id: Document identifier
+            
+        Returns:
+            Document object
+        """
+        try:
+            # Get document from ChromaDB
+            chroma_result = self.collection.get(ids=[doc_id])
+            
+            if chroma_result["ids"]:
+                content = chroma_result["documents"][0]
+                metadata = chroma_result["metadatas"][0] or {}
+                
+                return Document(
+                    id=doc_id,
+                    content=content,
+                    metadata=metadata
+                )
+            else:
+                # Document not found in ChromaDB, create minimal version
+                content = self.doc_content_map.get(doc_id, "")
+                return Document(
+                    id=doc_id,
+                    content=content,
+                    metadata={"error": "Document not found in ChromaDB"}
+                )
+                
+        except Exception as e:
+            logger.warning(f"Failed to create document from ID {doc_id}: {e}")
+            content = self.doc_content_map.get(doc_id, "")
+            return Document(
+                id=doc_id,
+                content=content,
+                metadata={"error": f"ChromaDB lookup failed: {str(e)}"}
+            )
 
     async def search(
         self, query_embedding: List[float], top_k: int, threshold: float, query: Optional[str] = None, 
-        search_type: Literal["semantic", "keyword", "hybrid"] = "semantic", context_window: int = 0, 
-        metadata_filters: Optional[Dict] = None, **kwargs
+        search_type: Literal["semantic", "keyword", "hybrid"] = "semantic", 
+        context_window: int = 0, metadata_filters: Optional[Dict] = None, **kwargs
     ) -> List[Tuple[Document, float]]:
         """
-        Searches the collection using semantic, keyword, or hybrid search.
-        Now properly uses pre-computed embeddings and supports all search types.
+        Search the ChromaDB database using the shared hybrid search implementation.
+        
+        Args:
+            query_embedding: Query vector embedding
+            top_k: Number of results to return
+            threshold: Minimum similarity threshold
+            query: Query string (for keyword search)
+            search_type: Type of search to perform
+            context_window: Number of surrounding chunks to include
+            metadata_filters: Optional metadata filters
+            **kwargs: Additional search parameters
+            
+        Returns:
+            List of (document, score) tuples
         """
         logger.debug(f"ChromaDB.search called with search_type='{search_type}', top_k={top_k}")
-        
-        final_results: List[Tuple[Document, float]] = []
-        
-        # Initialize result containers
-        semantic_results = []
-        bm25_results = []
-        
-        # Step 1: Semantic Search (for semantic and hybrid modes)
-        if search_type in ["semantic", "hybrid"]:
-            try:
-                # Use pre-computed query embedding for semantic search
-                query_params = {
-                    "query_embeddings": [query_embedding],
-                    "n_results": top_k * 2,  # Get more for potential hybrid fusion
-                }
-                
-                # Add metadata filtering with improved support
-                if metadata_filters:
-                    chroma_filters = self._convert_metadata_filters(metadata_filters)
-                    if chroma_filters:
-                        query_params["where"] = chroma_filters
+        if metadata_filters:
+            logger.debug(f"Metadata filters: {metadata_filters}")
 
-                results = self.collection.query(**query_params)
-
-                if results and results["ids"]:
-                    ids = results["ids"][0]
-                    docs = results["documents"][0]
-                    metadatas = results["metadatas"][0]
-                    distances = results["distances"][0]
-
-                    for i, doc_id in enumerate(ids):
-                        similarity = 1.0 / (1.0 + distances[i])
-                        if similarity >= threshold:
-                            metadata = metadatas[i].copy() if metadatas[i] else {}
-                            metadata['source'] = 'semantic'
-                            doc = Document(id=doc_id, content=docs[i], metadata=metadata)
-                            semantic_results.append((doc, similarity, doc_id))
-                            
-            except Exception as e:
-                logger.warning(f"Semantic search failed: {e}")
-        
-        # Step 2: Keyword/BM25 Search (for keyword and hybrid modes)
-        if search_type in ["keyword", "hybrid"] and query and self.bm25_index:
-            try:
-                tokenized_query = self._tokenize_text(query)
-                bm25_scores = self.bm25_index.get_scores(tokenized_query)
-                
-                # Get document IDs in corpus order
-                doc_ids = list(self.doc_content_map.keys())
-                
-                # Create BM25 results
-                bm25_candidates = [(doc_ids[i], score) for i, score in enumerate(bm25_scores)]
-                bm25_candidates.sort(key=lambda x: x[1], reverse=True)
-                bm25_candidates = bm25_candidates[:top_k]
-                
-                # Convert to Document objects
-                for doc_id, score in bm25_candidates:
-                    if doc_id in self.doc_content_map:
-                        # Get full document from ChromaDB to preserve metadata
-                        chroma_result = self.collection.get(ids=[doc_id])
-                        if chroma_result["ids"]:
-                            content = chroma_result["documents"][0]
-                            metadata = chroma_result["metadatas"][0] or {}
-                            
-                            # Apply metadata filtering
-                            if not metadata_filters or self._matches_metadata_filters(metadata, metadata_filters):
-                                metadata['source'] = 'keyword'
-                                metadata['bm25_score'] = score
-                                # Normalize BM25 score to 0-1 range
-                                normalized_score = min(score / 10.0, 1.0)
-                                doc = Document(id=doc_id, content=content, metadata=metadata)
-                                bm25_results.append((doc, normalized_score, doc_id))
-                                
-            except Exception as e:
-                logger.warning(f"BM25 search failed: {e}")
-        
-        # Step 3: Combine results based on search type
-        if search_type == "semantic":
-            final_results = [(doc, score) for doc, score, _ in semantic_results]
-        elif search_type == "keyword":
-            final_results = [(doc, score) for doc, score, _ in bm25_results]
-        else:  # hybrid - combine both with RRF-like scoring
-            # Simple combination: merge and deduplicate by document ID
-            combined_docs = {}
-            
-            # Add semantic results
-            for doc, score, doc_id in semantic_results:
-                combined_docs[doc_id] = (doc, score, 'semantic')
-            
-            # Add/update with BM25 results
-            for doc, score, doc_id in bm25_results:
-                if doc_id in combined_docs:
-                    # Document found by both methods
-                    existing_doc, existing_score, _ = combined_docs[doc_id]
-                    # Use higher score and mark as 'both'
-                    combined_score = max(existing_score, score)
-                    existing_doc.metadata['source'] = 'both'
-                    existing_doc.metadata['bm25_score'] = score
-                    combined_docs[doc_id] = (existing_doc, combined_score, 'both')
-                else:
-                    # Document only found by BM25
-                    combined_docs[doc_id] = (doc, score, 'keyword')
-            
-            final_results = [(doc, score) for doc, score, _ in combined_docs.values()]
-        
-        # Sort by score and limit results
-        final_results.sort(key=lambda x: x[1], reverse=True)
-        final_results = final_results[:top_k]
-        
-        logger.debug(f"ChromaDB search returned {len(final_results)} results")
-        return final_results
-
-    def _convert_metadata_filters(self, filters: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-        """
-        Convert FAISS-style metadata filters to ChromaDB format.
-        ChromaDB has more limited filter support than FAISS.
-        """
-        if not filters:
-            return None
-        
-        chroma_filters = {}
-        
-        for key, value in filters.items():
-            # Handle simple cases that ChromaDB supports
-            if isinstance(value, (str, int, float, bool)):
-                chroma_filters[key] = {"$eq": value}
-            elif isinstance(value, list):
-                chroma_filters[key] = {"$in": value}
-            elif isinstance(value, dict):
-                # Handle range queries (limited support)
-                if "$eq" in value:
-                    chroma_filters[key] = {"$eq": value["$eq"]}
-                elif "$ne" in value:
-                    chroma_filters[key] = {"$ne": value["$ne"]}
-                # Note: ChromaDB has limited range query support
-        
-        return chroma_filters if chroma_filters else None
-
-    def _matches_metadata_filters(self, metadata: Dict[str, Any], filters: Dict[str, Any]) -> bool:
-        """
-        Check if document metadata matches filters (fallback for complex filters).
-        Uses the same logic as FAISS for consistency.
-        """
-        for filter_key, filter_value in filters.items():
-            # Handle nested keys (e.g., "key.subkey")
-            if "." in filter_key:
-                keys = filter_key.split(".")
-                current_value = metadata
-                for key in keys:
-                    if isinstance(current_value, dict) and key in current_value:
-                        current_value = current_value[key]
-                    else:
-                        return False
-                doc_value = current_value
-            else:
-                # Simple key lookup
-                if filter_key not in metadata:
-                    return False
-                doc_value = metadata[filter_key]
-            
-            # Apply filter logic
-            if isinstance(filter_value, list):
-                # List membership check
-                if doc_value not in filter_value:
-                    return False
-            elif isinstance(filter_value, dict):
-                # Range queries
-                if "$gte" in filter_value and doc_value < filter_value["$gte"]:
-                    return False
-                if "$lte" in filter_value and doc_value > filter_value["$lte"]:
-                    return False
-                if "$gt" in filter_value and doc_value <= filter_value["$gt"]:
-                    return False
-                if "$lt" in filter_value and doc_value >= filter_value["$lt"]:
-                    return False
-                if "$eq" in filter_value and doc_value != filter_value["$eq"]:
-                    return False
-                if "$ne" in filter_value and doc_value == filter_value["$ne"]:
-                    return False
-            else:
-                # Exact match
-                if doc_value != filter_value:
-                    return False
-        
-        return True
+        # Use the shared hybrid search implementation
+        return await self.hybrid_search(
+            query_embedding=query_embedding,
+            query=query or "",
+            top_k=top_k,
+            threshold=threshold,
+            search_type=search_type,
+            context_window=context_window,
+            metadata_filters=metadata_filters
+        )
 
     async def save(self, path: str):
-        # ChromaDB with PersistentClient saves automatically.
+        """
+        Save ChromaDB data.
+        
+        ChromaDB with PersistentClient saves automatically, but we can
+        save additional BM25 data if needed.
+        
+        Args:
+            path: Path for saving additional data (unused for ChromaDB)
+        """
+        # ChromaDB saves automatically with PersistentClient
+        # Could save BM25 index separately if persistence is needed
         pass
 
     async def load(self, path: str):
-        # ChromaDB with PersistentClient loads automatically.
-        pass
+        """
+        Load ChromaDB data.
+        
+        ChromaDB with PersistentClient loads automatically.
+        
+        Args:
+            path: Path for loading additional data (unused for ChromaDB)
+        """
+        # ChromaDB loads automatically with PersistentClient
+        # Could rebuild BM25 index from existing documents if needed
+        try:
+            # Rebuild BM25 index from existing documents
+            await self._rebuild_bm25_from_chroma()
+        except Exception as e:
+            logger.warning(f"Failed to rebuild BM25 index from ChromaDB: {e}")
+
+    async def _rebuild_bm25_from_chroma(self):
+        """Rebuild BM25 index from existing ChromaDB documents."""
+        try:
+            # Get all documents from ChromaDB
+            all_docs = self.collection.get()
+            
+            if all_docs["ids"]:
+                documents = []
+                for i, doc_id in enumerate(all_docs["ids"]):
+                    content = all_docs["documents"][i]
+                    metadata = all_docs["metadatas"][i] or {}
+                    
+                    doc = Document(
+                        id=doc_id,
+                        content=content,
+                        metadata=metadata
+                    )
+                    documents.append(doc)
+                
+                # Rebuild BM25 index
+                self.add_documents_to_bm25(documents)
+                logger.debug(f"Rebuilt BM25 index with {len(documents)} documents")
+                
+        except Exception as e:
+            logger.warning(f"Failed to rebuild BM25 from ChromaDB: {e}")
 
     def index_exists(self, path: str) -> bool:
-        # Difficult to check for a collection's existence without trying to get it.
-        # For this implementation, we assume if the path exists, it's usable.
-        import os
-        return os.path.exists(path) 
+        """
+        Check if ChromaDB collection exists.
+        
+        Args:
+            path: Path to check (ChromaDB storage path)
+            
+        Returns:
+            True if collection exists, False otherwise
+        """
+        # For ChromaDB, check if the path exists and contains collection data
+        return os.path.exists(path)
+
+    def get_stats(self) -> Dict[str, Any]:
+        """
+        Get database statistics.
+        
+        Returns:
+            Dictionary with database statistics
+        """
+        try:
+            # Get collection count
+            collection_count = self.collection.count()
+            
+            chroma_stats = {
+                "total_documents": collection_count,
+                "collection_name": self.collection_name,
+                "storage_path": self.path,
+            }
+        except Exception as e:
+            logger.warning(f"Failed to get ChromaDB stats: {e}")
+            chroma_stats = {
+                "total_documents": 0,
+                "collection_name": self.collection_name,
+                "storage_path": self.path,
+                "error": str(e)
+            }
+        
+        bm25_stats = self.get_bm25_stats()
+        
+        return {
+            "database_type": "ChromaDB",
+            **chroma_stats,
+            **bm25_stats
+        }

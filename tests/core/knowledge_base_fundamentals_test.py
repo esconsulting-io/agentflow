@@ -29,8 +29,9 @@ while agentflow_root.name != 'agentflow' and agentflow_root.parent != agentflow_
     agentflow_root = agentflow_root.parent
 sys.path.append(str(agentflow_root))
 
-# Import knowledge base components
-from framework.knowledge.knowledge_base import KnowledgeBase, SearchType, Document
+# Import knowledge base components  
+from framework.knowledge.knowledge_base import KnowledgeBase, Document
+from framework.knowledge.search_models import SearchType
 
 # Test data paths
 TEST_FILES_DIR = Path(__file__).parent.parent / "fixtures" / "sample_documents"

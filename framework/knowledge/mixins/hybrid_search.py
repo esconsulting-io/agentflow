@@ -1,0 +1,341 @@
+"""
+Hybrid search mixin providing shared BM25 and hybrid search functionality.
+
+This mixin can be used by any vector database implementation to provide
+consistent hybrid search behavior combining semantic and keyword search.
+"""
+
+from typing import List, Dict, Tuple, Optional, Any, Literal
+import logging
+from abc import ABC, abstractmethod
+
+try:
+    from rank_bm25 import BM25Okapi
+    BM25_AVAILABLE = True
+except ImportError:
+    BM25_AVAILABLE = False
+    BM25Okapi = None
+
+from framework.knowledge.base import Document
+from .tokenizer import BM25Tokenizer, TokenizerFactory
+from .metadata_filtering import MetadataFilterMixin
+from .result_fusion import ResultFusionStrategy, FusionStrategyFactory
+from framework.knowledge.search_config import normalize_bm25_score, get_context_score
+
+logger = logging.getLogger(__name__)
+
+
+class HybridSearchMixin(MetadataFilterMixin):
+    """
+    Mixin providing shared hybrid search functionality for vector databases.
+    
+    This mixin handles:
+    - BM25 indexing and keyword search
+    - Result fusion strategies
+    - Context window expansion
+    - Consistent search behavior across implementations
+    
+    Vector database implementations should inherit from this mixin and implement
+    the abstract methods for semantic search.
+    """
+    
+    def __init__(self, content_type: str = "general", fusion_strategy: str = "rrf"):
+        """
+        Initialize hybrid search mixin.
+        
+        Args:
+            content_type: Type of content for appropriate tokenization
+            fusion_strategy: Strategy for fusing semantic and keyword results
+        """
+        super().__init__()
+        
+        # BM25 components
+        self.bm25_index: Optional[BM25Okapi] = None
+        self.bm25_corpus: List[List[str]] = []
+        self.tokenizer = TokenizerFactory.create_tokenizer(content_type)
+        
+        # Document tracking for BM25
+        self.doc_content_map: Dict[str, str] = {}  # doc_id -> content
+        self.corpus_to_doc_map: List[str] = []     # corpus_index -> doc_id
+        
+        # Result fusion
+        self.fusion_strategy = FusionStrategyFactory.create_strategy(fusion_strategy)
+        
+        # Source document mapping for context expansion
+        self.source_doc_map: Dict[str, List[Document]] = {}
+    
+    @abstractmethod
+    async def _semantic_search(self, 
+                              query_embedding: List[float], 
+                              top_k: int, 
+                              threshold: float,
+                              metadata_filters: Optional[Dict] = None) -> List[Tuple[Document, float]]:
+        """
+        Perform semantic search using vector similarity.
+        
+        This method must be implemented by the specific vector database.
+        
+        Args:
+            query_embedding: Query vector embedding
+            top_k: Number of results to return
+            threshold: Minimum similarity threshold
+            metadata_filters: Optional metadata filters
+            
+        Returns:
+            List of (document, score) tuples from semantic search
+        """
+        pass
+    
+    def add_documents_to_bm25(self, documents: List[Document]):
+        """
+        Add documents to BM25 index.
+        
+        Args:
+            documents: Documents to add to BM25 index
+        """
+        if not BM25_AVAILABLE:
+            logger.warning("BM25 not available - install rank_bm25 package")
+            return
+        
+        new_tokenized_docs = []
+        
+        for doc in documents:
+            # Store document content mapping
+            self.doc_content_map[doc.id] = doc.content
+            
+            # Tokenize and add to corpus
+            tokenized_content = self.tokenizer.tokenize(doc.content)
+            new_tokenized_docs.append(tokenized_content)
+            self.corpus_to_doc_map.append(doc.id)
+            
+            # Update source document mapping for context expansion
+            source_file = doc.metadata.get("source_file")
+            if source_file:
+                if source_file not in self.source_doc_map:
+                    self.source_doc_map[source_file] = []
+                self.source_doc_map[source_file].append(doc)
+        
+        # Update BM25 index
+        if self.bm25_index is None:
+            # First time: build initial index
+            self.bm25_corpus = new_tokenized_docs
+            self.bm25_index = BM25Okapi(self.bm25_corpus)
+        else:
+            # Incremental update: extend corpus and rebuild index
+            self.bm25_corpus.extend(new_tokenized_docs)
+            self.bm25_index = BM25Okapi(self.bm25_corpus)
+        
+        # Sort source documents by chunk number for context expansion
+        for source_file in self.source_doc_map:
+            self.source_doc_map[source_file].sort(
+                key=lambda d: d.metadata.get("chunk_number", 0)
+            )
+    
+    async def _keyword_search(self, 
+                             query: str, 
+                             top_k: int,
+                             metadata_filters: Optional[Dict] = None) -> List[Tuple[Document, float]]:
+        """
+        Perform keyword search using BM25.
+        
+        Args:
+            query: Search query string
+            top_k: Number of results to return
+            metadata_filters: Optional metadata filters
+            
+        Returns:
+            List of (document, score) tuples from keyword search
+        """
+        if not self.bm25_index or not query:
+            return []
+        
+        try:
+            # Tokenize query
+            tokenized_query = self.tokenizer.tokenize(query)
+            if not tokenized_query:
+                return []
+            
+            # Get BM25 scores
+            bm25_scores = self.bm25_index.get_scores(tokenized_query)
+            
+            # Create candidate results with document IDs
+            candidates = [
+                (self.corpus_to_doc_map[i], score) 
+                for i, score in enumerate(bm25_scores)
+                if i < len(self.corpus_to_doc_map)
+            ]
+            
+            # Sort by score and take top results
+            candidates.sort(key=lambda x: x[1], reverse=True)
+            candidates = candidates[:top_k]
+            
+            # Convert to document objects and apply metadata filtering
+            results = []
+            for doc_id, score in candidates:
+                if doc_id in self.doc_content_map:
+                    # Create document object (implementation-specific)
+                    doc = await self._create_document_from_id(doc_id)
+                    
+                    # Apply metadata filtering
+                    if not metadata_filters or self.matches_metadata_filters(doc.metadata, metadata_filters):
+                        # Normalize BM25 score to 0-1 range using centralized function
+                        normalized_score = normalize_bm25_score(score)
+                        
+                        # Add keyword search metadata
+                        doc.metadata = doc.metadata.copy()
+                        doc.metadata.update({
+                            'source': 'keyword',
+                            'bm25_score': score,
+                            'bm25_normalized_score': normalized_score
+                        })
+                        
+                        results.append((doc, normalized_score))
+            
+            logger.debug(f"BM25 keyword search: query='{query}' returned {len(results)} results")
+            return results
+            
+        except Exception as e:
+            logger.warning(f"BM25 search failed: {e}")
+            return []
+    
+    @abstractmethod
+    async def _create_document_from_id(self, doc_id: str) -> Document:
+        """
+        Create a Document object from document ID.
+        
+        This method must be implemented by the specific vector database
+        to retrieve the full document with metadata.
+        
+        Args:
+            doc_id: Document identifier
+            
+        Returns:
+            Document object
+        """
+        pass
+    
+    async def hybrid_search(self,
+                           query_embedding: List[float],
+                           query: str,
+                           top_k: int,
+                           threshold: float,
+                           search_type: Literal["semantic", "keyword", "hybrid"] = "hybrid",
+                           context_window: int = 0,
+                           metadata_filters: Optional[Dict] = None) -> List[Tuple[Document, float]]:
+        """
+        Perform hybrid search combining semantic and keyword search.
+        
+        Args:
+            query_embedding: Query vector embedding
+            query: Query string
+            top_k: Number of results to return
+            threshold: Minimum similarity threshold for semantic results
+            search_type: Type of search to perform
+            context_window: Number of surrounding chunks to include
+            metadata_filters: Optional metadata filters
+            
+        Returns:
+            List of (document, score) tuples
+        """
+        if search_type == "semantic":
+            results = await self._semantic_search(query_embedding, top_k * 2, threshold, metadata_filters)
+        elif search_type == "keyword":
+            results = await self._keyword_search(query, top_k * 2, metadata_filters)
+        else:  # hybrid
+            # Run both searches in parallel
+            import asyncio
+            
+            semantic_task = self._semantic_search(query_embedding, top_k * 2, threshold, metadata_filters)
+            keyword_task = self._keyword_search(query, top_k * 2, metadata_filters)
+            
+            semantic_results, keyword_results = await asyncio.gather(semantic_task, keyword_task)
+            
+            # Fuse results
+            results = self.fusion_strategy.fuse(semantic_results, keyword_results)
+        
+        # Apply context window expansion if requested
+        if context_window > 0:
+            results = await self._expand_context_window(results, context_window)
+        
+        # Sort and limit results
+        results.sort(key=lambda x: x[1], reverse=True)
+        return results[:top_k]
+    
+    async def _expand_context_window(self, 
+                                   results: List[Tuple[Document, float]], 
+                                   context_window: int) -> List[Tuple[Document, float]]:
+        """
+        Expand results to include surrounding chunks from the same source.
+        
+        Args:
+            results: Original search results
+            context_window: Number of surrounding chunks to include
+            
+        Returns:
+            Expanded results including context
+        """
+        expanded_docs = set()
+        expanded_results = []
+        
+        for doc, score in results:
+            source_file = doc.metadata.get("source_file")
+            if source_file and source_file in self.source_doc_map:
+                source_chunks = self.source_doc_map[source_file]
+                
+                # Find the primary document in source chunks
+                primary_index = next(
+                    (i for i, source_doc in enumerate(source_chunks) if source_doc.id == doc.id), 
+                    -1
+                )
+                
+                if primary_index != -1:
+                    # Include surrounding chunks
+                    start = max(0, primary_index - context_window)
+                    end = min(len(source_chunks), primary_index + context_window + 1)
+                    
+                    for i in range(start, end):
+                        chunk = source_chunks[i]
+                        if chunk.id not in expanded_docs:
+                            # Use original score for primary chunk, calculate context score for others
+                            if i == primary_index:
+                                chunk_score = score
+                            else:
+                                distance_from_match = abs(i - primary_index)
+                                chunk_score = get_context_score(score, distance_from_match)
+                            
+                            # Mark context chunks in metadata
+                            chunk_metadata = chunk.metadata.copy()
+                            chunk_metadata['is_context_chunk'] = (i != primary_index)
+                            chunk_metadata['context_distance'] = abs(i - primary_index)
+                            
+                            context_doc = Document(
+                                id=chunk.id,
+                                content=chunk.content,
+                                metadata=chunk_metadata
+                            )
+                            
+                            expanded_results.append((context_doc, chunk_score))
+                            expanded_docs.add(chunk.id)
+            else:
+                # No context available, include original document
+                if doc.id not in expanded_docs:
+                    expanded_results.append((doc, score))
+                    expanded_docs.add(doc.id)
+        
+        return expanded_results
+    
+    def get_bm25_stats(self) -> Dict[str, Any]:
+        """
+        Get BM25 index statistics.
+        
+        Returns:
+            Dictionary with BM25 statistics
+        """
+        return {
+            "total_documents": len(self.doc_content_map),
+            "corpus_size": len(self.bm25_corpus),
+            "bm25_available": BM25_AVAILABLE,
+            "bm25_initialized": self.bm25_index is not None,
+            "tokenizer_type": type(self.tokenizer).__name__,
+            "source_files": len(self.source_doc_map)
+        }

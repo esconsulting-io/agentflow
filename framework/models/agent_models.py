@@ -21,6 +21,7 @@ from config.settings import (
     DEFAULT_MAX_REFLECTION_ATTEMPTS,
 )
 from .core_models import BaseAgentInfo
+from framework.knowledge.chunking import ChunkingConfig, ChunkingStrategy
 
 
 class QueryRewriterConfig(BaseModel):
@@ -79,7 +80,10 @@ class KnowledgeConfig(BaseModel):
     similarity_threshold: float = 0.4  # Lower threshold for better recall in development
     context_window: int = 2  # Number of surrounding chunks to include
     
-    # Document processing parameters
+    # Enhanced chunking configuration
+    chunking_config: Optional[ChunkingConfig] = None
+    
+    # Legacy parameters (for backward compatibility)
     chunk_size: int = 500  # Size of text chunks for processing
     chunk_overlap: int = 50  # Overlap between chunks
     top_k: int = 10  # Number of top documents to retrieve
@@ -87,6 +91,21 @@ class KnowledgeConfig(BaseModel):
     # Optional advanced configs
     reranker_config: Optional[RerankerConfig] = None
     query_rewriter_config: Optional[QueryRewriterConfig] = None
+
+    def get_chunking_config(self) -> ChunkingConfig:
+        """Get the chunking configuration, creating a default if none exists."""
+        if self.chunking_config:
+            return self.chunking_config
+        
+        # Create default config from legacy parameters
+        from framework.knowledge.chunking import get_document_type_config
+        base_config = get_document_type_config(self.source_type)
+        
+        # Override with legacy values for backward compatibility
+        base_config.chunk_size = self.chunk_size
+        base_config.chunk_overlap = self.chunk_overlap
+        
+        return base_config
 
 
 class AgentConfig(BaseAgentInfo):

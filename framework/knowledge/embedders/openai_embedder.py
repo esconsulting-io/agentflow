@@ -1,10 +1,10 @@
 import asyncio
+import os
 from typing import List, Optional, Any
 from openai import AsyncOpenAI
 from framework.knowledge.base import BaseEmbedder
 from framework.utils.timeout_utils import run_with_timeout
 from framework.logging.enhanced_logger import get_logger
-from config.settings import Settings
 
 logger = get_logger()
 
@@ -58,10 +58,9 @@ class OpenAIEmbedder(BaseEmbedder):
         if client:
             self.client = client
         else:
-            # Get API key from parameter or settings
+            # Get API key from parameter or environment variable
             if not api_key:
-                settings = Settings()
-                api_key = settings.OPENAI_API_KEY
+                api_key = os.environ.get('OPENAI_API_KEY')
                 
             if not api_key:
                 raise ValueError(

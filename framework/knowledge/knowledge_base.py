@@ -55,6 +55,8 @@ from datetime import datetime, timezone
 from .base import BaseKnowledgeSource, BaseVectorDB, Document as BaseDocument
 from .rerankers.sentence_transformer import SentenceTransformerReranker
 from .query_rewriters.llm_rewriter import LLMQueryRewriter
+from .search_models import SearchRequest, SearchResponse, create_search_request, SearchType
+from .search_orchestrator import SearchOrchestrator
 from ..services import ServiceRegistry
 from ..llm.llm_service import LLMService
 
@@ -85,11 +87,7 @@ from ..logging.enhanced_logger import get_logger
 
 logger = get_logger()
 
-class SearchType(Enum):
-    """Supported search types for knowledge base queries."""
-    SEMANTIC = "semantic"
-    KEYWORD = "keyword" 
-    HYBRID = "hybrid"
+# SearchType moved to search_models.py to avoid circular imports
 
 # Use the Document class from the base module
 Document = BaseDocument
@@ -217,6 +215,7 @@ class KnowledgeBase:
         self._query_rewriter = None
         self._query_pipeline = None
         self._contextual_processor = None
+        self._search_orchestrator = None
         self._initialized = False
         
         # Cache configuration
@@ -440,6 +439,10 @@ class KnowledgeBase:
         
         try:
             await self.build_or_load()
+            
+            # Initialize search orchestrator
+            self._search_orchestrator = SearchOrchestrator(self)
+            
             self._initialized = True
             logger.info(f"Initialized knowledge base: {self.name}")
         except Exception as e:
@@ -552,22 +555,21 @@ class KnowledgeBase:
     async def search(
         self,
         query: str,
-        # Search configuration (search-time features)
+        # Core search parameters
         top_k: Optional[int] = None,
         similarity_threshold: Optional[float] = None,
         search_type: Optional[Union[str, SearchType]] = None,
-        # Advanced search features (search-time only)
+        # Advanced search features
         enable_query_rewrite: Optional[bool] = None,
         enable_query_expansion: bool = False,
         enable_hyde: bool = False,
         enable_surrounding_chunks: bool = False,
         neighboring_chunks_count: int = 0,
-        # Modular query processing
+        # Query processing
         enable_query_processors: Optional[bool] = None,
         query_processor_config: Optional[Dict[str, Dict[str, Any]]] = None,
-        # Filters and context
+        # Metadata filtering
         metadata_filters: Optional[Dict] = None,
-        # Enhanced filtering options
         filter_by_document_type: Optional[str] = None,
         filter_by_author: Optional[str] = None,
         filter_by_date_range: Optional[tuple] = None,
@@ -578,211 +580,74 @@ class KnowledgeBase:
         """
         Search the knowledge base and return matching documents.
         
+        This method now uses a clean, orchestrated architecture that separates
+        concerns into focused components for better maintainability and testing.
+        
         Args:
             query: Search query string
             top_k: Maximum number of results (uses instance default if None)
-            similarity_threshold: Minimum similarity score (uses instance default if None)
-            search_type: Type of search (uses instance default if None)
-            enable_query_rewrite: Override KB-level query rewriting setting for this search (uses instance default if None)
-            enable_query_expansion: Expand query with related terms (search-time feature)
+            similarity_threshold: Minimum similarity score (uses instance default if None)  
+            search_type: Type of search - "semantic", "keyword", or "hybrid"
+            enable_query_rewrite: Override KB-level query rewriting setting
+            enable_query_expansion: Expand query with related terms using LLM
             enable_hyde: Use HyDE (Hypothetical Document Embeddings) technique
             enable_surrounding_chunks: Include surrounding chunks in results
-            neighboring_chunks_count: Number of neighboring chunks to include around each match (0 = disabled)
-            metadata_filters: Filters for document metadata
+            neighboring_chunks_count: Number of neighboring chunks around each match
+            enable_query_processors: Use modular query processing pipeline
+            query_processor_config: Configuration for query processors
+            metadata_filters: Base metadata filters to apply
+            filter_by_document_type: Filter by document type
+            filter_by_author: Filter by document author
+            filter_by_date_range: Filter by date range (start, end)
+            filter_by_language: Filter by document language
+            filter_by_file_size_range: Filter by file size range (min, max)
             **kwargs: Additional search parameters
             
         Returns:
-            List of matching documents
+            List of matching documents with enriched metadata
             
         Raises:
-            ValueError: If search type is invalid
-            PermissionError: If user lacks access
+            SearchError: If search fails with specific context
+            ValueError: If parameters are invalid
+            
+        Example:
+            >>> results = await kb.search(
+            ...     "machine learning algorithms",
+            ...     top_k=10,
+            ...     search_type="hybrid",
+            ...     enable_query_expansion=True,
+            ...     filter_by_author="John Doe"
+            ... )
         """
+        # Create search request with all parameters
+        request = SearchRequest(
+            query=query,
+            top_k=top_k or self.top_k,
+            similarity_threshold=similarity_threshold if similarity_threshold is not None else self.similarity_threshold,
+            search_type=search_type or self.search_type,
+            enable_query_rewrite=enable_query_rewrite,
+            enable_query_expansion=enable_query_expansion,
+            enable_hyde=enable_hyde,
+            enable_surrounding_chunks=enable_surrounding_chunks,
+            neighboring_chunks_count=neighboring_chunks_count,
+            enable_query_processors=enable_query_processors,
+            query_processor_config=query_processor_config,
+            metadata_filters=metadata_filters,
+            filter_by_document_type=filter_by_document_type,
+            filter_by_author=filter_by_author,
+            filter_by_date_range=filter_by_date_range,
+            filter_by_language=filter_by_language,
+            filter_by_file_size_range=filter_by_file_size_range,
+            additional_params=kwargs
+        )
         
-        # Use instance defaults if not specified
-        search_type = search_type or self.search_type
-        top_k = top_k if top_k is not None else self.top_k
-        similarity_threshold = similarity_threshold if similarity_threshold is not None else self.similarity_threshold
-        
-        # Auto-enable surrounding chunks if neighboring_chunks_count is specified
-        if neighboring_chunks_count > 0:
-            enable_surrounding_chunks = True
-        
-        # Validate and normalize search type
-        validated_search_type = self._validate_search_type(search_type)
-        
-        # Ensure knowledge base is initialized
-        if not self._initialized:
+        # Execute search using the orchestrator
+        if not self._search_orchestrator:
+            # Fallback: initialize if not already done
             await self.initialize()
         
-        # Build enhanced metadata filters
-        enhanced_filters = {}
-        if metadata_filters:
-            enhanced_filters.update(metadata_filters)
-        
-        # Add enhanced filtering options
-        if filter_by_document_type:
-            enhanced_filters["document_type"] = filter_by_document_type
-        if filter_by_author:
-            enhanced_filters["author"] = filter_by_author
-        if filter_by_language:
-            enhanced_filters["language"] = filter_by_language
-        if filter_by_date_range:
-            enhanced_filters["date"] = {
-                "$gte": filter_by_date_range[0], 
-                "$lte": filter_by_date_range[1]
-            }
-        if filter_by_file_size_range:
-            enhanced_filters["file_size"] = {
-                "$gte": filter_by_file_size_range[0], 
-                "$lte": filter_by_file_size_range[1]
-            }
-        
-        # Use None if no filters to avoid empty dict
-        enhanced_filters = enhanced_filters if enhanced_filters else None
-        
-        # Process query with search-time features
-        final_query = query
-        
-        # Query rewriting (if enabled at initialization or per-search override)
-        use_query_rewrite = enable_query_rewrite if enable_query_rewrite is not None else bool(self.query_rewriter)
-        if use_query_rewrite and self.query_rewriter:
-            final_query = await self.query_rewriter.rewrite(query, None)
-        
-        # Query expansion (search-time feature)
-        if enable_query_expansion:
-            final_query = await self._expand_query(final_query)
-        
-        # HyDE processing (search-time feature)
-        if enable_hyde:
-            final_query = await self._apply_hyde(query, final_query)
-
-        # Modular query processing (search-time feature)
-        search_queries = [final_query]  # Default: single query
-        use_query_processors = enable_query_processors if enable_query_processors is not None else self.enable_query_processors
-        
-        if use_query_processors and self.query_pipeline:
-            try:
-                logger.debug(f"Processing query with modular pipeline: '{final_query}'")
-                processor_results = await self.query_pipeline.process(
-                    final_query, 
-                    processor_config=query_processor_config,
-                    **kwargs
-                )
-                
-                if processor_results:
-                    # Get all unique queries from processors
-                    search_queries = self.query_pipeline.get_all_queries(processor_results)
-                    logger.debug(f"Query processors generated {len(search_queries)} queries: {search_queries}")
-                else:
-                    logger.debug("No results from query processors, using original query")
-                    
-            except Exception as e:
-                logger.warning(f"Query processing failed, falling back to original query: {e}")
-                search_queries = [final_query]
-
-        # Search vector database with all queries
-        all_results = []
-        
-        for search_query in search_queries:
-            query_embedding = await self.embedder.embed_query(search_query)
-            
-            # Direct mapping of search types to their actual implementation
-            if validated_search_type.value == "keyword":
-                # Pure keyword search using BM25 only
-                query_results = await self.vector_db.search(
-                    query_embedding=query_embedding,
-                    top_k=top_k * 2,
-                    threshold=0.0,  # No similarity threshold for keyword search
-                    query=search_query,
-                    search_type="keyword",  # Use actual keyword search, not hybrid
-                    context_window=neighboring_chunks_count if enable_surrounding_chunks else 0,
-                    metadata_filters=enhanced_filters
-                )
-            elif validated_search_type.value == "semantic":
-                # Pure semantic search using embeddings only
-                query_results = await self.vector_db.search(
-                    query_embedding=query_embedding,
-                    top_k=top_k * 2,
-                    threshold=similarity_threshold,
-                    query=search_query,
-                    search_type="semantic",
-                    context_window=neighboring_chunks_count if enable_surrounding_chunks else 0,
-                    metadata_filters=enhanced_filters
-                )
-            else:  # hybrid search
-                # True hybrid search combining semantic + keyword with RRF
-                query_results = await self.vector_db.search(
-                    query_embedding=query_embedding,
-                    top_k=top_k * 2,
-                    threshold=similarity_threshold,
-                    query=search_query,
-                    search_type="hybrid",
-                    context_window=neighboring_chunks_count if enable_surrounding_chunks else 0,
-                    metadata_filters=enhanced_filters
-                )
-            
-            # Add results with query information
-            for result in query_results:
-                if isinstance(result, tuple) and len(result) == 2:
-                    doc, score = result
-                    all_results.append((doc, score, search_query))
-                else:
-                    all_results.append((result, 1.0, search_query))
-        
-        # Apply Reciprocal Rank Fusion (RRF) for proper result merging
-        results = self._apply_reciprocal_rank_fusion(all_results)
-        
-        # Sort by score and limit results
-        results.sort(key=lambda x: x[1], reverse=True)
-        results = results[:top_k * 2]  # Keep more results for potential reranking
-        
-        # Convert results to Document format
-        documents = []
-        for i, result in enumerate(results):
-            if isinstance(result, tuple) and len(result) == 2:
-                # Result is (document, score) tuple
-                old_doc, score = result
-                # Extract metadata and preserve the source from vector DB
-                original_metadata = getattr(old_doc, 'metadata', {})
-                new_doc = Document(
-                    id=getattr(old_doc, 'id', f"doc_{i}"),
-                    content=old_doc.content,
-                    metadata={
-                        **original_metadata,
-                        'score': float(score),
-                        'knowledge_base': self.name,
-                        'neighboring_chunks_applied': enable_surrounding_chunks
-                        # Keep original 'source' from vector DB metadata
-                    }
-                )
-                documents.append(new_doc)
-            elif hasattr(result, 'content'):
-                # Convert legacy Document to new Document
-                existing_score = getattr(result, 'score', 0.0)
-                original_metadata = getattr(result, 'metadata', {})
-                new_doc = Document(
-                    id=getattr(result, 'id', f"doc_{i}"),
-                    content=result.content,
-                    metadata={
-                        **original_metadata,
-                        'score': existing_score,
-                        'knowledge_base': self.name,
-                        'neighboring_chunks_applied': enable_surrounding_chunks
-                        # Keep original 'source' from vector DB metadata
-                    }
-                )
-                documents.append(new_doc)
-            else:
-                logger.warning(f"Unknown search result format: {type(result)}")
-                continue
-        
-        # Rerank if enabled (initialization-time feature)
-        if self.reranker and documents:
-            documents = await self.reranker.rerank(final_query, documents)
-            documents = documents[:self.reranker_top_n]
-        
-        return documents[:top_k]
+        response = await self._search_orchestrator.search(request)
+        return response.results
 
     async def _expand_query(self, query: str) -> str:
         """

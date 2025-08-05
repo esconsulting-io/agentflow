@@ -1,28 +1,48 @@
+"""
+FAISS vector database implementation using shared hybrid search components.
+
+This implementation leverages the HybridSearchMixin to provide consistent
+search behavior while using FAISS for efficient vector similarity search.
+"""
+
 import os
 import pickle
 import numpy as np
 import faiss
-import re
 from typing import List, Dict, Tuple, Any, Literal, Optional
-from rank_bm25 import BM25Okapi
 
 from framework.knowledge.base import BaseVectorDB, Document
+from framework.knowledge.mixins import HybridSearchMixin
+from framework.knowledge.exceptions import VectorDBError, IndexingError, SearchError, log_and_handle_error
 from framework.logging.enhanced_logger import get_logger
+from framework.knowledge.search_config import distance_to_similarity
 
 logger = get_logger()
 
-class FaissVectorDB(BaseVectorDB):
+
+class FaissVectorDB(BaseVectorDB, HybridSearchMixin):
     """
-    A vector database using FAISS for efficient similarity search.
-    It stores the FAISS index and a mapping from index IDs to Document objects.
+    FAISS vector database with shared hybrid search functionality.
+    
+    This implementation combines FAISS for efficient semantic search with
+    shared BM25 keyword search and result fusion capabilities.
     """
 
-    def __init__(self):
+    def __init__(self, content_type: str = "general", fusion_strategy: str = "rrf"):
+        """
+        Initialize FAISS vector database.
+        
+        Args:
+            content_type: Type of content for appropriate tokenization
+            fusion_strategy: Strategy for fusing semantic and keyword results
+        """
+        # Initialize the mixin first
+        super().__init__(content_type=content_type, fusion_strategy=fusion_strategy)
+        
+        # FAISS-specific attributes
         self.index: Optional[faiss.IndexIDMap] = None
-        self.doc_map: Dict[int, Document] = {}
-        self.source_doc_map: Dict[str, List[Document]] = {}
-        self.bm25_index: Optional[BM25Okapi] = None
-        self.bm25_corpus: List[List[str]] = []  # Store tokenized corpus for incremental updates
+        self.doc_map: Dict[int, Document] = {}  # FAISS_ID -> Document
+        self.faiss_to_doc_id: Dict[int, str] = {}  # FAISS_ID -> Document.id
 
     def _get_paths(self, path: str) -> Tuple[str, str, str]:
         """Helper to get standardized file paths for index and doc map."""
@@ -31,309 +51,306 @@ class FaissVectorDB(BaseVectorDB):
         doc_map_path = f"{base_path}.pkl"
         bm25_path = f"{base_path}.bm25"
         return index_path, doc_map_path, bm25_path
-    
-    def _tokenize_text(self, text: str) -> List[str]:
-        """
-        Proper tokenization for BM25 that handles case, punctuation, and word boundaries.
-        """
-        # Convert to lowercase
-        text = text.lower()
-        # Remove punctuation and split on whitespace/punctuation
-        tokens = re.findall(r'\b\w+\b', text)
-        # Filter out very short tokens (optional)
-        tokens = [token for token in tokens if len(token) > 1]
-        return tokens
 
     async def add_documents(self, documents: List[Document], embeddings: List[List[float]]):
+        """
+        Add documents to both FAISS index and BM25 index.
+        
+        Args:
+            documents: List of documents to add
+            embeddings: List of embeddings corresponding to documents
+        """
         if not documents:
             return
 
         if len(documents) != len(embeddings):
-            raise ValueError("Number of documents and embeddings must be the same.")
+            raise IndexingError(
+                message="Document and embedding count mismatch",
+                document_count=len(documents),
+                details={"documents": len(documents), "embeddings": len(embeddings)}
+            )
 
+        # Initialize FAISS index if needed
         embedding_dim = len(embeddings[0])
         if self.index is None:
-            # Initialize FAISS index
             self.index = faiss.IndexIDMap(faiss.IndexFlatL2(embedding_dim))
 
         # Prepare embeddings and IDs for FAISS
         embedding_array = np.array(embeddings, dtype=np.float32)
         
-        # Create a contiguous range of new IDs.
+        # Create a contiguous range of new FAISS IDs
         start_id = len(self.doc_map)
-        ids = np.arange(start_id, start_id + len(documents))
+        faiss_ids = np.arange(start_id, start_id + len(documents))
 
         # Add to FAISS index
-        self.index.add_with_ids(embedding_array, ids)  # type: ignore
+        self.index.add_with_ids(embedding_array, faiss_ids)
 
-        # Update the document map
+        # Update document mappings
         for i, doc in enumerate(documents):
-            doc_id = start_id + i
-            self.doc_map[doc_id] = doc
+            faiss_id = start_id + i
+            self.doc_map[faiss_id] = doc
+            self.faiss_to_doc_id[faiss_id] = doc.id
+            
+            # Update source document mapping for context expansion
             source_file = doc.metadata.get("source_file")
             if source_file:
                 if source_file not in self.source_doc_map:
                     self.source_doc_map[source_file] = []
                 self.source_doc_map[source_file].append(doc)
 
+        # Sort source documents by chunk number for context expansion
         for source_file in self.source_doc_map:
-            self.source_doc_map[source_file].sort(key=lambda d: d.metadata.get("chunk_number", 0))
+            self.source_doc_map[source_file].sort(
+                key=lambda d: d.metadata.get("chunk_number", 0)
+            )
 
-        # --- BM25 Incremental Indexing ---
-        # Add new documents to existing BM25 corpus instead of rebuilding
-        new_tokenized_docs = [self._tokenize_text(doc.content) for doc in documents]
+        # Add documents to BM25 index using the mixin
+        self.add_documents_to_bm25(documents)
+
+    async def _semantic_search(self, 
+                              query_embedding: List[float], 
+                              top_k: int, 
+                              threshold: float,
+                              metadata_filters: Optional[Dict] = None) -> List[Tuple[Document, float]]:
+        """
+        Perform semantic search using FAISS.
         
-        if self.bm25_index is None:
-            # First time: build initial index
-            self.bm25_corpus = new_tokenized_docs
-            self.bm25_index = BM25Okapi(self.bm25_corpus)
-        else:
-            # Incremental update: extend corpus and rebuild index
-            # Note: BM25Okapi doesn't support true incremental updates,
-            # but we minimize work by only rebuilding when necessary
-            self.bm25_corpus.extend(new_tokenized_docs)
-            self.bm25_index = BM25Okapi(self.bm25_corpus)
+        Args:
+            query_embedding: Query vector embedding
+            top_k: Number of results to return
+            threshold: Minimum similarity threshold
+            metadata_filters: Optional metadata filters
+            
+        Returns:
+            List of (document, score) tuples from semantic search
+        """
+        if self.index is None:
+            return []
+
+        try:
+            # Perform FAISS search
+            query_array = np.array([query_embedding], dtype=np.float32)
+            distances, faiss_ids = self.index.search(query_array, top_k)
+
+            results = []
+            for faiss_id, distance in zip(faiss_ids[0], distances[0]):
+                if faiss_id != -1:  # Valid result
+                    # Convert L2 distance to similarity score using centralized function
+                    similarity_score = distance_to_similarity(distance)
+                    
+                    if similarity_score >= threshold:
+                        doc = self.doc_map.get(int(faiss_id))
+                        if doc:
+                            # Apply metadata filtering
+                            if not metadata_filters or self.matches_metadata_filters(doc.metadata, metadata_filters):
+                                # Add semantic search metadata
+                                doc_with_metadata = Document(
+                                    id=doc.id,
+                                    content=doc.content,
+                                    metadata={
+                                        **doc.metadata,
+                                        'source': 'semantic',
+                                        'semantic_score': similarity_score,
+                                        'faiss_distance': float(distance)
+                                    }
+                                )
+                                results.append((doc_with_metadata, similarity_score))
+
+            logger.debug(f"FAISS semantic search: query returned {len(results)} results above threshold {threshold}")
+            return results
+
+        except Exception as e:
+            error_info = log_and_handle_error(e, {
+                "operation": "semantic_search", 
+                "db_type": "faiss",
+                "threshold": threshold,
+                "top_k": top_k
+            }, level="warning")
+            
+            # For search operations, we generally want to return empty results rather than crash
+            return []
+
+    async def _create_document_from_id(self, doc_id: str) -> Document:
+        """
+        Create a Document object from document ID.
+        
+        Args:
+            doc_id: Document identifier
+            
+        Returns:
+            Document object
+        """
+        # Find the document by its ID across all stored documents
+        for faiss_id, doc in self.doc_map.items():
+            if doc.id == doc_id:
+                return doc
+        
+        # If not found, create a minimal document
+        content = self.doc_content_map.get(doc_id, "")
+        return Document(
+            id=doc_id,
+            content=content,
+            metadata={"error": "Document not found in FAISS mapping"}
+        )
 
     async def search(
         self, query_embedding: List[float], top_k: int, threshold: float, query: Optional[str] = None,
-        search_type: Literal["semantic", "keyword", "hybrid"] = "semantic", context_window: int = 0, metadata_filters: Optional[Dict] = None
+        search_type: Literal["semantic", "keyword", "hybrid"] = "semantic", 
+        context_window: int = 0, metadata_filters: Optional[Dict] = None
     ) -> List[Tuple[Document, float]]:
-        if self.index is None: return []
-
-        logger.debug(f"FaissVectorDB.search called with query: '{query[:50] if query else 'None'}...'")
-        logger.debug(f"Search params: top_k={top_k}, threshold={threshold}, search_type='{search_type}'")
+        """
+        Search the FAISS database using the shared hybrid search implementation.
+        
+        Args:
+            query_embedding: Query vector embedding
+            top_k: Number of results to return
+            threshold: Minimum similarity threshold
+            query: Query string (for keyword search)
+            search_type: Type of search to perform
+            context_window: Number of surrounding chunks to include
+            metadata_filters: Optional metadata filters
+            
+        Returns:
+            List of (document, score) tuples
+        """
+        logger.debug(f"FaissVectorDB.search called with search_type='{search_type}', top_k={top_k}")
         if metadata_filters:
             logger.debug(f"Metadata filters: {metadata_filters}")
 
-        # Initialize result containers
-        semantic_results: Dict[int, float] = {}
-        bm25_results = []
-        
-        # Step 1: Semantic Search (for semantic and hybrid modes)
-        if search_type in ["semantic", "hybrid"]:
-            query_array = np.array([query_embedding], dtype=np.float32)
-            distances, ids = self.index.search(query_array, top_k)  # type: ignore 
-            
-            for id_, dist in zip(ids[0], distances[0]):
-                if id_ != -1:
-                    score = 1.0 / (1.0 + np.sqrt(dist))
-                    semantic_results[int(id_)] = score
-
-            # Filter by threshold
-            semantic_results = {id_: s for id_, s in semantic_results.items() if s >= threshold}
-
-        # Step 2: Keyword/BM25 Search (for keyword and hybrid modes)
-        if search_type in ["keyword", "hybrid"] and query and self.bm25_index:
-            # Get BM25 scores for all documents using proper tokenization
-            tokenized_query = self._tokenize_text(query)
-            bm25_scores = self.bm25_index.get_scores(tokenized_query)
-            
-            # Get top_k BM25 results
-            doc_ids = list(self.doc_map.keys())
-            bm25_results = [(doc_ids[i], score) for i, score in enumerate(bm25_scores)]
-            bm25_results.sort(key=lambda x: x[1], reverse=True)
-            bm25_results = bm25_results[:top_k]
-        
-        # Step 3: Combine results based on search type
-        if search_type == "semantic":
-            primary_doc_ids = set(semantic_results.keys())
-        elif search_type == "keyword":
-            primary_doc_ids = set(doc_id for doc_id, _ in bm25_results)
-        else:  # hybrid
-            primary_doc_ids = set()
-            # Add semantic results
-            for doc_id in semantic_results:
-                primary_doc_ids.add(doc_id)
-            # Add BM25 results (NOT filtered by similarity threshold)
-            for doc_id, _ in bm25_results:
-                primary_doc_ids.add(doc_id)
-
-        # Step 3.5: Apply metadata filtering
-        if metadata_filters:
-            filtered_doc_ids = set()
-            for doc_id in primary_doc_ids:
-                doc = self.doc_map.get(doc_id)
-                if doc and self._matches_metadata_filters(doc.metadata, metadata_filters):
-                    filtered_doc_ids.add(doc_id)
-            primary_doc_ids = filtered_doc_ids
-
-
-
-
-        # Step 4: Expand Context
-        final_doc_ids: set[int] = set()
-        for doc_id in primary_doc_ids:
-            primary_doc = self.doc_map.get(doc_id)
-            if not primary_doc: continue
-            
-            if context_window > 0:
-                source_file = primary_doc.metadata.get("source_file")
-                if source_file and source_file in self.source_doc_map:
-                    source_chunks = self.source_doc_map[source_file]
-                    primary_index = next((i for i, doc in enumerate(source_chunks) if doc.id == primary_doc.id), -1)
-                    if primary_index != -1:
-                        start = max(0, primary_index - context_window)
-                        end = min(len(source_chunks), primary_index + context_window + 1)
-                        for i in range(start, end):
-                            neighbor_id = next((main_id for main_id, main_doc in self.doc_map.items() if main_doc.id == source_chunks[i].id), None)
-                            if neighbor_id is not None: final_doc_ids.add(neighbor_id)
-            else:
-                final_doc_ids.add(doc_id)
-
-        # Step 5: Build final results with proper score mapping and search type tracking
-        final_results = []
-        
-        # Create BM25 score lookup for efficient access
-        bm25_score_map = {doc_id: score for doc_id, score in bm25_results}
-        
-        for doc_id in final_doc_ids:
-            if doc_id in self.doc_map:
-                doc = self.doc_map[doc_id]
-                
-                # Add metadata about which search method found this result
-                metadata = doc.metadata.copy()
-                
-                if search_type == "semantic":
-                    # Pure semantic search
-                    metadata['source'] = 'semantic'
-                    score = semantic_results.get(doc_id, 0.0)
-                elif search_type == "keyword":
-                    # Pure keyword search
-                    metadata['source'] = 'keyword'
-                    raw_bm25_score = bm25_score_map.get(doc_id, 0.0)
-                    metadata['bm25_score'] = raw_bm25_score
-                    # Normalize BM25 score to 0-1 range for consistency
-                    score = min(raw_bm25_score / 10.0, 1.0)  # Simple normalization
-                else:  # hybrid search
-                    # Determine if this was found by semantic search, BM25, or both
-                    found_by_semantic = doc_id in semantic_results
-                    found_by_bm25 = doc_id in bm25_score_map
-                    
-                    if found_by_semantic and found_by_bm25:
-                        metadata['source'] = 'both'
-                        # Use semantic score for consistency, but store BM25 score too
-                        score = semantic_results.get(doc_id, 0.0)
-                        metadata['bm25_score'] = bm25_score_map[doc_id]
-                    elif found_by_semantic:
-                        metadata['source'] = 'semantic'
-                        score = semantic_results.get(doc_id, 0.0)
-                    elif found_by_bm25:
-                        metadata['source'] = 'keyword'
-                        # Use normalized BM25 score for keyword-only results
-                        raw_bm25_score = bm25_score_map[doc_id]
-                        metadata['bm25_score'] = raw_bm25_score
-                        # Normalize BM25 score to 0-1 range for consistency with semantic scores
-                        score = min(raw_bm25_score / 10.0, 1.0)  # Simple normalization
-                    else:
-                        # For neighboring chunks, inherit from the primary search result
-                        metadata['source'] = 'context'
-                        score = 0.5  # Default score for context chunks
-                
-                # Create a new document with updated metadata
-                updated_doc = Document(
-                    id=doc.id,
-                    content=doc.content,
-                    metadata=metadata
-                )
-                final_results.append((updated_doc, score))
-        
-        # Sort by score (descending) then by source file and chunk number
-        final_results.sort(key=lambda x: (-x[1], x[0].metadata.get("source_file", ""), x[0].metadata.get("chunk_number", 0)))
-        
-
-        return final_results
-
-    def _matches_metadata_filters(self, metadata: Dict[str, Any], filters: Dict[str, Any]) -> bool:
-        """
-        Check if document metadata matches the provided filters.
-        
-        Supports:
-        - Exact match: {"key": "value"}
-        - List membership: {"key": ["value1", "value2"]}
-        - Range queries: {"key": {"$gte": 10, "$lte": 20}}
-        - Nested filters: {"key.subkey": "value"}
-        """
-        for filter_key, filter_value in filters.items():
-            # Handle nested keys (e.g., "key.subkey")
-            if "." in filter_key:
-                keys = filter_key.split(".")
-                current_value = metadata
-                for key in keys:
-                    if isinstance(current_value, dict) and key in current_value:
-                        current_value = current_value[key]
-                    else:
-                        return False
-                doc_value = current_value
-            else:
-                # Simple key lookup
-                if filter_key not in metadata:
-                    return False
-                doc_value = metadata[filter_key]
-            
-            # Apply filter logic
-            if isinstance(filter_value, list):
-                # List membership check
-                if doc_value not in filter_value:
-                    return False
-            elif isinstance(filter_value, dict):
-                # Range queries
-                if "$gte" in filter_value and doc_value < filter_value["$gte"]:
-                    return False
-                if "$lte" in filter_value and doc_value > filter_value["$lte"]:
-                    return False
-                if "$gt" in filter_value and doc_value <= filter_value["$gt"]:
-                    return False
-                if "$lt" in filter_value and doc_value >= filter_value["$lt"]:
-                    return False
-                if "$eq" in filter_value and doc_value != filter_value["$eq"]:
-                    return False
-                if "$ne" in filter_value and doc_value == filter_value["$ne"]:
-                    return False
-            else:
-                # Exact match
-                if doc_value != filter_value:
-                    return False
-        
-        return True
+        # Use the shared hybrid search implementation
+        return await self.hybrid_search(
+            query_embedding=query_embedding,
+            query=query or "",
+            top_k=top_k,
+            threshold=threshold,
+            search_type=search_type,
+            context_window=context_window,
+            metadata_filters=metadata_filters
+        )
 
     async def save(self, path: str):
+        """
+        Save FAISS index and document mappings to disk.
+        
+        Args:
+            path: Base path for saving files
+        """
         if self.index is None:
             return
         
         index_path, doc_map_path, bm25_path = self._get_paths(path)
         os.makedirs(os.path.dirname(index_path), exist_ok=True)
 
+        # Save FAISS index
         faiss.write_index(self.index, index_path)
+        
+        # Save document mappings
         with open(doc_map_path, "wb") as f:
-            pickle.dump({"doc_map": self.doc_map, "source_doc_map": self.source_doc_map}, f)
+            pickle.dump({
+                "doc_map": self.doc_map,
+                "source_doc_map": self.source_doc_map,
+                "faiss_to_doc_id": self.faiss_to_doc_id
+            }, f)
+        
+        # Save BM25 data
         if self.bm25_index:
             with open(bm25_path, "wb") as f:
-                pickle.dump({"bm25_index": self.bm25_index, "bm25_corpus": self.bm25_corpus}, f)
+                pickle.dump({
+                    "bm25_index": self.bm25_index,
+                    "bm25_corpus": self.bm25_corpus,
+                    "doc_content_map": self.doc_content_map,
+                    "corpus_to_doc_map": self.corpus_to_doc_map
+                }, f)
 
     async def load(self, path: str):
+        """
+        Load FAISS index and document mappings from disk.
+        
+        Args:
+            path: Base path for loading files
+        """
         index_path, doc_map_path, bm25_path = self._get_paths(path)
 
         if not os.path.exists(index_path) or not os.path.exists(doc_map_path):
-            raise FileNotFoundError("FAISS index or document map not found at the specified path.")
+            raise VectorDBError(
+                message="FAISS index files not found",
+                db_type="faiss",
+                operation="load",
+                details={
+                    "index_path": index_path,
+                    "doc_map_path": doc_map_path,
+                    "index_exists": os.path.exists(index_path),
+                    "doc_map_exists": os.path.exists(doc_map_path)
+                }
+            )
 
+        # Load FAISS index
         self.index = faiss.read_index(index_path)
+        
+        # Load document mappings
         with open(doc_map_path, "rb") as f:
             data = pickle.load(f)
             self.doc_map = data["doc_map"]
-            self.source_doc_map = data.get("source_doc_map", {}) # Handle legacy cache
+            self.source_doc_map = data.get("source_doc_map", {})
+            self.faiss_to_doc_id = data.get("faiss_to_doc_id", {})
+        
+        # Load BM25 data if available
         if os.path.exists(bm25_path):
             with open(bm25_path, "rb") as f:
                 bm25_data = pickle.load(f)
-                # Handle both old format (just BM25 index) and new format (index + corpus)
+                
                 if isinstance(bm25_data, dict):
+                    # New format with all BM25 data
                     self.bm25_index = bm25_data.get("bm25_index")
                     self.bm25_corpus = bm25_data.get("bm25_corpus", [])
+                    self.doc_content_map = bm25_data.get("doc_content_map", {})
+                    self.corpus_to_doc_map = bm25_data.get("corpus_to_doc_map", [])
                 else:
                     # Legacy format: just the BM25 index
                     self.bm25_index = bm25_data
                     self.bm25_corpus = []
+                    # Rebuild mappings from document map
+                    self._rebuild_bm25_mappings()
+
+    def _rebuild_bm25_mappings(self):
+        """Rebuild BM25 mappings from existing document data."""
+        self.doc_content_map = {}
+        self.corpus_to_doc_map = []
+        
+        for faiss_id, doc in self.doc_map.items():
+            self.doc_content_map[doc.id] = doc.content
+            self.corpus_to_doc_map.append(doc.id)
 
     def index_exists(self, path: str) -> bool:
-        index_path, doc_map_path, bm25_path = self._get_paths(path)
-        # BM25 index is optional for backward compatibility
-        return os.path.exists(index_path) and os.path.exists(doc_map_path) 
+        """
+        Check if index files exist at the given path.
+        
+        Args:
+            path: Base path to check
+            
+        Returns:
+            True if index exists, False otherwise
+        """
+        index_path, doc_map_path, _ = self._get_paths(path)
+        return os.path.exists(index_path) and os.path.exists(doc_map_path)
+
+    def get_stats(self) -> Dict[str, Any]:
+        """
+        Get database statistics.
+        
+        Returns:
+            Dictionary with database statistics
+        """
+        faiss_stats = {
+            "total_documents": len(self.doc_map),
+            "faiss_index_size": self.index.ntotal if self.index else 0,
+            "faiss_dimension": self.index.d if self.index else 0,
+        }
+        
+        bm25_stats = self.get_bm25_stats()
+        
+        return {
+            "database_type": "FAISS",
+            **faiss_stats,
+            **bm25_stats
+        }

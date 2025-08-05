@@ -1,0 +1,232 @@
+"""
+Shared metadata filtering utilities for vector database implementations.
+
+This module provides consistent metadata filtering logic that can be used across
+different vector database implementations.
+"""
+
+from typing import Dict, Any, List, Optional, Union
+from abc import ABC, abstractmethod
+from datetime import datetime
+import logging
+
+logger = logging.getLogger(__name__)
+
+
+class MetadataFilter(ABC):
+    """Abstract base class for metadata filters."""
+    
+    @abstractmethod
+    def matches(self, metadata: Dict[str, Any], filter_value: Any) -> bool:
+        """Check if metadata matches the filter criteria."""
+        pass
+
+
+class ExactMatchFilter(MetadataFilter):
+    """Filter that requires exact value match."""
+    
+    def matches(self, metadata: Dict[str, Any], filter_value: Any) -> bool:
+        """Check for exact match."""
+        return metadata == filter_value
+
+
+class ContainsFilter(MetadataFilter):
+    """Filter that checks if metadata contains the filter value."""
+    
+    def matches(self, metadata: Dict[str, Any], filter_value: Any) -> bool:
+        """Check if metadata contains filter value."""
+        if isinstance(metadata, str) and isinstance(filter_value, str):
+            return filter_value.lower() in metadata.lower()
+        elif isinstance(metadata, list):
+            return filter_value in metadata
+        return False
+
+
+class RangeFilter(MetadataFilter):
+    """Filter for range-based queries (e.g., dates, numbers)."""
+    
+    def matches(self, metadata: Dict[str, Any], filter_value: Dict[str, Any]) -> bool:
+        """
+        Check if metadata value falls within range.
+        
+        Filter value should be dict with $gte, $lte, $gt, $lt operators.
+        """
+        if not isinstance(filter_value, dict):
+            return False
+        
+        value = metadata
+        
+        # Handle numeric ranges
+        if isinstance(value, (int, float)):
+            if "$gte" in filter_value and value < filter_value["$gte"]:
+                return False
+            if "$lte" in filter_value and value > filter_value["$lte"]:
+                return False
+            if "$gt" in filter_value and value <= filter_value["$gt"]:
+                return False
+            if "$lt" in filter_value and value >= filter_value["$lt"]:
+                return False
+            return True
+        
+        # Handle date ranges
+        elif isinstance(value, str):
+            try:
+                # Try to parse as ISO date
+                date_value = datetime.fromisoformat(value.replace('Z', '+00:00'))
+                
+                for op, filter_date in filter_value.items():
+                    if isinstance(filter_date, str):
+                        filter_date = datetime.fromisoformat(filter_date.replace('Z', '+00:00'))
+                    
+                    if op == "$gte" and date_value < filter_date:
+                        return False
+                    elif op == "$lte" and date_value > filter_date:
+                        return False
+                    elif op == "$gt" and date_value <= filter_date:
+                        return False
+                    elif op == "$lt" and date_value >= filter_date:
+                        return False
+                
+                return True
+            except (ValueError, TypeError):
+                # Not a valid date, fall back to string comparison
+                return str(value) == str(filter_value)
+        
+        return False
+
+
+class MetadataFilterMixin:
+    """
+    Mixin providing shared metadata filtering functionality.
+    
+    This mixin can be used by any vector database implementation to provide
+    consistent metadata filtering behavior.
+    """
+    
+    def __init__(self):
+        self._filter_registry = {
+            "exact": ExactMatchFilter(),
+            "contains": ContainsFilter(),
+            "range": RangeFilter(),
+        }
+    
+    def matches_metadata_filters(self, metadata: Dict[str, Any], filters: Optional[Dict[str, Any]]) -> bool:
+        """
+        Check if document metadata matches all provided filters.
+        
+        Args:
+            metadata: Document metadata to check
+            filters: Filter criteria to apply
+            
+        Returns:
+            True if metadata matches all filters, False otherwise
+            
+        Example:
+            >>> mixin = MetadataFilterMixin()
+            >>> metadata = {"author": "John", "date": "2023-01-01", "category": "research"}
+            >>> filters = {"author": "John", "date": {"$gte": "2023-01-01"}}
+            >>> mixin.matches_metadata_filters(metadata, filters)
+            True
+        """
+        if not filters:
+            return True
+        
+        if not metadata:
+            return False
+        
+        try:
+            for field, filter_value in filters.items():
+                if field not in metadata:
+                    # Field not present in metadata
+                    return False
+                
+                metadata_value = metadata[field]
+                
+                # Determine filter type and apply
+                if isinstance(filter_value, dict) and any(op.startswith('$') for op in filter_value.keys()):
+                    # Range/operator filter
+                    if not self._filter_registry["range"].matches(metadata_value, filter_value):
+                        return False
+                elif isinstance(filter_value, str) and isinstance(metadata_value, str):
+                    # String comparison - use contains for flexibility
+                    if not self._filter_registry["contains"].matches(metadata_value, filter_value):
+                        # Fall back to exact match
+                        if not self._filter_registry["exact"].matches(metadata_value, filter_value):
+                            return False
+                else:
+                    # Exact match
+                    if not self._filter_registry["exact"].matches(metadata_value, filter_value):
+                        return False
+            
+            return True
+            
+        except Exception as e:
+            logger.warning(f"Error applying metadata filters: {e}")
+            return False
+    
+    def convert_filters_to_chroma_format(self, filters: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        """
+        Convert generic filters to ChromaDB-specific format.
+        
+        Args:
+            filters: Generic filter dict
+            
+        Returns:
+            ChromaDB-compatible filter dict
+        """
+        if not filters:
+            return None
+        
+        chroma_filters = {}
+        
+        for field, filter_value in filters.items():
+            if isinstance(filter_value, dict) and any(op.startswith('$') for op in filter_value.keys()):
+                # Range filters - convert to ChromaDB format
+                if "$gte" in filter_value:
+                    chroma_filters[field] = {"$gte": filter_value["$gte"]}
+                elif "$lte" in filter_value:
+                    chroma_filters[field] = {"$lte": filter_value["$lte"]}
+                elif "$gt" in filter_value:
+                    chroma_filters[field] = {"$gt": filter_value["$gt"]}
+                elif "$lt" in filter_value:
+                    chroma_filters[field] = {"$lt": filter_value["$lt"]}
+                else:
+                    # Unsupported operator, use exact match
+                    chroma_filters[field] = {"$eq": filter_value}
+            else:
+                # Simple equality
+                chroma_filters[field] = {"$eq": filter_value}
+        
+        return chroma_filters if chroma_filters else None
+    
+    def filter_documents_by_metadata(self, documents: List[Any], filters: Optional[Dict[str, Any]]) -> List[Any]:
+        """
+        Filter a list of documents by metadata criteria.
+        
+        Args:
+            documents: List of document objects with metadata attribute
+            filters: Filter criteria
+            
+        Returns:
+            Filtered list of documents
+        """
+        if not filters:
+            return documents
+        
+        filtered_docs = []
+        for doc in documents:
+            doc_metadata = getattr(doc, 'metadata', {})
+            if self.matches_metadata_filters(doc_metadata, filters):
+                filtered_docs.append(doc)
+        
+        return filtered_docs
+    
+    def add_filter_type(self, filter_name: str, filter_impl: MetadataFilter):
+        """
+        Add a custom filter type.
+        
+        Args:
+            filter_name: Name for the filter type
+            filter_impl: Filter implementation
+        """
+        self._filter_registry[filter_name] = filter_impl

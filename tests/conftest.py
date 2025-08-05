@@ -23,6 +23,7 @@ if parent_dir not in sys.path:
 from tests.utils.unified_test_utils import TestServiceFactory, TestDataBuilders, TestAssertions
 from framework.services import ServiceRegistry
 from tests.utils.mock_services import MockLLMService
+from pathlib import Path
 
 
 @pytest.fixture(scope="function", autouse=True)
@@ -567,6 +568,64 @@ def create_unique_tool_copy(tool_function):
     tool_copy.name = f"{tool_copy.name}_{id(tool_copy)}"
     
     return tool_copy
+
+
+@pytest.fixture(scope="session")
+def sample_files():
+    """
+    Provides sample file paths for knowledge base testing.
+    
+    Returns list of absolute paths to sample documents that exist.
+    """
+    # Sample files for testing
+    sample_file_names = ["sample1.txt", "sample2.md", "sample3.txt"]
+    
+    # Get test fixtures directory
+    test_files_dir = Path(__file__).parent / "fixtures" / "sample_documents"
+    
+    file_paths = []
+    for filename in sample_file_names:
+        file_path = test_files_dir / filename
+        if file_path.exists():
+            file_paths.append(str(file_path.absolute()))
+        else:
+            pytest.fail(f"Required sample file not found: {file_path}")
+    
+    if not file_paths:
+        pytest.fail("No sample files found for testing")
+    
+    return file_paths
+
+
+@pytest.fixture(scope="function")
+async def kb_search(sample_files):
+    """
+    Provides an initialized KnowledgeBase for search and metadata testing.
+    
+    Returns a KnowledgeBase instance configured for testing.
+    """
+    # Import here to avoid circular imports
+    from framework.knowledge.knowledge_base import KnowledgeBase
+    
+    kb = KnowledgeBase(
+        name="test_search_final",
+        description="Test search functionality", 
+        source_paths=sample_files,
+        search_type="semantic",
+        top_k=3,
+        similarity_threshold=0.3
+    )
+    
+    # Initialize the knowledge base
+    await kb.initialize()
+    
+    yield kb
+    
+    # Cleanup after test
+    try:
+        KnowledgeBase.clear()
+    except Exception:
+        pass  # Ignore cleanup errors
 
 
 # Custom test collection
