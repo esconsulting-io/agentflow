@@ -19,6 +19,7 @@ from framework.vision import (
 )
 from framework.models.enums import FileType
 from framework.utils.sse import create_sse_response
+from framework.services.conversation_title_service import ConversationTitleService
 from .shared import (
     BaseAgentRequest, ToolCallRequest, SubAgentCallRequest,
     get_agent_by_id, extract_client_ids, build_execution_kwargs, build_capability_overrides,
@@ -27,6 +28,9 @@ from .shared import (
 
 # Create router
 router = APIRouter(prefix="/agent", tags=["agent-execution"])
+
+# Global title service instance for in-memory storage
+title_service = ConversationTitleService()
 
 # Constants
 IMAGE_FILE_TYPES = {FileType.JPG.value, FileType.JPEG.value, FileType.PNG.value, FileType.WEBP.value}
@@ -79,9 +83,17 @@ async def chat_with_agent(
         # Extract client IDs
         conversation_id, message_id = extract_client_ids(request)
         
+        # Generate conversation title for new conversations (first user message)
+        conversation_history = request.conversation_history or []
+        if not conversation_history:  # First message in conversation
+            try:
+                await title_service.generate_title(request.message, conversation_id)
+                logger.info(f"Generated title for new conversation: {conversation_id}")
+            except Exception as e:
+                logger.warning(f"Failed to generate conversation title: {e}")
+        
         # Handle file attachments - assemble context if attachments are provided
         enhanced_message = request.message
-        conversation_history = request.conversation_history or []
         has_images = False
         vision_message_parts = None
         
@@ -539,4 +551,56 @@ async def call_sub_agent_directly(
     subagent_id: str = Path(..., description="The sub-agent ID or name")
 ):
     """Call a sub-agent directly (alias for run_sub_agent_directly)."""
-    return await run_sub_agent_directly(request, agent_id, subagent_id) 
+    return await run_sub_agent_directly(request, agent_id, subagent_id)
+
+# =============================================================================
+# CONVERSATION TITLE ENDPOINTS
+# =============================================================================
+
+@router.get("/conversations/{conversation_id}/title")
+async def get_conversation_title(
+    conversation_id: str = Path(..., description="The conversation ID")
+):
+    """Get the title for a specific conversation."""
+    try:
+        title = title_service.get_title(conversation_id)
+        if title is None:
+            raise HTTPException(status_code=404, detail="Conversation title not found")
+        return {"conversation_id": conversation_id, "title": title}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error getting conversation title: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@router.get("/conversations/titles")
+async def get_all_conversation_titles():
+    """Get all conversation titles."""
+    try:
+        titles = title_service.get_all_titles()
+        return {"titles": titles}
+    except Exception as e:
+        logger.error(f"Error getting conversation titles: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@router.put("/conversations/{conversation_id}/title")
+async def update_conversation_title(
+    conversation_id: str = Path(..., description="The conversation ID"),
+    title_data: Dict[str, str] = None
+):
+    """Update the title for a specific conversation."""
+    try:
+        if not title_data or "title" not in title_data:
+            raise HTTPException(status_code=400, detail="Title is required")
+        
+        new_title = title_data["title"].strip()
+        if not new_title:
+            raise HTTPException(status_code=400, detail="Title cannot be empty")
+        
+        title_service.set_title(conversation_id, new_title)
+        return {"conversation_id": conversation_id, "title": new_title}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error updating conversation title: {e}")
+        raise HTTPException(status_code=500, detail=str(e)) 
