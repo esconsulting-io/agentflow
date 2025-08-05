@@ -819,6 +819,7 @@ async def list_all_tools():
                 "icon": getattr(tool, 'icon', None),
                 "icon_variant": getattr(tool, 'icon_variant', None),
                 "icon_color": getattr(tool, 'icon_color', None),
+                "animation_type": getattr(tool, 'animation_type', None),
                 "target_agents": list(target_agents) if target_agents else ["all"],
                 "agent_name": primary_agent_name,  # Add missing agent_name field
                 "is_capability_tool": global_tool_registry.is_capability_tool(tool.name)
@@ -851,6 +852,7 @@ async def list_all_tools():
                         "icon": tool_dict.get("icon", None),
                         "icon_variant": tool_dict.get("icon_variant", None),
                         "icon_color": tool_dict.get("icon_color", None),
+                        "animation_type": tool_dict.get("animation_type", None),
                         "agent_id": agent_id,
                         "agent_name": agent.name
                     }

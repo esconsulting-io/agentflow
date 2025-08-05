@@ -260,6 +260,7 @@ class Tool(Executable):
         tags: Optional[List[str]] = None,
         group: Optional[str] = None,
         icon_color: Optional[str] = None,
+        animation_type: Optional[str] = None,
         examples: Optional[List[Dict[str, Any]]] = None,
         param_descriptions: Optional[Dict[str, str]] = None,
         # Security options
@@ -312,6 +313,7 @@ class Tool(Executable):
         self.tags = tags or []
         self.group = group
         self.icon_color = icon_color
+        self.animation_type = animation_type
         self.examples = examples or []
         self.param_descriptions = param_descriptions or {}
         

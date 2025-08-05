@@ -93,6 +93,7 @@ class ToolManager:
                     "icon": tool.icon,
                     "icon_variant": getattr(tool, 'icon_variant', None),
                     "icon_color": getattr(tool, 'icon_color', None),
+                    "animation_type": getattr(tool, 'animation_type', None),
                     "examples": getattr(tool, 'examples', [])
                 }
                 for tool in self._tools_by_id.values()

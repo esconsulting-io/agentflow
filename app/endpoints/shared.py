@@ -61,6 +61,7 @@ class ToolInfo(BaseModel):
     icon: Optional[str] = None
     icon_variant: Optional[str] = None
     icon_color: Optional[str] = None
+    animation_type: Optional[str] = None
 
 class SubAgentInfo(BaseModel):
     """Sub-agent information response model."""
@@ -206,6 +207,7 @@ class ToolInfoResponse(BaseModel):
     icon: Optional[str] = None
     icon_variant: Optional[str] = None
     icon_color: Optional[str] = None
+    animation_type: Optional[str] = None
     examples: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
 
 class SubAgentInfoResponse(BaseModel):

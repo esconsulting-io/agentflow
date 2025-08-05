@@ -198,6 +198,39 @@ class IconColor(str, Enum):
     ORANGE = "orange"
 
 
+class AnimationType(str, Enum):
+    """Animation types for icons and UI elements."""
+    # Static/Completed
+    NONE = "none"
+    STATIC = "static"
+    
+    # Rotation
+    SPIN_SLOW = "spin_slow"
+    SPIN_FAST = "spin_fast"
+    STEPS_ROTATE = "steps_rotate"
+    GLOBE_3D = "globe_3d"
+    ROTATE_BOUNCE = "rotate_bounce"
+    
+    # Pulsing/Scaling
+    PULSE_SUBTLE = "pulse_subtle"
+    PULSE_DEFAULT = "pulse_default"
+    BREATHE = "breathe"
+    FADE_SCALE = "fade_scale"
+    HEARTBEAT = "heartbeat"
+    GLOW_PULSE = "glow_pulse"
+    
+    # Motion
+    FLOAT = "float"
+    ORBIT = "orbit"
+    SWING = "swing"
+    WOBBLE = "wobble"
+    SHAKE = "shake"
+    
+    # Transformations
+    FLIP = "flip"
+    SHIMMER = "shimmer"
+
+
 # === FILE ATTACHMENT ENUMS ===
 
 class FileType(str, Enum):
