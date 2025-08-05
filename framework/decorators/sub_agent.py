@@ -320,7 +320,8 @@ def create_sub_agent_wrapper(sub_agent_class: Type, master_agent_name: str) -> C
                 enable_reasoning=enable_reasoning,
                 enable_reflection=enable_reflection,
                 parent_call_id=parent_call_id,
-                message_id=message_id
+                message_id=message_id,
+                **kwargs  # Fixed: Pass through kwargs which includes verbose
             ):
                 yield event
                 

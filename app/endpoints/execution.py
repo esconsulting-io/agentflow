@@ -539,6 +539,8 @@ async def run_sub_agent_directly(
             # Execute the sub-agent
             event_generator = sub_agent.run(
                 input=request.message,
+                stream=request.stream,
+                verbose=request.verbose,  # Fixed: Pass verbose from request
                 conversation_id=conversation_id,
                 message_id=message_id,
                 conversation_history=request.conversation_history or [],

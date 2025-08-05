@@ -1079,7 +1079,9 @@ class Agent(Executable):
     async def _execute_tool_calls(self, 
                                  tool_calls: List[Dict[str, Any]], 
                                  context: ExecutionContext,
-                                 content: str = "") -> AsyncIterator[Event]:
+                                 content: str = "",
+                                 model_override: Optional[str] = None,
+                                 temperature_override: Optional[float] = None) -> AsyncIterator[Event]:
         """
         Execute tool calls concurrently and stream events to client.
         
@@ -1203,7 +1205,10 @@ class Agent(Executable):
                                 stream=context.stream,
                                 conversation_id=context.conversation_id,
                                 message_id=context.message_id,
-                                verbose=context.verbose  # Use same verbose setting as sub-agents
+                                verbose=context.verbose,  # Use same verbose setting as sub-agents
+                                # Pass LLM overrides for sub-agent tools
+                                model_override=model_override,
+                                temperature_override=temperature_override
                             ):
                                 # Put event in queue for streaming to client
                                 await event_queue.put(event)
@@ -1278,7 +1283,10 @@ class Agent(Executable):
                             verbose=context.verbose,  # Use same verbose setting as parent agent
                             conversation_id=context.conversation_id,
                             message_id=context.message_id,
-                            conversation_history=context.conversation_history
+                            conversation_history=context.conversation_history,
+                            # Pass LLM overrides from parent agent
+                            model_override=model_override,
+                            temperature_override=temperature_override
                         ):
                             # Put event in queue for streaming to client
                             await event_queue.put(event)
@@ -1616,7 +1624,7 @@ class Agent(Executable):
             # Decide what to do based on LLM response
             if tool_calls:
                 # LLM wants to use tools - execute them with unified handling
-                async for tool_event in self._execute_tool_calls(tool_calls, context, content_buffer):
+                async for tool_event in self._execute_tool_calls(tool_calls, context, content_buffer, model_override, temperature_override):
                     yield tool_event
                 
                 # 3. POST-TOOL REASONING (only for non-capability tools)

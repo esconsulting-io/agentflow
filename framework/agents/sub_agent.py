@@ -337,7 +337,7 @@ class SubAgent(Agent):
             parent_call_id=parent_call_id,
             root_call_id=kwargs.get('root_call_id', call_id),
             stream=True,
-            verbose=kwargs.get('verbose', True),  # Default to True for consistency with tools
+            verbose=kwargs.get('verbose', False),  # Fixed: Default to False to respect parent's verbose setting
             conversation_id=conversation_id,
             message_id=message_id,
             conversation_history=conversation_history,
