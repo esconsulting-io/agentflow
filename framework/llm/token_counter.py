@@ -6,7 +6,9 @@ with fallback estimation when tiktoken is not available.
 """
 
 import logging
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, Tuple
+
+from .model_registry import get_model_context_window
 
 logger = logging.getLogger(__name__)
 
@@ -109,6 +111,48 @@ class TokenCounter:
             "estimated_cost_input": 0.0,  # Will be calculated by CostCalculator
             "model": model,
             "tiktoken_available": TIKTOKEN_AVAILABLE
+        }
+    
+    def get_context_window_usage(self, messages: list, model: str = "gpt-4") -> Tuple[int, Optional[int], Optional[float]]:
+        """
+        Calculate context window usage for a conversation.
+        
+        Args:
+            messages: List of message objects for the conversation
+            model: Model identifier to get context window for
+            
+        Returns:
+            Tuple of (tokens_used, context_window_size, usage_percentage)
+            context_window_size and usage_percentage will be None if model not found
+        """
+        tokens_used = self.count_message_tokens(messages, model)
+        context_window = get_model_context_window(model)
+        
+        if context_window is None:
+            return tokens_used, None, None
+        
+        usage_percentage = (tokens_used / context_window) * 100.0
+        return tokens_used, context_window, usage_percentage
+    
+    def get_context_info(self, messages: list, model: str = "gpt-4") -> Dict[str, Any]:
+        """
+        Get comprehensive context window information.
+        
+        Args:
+            messages: List of message objects for the conversation  
+            model: Model identifier
+            
+        Returns:
+            Dictionary with context window usage information
+        """
+        tokens_used, context_window, usage_percentage = self.get_context_window_usage(messages, model)
+        
+        return {
+            "tokens_used": tokens_used,
+            "context_window_size": context_window,
+            "context_usage_percentage": usage_percentage,
+            "model": model,
+            "has_context_limit": context_window is not None
         }
 
 # Global instance for convenience

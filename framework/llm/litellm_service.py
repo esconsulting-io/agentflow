@@ -180,11 +180,21 @@ class LiteLLMService:
             
             # Add input tokens on first chunk (only once)
             if not input_tokens_added and self.enable_token_counting and input_tokens > 0:
+                # Calculate context window usage
+                context_window_size = None
+                context_usage_percentage = None
+                tokens_used, window_size, usage_pct = self.token_counter.get_context_window_usage(messages, model)
+                if window_size is not None:
+                    context_window_size = window_size
+                    context_usage_percentage = usage_pct
+                
                 if self.enable_cost_tracking:
                     input_cost = self.cost_calculator.calculate_cost(input_tokens, 0, model)
-                    context.add_llm_metrics(input_tokens, 0, input_cost, model)
+                    context.add_llm_metrics(input_tokens, 0, input_cost, model,
+                                          context_window_size, context_usage_percentage)
                 else:
-                    context.add_llm_metrics(input_tokens, 0, 0.0, model)
+                    context.add_llm_metrics(input_tokens, 0, 0.0, model,
+                                          context_window_size, context_usage_percentage)
                 input_tokens_added = True
             
             # Count tokens in the chunk and update context immediately
@@ -199,9 +209,9 @@ class LiteLLMService:
                     if self.enable_cost_tracking:
                         # Calculate incremental cost for this chunk
                         incremental_cost = self.cost_calculator.calculate_cost(0, token_count, model)
-                        context.add_llm_metrics(0, token_count, incremental_cost, model)
+                        context.add_llm_metrics(0, token_count, incremental_cost, model, None, None)
                     else:
-                        context.add_llm_metrics(0, token_count, 0.0, model)
+                        context.add_llm_metrics(0, token_count, 0.0, model, None, None)
     
     async def create_chat_completion(
         self,
@@ -277,7 +287,19 @@ class LiteLLMService:
                         input_tokens = result.usage.prompt_tokens
                         output_tokens = result.usage.completion_tokens
                         cost = self.cost_calculator.calculate_cost(input_tokens, output_tokens, target_model)
-                        context.add_llm_metrics(input_tokens, output_tokens, cost, target_model)
+                        
+                        # Calculate context window usage
+                        context_window_size = None
+                        context_usage_percentage = None
+                        if self.enable_token_counting:
+                            tokens_used, window_size, usage_pct = self.token_counter.get_context_window_usage(messages, target_model)
+                            if window_size is not None:
+                                total_tokens_used = tokens_used + output_tokens
+                                context_window_size = window_size
+                                context_usage_percentage = (total_tokens_used / window_size) * 100.0
+                        
+                        context.add_llm_metrics(input_tokens, output_tokens, cost, target_model,
+                                              context_window_size, context_usage_percentage)
             
             return result
             
@@ -308,7 +330,19 @@ class LiteLLMService:
                                     input_tokens = result.usage.prompt_tokens
                                     output_tokens = result.usage.completion_tokens
                                     cost = self.cost_calculator.calculate_cost(input_tokens, output_tokens, fallback_model)
-                                    context.add_llm_metrics(input_tokens, output_tokens, cost, fallback_model)
+                                    
+                                    # Calculate context window usage
+                                    context_window_size = None
+                                    context_usage_percentage = None
+                                    if self.enable_token_counting:
+                                        tokens_used, window_size, usage_pct = self.token_counter.get_context_window_usage(messages, fallback_model)
+                                        if window_size is not None:
+                                            total_tokens_used = tokens_used + output_tokens
+                                            context_window_size = window_size
+                                            context_usage_percentage = (total_tokens_used / window_size) * 100.0
+                                    
+                                    context.add_llm_metrics(input_tokens, output_tokens, cost, fallback_model,
+                                                          context_window_size, context_usage_percentage)
                         
                         return result
                         

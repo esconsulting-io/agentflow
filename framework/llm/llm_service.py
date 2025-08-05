@@ -122,8 +122,12 @@ class OpenAICompletionService:
         response_format: Optional[Dict[str, str]] = None,
     ) -> LLMParams:
         """Prepare parameters for LLM request."""
+        # Normalize model name: strip provider prefix (e.g., "openai/gpt-4o" -> "gpt-4o")
+        # OpenAI SDK expects just the model name, not the LiteLLM format
+        normalized_model = model.split("/", 1)[1] if "/" in model else model
+        
         return LLMParams(
-            model=model,
+            model=normalized_model,
             temperature=temperature,
             messages=messages,
             stream=stream,
@@ -152,13 +156,23 @@ class OpenAICompletionService:
             "output_tokens": response_tokens,
             "total_tokens": response_tokens,
             "cost": 0.0,
-            "model": model
+            "model": model,
+            "context_window_size": None,
+            "context_usage_percentage": None
         }
         
         if self.enable_token_counting:
             input_tokens = self.token_counter.count_message_tokens(messages, model)
             metrics["input_tokens"] = input_tokens
             metrics["total_tokens"] = input_tokens + response_tokens
+            
+            # Calculate context window usage
+            tokens_used, context_window, usage_percentage = self.token_counter.get_context_window_usage(messages, model)
+            if context_window is not None:
+                # Include output tokens in context usage calculation
+                total_tokens_used = tokens_used + response_tokens
+                metrics["context_window_size"] = context_window
+                metrics["context_usage_percentage"] = (total_tokens_used / context_window) * 100.0
             
             if self.enable_cost_tracking:
                 cost = self.cost_calculator.calculate_cost(input_tokens, response_tokens, model)
@@ -207,11 +221,21 @@ class OpenAICompletionService:
             
             # Add input tokens on first chunk (only once)
             if not input_tokens_added and self.enable_token_counting and input_tokens > 0:
+                # Calculate context window usage
+                context_window_size = None
+                context_usage_percentage = None
+                tokens_used, window_size, usage_pct = self.token_counter.get_context_window_usage(messages, model)
+                if window_size is not None:
+                    context_window_size = window_size
+                    context_usage_percentage = usage_pct
+                
                 if self.enable_cost_tracking:
                     input_cost = self.cost_calculator.calculate_cost(input_tokens, 0, model)
-                    context.add_llm_metrics(input_tokens, 0, input_cost, model)
+                    context.add_llm_metrics(input_tokens, 0, input_cost, model,
+                                          context_window_size, context_usage_percentage)
                 else:
-                    context.add_llm_metrics(input_tokens, 0, 0.0, model)
+                    context.add_llm_metrics(input_tokens, 0, 0.0, model,
+                                          context_window_size, context_usage_percentage)
                 input_tokens_added = True
             
             # Count tokens in the chunk and update context immediately
@@ -226,9 +250,9 @@ class OpenAICompletionService:
                     if self.enable_cost_tracking:
                         # Calculate incremental cost for this chunk
                         incremental_cost = self.cost_calculator.calculate_cost(0, token_count, model)
-                        context.add_llm_metrics(0, token_count, incremental_cost, model)
+                        context.add_llm_metrics(0, token_count, incremental_cost, model, None, None)
                     else:
-                        context.add_llm_metrics(0, token_count, 0.0, model)
+                        context.add_llm_metrics(0, token_count, 0.0, model, None, None)
 
     @retry_decorator
     async def create_chat_completion(
@@ -279,7 +303,19 @@ class OpenAICompletionService:
                         input_tokens = result.usage.prompt_tokens
                         output_tokens = result.usage.completion_tokens
                         cost = self.cost_calculator.calculate_cost(input_tokens, output_tokens, model)
-                        context.add_llm_metrics(input_tokens, output_tokens, cost, model)
+                        
+                        # Calculate context window usage
+                        context_window_size = None
+                        context_usage_percentage = None
+                        if self.enable_token_counting:
+                            tokens_used, window_size, usage_pct = self.token_counter.get_context_window_usage(messages, model)
+                            if window_size is not None:
+                                total_tokens_used = tokens_used + output_tokens
+                                context_window_size = window_size
+                                context_usage_percentage = (total_tokens_used / window_size) * 100.0
+                        
+                        context.add_llm_metrics(input_tokens, output_tokens, cost, model,
+                                              context_window_size, context_usage_percentage)
             
             return result
         except (APIConnectionError, APITimeoutError) as e:

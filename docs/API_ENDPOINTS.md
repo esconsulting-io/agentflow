@@ -5,13 +5,13 @@
 ### Standardized Patterns
 - **Agents**: Use `{agent_id}` for unique agent identification
 - **Tools**: Use `{tool_name}` for tool identification (tools are identified by name)
-- **Sub-agents**: Use `{subagent_name}` for sub-agent identification (sub-agents are identified by name)
+- **Sub-agents**: Use `{subagent_id}` for sub-agent identification (sub-agents are identified by name)
 - **Knowledge Bases**: Use `{kb_id}` for knowledge base identification
 
 ### Rationale
 - **agent_id**: Agents have unique IDs generated at creation time
 - **tool_name**: Tools are identified by their unique names within an agent's context
-- **subagent_name**: Sub-agents are identified by their unique names within an agent's context
+- **subagent_id**: Sub-agents are identified by their unique IDs
 - **kb_id**: Knowledge bases have unique IDs for global identification
 
 ## Complete API Endpoints
@@ -82,10 +82,10 @@ DELETE /agent/{agent_id}/tools/{tool_name}        # Unregister tool
 ```
 GET    /agent/{agent_id}/subagents                        # List sub-agents
 POST   /agent/{agent_id}/subagents                        # Register sub-agent
-GET    /agent/{agent_id}/subagents/{subagent_name}        # Get sub-agent details
-DELETE /agent/{agent_id}/subagents/{subagent_name}        # Unregister sub-agent
-GET    /agent/{agent_id}/subagents/{subagent_name}/tools  # Get sub-agent tools
-GET    /agent/{agent_id}/subagents/{subagent_name}/config # Get sub-agent config
+GET    /agent/{agent_id}/subagents/{subagent_id}        # Get sub-agent details
+DELETE /agent/{agent_id}/subagents/{subagent_id}        # Unregister sub-agent
+GET    /agent/{agent_id}/subagents/{subagent_id}/tools  # Get sub-agent tools
+GET    /agent/{agent_id}/subagents/{subagent_id}/config # Get sub-agent config
 ```
 
 ### Prompt Configuration Management
@@ -113,8 +113,8 @@ POST   /agent/{agent_id}/subagents/{subagent_id}/prompts/preview  # Sub-agent pr
 POST   /agent/{agent_id}/chat                             # Execute agent with full control
 POST   /agent/{agent_id}/tools/{tool_name}/run            # Run tool directly
 POST   /agent/{agent_id}/call_tool/{tool_name}            # Call tool directly
-POST   /agent/{agent_id}/subagents/{subagent_name}/run    # Run sub-agent directly
-POST   /agent/{agent_id}/call_subagent/{subagent_name}    # Call sub-agent directly
+POST   /agent/{agent_id}/subagents/{subagent_id}/run    # Run sub-agent directly
+POST   /agent/{agent_id}/call_subagent/{subagent_id}    # Call sub-agent directly
 ```
 
 ### Capability Endpoints
@@ -228,12 +228,12 @@ DELETE /agents/{agent_id}/attachments/{file_id}           # Delete attachment
 
 ### ✅ Consistent Patterns
 1. All agent-scoped endpoints start with `/agent/{agent_id}`
-2. Sub-agent endpoints use consistent `{subagent_name}` parameter
+2. Sub-agent endpoints use consistent `{subagent_id}` parameter
 3. Tool endpoints use consistent `{tool_name}` parameter
 4. Knowledge base endpoints use consistent `{kb_id}` parameter
 
 ### ❌ Previous Inconsistencies (Fixed)
-- Mixed `{sub_name}` and `{subagent_name}` parameters
+- Mixed `{sub_name}` and `{subagent_id}` parameters
 - Inconsistent naming conventions across different endpoint files
 
 ## HTTP Status Codes
@@ -259,12 +259,12 @@ DELETE /agents/{agent_id}/attachments/{file_id}           # Delete attachment
 ## Migration Notes
 
 ### Changes Made
-- Standardized all sub-agent endpoints to use `{subagent_name}` instead of mixed naming
+- Standardized all sub-agent endpoints to use `{subagent_id}` instead of mixed naming
 - Updated parameter names in both management and execution endpoints
 - Maintained backward compatibility where possible
 
 ### Breaking Changes
-- Sub-agent endpoints now consistently use `{subagent_name}` parameter
+- Sub-agent endpoints now consistently use `{subagent_id}` parameter
 - This affects URL structure for sub-agent operations
 
 ## Examples

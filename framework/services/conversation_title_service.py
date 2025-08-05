@@ -48,7 +48,13 @@ class ConversationTitleService:
         try:
             # Get LLM service if not provided
             if not self.llm_service:
-                self.llm_service = ServiceRegistry.get('llm_service', LLMService)
+                try:
+                    self.llm_service = ServiceRegistry.get('llm_service', LLMService)
+                    logger.debug(f"Retrieved LLM service from registry for title generation")
+                except ValueError as registry_error:
+                    logger.warning(f"LLM service not found in ServiceRegistry: {registry_error}")
+                    # Try to auto-initialize like Agent does
+                    self.llm_service = self._auto_initialize_llm_service()
 
             # Create a simple prompt for the LLM to generate a title
             messages = [
@@ -61,6 +67,8 @@ class ConversationTitleService:
                     'content': f'Generate a title (maximum {max_length} characters) for a conversation that starts with this message:\n\n{truncated_message}',
                 },
             ]
+
+            logger.debug(f"Generating title for conversation {conversation_id} using message: {truncated_message[:100]}...")
 
             # Use your existing LLM service
             response = await self.llm_service.create_chat_completion(
@@ -89,11 +97,36 @@ class ConversationTitleService:
             return title
 
         except Exception as e:
-            logger.error(f'Error generating conversation title: {e}')
+            logger.error(f'Error generating conversation title for {conversation_id}: {e}', exc_info=True)
             # Generate fallback title
             fallback_title = self.get_fallback_title(message, max_length)
             self._conversation_titles[conversation_id] = fallback_title
+            logger.info(f"Using fallback title for conversation {conversation_id}: {fallback_title}")
             return fallback_title
+
+    def _auto_initialize_llm_service(self) -> LLMService:
+        """Auto-initialize LLM service if not already available."""
+        from openai import AsyncOpenAI
+        from framework.llm.llm_service import OpenAICompletionService
+        import os
+        
+        # Check if API key is available
+        api_key = os.getenv('OPENAI_API_KEY')
+        if not api_key:
+            raise RuntimeError(
+                "Cannot auto-initialize LLM service for title generation: "
+                "OpenAI API key not configured. Please set OPENAI_API_KEY in your .env file."
+            )
+        
+        # Create OpenAI client and service
+        openai_client = AsyncOpenAI(api_key=api_key)
+        llm_service = OpenAICompletionService(client=openai_client)
+        
+        # Register it in ServiceRegistry for future use
+        ServiceRegistry.register('llm_service', llm_service)
+        logger.info("Auto-initialized and registered LLM service for title generation")
+        
+        return llm_service
 
     def get_fallback_title(self, message: str, max_length: int = 50) -> str:
         """Generate a fallback title when LLM generation fails."""

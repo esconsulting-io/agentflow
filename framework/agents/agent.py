@@ -570,22 +570,20 @@ class Agent(Executable):
     
     def get_sub_agent_by_identifier(self, identifier: str) -> Optional['Agent']:
         """
-        Get a sub-agent by either ID or name for backward compatibility.
+        Get a sub-agent by ID only.
         
         Args:
-            identifier: Either a sub-agent ID (UUID) or sub-agent name
+            identifier: Sub-agent ID (UUID)
             
         Returns:
             Sub-agent instance if found, None otherwise
         """
-        # Try ID first (UUIDs are longer and more specific)
-        if len(identifier) > 30:  # UUIDs are 36 characters
-            for sub_agent in self._sub_agents.values():
-                if hasattr(sub_agent, 'id') and getattr(sub_agent, 'id', None) == identifier:
-                    return sub_agent
+        # Look up by ID only
+        for sub_agent in self._sub_agents.values():
+            if hasattr(sub_agent, 'id') and getattr(sub_agent, 'id', None) == identifier:
+                return sub_agent
         
-        # Fallback to name lookup
-        return self._sub_agents.get(identifier)
+        return None
     
     def get_tool_definitions(self) -> List[Dict[str, Any]]:
         """Get OpenAI-compatible tool definitions for registered tools."""

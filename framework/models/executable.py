@@ -73,13 +73,16 @@ class ExecutionContext:
             "output_tokens": 0,
             "total_cost": 0.0,
             "llm_calls": 0,
-            "models_used": set()
+            "models_used": set(),
+            "context_window_size": None,
+            "context_usage_percentage": None
         }
         
         # Custom metrics for storing additional execution information
         self.custom_metrics = {}
     
-    def add_llm_metrics(self, input_tokens: int, output_tokens: int, cost: float, model: str):
+    def add_llm_metrics(self, input_tokens: int, output_tokens: int, cost: float, model: str,
+                        context_window_size: Optional[int] = None, context_usage_percentage: Optional[float] = None):
         """Add LLM usage metrics to the execution context."""
         self.metrics_collector["input_tokens"] += input_tokens
         self.metrics_collector["output_tokens"] += output_tokens
@@ -87,6 +90,12 @@ class ExecutionContext:
         self.metrics_collector["total_cost"] += cost
         self.metrics_collector["llm_calls"] += 1
         self.metrics_collector["models_used"].add(model)
+        
+        # Update context window metrics (use latest values from most recent call)
+        if context_window_size is not None:
+            self.metrics_collector["context_window_size"] = context_window_size
+        if context_usage_percentage is not None:
+            self.metrics_collector["context_usage_percentage"] = context_usage_percentage
     
     def get_llm_metrics(self) -> Dict[str, Any]:
         """Get aggregated LLM metrics from the execution context."""
@@ -96,7 +105,9 @@ class ExecutionContext:
             "output_tokens": self.metrics_collector["output_tokens"],
             "total_cost": self.metrics_collector["total_cost"],
             "llm_calls": self.metrics_collector["llm_calls"],
-            "models_used": list(self.metrics_collector["models_used"])
+            "models_used": list(self.metrics_collector["models_used"]),
+            "context_window_size": self.metrics_collector["context_window_size"],
+            "context_usage_percentage": self.metrics_collector["context_usage_percentage"]
         }
     
     def add_custom_metric(self, key: str, value: Any):
@@ -123,6 +134,9 @@ class ExecutionMetrics:
         total_cost: Optional[float] = None,
         llm_calls: Optional[int] = None,
         models_used: Optional[List[str]] = None,
+        # Context window metrics
+        context_window_size: Optional[int] = None,
+        context_usage_percentage: Optional[float] = None,
         # Custom metrics
         custom_metrics: Optional[Dict[str, Any]] = None
     ):
@@ -138,6 +152,10 @@ class ExecutionMetrics:
         self.total_cost = total_cost or 0.0
         self.llm_calls = llm_calls or 0
         self.models_used = models_used or []
+        
+        # Context window metrics
+        self.context_window_size = context_window_size
+        self.context_usage_percentage = context_usage_percentage
         
         # Custom metrics
         self.custom_metrics = custom_metrics or {}
@@ -161,6 +179,9 @@ class ExecutionMetrics:
             "total_cost": self.total_cost,
             "llm_calls": self.llm_calls,
             "models_used": self.models_used,
+            # Context window metrics
+            "context_window_size": self.context_window_size,
+            "context_usage_percentage": self.context_usage_percentage,
             # Custom metrics
             "custom_metrics": self.custom_metrics,
             "timestamp": self.timestamp.isoformat()
@@ -554,7 +575,10 @@ class Executable(ABC):
                         output_tokens=llm_metrics["output_tokens"],
                         total_cost=llm_metrics["total_cost"],
                         llm_calls=llm_metrics["llm_calls"],
-                        models_used=llm_metrics["models_used"]
+                        models_used=llm_metrics["models_used"],
+                        # Include context window metrics
+                        context_window_size=llm_metrics["context_window_size"],
+                        context_usage_percentage=llm_metrics["context_usage_percentage"]
                     )
                 else:
                     metrics = None

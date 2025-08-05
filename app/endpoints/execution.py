@@ -29,7 +29,7 @@ from .shared import (
 # Create router
 router = APIRouter(prefix="/agent", tags=["agent-execution"])
 
-# Global title service instance for in-memory storage
+# Initialize title service - will get LLM service from registry when needed
 title_service = ConversationTitleService()
 
 # Constants
@@ -83,14 +83,24 @@ async def chat_with_agent(
         # Extract client IDs
         conversation_id, message_id = extract_client_ids(request)
         
-        # Generate conversation title for new conversations (first user message)
+        # Ensure conversation has a title (attempt generation if missing)
         conversation_history = request.conversation_history or []
-        if not conversation_history:  # First message in conversation
+        if title_service.get_title(conversation_id) is None:
+            # Use the very first user message in the conversation as seed text
+            seed_message = None
+            if conversation_history:
+                seed_message = conversation_history[0].get("content")
+            if not seed_message:
+                seed_message = request.message
+            logger.debug(f"Generating title for conversation {conversation_id} with seed: {seed_message[:100]}...")
             try:
-                await title_service.generate_title(request.message, conversation_id)
-                logger.info(f"Generated title for new conversation: {conversation_id}")
+                title = await title_service.generate_title(seed_message, conversation_id)
+                if title:
+                    logger.info(f"Generated title for conversation {conversation_id}: {title}")
+                else:
+                    logger.warning(f"Title generation returned None for conversation {conversation_id}")
             except Exception as e:
-                logger.warning(f"Failed to generate conversation title: {e}")
+                logger.error(f"Failed to generate conversation title for {conversation_id}: {e}", exc_info=True)
         
         # Handle file attachments - assemble context if attachments are provided
         enhanced_message = request.message
@@ -433,7 +443,7 @@ async def chat_with_agent(
 async def run_tool_directly(
     request: ToolCallRequest,
     agent_id: str = Path(..., description="The agent ID"),
-    tool_id: str = Path(..., description="The tool ID or name")
+    tool_id: str = Path(..., description="The tool ID")
 ):
     """Run a tool directly with the given arguments."""
     try:
@@ -477,7 +487,7 @@ async def run_tool_directly(
 async def call_tool_directly(
     request: ToolCallRequest,
     agent_id: str = Path(..., description="The agent ID"),
-    tool_id: str = Path(..., description="The tool ID or name")
+    tool_id: str = Path(..., description="The tool ID")
 ):
     """Call a tool directly (alias for run_tool_directly)."""
     return await run_tool_directly(request, agent_id, tool_id)
@@ -490,7 +500,7 @@ async def call_tool_directly(
 async def run_sub_agent_directly(
     request: SubAgentCallRequest,
     agent_id: str = Path(..., description="The agent ID"),
-    subagent_id: str = Path(..., description="The sub-agent ID or name")
+    subagent_id: str = Path(..., description="The sub-agent ID")
 ):
     """Run a sub-agent directly with the given message."""
     try:
@@ -548,7 +558,7 @@ async def run_sub_agent_directly(
 async def call_sub_agent_directly(
     request: SubAgentCallRequest,
     agent_id: str = Path(..., description="The agent ID"),
-    subagent_id: str = Path(..., description="The sub-agent ID or name")
+    subagent_id: str = Path(..., description="The sub-agent ID")
 ):
     """Call a sub-agent directly (alias for run_sub_agent_directly)."""
     return await run_sub_agent_directly(request, agent_id, subagent_id)
@@ -565,12 +575,15 @@ async def get_conversation_title(
     try:
         title = title_service.get_title(conversation_id)
         if title is None:
-            raise HTTPException(status_code=404, detail="Conversation title not found")
+            raise HTTPException(
+                status_code=404, 
+                detail=f"Conversation title not found for {conversation_id}. Title may still be generating or generation failed."
+            )
         return {"conversation_id": conversation_id, "title": title}
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error getting conversation title: {e}")
+        logger.error(f"Error getting conversation title for {conversation_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 @router.get("/conversations/titles")

@@ -157,8 +157,9 @@ class TestAgentSubAgentManagement:
         
         # Fix: Use correct API to check if sub-agent exists
         assert "SubAgent" in parent_agent.list_sub_agents()
-        # Alternative check
-        assert parent_agent.get_sub_agent_by_identifier("SubAgent") is not None
+        # Verify the sub-agent is in the registered sub-agents list
+        assert len(parent_agent.get_sub_agents()) == 1
+        assert parent_agent.get_sub_agents()[0].name == "SubAgent"
     
     def test_multiple_sub_agents(self, full_test_environment):
         """Test registering multiple sub-agents."""
