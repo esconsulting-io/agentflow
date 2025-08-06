@@ -61,6 +61,7 @@ try:
         tracked_data_points_router,
         s3_management_router
     )
+    from app.endpoints.approval import router as approval_router
 except ImportError:
     # For testing when run as standalone script, try relative import
     try:
@@ -82,6 +83,7 @@ except ImportError:
             tracked_data_points_router,
             s3_management_router
         )
+        from app.endpoints.approval import router as approval_router
     except ImportError:
         management_router = None
         execution_router = None
@@ -93,6 +95,7 @@ except ImportError:
         prompts_router = None
         tracked_data_points_router = None
         s3_management_router = None
+        approval_router = None
 
 # Import enhanced documentation
 try:
@@ -554,6 +557,8 @@ if prompts_router:
         app.include_router(tracked_data_points_router)
     if s3_management_router:
         app.include_router(s3_management_router)
+if approval_router:
+    app.include_router(approval_router)
 
 # Set the agent registry reference for endpoints
 try:

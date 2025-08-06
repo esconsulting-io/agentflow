@@ -518,6 +518,12 @@ class Agent(Executable):
             # Get the tool schema from the sub-agent
             tool_schema = agent.tool_schema
             
+            # Get approval configuration from sub-agent decorator
+            approval_config = None
+            if hasattr(agent.__class__, '_agent_config'):
+                agent_config = getattr(agent.__class__, '_agent_config')
+                approval_config = agent_config.get('approval_config')
+            
             # Create tool instance
             sub_agent_tool = Tool(
                 func=sub_agent_tool_wrapper,
@@ -526,7 +532,8 @@ class Agent(Executable):
                 callable_type=ExecutionType.SUB_AGENT,
                 args_schema=tool_schema,
                 icon=getattr(agent, 'icon', None),  # Preserve sub-agent icon
-                sub_agent_instance=agent  # Store reference to the sub-agent instance
+                sub_agent_instance=agent,  # Store reference to the sub-agent instance
+                approval_config=approval_config  # Add approval configuration
             )
             
             # Register with tool manager

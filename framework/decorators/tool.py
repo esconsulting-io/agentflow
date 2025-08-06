@@ -309,7 +309,8 @@ def tool(
     icon_color: Optional[str] = None,
     examples: Optional[List[ToolExample]] = None,
     retry_config: Optional[Any] = None,
-    inject_context_on_error: bool = False
+    inject_context_on_error: bool = False,
+    require_approval: bool = False
 ) -> "Callable[[Callable[P, R]], DecoratedToolFunction[P, R]]": ...
 
 def tool(
@@ -324,7 +325,8 @@ def tool(
     icon_color: Optional[str] = None,
     examples: Optional[List[ToolExample]] = None,
     retry_config: Optional[Any] = None,
-    inject_context_on_error: bool = False
+    inject_context_on_error: bool = False,
+    require_approval: bool = False
 ) -> "Union[DecoratedToolFunction[P, R], Callable[[Callable[P, R]], DecoratedToolFunction[P, R]]]":
     """
     Decorator to create a Tool from a function with enhanced type safety and method binding.
@@ -348,6 +350,7 @@ def tool(
         examples: Usage examples
         retry_config: Retry configuration for error handling
         inject_context_on_error: Whether to inject context on errors
+        require_approval: Whether tool requires human approval before execution.
     
     Returns:
         DecoratedToolFunction that maintains type safety and supports method binding
@@ -382,6 +385,15 @@ def tool(
         calc = Calculator()
         result = calc.multiply(2.5, 4.0)  # Works correctly with binding
         ```
+        
+    Example with approval requirement:
+        ```python
+        @tool(require_approval=True)
+        def send_email(to: str, subject: str, body: str) -> str:
+            '''Send an email to a customer.'''
+            # This will require human approval before execution
+            return f"Email sent to {to}"
+        ```
     """
     
     def decorator(func: Callable[P, R]) -> "DecoratedToolFunction[P, R]":
@@ -414,6 +426,9 @@ def tool(
         # Use provided examples or docstring examples
         tool_examples = examples or docstring_examples
         
+        # Process approval configuration
+        approval_config = _process_approval_config(require_approval, func_name)
+        
         # Import the global registry
         from ..registry import global_tool_registry
         
@@ -435,7 +450,8 @@ def tool(
                 icon=icon,
                 icon_color=icon_color,
                 examples=[ex.model_dump() if hasattr(ex, 'model_dump') else ex for ex in tool_examples],
-                param_descriptions=param_descriptions
+                param_descriptions=param_descriptions,
+                approval_config=approval_config
             )
             
             # Register with global registry
@@ -462,6 +478,32 @@ def tool(
     else:
         # Called without parentheses: @tool
         return decorator(func)
+
+
+# === Approval Configuration Helper ===
+
+def _process_approval_config(require_approval: bool, tool_name: str) -> Optional['ApprovalConfig']:
+    """
+    Process approval configuration from decorator parameter.
+    
+    Args:
+        require_approval: Boolean approval configuration
+        tool_name: Name of the tool for logging
+        
+    Returns:
+        ApprovalConfig instance or None if no approval required
+    """
+    if not require_approval:
+        return None
+    
+    # Import here to avoid circular imports
+    from ..models.approval_models import ApprovalConfig
+    
+    # Simple boolean configuration
+    return ApprovalConfig(
+        enabled=True,
+        timeout=300  # 5 minutes default
+    )
 
 
 # === Convenience Functions ===

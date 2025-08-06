@@ -33,6 +33,16 @@ class EventType(str, Enum):
     DELTA = "delta"
     END = "end"
     ERROR = "error"
+    
+    # Approval workflow events
+    APPROVAL_REQUIRED = "approval_required"
+    APPROVAL_PENDING = "approval_pending"
+    APPROVAL_APPROVED = "approval_approved"
+    APPROVAL_DENIED = "approval_denied"
+    APPROVAL_MODIFIED = "approval_modified"
+    APPROVAL_TIMEOUT = "approval_timeout"
+    APPROVAL_BYPASSED = "approval_bypassed"
+    APPROVAL_ESCALATED = "approval_escalated"
 
 class EventMetadata:
     """Metadata for events."""

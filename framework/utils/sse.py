@@ -141,6 +141,9 @@ def create_sse_response(
                             "content_type": event.metadata.content_type if event.metadata else None,
                             "icon_color": event.metadata.icon_color if event.metadata else None,
                             "animation_type": event.metadata.animation_type if event.metadata else None,
+                            # Context window usage information
+                            "context_window_size": event.metadata.context_window_size if event.metadata else None,
+                            "context_usage_percentage": event.metadata.context_usage_percentage if event.metadata else None,
                         } if event.metadata else None
                     }
                     

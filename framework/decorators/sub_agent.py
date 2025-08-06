@@ -66,7 +66,8 @@ def sub_agent(
     sub_agent_tool_context_description: Optional[str] = None,
     enable_retrieval: bool = False,
     retrieval_config: Optional[Dict[str, Any]] = None,
-    knowledge_bases: Optional[List[Dict[str, Any]]] = None
+    knowledge_bases: Optional[List[Dict[str, Any]]] = None,
+    require_approval: bool = False
 ) -> Callable:
     """
     Decorator to enhance a SubAgent class with tool capabilities.
@@ -101,6 +102,7 @@ def sub_agent(
         enable_retrieval: Enable retrieval (knowledge base auto-search)
         retrieval_config: Configuration for retrieval phase
         knowledge_bases: List of knowledge base configs for retrieval
+        require_approval: Whether sub-agent requires human approval before execution.
     
     Returns:
         The decorated class with _agent_config attribute
@@ -146,6 +148,9 @@ def sub_agent(
                     "master_agents must be a string or list of strings"
                 )
         
+        # Process approval configuration
+        approval_config = _process_sub_agent_approval_config(require_approval, agent_name)
+        
         # Store configuration on the class
         config = {
             "name": agent_name,
@@ -173,6 +178,7 @@ def sub_agent(
             "enable_retrieval": enable_retrieval,
             "retrieval_config": retrieval_config,
             "knowledge_bases": knowledge_bases,
+            "approval_config": approval_config,
         }
         
         # Only include llm_config if provided (so Pydantic defaults work)
@@ -437,4 +443,28 @@ def get_sub_agent_schema(cls: Type) -> Optional[Type[BaseModel]]:
 
 def get_sub_agent_wrapper(cls: Type) -> Optional[Callable]:
     """Get the wrapper function for a sub-agent tool."""
-    return getattr(cls, '_sub_agent_tool_wrapper', None) 
+    return getattr(cls, '_sub_agent_tool_wrapper', None)
+
+
+def _process_sub_agent_approval_config(require_approval: bool, agent_name: str) -> Optional['ApprovalConfig']:
+    """
+    Process approval configuration for sub-agent decorator.
+    
+    Args:
+        require_approval: Boolean approval configuration
+        agent_name: Name of the sub-agent for logging
+        
+    Returns:
+        ApprovalConfig instance or None if no approval required
+    """
+    if not require_approval:
+        return None
+    
+    # Import here to avoid circular imports
+    from ..models.approval_models import ApprovalConfig
+    
+    # Simple boolean configuration for sub-agents
+    return ApprovalConfig(
+        enabled=True,
+        timeout=300  # 5 minutes default
+    ) 

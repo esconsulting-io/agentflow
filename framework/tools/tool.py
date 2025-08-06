@@ -273,6 +273,8 @@ class Tool(Executable):
         backoff_factor: Optional[float] = None,
         retry_on_exceptions: Optional[List[Type[Exception]]] = None,
         max_retry_time: Optional[float] = None,
+        # Approval configuration
+        approval_config: Optional['ApprovalConfig'] = None,
         **kwargs
     ):
         """
@@ -295,6 +297,7 @@ class Tool(Executable):
             backoff_factor: Multiplier for exponential backoff
             retry_on_exceptions: Specific exceptions that trigger retries
             max_retry_time: Maximum total time to spend retrying
+            approval_config: Configuration for human approval requirements
             **kwargs: Additional arguments passed to Executable
         """
         # Initialize Executable with shared functionality
@@ -329,6 +332,9 @@ class Tool(Executable):
         self.backoff_factor = backoff_factor if backoff_factor is not None else 2.0
         self.retry_on_exceptions = retry_on_exceptions
         self.max_retry_time = max_retry_time
+        
+        # Approval configuration
+        self.approval_config = approval_config
         
         # Validate function or code
         if self.func is None and self.function_code is None:
@@ -828,6 +834,118 @@ class Tool(Executable):
         except Exception as e:
             raise ValueError(f"Failed to extract function name: {e}")
     
+    async def _handle_approval_requirement(self, validated_args: Dict[str, Any], context: ExecutionContext) -> None:
+        """
+        Handle human approval requirement for tool execution.
+        
+        This method creates an approval request and waits for human response.
+        It supports bypass mechanisms for non-interactive environments.
+        
+        Args:
+            validated_args: Validated tool arguments
+            context: Execution context
+            
+        Raises:
+            RuntimeError: If approval is denied or times out
+        """
+        from ..services.approval_manager import get_approval_manager
+        from ..models.approval_models import ApprovalRequest, ApprovalContext
+        from ..models.executable import EventType
+        
+        # Create approval context
+        approval_context = ApprovalContext(
+            conversation_id=context.conversation_id,
+            user_id=getattr(context, 'user_id', None),
+            agent_name=getattr(context, 'agent_name', None),
+            session_id=getattr(context, 'session_id', None),
+            environment=getattr(context, 'environment', None),
+            risk_level=self._assess_risk_level(validated_args),
+            force_bypass=getattr(context, 'force_bypass', False),
+            bypass_interactive_check=getattr(context, 'bypass_interactive_check', False)
+        )
+        
+        # Check if approval should be bypassed
+        if approval_context.should_bypass_approval():
+            logger.info(f"Bypassing approval for tool {self.name} due to context settings")
+            return
+        
+        # Create approval request
+        approval_request = ApprovalRequest(
+            tool_id=self.id,
+            tool_name=self.name,
+            arguments=validated_args,
+            context={
+                "conversation_id": context.conversation_id,
+                "user_id": getattr(context, 'user_id', None),
+                "agent_name": getattr(context, 'agent_name', None),
+                "call_id": context.call_id,
+                "environment": getattr(context, 'environment', None)
+            },
+            timeout=self.approval_config.timeout,
+            conversation_id=context.conversation_id,
+            call_id=context.call_id
+        )
+        
+        # Get approval manager
+        approval_manager = get_approval_manager()
+        
+        # Request approval and wait for response
+        logger.info(f"Requesting approval for tool {self.name} with arguments: {validated_args}")
+        
+        response = await approval_manager.request_approval(approval_request, approval_context)
+        
+        # Handle the response
+        if response.status == "approved":
+            logger.info(f"Tool {self.name} execution approved by {response.approver}")
+        elif response.status == "bypassed":
+            logger.info(f"Tool {self.name} execution bypassed")
+        elif response.status == "denied":
+            error_msg = f"Tool {self.name} execution denied by {response.approver}"
+            logger.warning(error_msg)
+            raise RuntimeError(error_msg)
+        elif response.status == "timeout":
+            error_msg = f"Tool {self.name} approval request timed out after {self.approval_config.timeout} seconds"
+            logger.warning(error_msg)
+            raise RuntimeError(error_msg)
+        else:
+            error_msg = f"Tool {self.name} received unexpected approval response: {response.status}"
+            logger.error(error_msg)
+            raise RuntimeError(error_msg)
+    
+    def _assess_risk_level(self, validated_args: Dict[str, Any]) -> str:
+        """
+        Assess the risk level of tool execution based on arguments.
+        
+        This is a basic implementation that can be extended with more sophisticated
+        risk assessment logic.
+        
+        Args:
+            validated_args: Tool arguments
+            
+        Returns:
+            Risk level: "low", "medium", or "high"
+        """
+        # Basic risk assessment
+        high_risk_keywords = ["delete", "remove", "drop", "destroy", "kill", "terminate"]
+        medium_risk_keywords = ["update", "modify", "change", "alter", "send", "post", "put"]
+        
+        # Check tool name and arguments for risk keywords
+        tool_text = f"{self.name} {self.description} {json.dumps(validated_args)}".lower()
+        
+        for keyword in high_risk_keywords:
+            if keyword in tool_text:
+                return "high"
+        
+        for keyword in medium_risk_keywords:
+            if keyword in tool_text:
+                return "medium"
+        
+        return "low"
+    
+    def requires_approval(self) -> bool:
+        """Check if this tool requires approval."""
+        return self.approval_config is not None and self.approval_config.enabled
+    
     async def _do(self, input: str, context: ExecutionContext) -> AsyncIterator[Event]:
         """
         Execute the wrapped function using Executable protocol.
@@ -870,6 +988,10 @@ class Tool(Executable):
         else:
             # No parameters expected or no schema available
             validated_args = args
+        
+        # Handle approval requirement if configured
+        if self.approval_config and self.approval_config.enabled:
+            await self._handle_approval_requirement(validated_args, context)
         
         # Execute function with retry logic and security
         try:
