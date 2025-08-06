@@ -228,8 +228,31 @@ def _kill_process_on_port(port: int):
     """Kill any process running on the specified port."""
     import subprocess
     try:
-        cmd = f"lsof -ti tcp:{port} | xargs kill -9"
-        subprocess.run(cmd, shell=True, check=False)
+        # Validate port is actually an integer to prevent injection
+        if not isinstance(port, int) or port < 1 or port > 65535:
+            logger.warning(f"Invalid port number: {port}", event=LogEventType.SYSTEM_WARNING)
+            return
+            
+        # Use separate subprocess calls to avoid shell injection
+        # First, find processes using the port
+        lsof_result = subprocess.run(
+            ["lsof", "-ti", f"tcp:{port}"], 
+            capture_output=True, 
+            text=True, 
+            timeout=5
+        )
+        
+        if lsof_result.returncode == 0 and lsof_result.stdout.strip():
+            pids = lsof_result.stdout.strip().split('\n')
+            # Kill each process individually
+            for pid in pids:
+                if pid.strip().isdigit():
+                    subprocess.run(["kill", "-9", pid.strip()], timeout=5)
+                    logger.info(f"Killed process {pid} on port {port}", event=LogEventType.SYSTEM_INFO)
+    except subprocess.TimeoutExpired:
+        logger.warning(f"Timeout while trying to kill process on port {port}", event=LogEventType.SYSTEM_WARNING)
+    except FileNotFoundError:
+        logger.warning("lsof command not found, cannot kill process on port", event=LogEventType.SYSTEM_WARNING)
     except Exception as kill_err:
         logger.warning(f"Could not kill process on port {port}: {kill_err}", event=LogEventType.SYSTEM_WARNING)
 
