@@ -168,11 +168,13 @@ class LiteLLMService:
         output_tokens = 0
         input_tokens_added = False
         
-        # Calculate input tokens once
+        # Get context window usage and token count in one call
         if self.enable_token_counting:
-            input_tokens = self.token_counter.count_message_tokens(messages, model)
+            input_tokens, context_window, base_usage_percentage = self.token_counter.get_context_window_usage(messages, model)
         else:
             input_tokens = 0
+            context_window = None
+            base_usage_percentage = None
         
         # Wrap the generator to count tokens and add metrics incrementally
         async for chunk in stream_generator:
@@ -180,13 +182,9 @@ class LiteLLMService:
             
             # Add input tokens on first chunk (only once)
             if not input_tokens_added and self.enable_token_counting and input_tokens > 0:
-                # Calculate context window usage
-                context_window_size = None
-                context_usage_percentage = None
-                tokens_used, window_size, usage_pct = self.token_counter.get_context_window_usage(messages, model)
-                if window_size is not None:
-                    context_window_size = window_size
-                    context_usage_percentage = usage_pct
+                # Use pre-calculated context window values
+                context_window_size = context_window
+                context_usage_percentage = base_usage_percentage
                 
                 if self.enable_cost_tracking:
                     input_cost = self.cost_calculator.calculate_cost(input_tokens, 0, model)
@@ -292,7 +290,7 @@ class LiteLLMService:
                         context_window_size = None
                         context_usage_percentage = None
                         if self.enable_token_counting:
-                            tokens_used, window_size, usage_pct = self.token_counter.get_context_window_usage(messages, target_model)
+                            tokens_used, window_size, base_usage_pct = self.token_counter.get_context_window_usage(messages, target_model)
                             if window_size is not None:
                                 total_tokens_used = tokens_used + output_tokens
                                 context_window_size = window_size

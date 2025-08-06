@@ -946,13 +946,14 @@ class Tool(Executable):
         """Check if this tool requires approval."""
         return self.approval_config is not None and self.approval_config.enabled
     
-    async def _do(self, input: str, context: ExecutionContext) -> AsyncIterator[Event]:
+    async def _do(self, input: str, context: ExecutionContext, **kwargs) -> AsyncIterator[Event]:
         """
         Execute the wrapped function using Executable protocol.
         
         Args:
             input: Input string (will be parsed as JSON if needed)
             context: Execution context
+            **kwargs: Additional parameters (e.g., model_override, temperature_override) - ignored for tools
             
         Yields:
             Event.delta with progress updates and final result

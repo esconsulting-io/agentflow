@@ -162,20 +162,21 @@ class OpenAICompletionService:
         }
         
         if self.enable_token_counting:
-            input_tokens = self.token_counter.count_message_tokens(messages, model)
-            metrics["input_tokens"] = input_tokens
-            metrics["total_tokens"] = input_tokens + response_tokens
+            # Get context window usage and token count in one call
+            tokens_used, context_window, base_usage_percentage = self.token_counter.get_context_window_usage(messages, model)
             
-            # Calculate context window usage
-            tokens_used, context_window, usage_percentage = self.token_counter.get_context_window_usage(messages, model)
+            # Use the tokens_used from context calculation for consistency
+            metrics["input_tokens"] = tokens_used
+            metrics["total_tokens"] = tokens_used + response_tokens
+            
+            # Calculate final context usage including output tokens
             if context_window is not None:
-                # Include output tokens in context usage calculation
                 total_tokens_used = tokens_used + response_tokens
                 metrics["context_window_size"] = context_window
                 metrics["context_usage_percentage"] = (total_tokens_used / context_window) * 100.0
             
             if self.enable_cost_tracking:
-                cost = self.cost_calculator.calculate_cost(input_tokens, response_tokens, model)
+                cost = self.cost_calculator.calculate_cost(tokens_used, response_tokens, model)
                 metrics["cost"] = cost
                 
                 # Update running totals
@@ -209,11 +210,13 @@ class OpenAICompletionService:
         output_tokens = 0
         input_tokens_added = False
         
-        # Calculate input tokens once
+        # Get context window usage and token count in one call
         if self.enable_token_counting:
-            input_tokens = self.token_counter.count_message_tokens(messages, model)
+            input_tokens, context_window, base_usage_percentage = self.token_counter.get_context_window_usage(messages, model)
         else:
             input_tokens = 0
+            context_window = None
+            base_usage_percentage = None
         
         # Wrap the generator to count tokens and add metrics incrementally
         async for chunk in stream_generator:
@@ -221,13 +224,9 @@ class OpenAICompletionService:
             
             # Add input tokens on first chunk (only once)
             if not input_tokens_added and self.enable_token_counting and input_tokens > 0:
-                # Calculate context window usage
-                context_window_size = None
-                context_usage_percentage = None
-                tokens_used, window_size, usage_pct = self.token_counter.get_context_window_usage(messages, model)
-                if window_size is not None:
-                    context_window_size = window_size
-                    context_usage_percentage = usage_pct
+                # Use pre-calculated context window values
+                context_window_size = context_window
+                context_usage_percentage = base_usage_percentage
                 
                 if self.enable_cost_tracking:
                     input_cost = self.cost_calculator.calculate_cost(input_tokens, 0, model)
