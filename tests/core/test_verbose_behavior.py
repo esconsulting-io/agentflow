@@ -399,7 +399,7 @@ class TestVerboseBehavior:
         tool_start = Event.start(
             call_id=tool_call_id,
             name="advanced_math",
-            role=self.calculator_sub_agent._tools["advanced_math"].role if "advanced_math" in self.calculator_sub_agent._tools else "tool",
+            role="tool",  # Sub-agents execute as tools
             input={"x": 2, "y": 3},
             parent_call_id=sub_agent_call_id,
             root_call_id=master_call_id

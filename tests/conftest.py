@@ -335,20 +335,60 @@ async def multi_kb_fixture():
     # Create temporary test content files
     temp_dir = tempfile.mkdtemp()
     
-    # Tech KB content
+    # Tech KB content - longer content to meet chunking requirements
     tech_file = os.path.join(temp_dir, "tech.txt")
     with open(tech_file, "w") as f:
-        f.write("Python is a programming language. Machine learning uses algorithms. API stands for Application Programming Interface.")
+        f.write("""
+Python is a powerful programming language that was created by Guido van Rossum in 1991. 
+It is known for its simple syntax and readability, making it an excellent choice for beginners and experienced developers alike.
+Python supports multiple programming paradigms including procedural, object-oriented, and functional programming.
+
+Machine learning is a subset of artificial intelligence that enables computers to learn and make decisions from data without being explicitly programmed for every task. 
+It uses algorithms and statistical models to identify patterns in data and make predictions or classifications.
+Popular machine learning algorithms include neural networks, decision trees, support vector machines, and random forests.
+
+API stands for Application Programming Interface. It is a set of protocols, routines, and tools for building software applications. 
+APIs specify how software components should interact and are used when programming graphical user interface components.
+RESTful APIs are commonly used in web development to enable communication between different services.
+
+Deep learning is a machine learning technique that teaches computers to do what comes naturally to humans: learn by example. 
+It is inspired by the structure and function of the brain, specifically the interconnected neurons.
+Neural networks are computing systems that are inspired by biological neural networks and are made up of nodes or neurons that are connected together.
+        """.strip())
     
-    # Business KB content  
+    # Business KB content - longer content to meet chunking requirements
     business_file = os.path.join(temp_dir, "business.txt")
     with open(business_file, "w") as f:
-        f.write("Sales revenue is important for growth. Customer satisfaction drives retention. Marketing campaigns increase brand awareness.")
+        f.write("""
+Sales revenue is important for growth and business sustainability. Companies must focus on generating consistent revenue streams through effective sales strategies.
+Customer satisfaction drives retention and repeat business. Satisfied customers are more likely to become brand ambassadors and refer new customers.
+Marketing campaigns increase brand awareness and help companies reach their target audiences effectively.
+
+Customer success is a business methodology that ensures customers achieve their desired outcomes while using your product or service.
+It involves proactive engagement, regular check-ins, and continuous value delivery to maintain long-term relationships.
+Customer onboarding is a crucial part of the customer success process, helping new users understand and effectively use your product.
+
+Business development focuses on identifying new opportunities, building strategic partnerships, and expanding market reach.
+Effective business development requires understanding market trends, competitor analysis, and customer needs assessment.
+Strategic planning and execution are essential components of successful business development initiatives.
+        """.strip())
     
-    # Product KB content
+    # Product KB content - longer content to meet chunking requirements
     product_file = os.path.join(temp_dir, "product.txt") 
     with open(product_file, "w") as f:
-        f.write("Product features enhance user experience. Quality assurance ensures reliability. Product roadmap guides development.")
+        f.write("""
+Product features enhance user experience and provide value to customers. Well-designed features solve real user problems and improve overall satisfaction.
+Quality assurance ensures reliability and maintains high standards throughout the product development lifecycle.
+Product roadmap guides development priorities and helps teams focus on the most important features and improvements.
+
+Product strategy involves defining the vision, goals, and direction for a product. It requires understanding market needs, user requirements, and business objectives.
+Product management encompasses planning, development, marketing, and continuous improvement of products throughout their lifecycle.
+User research and feedback collection are critical components of effective product strategy and help inform decision-making.
+
+Product analytics provide insights into user behavior, feature usage, and overall product performance.
+Data-driven product decisions lead to better outcomes and more successful products.
+A/B testing and experimentation help validate hypotheses and optimize product features for maximum impact.
+        """.strip())
     
     # Create knowledge bases
     tech_kb = KnowledgeBase(

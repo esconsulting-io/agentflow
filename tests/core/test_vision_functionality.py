@@ -88,14 +88,14 @@ class TestVisionModelDetection:
     def test_supports_vision_model(self):
         """Test vision model support detection."""
         # Vision-capable models
-        assert supports_vision_model("gpt-4o") == True
-        assert supports_vision_model("gpt-4o-mini") == True
-        assert supports_vision_model("gpt-4-turbo") == True
-        assert supports_vision_model("gpt-4-vision-preview") == True
+        assert supports_vision_model("openai/gpt-4o") == True
+        assert supports_vision_model("openai/gpt-4o-mini") == True
+        assert supports_vision_model("openai/gpt-4-turbo") == True
+        assert supports_vision_model("openai/gpt-4-vision-preview") == True
         
         # Text-only models
-        assert supports_vision_model("gpt-4") == False
-        assert supports_vision_model("gpt-3.5-turbo") == False
+        assert supports_vision_model("openai/gpt-4") == False
+        assert supports_vision_model("openai/gpt-3.5-turbo") == False
         
         # Invalid models
         assert supports_vision_model("invalid-model") == False
@@ -105,22 +105,22 @@ class TestVisionModelDetection:
         vision_models = get_vision_models()
         assert isinstance(vision_models, list)
         assert len(vision_models) > 0
-        assert "gpt-4o" in vision_models
-        assert "gpt-4o-mini" in vision_models
-        assert "gpt-4" not in vision_models  # text-only
+        assert "openai/gpt-4o" in vision_models
+        assert "openai/gpt-4o-mini" in vision_models
+        assert "openai/gpt-4" not in vision_models  # text-only
     
     def test_get_default_vision_model(self):
         """Test getting default vision model."""
         default_model = get_default_vision_model()
-        assert default_model == "gpt-4o"
+        assert default_model == "openai/gpt-4o"
         assert supports_vision_model(default_model) == True
     
     def test_is_text_only_model(self):
         """Test text-only model detection."""
-        assert is_text_only_model("gpt-4") == True
-        assert is_text_only_model("gpt-3.5-turbo") == True
-        assert is_text_only_model("gpt-4o") == False
-        assert is_text_only_model("gpt-4o-mini") == False
+        assert is_text_only_model("openai/gpt-4") == True
+        assert is_text_only_model("openai/gpt-3.5-turbo") == True
+        assert is_text_only_model("openai/gpt-4o") == False
+        assert is_text_only_model("openai/gpt-4o-mini") == False
 
 
 class TestImageUtils:
@@ -458,7 +458,7 @@ class TestVisionEndpointIntegration:
         # Test vision model auto-selection
         if has_images:
             default_model = get_default_vision_model()
-            assert default_model == "gpt-4o"
+            assert default_model == "openai/gpt-4o"
             assert supports_vision_model(default_model) == True
 
 

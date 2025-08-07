@@ -28,14 +28,14 @@ class TestSharedEndpoints:
             conversation_id="conv-123",
             message_id="msg-456",
             stream=False,
-            model_override="gpt-4o"
+            model_override="openai/gpt-4o"
         )
         
         assert valid_request.message == "Test message"
         assert valid_request.conversation_id == "conv-123"
         assert valid_request.message_id == "msg-456"
         assert valid_request.stream is False
-        assert valid_request.model_override == "gpt-4o"
+        assert valid_request.model_override == "openai/gpt-4o"
     
     def test_tool_call_request_validation(self):
         """Test ToolCallRequest model validation."""
@@ -68,9 +68,9 @@ class TestSharedEndpoints:
             message="Test",
             conversation_id="conv-123",
             message_id="msg-456",
-            model_override="gpt-4o"
+            model_override="openai/gpt-4o"
         )
-        assert valid_request.model_override == "gpt-4o"
+        assert valid_request.model_override == "openai/gpt-4o"
         
         # Test invalid model should raise validation error
         with pytest.raises(ValueError, match="Unsupported model"):
@@ -129,8 +129,8 @@ class TestSupportedModels:
         supported_models = SupportedModel.get_supported_models()
         
         # Should have GPT-4 variants
-        assert "gpt-4o" in supported_models
-        assert "gpt-4o-mini" in supported_models
+        assert "openai/gpt-4o" in supported_models
+        assert "openai/gpt-4o-mini" in supported_models
         
         # Check that we have some models
         assert len(supported_models) > 0
@@ -138,7 +138,7 @@ class TestSupportedModels:
     def test_model_validation_function(self):
         """Test model validation."""
         # Test valid models
-        valid_models = ["gpt-4o", "gpt-4o-mini"]
+        valid_models = ["openai/gpt-4o", "openai/gpt-4o-mini"]
         
         for model in valid_models:
             assert SupportedModel.is_valid(model) is True
@@ -201,12 +201,12 @@ class TestRequestModels:
             message="Test",
             conversation_id="conv-123",
             message_id="msg-456",
-            model_override="gpt-4o",
+            model_override="openai/gpt-4o",
             temperature_override=0.7,
             max_turns=5
         )
         
-        assert request.model_override == "gpt-4o"
+        assert request.model_override == "openai/gpt-4o"
         assert request.temperature_override == 0.7
         assert request.max_turns == 5
     

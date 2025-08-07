@@ -227,14 +227,12 @@ class TestTemperatureCascade:
         # Test that agent's chat method handles temperature override
         test_agent = Agent(
             name="TemperatureTestAgent",
-            description="Agent for testing temperature override"
+            description="Agent for testing temperature override",
+            llm_config={
+                "model": "openai/gpt-3.5-turbo",
+                "temperature": 0.7
+            }
         )
-        
-        # Set a default temperature
-        test_agent.llm_config = {
-            "model": "gpt-3.5-turbo",
-            "temperature": 0.7
-        }
         
         # Mock the LLM service call to capture configuration
         captured_config = None

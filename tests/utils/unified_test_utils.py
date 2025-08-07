@@ -69,6 +69,18 @@ class TestServiceFactory:
         }
 
     @staticmethod
+    def setup_test_environment() -> Dict[str, Any]:
+        """
+        Set up standard test environment. Alias for setup_clean_test_environment.
+        
+        This is the standard method called by most tests for consistency.
+        
+        Returns:
+            Dict containing all registered services
+        """
+        return TestServiceFactory.setup_clean_test_environment()
+
+    @staticmethod
     def setup_minimal_test_environment() -> Dict[str, Any]:
         """
         Set up minimal test environment with only LLM service.

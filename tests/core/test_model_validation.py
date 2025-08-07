@@ -35,14 +35,14 @@ class TestSupportedModelEnum:
     def test_valid_openai_models(self):
         """Test that all expected OpenAI models are supported."""
         expected_models = [
-            "gpt-4o",
-            "gpt-4o-mini", 
-            "o3",
-            "o4-mini",
-            "gpt-4.1",
-            "gpt-4.1-mini",
-            "gpt-4.1-nano",
-            "gpt-4.5-preview"
+            "openai/gpt-4o",
+            "openai/gpt-4o-mini", 
+            "openai/o3",
+            "openai/o4-mini",
+            "openai/gpt-4.1",
+            "openai/gpt-4.1-mini",
+            "openai/gpt-4.1-nano",
+            "openai/gpt-4.5-preview"
         ]
         
         supported_models = SupportedModel.get_supported_models()
@@ -51,18 +51,19 @@ class TestSupportedModelEnum:
             assert model in supported_models, f"Expected model '{model}' not in supported models"
             assert SupportedModel.is_valid(model), f"Model '{model}' should be valid"
 
-    def test_claude_models_rejected(self):
-        """Test that Claude/Anthropic models are properly rejected."""
-        claude_models = [
-            "claude-3-5-sonnet-20241022",
-            "claude-3-5-haiku-20241022",
-            "claude-3-opus",
-            "claude-3-sonnet",
-            "claude-3-haiku"
+    def test_invalid_claude_models_rejected(self):
+        """Test that invalid Claude model names (without provider prefixes) are properly rejected."""
+        invalid_claude_models = [
+            "claude-3-5-sonnet-20241022",  # Missing provider prefix
+            "claude-3-opus",               # Missing provider prefix  
+            "claude-3-sonnet",             # Missing provider prefix
+            "claude-3-haiku",              # Missing provider prefix
+            "claude-4",                    # Non-existent model
+            "anthropic/claude-4",          # Non-existent model with prefix
         ]
         
-        for model in claude_models:
-            assert not SupportedModel.is_valid(model), f"Claude model '{model}' should be rejected"
+        for model in invalid_claude_models:
+            assert not SupportedModel.is_valid(model), f"Invalid Claude model '{model}' should be rejected"
 
     def test_invalid_models_rejected(self):
         """Test that completely invalid model names are rejected."""
@@ -83,10 +84,10 @@ class TestSupportedModelEnum:
 
     def test_enum_values_access(self):
         """Test direct enum value access."""
-        assert SupportedModel.GPT_4O.value == "gpt-4o"
-        assert SupportedModel.GPT_4O_MINI.value == "gpt-4o-mini"
-        assert SupportedModel.O3.value == "o3"
-        assert SupportedModel.O4_MINI.value == "o4-mini"
+        assert SupportedModel.OPENAI_GPT_4O.value == "openai/gpt-4o"
+        assert SupportedModel.OPENAI_GPT_4O_MINI.value == "openai/gpt-4o-mini"
+        assert SupportedModel.OPENAI_O3.value == "openai/o3"
+        assert SupportedModel.OPENAI_O4_MINI.value == "openai/o4-mini"
 
     def test_get_supported_models_returns_list(self):
         """Test that get_supported_models returns proper list."""
@@ -101,7 +102,7 @@ class TestBaseAgentRequestValidation:
 
     def test_valid_openai_model_accepted(self):
         """Test that valid OpenAI models are accepted in BaseAgentRequest."""
-        valid_models = ["gpt-4o", "gpt-4o-mini", "o3", "gpt-4.1"]
+        valid_models = ["openai/gpt-4o", "openai/gpt-4o-mini", "openai/o3", "openai/gpt-4.1"]
         
         for model in valid_models:
             request = BaseAgentRequest(
@@ -112,11 +113,11 @@ class TestBaseAgentRequestValidation:
             )
             assert request.model_override == model
 
-    def test_claude_model_rejected_in_base_agent_request(self):
-        """Test that Claude models are rejected in BaseAgentRequest."""
-        claude_models = ["claude-3-5-sonnet-20241022", "claude-3-opus"]
+    def test_invalid_claude_model_rejected_in_base_agent_request(self):
+        """Test that invalid Claude models are rejected in BaseAgentRequest."""
+        invalid_claude_models = ["claude-3-5-sonnet-20241022", "claude-3-opus", "claude-4", "anthropic/claude-4"]
         
-        for model in claude_models:
+        for model in invalid_claude_models:
             with pytest.raises(ValidationError) as exc_info:
                 BaseAgentRequest(
                     message="test message",
@@ -165,7 +166,7 @@ class TestModelValidationErrorMessages:
         # Check error message components
         assert "Unsupported model 'claude-3-5-sonnet-20241022'" in error_message
         assert "Supported models are:" in error_message
-        assert "gpt-4o" in error_message  # Should contain at least one valid model
+        assert "openai/gpt-4o" in error_message  # Should contain at least one valid model
 
 
 class TestModelValidationEdgeCases:
