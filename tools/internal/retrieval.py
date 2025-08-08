@@ -64,6 +64,20 @@ async def search_knowledge_bases(
         # Get all available knowledge bases
         all_kbs = KnowledgeBase.list()
         
+        # Default new options from global config if not explicitly set
+        if dynamic_threshold_percentile is None:
+            try:
+                from framework.knowledge.search_config import get_global_dynamic_threshold_percentile
+                dynamic_threshold_percentile = get_global_dynamic_threshold_percentile(None)
+            except Exception:
+                dynamic_threshold_percentile = None
+        if mmr_lambda is None:
+            try:
+                from framework.knowledge.search_config import get_global_mmr_lambda
+                mmr_lambda = get_global_mmr_lambda(0.5)  # type: ignore
+            except Exception:
+                mmr_lambda = 0.5  # type: ignore
+        
         # Filter to specific KBs if requested
         if kb_filter:
             available_kbs = [kb for kb in all_kbs if kb.id in kb_filter]

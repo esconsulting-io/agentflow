@@ -475,3 +475,22 @@ See the following files for complete examples:
 - [Python Best Practices](PYTHON_BEST_PRACTICES.md) - Tool patterns and standards
 - [API Endpoints](API_ENDPOINTS.md) - Testing tool endpoints
 - [Architecture Overview](DESIGN_REQUIREMENTS.md) - System architecture 
+
+## Documenting Capability Options
+
+When building capability tools (e.g., retrieval), document each option with:
+- What it controls (e.g., dynamic_threshold_percentile: computes Pxx of semantic scores to filter semantic hits)
+- When to enable (e.g., long-tail queries with variable density)
+- Trade-offs (e.g., percentile filtering can drop borderline relevant chunks; MMR improves diversity at small relevance cost)
+- Defaults (source of truth is `config/search_defaults.yaml` → `global_search_defaults`)
+
+Recommended defaults for retrieval:
+- search_type: hybrid
+- top_k: 5
+- similarity_threshold: from preset or global default
+- dynamic_threshold_percentile: null (off) unless you need adaptive recall control
+- mmr_lambda: 0.5 for balanced relevance/diversity
+- enable_query_rewrite/expansion/HyDE: off by default; enable for research workflows
+- surrounding chunks: off by default; enable with neighboring_chunks_count for summarization contexts
+
+Tools should accept overrides but fall back to global defaults, so agents can "just call" them. Prefer optional params in tool schema over required flags. 
