@@ -12,6 +12,7 @@ from framework import tool
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import RetrievalResult
+import pandas as pd
 
 logger = get_logger()
 
@@ -255,10 +256,11 @@ async def search_knowledge_bases(
     tags=["retrieval", "capability"],
     group="Agent Capabilities",
     icon="circle_stack",
-    description="Search configured knowledge bases for relevant information"
+    description="Search knowledge bases for relevant information. Use kb_ids to search specific knowledge bases by UUID, or leave empty to search all."
 )
 async def retrieval(
     query: str,
+    kb_ids: Optional[List[str]] = None,  # NEW: Knowledge base UUIDs to search (None = all KBs)
     conversation_history: Optional[List[Dict[str, Any]]] = None,
     agent_name: Optional[str] = None,
     top_k: int = 5,
@@ -275,21 +277,22 @@ async def retrieval(
     """
     Search knowledge bases for relevant information using advanced search capabilities.
     
-    This tool searches across all configured knowledge bases and returns 
-    results in the KnowledgeBaseSearchResponse format for consistency 
-    with the Knowledge Base API. Supports all advanced search features.
+    This tool can search across all configured knowledge bases or target specific ones
+    by UUID. Use list_knowledge_bases() first to discover available knowledge bases
+    and their UUIDs for targeted searches.
     
     Args:
         query (str): The search query string to find relevant documents.
             Should be a natural language question or topic.
+        kb_ids (Optional[List[str]], optional):
+            List of knowledge base UUIDs to search. If None, searches all available
+            knowledge bases. Use list_knowledge_bases() to get UUIDs.
+            Examples: ["123e4567-e89b-12d3-a456-426614174000"]
         conversation_history (Optional[List[Dict[str, Any]]], optional): 
             Previous conversation context for enhanced search relevance.
             Not currently used but available for future enhancements.
-            Defaults to None.
         agent_name (Optional[str], optional): 
             Name of the calling agent for context.
-            Not currently used but available for future enhancements.
-            Defaults to None.
         top_k (int, optional): 
             Maximum number of results to return across all knowledge bases.
             Results are ranked by relevance score. Defaults to 5.
@@ -299,37 +302,42 @@ async def retrieval(
             Defaults to "hybrid".
         similarity_threshold (Optional[float], optional):
             Minimum similarity score for semantic results (0.0 to 1.0).
-            Only applies to semantic results in hybrid mode. Defaults to None.
+            Only applies to semantic results in hybrid mode.
         enable_query_rewrite (bool, optional):
             Enable LLM-powered query rewriting for better search results.
             Defaults to True for enhanced retrieval quality.
         enable_query_expansion (bool, optional): 
             Expand query with related terms for broader search coverage.
-            Defaults to True for more comprehensive results.
         enable_hyde (bool, optional): 
             Use HyDE (Hypothetical Document Embeddings) technique for better
-            semantic matching. Defaults to True for improved accuracy.
+            semantic matching.
         enable_surrounding_chunks (bool, optional): 
             Include neighboring chunks around each match for more context.
             Defaults to False to keep results focused.
         neighboring_chunks_count (int, optional): 
             Number of neighboring chunks to include around each match.
-            Only used when enable_surrounding_chunks=True. Defaults to 0.
+            Only used when enable_surrounding_chunks=True.
         metadata_filters (Optional[Dict[str, Any]], optional):
             Filters for document metadata to narrow search scope.
-            Defaults to None for no filtering.
-            **kwargs: Framework-injected context parameters.
 
 Returns:
     AsyncGenerator[RetrievalResult, None]: A generator yielding a single
     RetrievalResult with structured knowledge base search results.
 
-    Raises:
-        Exception: Any errors during search are caught and returned in the 
-            result format with error details in the explanation field.
+    Examples:
+        # Search all knowledge bases
+        retrieval("What is customer churn?")
+        
+        # Search specific knowledge bases by UUID
+        retrieval("pricing information", kb_ids=["uuid1", "uuid2"])
+        
+        # Get UUIDs first, then search
+        kbs = list_knowledge_bases()
+        target_uuids = [kb['id'] for kb in kbs if 'pricing' in kb['description']]
+        retrieval("subscription costs", kb_ids=target_uuids)
     """
     
-    # Use the shared search function for all knowledge bases
+    # Use the shared search function with optional KB filtering
     result = await search_knowledge_bases(
         query=query,
         top_k=top_k,
@@ -341,9 +349,152 @@ Returns:
         enable_surrounding_chunks=enable_surrounding_chunks,
         neighboring_chunks_count=neighboring_chunks_count,
         metadata_filters=metadata_filters,
-        kb_filter=None,  # Search all KBs
+        kb_filter=kb_ids,  # NEW: Use provided KB IDs for filtering
         agent_name=agent_name
     )
     
     # Convert to Pydantic model for structured content type
-    yield RetrievalResult(**result) 
+    yield RetrievalResult(**result)
+
+
+@tool(
+    agent="MasterAgent",
+    tags=["knowledge", "discovery"],
+    group="Knowledge Management",
+    icon="circle_stack",
+    description="List all available knowledge bases with metadata including UUIDs for targeted searches"
+)
+async def list_knowledge_bases(
+    name_filter: Optional[str] = None,
+    **kwargs  # Framework-injected context
+) -> pd.DataFrame:
+    """
+    List all available knowledge bases with their metadata for discovery and targeting.
+    
+    This tool provides essential information about knowledge bases including their UUIDs,
+    which are required for targeted searches using the retrieval() tool. Use this tool
+    to discover what knowledge bases are available before running targeted searches.
+    
+    Args:
+        name_filter (Optional[str], optional):
+            Optional case-insensitive filter to find knowledge bases by name.
+            Useful for finding KBs related to specific topics or companies.
+            Example: "mariana" will find "mariana_tek" knowledge base.
+    
+    Returns:
+        pd.DataFrame: DataFrame with columns:
+            - id (str): Knowledge base UUID - REQUIRED for targeted retrieval() calls
+            - name (str): Human-readable knowledge base name
+            - description (str): Detailed description of KB contents and purpose
+            - chunk_count (int): Number of document chunks in the KB
+            - file_count (int): Number of source files processed
+            - tags (List[str]): Topic tags for categorization
+            - group (str): Organization group (e.g., "Product Knowledge")
+            - search_type (str): Default search type ("semantic", "hybrid", etc.)
+            - created_at (str): Creation timestamp
+            - updated_at (str): Last update timestamp
+    
+    Examples:
+        # List all knowledge bases
+        kbs = list_knowledge_bases()
+        
+        # Find knowledge bases about a specific topic
+        pricing_kbs = list_knowledge_bases(name_filter="pricing")
+        
+        # Get UUIDs for targeted search
+        kb_uuids = kbs[kbs['description'].str.contains('customer support')]['id'].tolist()
+        retrieval("How to handle refunds?", kb_ids=kb_uuids)
+        
+        # Discover large knowledge bases
+        large_kbs = kbs[kbs['chunk_count'] > 100]
+    
+    Note:
+        The 'id' column contains UUIDs that must be used with retrieval(kb_ids=[...]) 
+        for targeted knowledge base searches. Knowledge base names cannot be used
+        for filtering - only UUIDs work for retrieval targeting.
+    """
+    try:
+        # Get all available knowledge bases
+        all_kbs = KnowledgeBase.list()
+        
+        if not all_kbs:
+            logger.info("No knowledge bases found")
+            # Return empty DataFrame with correct schema
+            return pd.DataFrame(columns=[
+                'id', 'name', 'description', 'chunk_count', 'file_count', 
+                'tags', 'group', 'search_type', 'created_at', 'updated_at'
+            ])
+        
+        # Collect KB metadata
+        kb_data = []
+        for kb in all_kbs:
+            try:
+                # Get basic metadata
+                kb_dict = kb.to_dict()
+                kb_stats = kb.get_stats()
+                
+                # Apply name filter if provided
+                if name_filter:
+                    if name_filter.lower() not in kb.name.lower():
+                        continue
+                
+                # Build comprehensive metadata record
+                kb_record = {
+                    'id': kb.id,  # UUID - critical for retrieval targeting
+                    'name': kb.name,
+                    'description': kb.description,
+                    'chunk_count': kb_stats.get('total_chunks', 0),
+                    'file_count': len(kb.source_paths) if kb.source_paths else 0,
+                    'tags': kb.tags if kb.tags else [],
+                    'group': kb.group,
+                    'search_type': kb_dict.get('search_type', 'semantic'),
+                    'created_at': kb_stats.get('created_at', 'Unknown'),
+                    'updated_at': kb_stats.get('updated_at', 'Unknown')
+                }
+                
+                kb_data.append(kb_record)
+                
+            except Exception as e:
+                logger.warning(f"Error getting metadata for KB '{kb.name}': {e}")
+                # Include basic info even if detailed stats fail
+                kb_data.append({
+                    'id': kb.id,
+                    'name': kb.name,
+                    'description': getattr(kb, 'description', 'No description available'),
+                    'chunk_count': 0,
+                    'file_count': 0,
+                    'tags': [],
+                    'group': getattr(kb, 'group', 'Unknown'),
+                    'search_type': 'semantic',
+                    'created_at': 'Unknown',
+                    'updated_at': 'Unknown'
+                })
+        
+        # Create DataFrame for structured display
+        df = pd.DataFrame(kb_data)
+        
+        # Sort by name for consistent display
+        if not df.empty:
+            df = df.sort_values('name').reset_index(drop=True)
+        
+        filter_msg = f" (filtered by '{name_filter}')" if name_filter else ""
+        logger.info(f"Retrieved {len(df)} knowledge base(s){filter_msg}")
+        
+        return df
+        
+    except Exception as e:
+        logger.error(f"Error listing knowledge bases: {e}")
+        # Return empty DataFrame with error info
+        error_df = pd.DataFrame({
+            'id': ['error'],
+            'name': [f"Error: {str(e)}"],
+            'description': ['Failed to retrieve knowledge bases'],
+            'chunk_count': [0],
+            'file_count': [0],
+            'tags': [[]],
+            'group': ['Error'],
+            'search_type': ['unknown'],
+            'created_at': ['Unknown'],
+            'updated_at': ['Unknown']
+        })
+        return error_df 
