@@ -2,6 +2,9 @@ from typing import Optional, List, Dict, Any
 from ..base import BaseQueryRewriter
 from framework.llm.llm_service import LLMService
 from framework.prompts.system_prompts import DEFAULT_QUERY_REWRITE_PROMPT
+from framework.logging.enhanced_logger import get_logger
+
+logger = get_logger()
 
 class LLMQueryRewriter(BaseQueryRewriter):
     """
@@ -33,16 +36,17 @@ class LLMQueryRewriter(BaseQueryRewriter):
         )
 
         try:
-            # Use a simple, fast model for this task
-            completion = await self.llm_service.create_completion(
+            # Use a simple, fast chat-completion model for this task
+            completion = await self.llm_service.create_chat_completion(
                 messages=[{"role": "user", "content": prompt}],
                 model="gpt-4o-mini", 
                 temperature=0.0,
                 max_tokens=100,
+                stream=False,
             )
             rewritten_query = completion.choices[0].message.content.strip()
             return rewritten_query if rewritten_query else query
         except Exception as e:
-            logger.error(f"Error during query rewrite: {e}")
+            logger.warning(f"Error during query rewrite: {e}")
             # Fallback to the original query on error
             return query 

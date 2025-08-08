@@ -110,8 +110,8 @@ async def search_agent_knowledge_base(
         try:
             results = await kb.search(
                 query=request.query,
-                limit=request.limit,
-                threshold=request.threshold
+                top_k=request.limit,
+                similarity_threshold=request.threshold
             )
             
             # Format results

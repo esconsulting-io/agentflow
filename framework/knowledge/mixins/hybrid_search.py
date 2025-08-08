@@ -185,6 +185,7 @@ class HybridSearchMixin(MetadataFilterMixin):
                         doc.metadata = doc.metadata.copy()
                         doc.metadata.update({
                             'source': 'keyword',
+                            'search_source': 'keyword',
                             'bm25_score': score,
                             'bm25_normalized_score': normalized_score
                         })

@@ -150,8 +150,9 @@ class ChromaVectorDB(BaseVectorDB, HybridSearchMixin):
                             # Add semantic search metadata
                             metadata.update({
                                 'source': 'semantic',
-                                'semantic_score': similarity,
-                                'chroma_distance': float(distances[i])
+                                 'search_source': 'semantic',
+                                 'semantic_score': similarity,
+                                 'chroma_distance': float(distances[i])
                             })
                             
                             doc = Document(id=doc_id, content=docs[i], metadata=metadata)
