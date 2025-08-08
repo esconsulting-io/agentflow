@@ -1,0 +1,179 @@
+from fastapi import APIRouter, HTTPException
+from framework.logging.enhanced_logger import get_logger
+from app.endpoints.shared import get_agent_registry
+
+router = APIRouter(tags=["system"]) 
+
+logger = get_logger()
+
+@router.get("/")
+async def root():
+    return {
+        "status": "ok",
+        "message": "AgentFlow API is running",
+        "version": "1.0.0",
+        "docs_url": "/docs",
+        "redoc_url": "/redoc"
+    }
+
+@router.get("/agents")
+async def list_agents():
+    response_agents = []
+    registry = get_agent_registry()
+    for agent_id, agent in registry.list_all():
+        try:
+            agent_dict = agent.to_dict()
+            agent_dict["id"] = agent_id
+            agent_dict["status"] = "active"
+            response_agents.append(agent_dict)
+        except Exception as e:
+            logger.error(f"Error fetching info for agent '{agent.name}': {e}", exc_info=True)
+    logger.info(f"Returning {len(response_agents)} agents via /agents endpoint")
+    return response_agents
+
+@router.get("/tools")
+async def list_all_tools():
+    try:
+        from framework.registry import global_tool_registry
+        all_tools = []
+        global_tools = global_tool_registry.list_all_tools()
+        for tool in global_tools:
+            target_agents = global_tool_registry._tool_target_agents.get(tool.name, set())
+            if target_agents:
+                if "MasterAgent" in target_agents:
+                    primary_agent_name = "MasterAgent"
+                else:
+                    primary_agent_name = next(iter(target_agents))
+            else:
+                primary_agent_name = "MasterAgent"
+            tool_entry = {
+                "id": tool.id,
+                "name": tool.name,
+                "description": tool.description or "",
+                "parameters": tool.input_schema_openai or {},
+                "group": getattr(tool, 'group', None),
+                "tags": getattr(tool, 'tags', []),
+                "icon": getattr(tool, 'icon', None),
+                "icon_variant": getattr(tool, 'icon_variant', None),
+                "icon_color": getattr(tool, 'icon_color', None),
+                "animation_type": getattr(tool, 'animation_type', None),
+                "target_agents": list(target_agents) if target_agents else ["all"],
+                "agent_name": primary_agent_name,
+                "is_capability_tool": global_tool_registry.is_capability_tool(tool.name)
+            }
+            all_tools.append(tool_entry)
+        logger.info(f"Returning {len(all_tools)} tools from global registry")
+        return all_tools
+    except Exception as e:
+        logger.error(f"Error listing tools from global registry: {e}", exc_info=True)
+        # Fallback to per-agent enumeration
+        all_tools = []
+        registry = get_agent_registry()
+        for agent_id, agent in registry.list_all():
+            try:
+                tools_internal = agent.tool_manager.list_tools(format="internal")
+                for tool_dict in tools_internal:
+                    tool_with_agent = {
+                        "id": tool_dict.get("id", tool_dict.get("name", "")),
+                        "name": tool_dict.get("name", ""),
+                        "description": tool_dict.get("description", ""),
+                        "parameters": tool_dict.get("input_schema_openai", {}),
+                        "group": tool_dict.get("group", None),
+                        "tags": tool_dict.get("tags", []),
+                        "icon": tool_dict.get("icon", None),
+                        "icon_variant": tool_dict.get("icon_variant", None),
+                        "icon_color": tool_dict.get("icon_color", None),
+                        "animation_type": tool_dict.get("animation_type", None),
+                        "agent_id": agent_id,
+                        "agent_name": agent.name
+                    }
+                    all_tools.append(tool_with_agent)
+            except Exception as e:
+                logger.error(f"Error fetching tools for agent '{agent.name}': {e}", exc_info=True)
+        logger.info(f"Returning {len(all_tools)} tools via fallback method")
+        return all_tools
+
+@router.get("/system/info")
+async def get_system_info():
+    try:
+        registry = get_agent_registry()
+        agent_count = len(registry)
+        agents_info = []
+        for agent_id, agent in registry.list_all():
+            try:
+                agent_dict = agent.to_dict()
+                agent_dict["id"] = agent_id
+                agent_dict["status"] = "active"
+                agents_info.append(agent_dict)
+            except Exception as e:
+                logger.warning(f"Error getting info for agent {agent_id}: {e}")
+        try:
+            from framework.knowledge.knowledge_base import KnowledgeBase
+            kb_count = len(KnowledgeBase.list())
+        except Exception as e:
+            logger.warning(f"Error getting KB count: {e}")
+            kb_count = 0
+        return {
+            "status": "operational",
+            "version": "2.0.0",
+            "agents": {"count": agent_count, "details": agents_info},
+            "knowledge_bases": {"count": kb_count},
+            "capabilities": {
+                "streaming": True,
+                "event_system": True,
+                "tool_calling": True,
+                "knowledge_retrieval": True,
+                "agent_management": True,
+            },
+            "endpoints": {
+                "agents": "/agents",
+                "agent_chat": "/agent/{agent_id}/chat",
+                "agent_run": "/agent/{agent_id}/run",
+                "tools": "/tools",
+                "knowledge_bases": "/knowledge-bases",
+                "system_info": "/system/info",
+            },
+        }
+    except Exception as e:
+        logger.error(f"Error getting system info: {e}", exc_info=True)
+        return {"status": "error", "error": str(e)}
+
+@router.get("/health")
+async def health_check():
+    import time as _time
+    try:
+        health_status = {"status": "healthy", "timestamp": _time.time(), "checks": {}}
+        try:
+            registry = get_agent_registry()
+            agent_count = len(registry)
+            health_status["checks"]["agent_registry"] = {"status": "healthy", "agent_count": agent_count}
+        except Exception as e:
+            health_status["checks"]["agent_registry"] = {"status": "unhealthy", "error": str(e)}
+            health_status["status"] = "unhealthy"
+        try:
+            from framework.knowledge.knowledge_base import KnowledgeBase
+            kb_count = len(KnowledgeBase.list())
+            health_status["checks"]["knowledge_bases"] = {"status": "healthy", "kb_count": kb_count}
+        except Exception as e:
+            health_status["checks"]["knowledge_bases"] = {"status": "unhealthy", "error": str(e)}
+            health_status["status"] = "degraded"
+        try:
+            # Master agent optional; if not present, mark degraded
+            registry = get_agent_registry()
+            master_agent = registry.get_by_name("MasterAgent")
+            if master_agent:
+                master_agent_id = registry.get_id_by_name("MasterAgent")
+                health_status["checks"]["master_agent"] = {
+                    "status": "healthy",
+                    "agent_id": master_agent_id,
+                    "agent_name": master_agent.name,
+                }
+            else:
+                raise Exception("Master agent not found")
+        except Exception as e:
+            health_status["checks"]["master_agent"] = {"status": "unhealthy", "error": str(e)}
+            health_status["status"] = "unhealthy"
+        return health_status
+    except Exception as e:
+        logger.error(f"Error in health check: {e}", exc_info=True)
+        return {"status": "unhealthy", "error": str(e), "timestamp": _time.time()}

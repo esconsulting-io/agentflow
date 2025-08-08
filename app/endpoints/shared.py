@@ -29,10 +29,7 @@ from framework.utils.kwargs_utils import extract_client_ids, build_execution_kwa
 # Import centralized SSE utilities
 from framework.utils.sse import create_sse_response, safe_json_serialize
 
-# Import from parent app
-import sys
-import os
-sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# Removed sys.path manipulation; rely on package-relative imports
 
 logger = get_logger()
 
