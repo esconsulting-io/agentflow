@@ -230,12 +230,8 @@ class SearchResponse:
         }
 
 
-class SearchQuality(Enum):
-    """Predefined search quality levels."""
-    STRICT = "strict"
-    BALANCED = "balanced"
-    PERMISSIVE = "permissive"
-    FAST = "fast"
+# NOTE: Use SearchQuality from search_config to avoid duplication
+from framework.knowledge.search_config import SearchQuality
 
 
 # ============ PRESET FACTORY FUNCTIONS ============

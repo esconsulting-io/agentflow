@@ -27,7 +27,7 @@ class QueryProcessor:
     def __init__(self, kb: 'KnowledgeBase'):
         self.kb = kb
     
-    async def process_query(self, request: SearchRequest) -> ProcessedQuery:
+    async def process_query(self, request: SearchRequest) -> Tuple[ProcessedQuery, List[str]]:
         """
         Process the query through various enhancement steps.
         
@@ -35,7 +35,7 @@ class QueryProcessor:
             request: Search request with query and processing options
             
         Returns:
-            ProcessedQuery with original and enhanced query
+            A tuple of (ProcessedQuery, List[str]) where the list contains the final query/queries to execute
             
         Raises:
             SearchError: If query processing fails critically
@@ -208,35 +208,52 @@ class SearchExecutor:
         preset = get_search_preset(SearchQuality.BALANCED)
         expanded_top_k = request.get_expanded_top_k(preset.top_k_expansion_factor)
         
-        for query in queries:
-            try:
-                # Generate embedding for this query
-                query_embedding = await self.kb.embedder.embed_query(query)
-                
-                # Execute search based on type
-                query_results = await self._execute_single_search(
-                    query, query_embedding, validated_search_type, 
-                    expanded_top_k, request
-                )
-                
-                # Convert to SearchResult objects
-                for doc, score in query_results:
-                    result = SearchResult(
-                        document=doc,
-                        score=score,
-                        source_query=query,
-                        source_type=doc.metadata.get('source', 'unknown')
-                    )
-                    all_results.append(result)
+        # Concurrency control for per-query searches
+        from framework.knowledge.search_config import get_performance_constant
+        max_concurrency = int(get_performance_constant("max_concurrent_searches", 5))
+        semaphore = asyncio.Semaphore(max_concurrency)
+        
+        async def run_single(query: str) -> List[SearchResult]:
+            local_results: List[SearchResult] = []
+            async with semaphore:
+                try:
+                    # Generate embedding for this query
+                    query_embedding = await self.kb.embedder.embed_query(query)
                     
-            except Exception as e:
-                error_msg = f"Search failed for query '{query}': {str(e)}"
-                search_errors.append(error_msg)
-                log_and_handle_error(e, {
-                    "query": query,
-                    "search_type": str(validated_search_type),
-                    "kb_name": self.kb.name
-                }, level="warning")
+                    # Execute search based on type
+                    query_results = await self._execute_single_search(
+                        query, query_embedding, validated_search_type, 
+                        expanded_top_k, request
+                    )
+                    
+                    # Convert to SearchResult objects
+                    for doc, score in query_results:
+                        result = SearchResult(
+                            document=doc,
+                            score=score,
+                            source_query=query,
+                            source_type=doc.metadata.get('source', 'unknown')
+                        )
+                        local_results.append(result)
+                except Exception as e:
+                    error_msg = f"Search failed for query '{query}': {str(e)}"
+                    search_errors.append(error_msg)
+                    log_and_handle_error(e, {
+                        "query": query,
+                        "search_type": str(validated_search_type),
+                        "kb_name": self.kb.name
+                    }, level="warning")
+            return local_results
+        
+        # Launch all queries concurrently
+        tasks = [run_single(q) for q in queries]
+        per_query_results = await asyncio.gather(*tasks, return_exceptions=True)
+        
+        for result in per_query_results:
+            if isinstance(result, Exception):
+                # Already logged inside run_single via log_and_handle_error
+                continue
+            all_results.extend(result)
         
         # If all searches failed, raise error
         if not all_results and search_errors:

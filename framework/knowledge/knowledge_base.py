@@ -77,8 +77,8 @@ from .embedders.openai_embedder import OpenAIEmbedder
 # Import Query Processors
 from .query_processors import ModularQueryPipeline, MultiQueryProcessor
 
-# Import Query Rewriters  
-from .query_rewriters.llm_rewriter import LLMQueryRewriter
+# Import Query Rewriters
+# from .query_rewriters.llm_rewriter import LLMQueryRewriter
 
 # Import Contextual Processor
 from .processors import ContextualProcessor, ContextualConfig
@@ -253,7 +253,7 @@ class KnowledgeBase:
         """Creates a hash of the config to use as a cache key."""
         source_paths = sorted(self.source_paths or [])
         hash_content = (
-            f"{self._id}:{self.source_type}:{','.join(source_paths)}:"
+            f"{self.name}:{self.source_type}:{','.join(source_paths)}:"
             f"{self.chunk_size}:{self.chunk_overlap}:{self.vector_db_type}"
         )
         if self.enable_reranking:

@@ -299,3 +299,16 @@ python main.py
 ## 📄 License
 
 This documentation system is part of AgentFlow and is released under the MIT License. 
+
+## Retrieval Controls and Defaults
+
+Global defaults live in `config/search_defaults.yaml` under `global_search_defaults` and are applied across the app unless overridden:
+- similarity_threshold: default semantic threshold
+- top_k: default number of results
+- context_window: surrounding chunks window
+- search_type: semantic | keyword | hybrid
+- enable_query_expansion, enable_hyde, enable_surrounding_chunks
+- dynamic_threshold_percentile: optional Pxx semantic cutoff per query (null = disabled)
+- mmr_lambda: diversification strength (0..1; 0.5 balanced)
+
+The retrieval tool and KB API accept overrides for these settings. Agents can call the retrieval tool without specifying these options and will inherit sensible defaults. 

@@ -63,6 +63,9 @@ class SearchRequest(BaseModel):
     neighboring_chunks_count: int = 0
     # Filters
     metadata_filters: Optional[Dict] = None
+    # Retrieval quality options
+    dynamic_threshold_percentile: Optional[float] = None
+    mmr_lambda: Optional[float] = 0.5
 
 
 class KnowledgeBaseRequest(BaseModel):
@@ -414,7 +417,9 @@ async def search_knowledge_base(
             neighboring_chunks_count=search_request.neighboring_chunks_count,
             metadata_filters=search_request.metadata_filters,
             kb_filter=[kb.id],  # Use the KB's actual UUID instead of name
-            agent_name=None
+            agent_name=None,
+            dynamic_threshold_percentile=search_request.dynamic_threshold_percentile,
+            mmr_lambda=search_request.mmr_lambda
         )
         
         logger.info(f"Search completed for KB '{id}' with query: '{search_request.query[:50]}...' - {result['total_results']} results")

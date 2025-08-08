@@ -6,7 +6,7 @@ Uses @tool decorator for clean tool integration.
 
 import uuid
 import time
-from typing import Optional, List, Dict, Any, AsyncGenerator, Union
+from typing import Optional, List, Dict, Any, AsyncGenerator, Union, Tuple
 
 from framework import tool
 from framework.knowledge.knowledge_base import KnowledgeBase
@@ -28,7 +28,10 @@ async def search_knowledge_bases(
     neighboring_chunks_count: int = 0,
     metadata_filters: Optional[Dict[str, Any]] = None,
     kb_filter: Optional[List[str]] = None,  # Optional list of KB IDs to search
-    agent_name: Optional[str] = None
+    agent_name: Optional[str] = None,
+    # New options
+    dynamic_threshold_percentile: Optional[float] = None,  # 0-100; when set, derive threshold per query
+    mmr_lambda: float = 0.5,  # Diversification strength for MMR
 ) -> Dict[str, Any]:
     """
     Shared search function for knowledge bases.
@@ -49,6 +52,8 @@ async def search_knowledge_bases(
         metadata_filters: Filters for document metadata
         kb_filter: Optional list of KB IDs to limit search to (None = all KBs)
         agent_name: Name of calling agent for context
+        dynamic_threshold_percentile: If provided, compute semantic scores' percentile and filter by it (ignores similarity_threshold for semantic part)
+        mmr_lambda: Strength parameter (0..1) for MMR diversification (higher = more relevance, lower = more diversity)
         
     Returns:
         Dictionary with results in KnowledgeBaseSearchResponse format
@@ -58,6 +63,20 @@ async def search_knowledge_bases(
     try:
         # Get all available knowledge bases
         all_kbs = KnowledgeBase.list()
+        
+        # Default new options from global config if not explicitly set
+        if dynamic_threshold_percentile is None:
+            try:
+                from framework.knowledge.search_config import get_global_dynamic_threshold_percentile
+                dynamic_threshold_percentile = get_global_dynamic_threshold_percentile(None)
+            except Exception:
+                dynamic_threshold_percentile = None
+        if mmr_lambda is None:
+            try:
+                from framework.knowledge.search_config import get_global_mmr_lambda
+                mmr_lambda = get_global_mmr_lambda(0.5)  # type: ignore
+            except Exception:
+                mmr_lambda = 0.5  # type: ignore
         
         # Filter to specific KBs if requested
         if kb_filter:
@@ -92,18 +111,15 @@ async def search_knowledge_bases(
                 }
             }
         
-        all_documents = []
         kb_names_searched = []
         
-        # Use full top_k for each KB to ensure maximum diversity and quality
-        per_kb_limit = top_k
-        
-        for kb in available_kbs:
+        # Concurrency: search all KBs in parallel
+        import asyncio
+        async def search_single_kb(kb) -> Tuple[str, List]:
             try:
-                # Search this knowledge base using BaseKnowledgeBase interface with all advanced features
-                search_results = await kb.search(
+                results = await kb.search(
                     query=query,
-                    top_k=per_kb_limit,  # Use per-KB limit for diversity
+                    top_k=top_k,  # gather ample results; final fusion/MMR will trim
                     search_type=search_type,
                     similarity_threshold=similarity_threshold,
                     enable_query_rewrite=enable_query_rewrite,
@@ -113,23 +129,58 @@ async def search_knowledge_bases(
                     neighboring_chunks_count=neighboring_chunks_count,
                     metadata_filters=metadata_filters
                 )
-                if search_results:
-                    all_documents.extend(search_results)
-                    kb_names_searched.append(kb.name)
-                    logger.debug(f"Found {len(search_results)} documents in KB '{kb.name}' using {search_type} search (per-KB limit: {per_kb_limit})")
+                return kb.name, results
             except Exception as e:
                 logger.warning(f"Error searching KB '{kb.name}' with {search_type} search: {e}")
-                continue
+                return kb.name, []
         
-        # Sort by relevance score if available
-        if all_documents and hasattr(all_documents[0], 'metadata') and all_documents[0].metadata.get('score'):
-            all_documents.sort(key=lambda doc: doc.metadata.get('score', 0), reverse=True)
+        per_kb = await asyncio.gather(*[search_single_kb(kb) for kb in available_kbs])
         
-        # Limit to top_k results (may be more than requested due to per-KB sampling)
-        final_documents = all_documents[:top_k]
+        # Cross-KB RRF fusion across per-KB ranked lists
+        def rrf_fuse(per_kb_lists: List[Tuple[str, List]], k_param: float = 60.0) -> List:
+            doc_scores: Dict[str, float] = {}
+            doc_sources: Dict[str, List[str]] = {}
+            doc_first_obj: Dict[str, Any] = {}
+            for kb_name, docs in per_kb_lists:
+                for rank, doc in enumerate(docs, 1):
+                    doc_id = getattr(doc, 'id', None) or doc.metadata.get('id') if hasattr(doc, 'metadata') else None
+                    if doc_id is None:
+                        # fallback: content hash
+                        doc_id = str(hash(getattr(doc, 'content', '')))
+                    doc_first_obj.setdefault(doc_id, doc)
+                    doc_scores[doc_id] = doc_scores.get(doc_id, 0.0) + (1.0 / (k_param + rank))
+                    doc_sources.setdefault(doc_id, [])
+                    if kb_name not in doc_sources[doc_id]:
+                        doc_sources[doc_id].append(kb_name)
+            fused = []
+            for doc_id, score in doc_scores.items():
+                doc = doc_first_obj[doc_id]
+                # enhance metadata
+                metadata = getattr(doc, 'metadata', {}) or {}
+                metadata = {**metadata, 'rrf_score': float(score), 'fusion_sources': doc_sources.get(doc_id, [])}
+                # Produce a shallow copy Document preserving id/content but updated metadata
+                try:
+                    from framework.knowledge.base import Document as KBDocument
+                    fused_doc = KBDocument(id=getattr(doc, 'id', doc_id), content=doc.content, metadata=metadata)
+                except Exception:
+                    fused_doc = doc
+                    if hasattr(fused_doc, 'metadata'):
+                        fused_doc.metadata = metadata
+                fused.append((fused_doc, score))
+            fused.sort(key=lambda x: x[1], reverse=True)
+            return [d for d, _ in fused]
         
-        # Prepare results in KnowledgeBaseSearchResponse format
-        if not final_documents:
+        fused_documents = rrf_fuse(per_kb)
+        
+        # Flatten and collect KB names searched
+        all_documents: List = []
+        for kb_name, docs in per_kb:
+            if docs:
+                kb_names_searched.append(kb_name)
+        all_documents = fused_documents
+        
+        # Early return if nothing
+        if not all_documents:
             return {
                 "results": [],
                 "total_results": 0,
@@ -156,26 +207,117 @@ async def search_knowledge_bases(
                 }
             }
         
-        # Format results in nested structure
-        formatted_results = []
+        # Optional dynamic percentile threshold on semantic scores
+        def compute_dynamic_threshold(documents: List) -> Optional[float]:
+            try:
+                # Pull semantic_score when available
+                scores = [d.metadata.get('semantic_score') for d in documents if hasattr(d, 'metadata') and isinstance(d.metadata, dict) and 'semantic_score' in d.metadata]
+                scores = [s for s in scores if isinstance(s, (int, float))]
+                if not scores:
+                    return None
+                import numpy as np
+                pct = dynamic_threshold_percentile if dynamic_threshold_percentile is not None else 90.0
+                pct = max(0.0, min(100.0, pct))
+                return float(np.percentile(scores, pct))
+            except Exception as e:
+                logger.debug(f"Dynamic threshold computation failed: {e}")
+                return None
         
+        effective_threshold = similarity_threshold
+        if dynamic_threshold_percentile is not None:
+            computed = compute_dynamic_threshold(all_documents)
+            if computed is not None:
+                effective_threshold = computed
+        
+        # Filter by effective threshold for semantic results only
+        def keep_doc(doc) -> bool:
+            if not hasattr(doc, 'metadata') or not isinstance(doc.metadata, dict):
+                return True
+            src = doc.metadata.get('source', '')
+            if src == 'semantic' and effective_threshold is not None:
+                return float(doc.metadata.get('semantic_score', 0.0)) >= float(effective_threshold)
+            return True
+        
+        filtered_documents = [d for d in all_documents if keep_doc(d)]
+        
+        # Cross-KB fusion using RRF over ranks from each KB list is complex here;
+        # instead, sort by available score, then apply MMR diversification.
+        # Score preference order: reranker score (if present) > rrf/weighted/semantic_score > bm25_normalized_score > generic score
+        def score_of(d) -> float:
+            m = getattr(d, 'metadata', {}) or {}
+            return float(
+                m.get('weighted_score', m.get('rrf_score', m.get('semantic_score', m.get('bm25_normalized_score', m.get('score', 0.0)))))
+            )
+        
+        filtered_documents.sort(key=score_of, reverse=True)
+        
+        # Apply simple MMR diversification at chunk level using embedder similarity if available
+        async def mmr_select(docs: List, k: int, lambda_param: float) -> List:
+            if k <= 0 or not docs:
+                return []
+            selected: List = []
+            candidates = docs.copy()
+            # Precompute embeddings lazily for top-N pool to cap cost
+            pool = candidates[: min(len(candidates), max(k * 5, k))]
+            try:
+                contents = [d.content for d in pool]
+                embeddings = await KnowledgeBase.list()[0].embedder.embed_documents(contents) if KnowledgeBase.list() else []
+            except Exception:
+                embeddings = []
+            
+            def sim(i: int, j: int) -> float:
+                if not embeddings:
+                    return 0.0
+                try:
+                    import numpy as np
+                except Exception:
+                    return 0.0
+                a = np.array(embeddings[i])
+                b = np.array(embeddings[j])
+                denom = (np.linalg.norm(a) * np.linalg.norm(b)) or 1.0
+                return float(np.dot(a, b) / denom)
+            
+            selected_indices: List[int] = []
+            while pool and len(selected) < k:
+                if not selected_indices:
+                    selected.append(pool[0])
+                    selected_indices.append(0)
+                    pool.pop(0)
+                    continue
+                # pick argmax of lambda*relevance - (1-lambda)*max_sim_to_selected
+                best_idx = 0
+                best_score = -1e9
+                for idx, d in enumerate(pool):
+                    rel = score_of(d)
+                    max_sim = 0.0
+                    if embeddings:
+                        for si in selected_indices:
+                            max_sim = max(max_sim, sim(idx, si))
+                    mmr_score = lambda_param * rel - (1.0 - lambda_param) * max_sim
+                    if mmr_score > best_score:
+                        best_score = mmr_score
+                        best_idx = idx
+                selected.append(pool[best_idx])
+                # maintain indices: shift by removing element
+                pool.pop(best_idx)
+            return selected
+        
+        diversified = await mmr_select(filtered_documents, top_k, mmr_lambda)
+        final_documents = diversified if diversified else filtered_documents[:top_k]
+        
+        # Prepare results in KnowledgeBaseSearchResponse format
+        formatted_results = []
         for i, doc in enumerate(final_documents):
-            # Extract metadata
-            metadata = getattr(doc, 'metadata', {})
-            
-            # Prioritize metadata.source_file over legacy source field
+            metadata = getattr(doc, 'metadata', {}) or {}
+            # Normalize metadata keys
+            if 'source' in metadata and 'search_source' not in metadata:
+                metadata = {**metadata, 'search_source': metadata.get('source')}
             source_file = metadata.get('source_file') or metadata.get('source', 'unknown')
-            
-            # Get actual score from metadata (real scores instead of null)
-            score = metadata.get('score', 0.0)
-            
-            # Calculate chunk metrics
+            score = metadata.get('score') or metadata.get('weighted_score') or metadata.get('rrf_score') or metadata.get('semantic_score') or metadata.get('bm25_normalized_score', 0.0)
             content = doc.content
             word_count = len(content.split())
             char_count = len(content)
             chunk_index = metadata.get('chunk_number', metadata.get('chunk_index', i))
-            
-            # Create chunk object with rich metadata
             chunk = {
                 "id": getattr(doc, 'id', f"doc_{i}"),
                 "content": content,
@@ -185,14 +327,12 @@ async def search_knowledge_bases(
                 "char_count": char_count,
                 "word_count": word_count
             }
-            
-            # Create result with nested structure
             formatted_results.append({
                 "chunk": chunk,
-                "score": score
+                "score": float(score)
             })
         
-        # Sort by score (highest first)
+        # Sort by score desc
         formatted_results.sort(key=lambda x: x["score"], reverse=True)
         
         return {
@@ -202,19 +342,21 @@ async def search_knowledge_bases(
                 "query": query,
                 "search_type": search_type,
                 "top_k": top_k,
-                "similarity_threshold": similarity_threshold,
+                "similarity_threshold": effective_threshold,
                 "threshold_applied_to": {
                     "semantic": "all_results",
                     "keyword": "not_applicable", 
                     "hybrid": "semantic_only"
                 }.get(search_type, "all_results"),
-                "explanation": f"Results from {len(kb_names_searched)} knowledge base(s) using {search_type} search, ranked by relevance score",
+                "explanation": f"Results from {len(kb_names_searched)} knowledge base(s) using {search_type} search, ranked with diversification",
                 "advanced_features": {
                     "query_rewrite": enable_query_rewrite,
                     "query_expansion": enable_query_expansion,
                     "hyde": enable_hyde,
                     "surrounding_chunks": enable_surrounding_chunks,
-                    "neighboring_chunks_count": neighboring_chunks_count if enable_surrounding_chunks else 0
+                    "neighboring_chunks_count": neighboring_chunks_count if enable_surrounding_chunks else 0,
+                    "dynamic_threshold_percentile": dynamic_threshold_percentile,
+                    "mmr_lambda": mmr_lambda
                 },
                 "processing_time_ms": round((time.time() - start_time) * 1000, 2),
                 "knowledge_bases_searched": kb_names_searched
@@ -342,7 +484,9 @@ Returns:
         neighboring_chunks_count=neighboring_chunks_count,
         metadata_filters=metadata_filters,
         kb_filter=None,  # Search all KBs
-        agent_name=agent_name
+        agent_name=agent_name,
+        dynamic_threshold_percentile=kwargs.get('dynamic_threshold_percentile'),
+        mmr_lambda=kwargs.get('mmr_lambda', 0.5)
     )
     
     # Convert to Pydantic model for structured content type

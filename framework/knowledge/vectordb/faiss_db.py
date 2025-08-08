@@ -150,8 +150,9 @@ class FaissVectorDB(BaseVectorDB, HybridSearchMixin):
                                     metadata={
                                         **doc.metadata,
                                         'source': 'semantic',
-                                        'semantic_score': similarity_score,
-                                        'faiss_distance': float(distance)
+                                         'search_source': 'semantic',
+                                         'semantic_score': similarity_score,
+                                         'faiss_distance': float(distance)
                                     }
                                 )
                                 results.append((doc_with_metadata, similarity_score))

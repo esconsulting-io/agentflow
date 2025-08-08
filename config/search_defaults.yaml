@@ -83,3 +83,6 @@ global_search_defaults:
   enable_query_expansion: false
   enable_hyde: false
   enable_surrounding_chunks: false
+  # New global retrieval settings
+  dynamic_threshold_percentile: null   # e.g., 90 for P90; null disables dynamic thresholding
+  mmr_lambda: 0.5                      # 0..1, higher favors relevance over diversity

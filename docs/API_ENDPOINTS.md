@@ -568,3 +568,24 @@ GET /agent/123/prompts/config
 # 6. Reset when needed
 DELETE /agent/123/prompts/config
 ``` 
+
+## Knowledge Base Search (POST /knowledge-bases/{id}/search)
+
+Request fields:
+- query (string, required): user query
+- search_type (string, optional): semantic | keyword | hybrid (default: semantic)
+- top_k (int, optional): max results (default from global_search_defaults.top_k)
+- similarity_threshold (float, optional): min semantic score (0..1); ignored by keyword; in hybrid applies to semantic only
+- enable_query_rewrite (bool, optional): LLM query rewriting (default: false)
+- enable_query_expansion (bool, optional): expand query (default: false)
+- enable_hyde (bool, optional): HyDE (default: false)
+- enable_surrounding_chunks (bool, optional): include neighboring chunks (default: false)
+- neighboring_chunks_count (int, optional): number of neighbors when enabled
+- metadata_filters (object, optional): filter map
+- dynamic_threshold_percentile (float|null, optional): when set (e.g., 90), compute semantic score percentile per query and filter semantic results using that threshold. If null/omitted, uses similarity_threshold.
+- mmr_lambda (float, optional): 0..1 trade-off for Maximal Marginal Relevance diversification after fusion (default from global_search_defaults.mmr_lambda, 0.5)
+
+Notes:
+- Cross-KB retrieval uses Reciprocal Rank Fusion (RRF) across results, followed by MMR to diversify the final top_k.
+- If both similarity_threshold and dynamic_threshold_percentile are provided, percentile takes precedence for semantic filtering.
+- All options have sensible defaults sourced from config/search_defaults.yaml. 

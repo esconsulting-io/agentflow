@@ -205,6 +205,18 @@ def get_global_default(key: str, default: Any = None) -> Any:
     return config.global_defaults.get(key, default)
 
 
+def get_global_dynamic_threshold_percentile(default: Any = None) -> Any:
+    """Get global default for dynamic threshold percentile."""
+    config = _load_search_config()
+    return config.global_defaults.get("dynamic_threshold_percentile", default)
+
+
+def get_global_mmr_lambda(default: float = 0.5) -> float:
+    """Get global default for MMR lambda."""
+    config = _load_search_config()
+    return float(config.global_defaults.get("mmr_lambda", default))
+
+
 # ============ UTILITY FUNCTIONS ============
 
 def get_similarity_threshold(quality: SearchQuality) -> float:
