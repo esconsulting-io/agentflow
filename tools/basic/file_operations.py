@@ -22,27 +22,30 @@ QUERY_RESULTS_DIR = "uploads/query_results"
 @tool(
     agent="MasterAgent",
     name="read_file",
-    description="Read the contents of a file with optional line limits. Supports file paths, attachment UUIDs, and SQL query result UUIDs.",
+    description="Read file contents using UUID or file path. IMPORTANT: For uploaded attachments, use the UUID (shown in document headers like 'UUID: abc-123-def'), NOT the filename. Also supports SQL query result UUIDs.",
     tags=["file", "filesystem", "read", "uuid", "attachment"],
     group="File Operations",
     icon="document-text"
 )
 async def read_file(path: str, max_lines: int = 0) -> str:
-    """Read a file from disk.
+    """Read a file from disk using UUID or file path.
+    
+    IMPORTANT: For uploaded attachments, always use the UUID identifier, not the filename.
+    The UUID is shown in document headers like "Document 1: filename.txt (UUID: abc-123-def)".
     
     Args:
-        path: Path to the file to read OR UUID of an uploaded attachment OR UUID of a saved SQL query result
+        path: UUID of uploaded attachment OR file path OR UUID of saved SQL query result
         max_lines: Maximum number of lines to read (0 means read entire file)
         
     Returns:
         File contents as string
         
     Examples:
+        # Uploaded attachment UUID (PREFERRED for attachments)
+        read_file("b2ecd2c6-3039-4110-bf52-b623a8bf8bd4")
+        
         # Regular file path
         read_file("/path/to/file.txt")
-        
-        # Uploaded attachment UUID  
-        read_file("b2ecd2c6-3039-4110-bf52-b623a8bf8bd4")
         
         # SQL query result UUID
         read_file("550e8400-e29b-41d4-a716-446655440000")
@@ -143,7 +146,7 @@ async def read_file(path: str, max_lines: int = 0) -> str:
 @tool(
     agent="MasterAgent",
     name="list_files",
-    description="List files and directories in a directory with optional pattern matching. Also supports attachment UUIDs to list the directory containing an uploaded file.",
+    description="List files and directories. For uploaded attachments, use the UUID to list the containing directory. The UUID is shown in document headers like 'UUID: abc-123-def'.",
     tags=["file", "filesystem", "list", "directory", "attachment"],
     group="File Operations"
 )

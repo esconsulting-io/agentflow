@@ -85,8 +85,8 @@ class BaseAgentRequest(BaseModel):
     # Knowledge base integration
     knowledge_base_ids: Optional[List[str]] = None  # List of knowledge base IDs to search
     
-    # Tracked data points integration
-    tracked_data_point_ids: Optional[List[str]] = None  # List of tracked data point IDs to resolve
+    # REMOVED: tracked_data_point_ids for simplified unified mention system
+    # Tracked data points integration removed for cleaner architecture
     
     # Execution control
     stream: bool = True

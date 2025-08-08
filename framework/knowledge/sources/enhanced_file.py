@@ -13,7 +13,7 @@ from typing import List, AsyncGenerator
 
 from ..base import BaseKnowledgeSource
 from ..base.document import Document as LegacyDocument, DocumentMetadata, ProcessingInfo, Document as EnhancedDocument
-from ..chunking.strategies.enhanced_semantic_chunker import EnhancedSemanticChunker
+from ..chunking_strategies.strategies.enhanced_semantic_chunker import EnhancedSemanticChunker
 
 logger = logging.getLogger(__name__)
 

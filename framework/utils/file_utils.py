@@ -41,7 +41,8 @@ MAX_FILE_SIZE = 100 * 1024 * 1024  # 100MB per file
 MAX_TOTAL_SIZE = 500 * 1024 * 1024  # 500MB total per KB
 SUPPORTED_FILE_TYPES = {
     '.txt', '.md', '.pdf', '.docx', '.doc', 
-    '.html', '.htm', '.rtf', '.csv', '.json'
+    '.html', '.htm', '.rtf', '.csv', '.json',
+    '.jpg', '.jpeg', '.png', '.webp'  # Image files with vision analysis support
 }
 
 

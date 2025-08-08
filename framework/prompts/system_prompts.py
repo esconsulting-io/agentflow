@@ -280,26 +280,34 @@ Return only the rewritten query, no additional text.
 # ============================================================================
 
 DEFAULT_RETRIEVAL_CONTEXT_PROMPT = dedent("""\
+<knowledge_base_context source="automatic_retrieval" type="background_knowledge">
 Here is relevant background knowledge to help provide context and guide our thinking as we answer the user's question comprehensively:
 
 **Knowledge Sources** ({source_count} sources, {doc_count} documents):
 {formatted_documents}
 
 IMPORTANT: This knowledge has been automatically retrieved and is provided complete above. Do NOT use read_file, search_files, or any other tools to access this content - it is already fully available in this context. Prioritize these sources over any general knowledge since it likely reflects more up to date information.
+</knowledge_base_context>
 """)
 
 DEFAULT_COMBINED_CONTEXT_PROMPT = dedent("""\
-You have access to both uploaded documents and relevant background knowledge to help answer the user's question comprehensively:
-
+<combined_context>
+<knowledge_base_context source="automatic_retrieval" type="background_knowledge">
 **Background Knowledge** ({kb_source_count} knowledge bases, {kb_doc_count} documents):
 {formatted_kb_documents}
+</knowledge_base_context>
 
+<uploaded_documents source="user_attachments" type="primary_sources" count="{file_count}">
 **Uploaded Documents** ({file_count} files):
 {formatted_file_documents}
+</uploaded_documents>
 
+<user_query>
 **User's Question**: {user_message}
+</user_query>
 
 IMPORTANT: All document content and knowledge base information is provided complete above. Do NOT use read_file, search_files, retrieval, or any other tools to access this content - everything you need is already fully available in this context. For images, use your vision capabilities to analyze them directly. Use both the background knowledge and uploaded documents to provide a comprehensive response. Prioritize the uploaded documents for specific details and the background knowledge for broader context.
+</combined_context>
 """)
 
 DEFAULT_PLANNING_CONTEXT_PROMPT = dedent("""\
@@ -361,9 +369,9 @@ def format_key_insights(insights: List[str]) -> str:
     return "\n".join([f"• {insight}" for insight in insights])
 
 def format_documents(documents: List[Dict[str, Any]], max_preview: int = 200) -> str:
-    """Format document list into a readable format with sources."""
+    """Format document list with metadata tags for source identification."""
     if not documents:
-        return "No relevant documents found."
+        return "<kb_content_empty>No relevant documents found.</kb_content_empty>"
     
     formatted_docs = []
     for i, doc in enumerate(documents[:5], 1):  # Top 5 documents
@@ -372,25 +380,39 @@ def format_documents(documents: List[Dict[str, Any]], max_preview: int = 200) ->
         
         # Truncate content if too long
         preview = content[:max_preview] + ("..." if len(content) > max_preview else "")
-        formatted_docs.append(f"{i}. [{source}] {preview}")
+        formatted_docs.append(
+            f'<kb_document index="{i}" source="{source}">'
+            f'{preview}'
+            f'</kb_document>'
+        )
     
     return "\n".join(formatted_docs)
 
 def format_file_documents_for_context(file_contents: List[Dict[str, Any]], max_preview: int = 200) -> str:
-    """Format file attachments into a clean preview format for combined context."""
+    """Format file attachments with metadata tags and UUID information for source identification.
+    
+    Now includes UUID information and structured metadata tags for content delineation.
+    """
     if not file_contents:
-        return "No files provided."
+        return "<file_content_empty>No files provided.</file_content_empty>"
     
     formatted_docs = []
     for i, file_info in enumerate(file_contents, 1):
         metadata = file_info['metadata']
         content = file_info['content']
         filename = metadata['original_name']
+        file_id = metadata.get('file_id', 'unknown')
+        file_type = metadata.get('file_type', 'unknown')
         file_text = content['text']
         
         # Truncate content if too long
         preview = file_text[:max_preview] + ("..." if len(file_text) > max_preview else "")
-        formatted_docs.append(f"{i}. [{filename}] {preview}")
+        # Include metadata tags and UUID for LLM reference
+        formatted_docs.append(
+            f'<file_document index="{i}" filename="{filename}" uuid="{file_id}" type="{file_type}">'
+            f'{preview}'
+            f'</file_document>'
+        )
     
     return "\n".join(formatted_docs)
 
@@ -801,8 +823,10 @@ def format_file_attachments(
         metadata = file_info['metadata']
         content = file_info['content']
         
+        # Include UUID in document header for LLM reference
+        file_id = metadata.get('file_id', 'unknown')
         message_parts.extend([
-            f"**Document {i}: {metadata['original_name']}**",
+            f"**Document {i}: {metadata['original_name']} (UUID: {file_id})**",
             "---",
             content['text'],
             "---",

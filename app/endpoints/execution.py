@@ -220,42 +220,9 @@ async def chat_with_agent(
                 # Don't fail the entire request - just log the error and continue without KB context
                 # This ensures the chat functionality continues to work even if KB search fails
         
-        # Handle tracked data points - resolve values if tracked_data_point_ids are provided
+        # REMOVED: tracked data points processing for simplified unified mention system
+        # Tracked data point resolution has been removed to simplify the mention system
         tracked_data_resolved = None
-        if request.tracked_data_point_ids:
-            try:
-                import httpx
-                from app.endpoints.tracked_data_points import ResolveDataPointsRequest
-                
-                # Prepare request for tracked data point resolution
-                resolve_request = ResolveDataPointsRequest(
-                    tracked_data_point_ids=request.tracked_data_point_ids
-                )
-                
-                # Call the resolution endpoint internally
-                async with httpx.AsyncClient() as client:
-                    # In production, this would be a more robust service call
-                    # For now, we'll call the resolution function directly
-                    from app.endpoints.tracked_data_points import resolve_tracked_data_points
-                    resolve_response = await resolve_tracked_data_points(resolve_request)
-                    
-                    if resolve_response.resolved_data_points:
-                        tracked_data_resolved = resolve_response.resolved_data_points
-                        logger.info(f"Resolved {len(tracked_data_resolved)} tracked data points")
-                        
-                        # Replace @[data_point_name] placeholders in the enhanced message
-                        for data_point in tracked_data_resolved:
-                            placeholder = f"@[{data_point.name}]"
-                            if placeholder in enhanced_message:
-                                enhanced_message = enhanced_message.replace(placeholder, data_point.value)
-                                logger.debug(f"Replaced {placeholder} with resolved value")
-                    else:
-                        logger.info("No tracked data points were resolved")
-                        
-            except Exception as e:
-                logger.error(f"Error resolving tracked data points: {e}")
-                # Don't fail the entire request - just log the error and continue
-                # This ensures the chat functionality continues to work even if data point resolution fails
         
         # Combine contexts: Use combined prompt if both files and KB results, otherwise use individual formats
         if request.attachment_ids and file_contents and kb_results:
@@ -344,8 +311,7 @@ async def chat_with_agent(
             context_summary.append(f"{len(file_contents)} attachments")
         if kb_results:
             context_summary.append(f"{kb_results['total_results']} KB results")
-        if tracked_data_resolved:
-            context_summary.append(f"{len(tracked_data_resolved)} tracked data points")
+        # REMOVED: tracked data points from context summary
         
         if context_summary:
             logger.info(f"Final enhanced message with {', '.join(context_summary)} ({total_tokens:,} tokens total)")
