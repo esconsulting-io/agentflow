@@ -3,9 +3,9 @@ Error Handling prompt block - defines how to handle failures and errors.
 """
 
 ERROR_HANDLING = """<error_handling>
-If a task fails:
-1. Try alternate approaches or tools
-2. Break down the task into simpler parts
-3. Validate results at each step
-4. Never give up until all options are exhausted
+If a step fails:
+- Try alternate tools or approaches.
+- Break into smaller parts.
+- Validate at each step.
+- Do not stop until all reasonable options are exhausted or the user requests to stop.
 </error_handling>""" 
