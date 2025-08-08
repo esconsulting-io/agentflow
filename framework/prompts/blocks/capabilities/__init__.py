@@ -9,6 +9,8 @@ from .tool_calling_strategy import TOOL_CALLING_STRATEGY
 from .memory_usage import MEMORY_USAGE
 from .error_handling import ERROR_HANDLING
 from .salesforce_operations import SALESFORCE_OPERATIONS
+from .structured_output_enforcement import STRUCTURED_OUTPUT_ENFORCEMENT, get_structured_output_enforcement
+from .source_attribution import SOURCE_ATTRIBUTION
 
 __all__ = [
     "UI_FORMATTING",
@@ -20,4 +22,7 @@ __all__ = [
     "MEMORY_USAGE",
     "ERROR_HANDLING",
     "SALESFORCE_OPERATIONS",
+    "STRUCTURED_OUTPUT_ENFORCEMENT",
+    "get_structured_output_enforcement",
+    "SOURCE_ATTRIBUTION",
 ] 
