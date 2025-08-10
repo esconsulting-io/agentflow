@@ -102,7 +102,8 @@ class ChromaVectorDB(BaseVectorDB, HybridSearchMixin):
                               query_embedding: List[float], 
                               top_k: int, 
                               threshold: float,
-                              metadata_filters: Optional[Dict] = None) -> List[Tuple[Document, float]]:
+                              metadata_filters: Optional[Dict] = None,
+                              filters_sql: Optional[str] = None) -> List[Tuple[Document, float]]:
         """
         Perform semantic search using ChromaDB.
         

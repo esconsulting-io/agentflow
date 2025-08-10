@@ -13,3 +13,7 @@ Choose the most informative UI component for the insight:
 Whenever possible, combine concise narrative with a visual element.  
 Mix XML-style tags (parsed by the frontend) with Markdown for clarity.
 </ui_strategy>"""
+
+
+
+

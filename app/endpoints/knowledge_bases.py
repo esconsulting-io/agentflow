@@ -63,6 +63,7 @@ class SearchRequest(BaseModel):
     neighboring_chunks_count: int = 0
     # Filters
     metadata_filters: Optional[Dict] = None
+    filters_sql: Optional[str] = None
 
 
 class KnowledgeBaseRequest(BaseModel):
@@ -413,6 +414,7 @@ async def search_knowledge_base(
             enable_surrounding_chunks=search_request.enable_surrounding_chunks,
             neighboring_chunks_count=search_request.neighboring_chunks_count,
             metadata_filters=search_request.metadata_filters,
+            filters_sql=search_request.filters_sql,
             kb_filter=[kb.id],  # Use the KB's actual UUID instead of name
             agent_name=None
         )
@@ -430,7 +432,8 @@ async def search_knowledge_base(
 
 @router.post("", status_code=201)
 async def create_knowledge_base(
-    files: List[UploadFile] = File(...),
+    files: List[UploadFile] = File(None),
+    archive: Optional[UploadFile] = File(None),
     name: str = Form(...),
     description: str = Form(...),
     tags: str = Form(""),  # Comma-separated tags
@@ -439,7 +442,12 @@ async def create_knowledge_base(
     top_k: int = Form(5),
     similarity_threshold: float = Form(0.7),
     chunk_size: int = Form(500),
-    chunk_overlap: int = Form(50)
+    chunk_overlap: int = Form(50),
+    # New optional parameters
+    vector_db_type: str = Form("faiss"),
+    user_metadata: Optional[str] = Form(None),  # JSON string applied to all files
+    per_file_metadata: Optional[str] = Form(None),  # JSON mapping filename -> metadata dict
+    enable_llm_enrichment: bool = Form(False)  # Generate summaries/descriptions via LLM
 ):
     """Create a new knowledge base from uploaded files."""
     try:
@@ -447,11 +455,39 @@ async def create_knowledge_base(
         if KnowledgeBase.get(name):
             raise HTTPException(status_code=400, detail=f"Knowledge base '{name}' already exists")
         
-        # Validate files using utility function
-        await validate_uploaded_files(files)
+        # Collect all input files (regular uploads + optional archive unzip)
+        all_files: List[UploadFile] = []
+        if files:
+            all_files.extend(files)
         
-        # Save files
-        saved_files = await save_uploaded_files(files, name)
+        if archive is not None:
+            # Save archive temporarily and unpack
+            from framework.utils.file_utils import save_temp_file
+            import zipfile, tempfile, os as _os
+            tmp_path = await save_temp_file(archive)
+            extract_dir = tempfile.mkdtemp(prefix=f"kb_{name}_")
+            try:
+                with zipfile.ZipFile(tmp_path, 'r') as zf:
+                    zf.extractall(extract_dir)
+                # Walk extracted dir and build pseudo-UploadFile objects for supported files
+                from starlette.datastructures import UploadFile as StarletteUploadFile
+                for root, _, filenames in _os.walk(extract_dir):
+                    for fn in filenames:
+                        full = _os.path.join(root, fn)
+                        mime, _ = mimetypes.guess_type(full)
+                        # Wrap as UploadFile-like for our existing save pipeline
+                        f = StarletteUploadFile(filename=fn)
+                        f.file = open(full, 'rb')
+                        all_files.append(f)  # type: ignore
+            except Exception as e:
+                logger.warning(f"Failed to process archive: {e}")
+        
+        if not all_files:
+            raise HTTPException(status_code=400, detail="No files provided. Upload files or an archive.")
+        
+        # Validate and save
+        await validate_uploaded_files(all_files)
+        saved_files = await save_uploaded_files(all_files, name)
         
         # Parse tags (comma-separated string to list)
         tags_list = [tag.strip() for tag in tags.split(",") if tag.strip()] if tags else []
@@ -459,6 +495,44 @@ async def create_knowledge_base(
         # Determine source type
         source_type = determine_source_type(saved_files)
         
+        # Parse optional metadata JSON
+        default_metadata: Optional[Dict[str, Any]] = None
+        per_file_meta: Optional[Dict[str, Dict[str, Any]]] = None
+        try:
+            if user_metadata:
+                import json
+                default_metadata = json.loads(user_metadata)
+            if per_file_metadata:
+                import json
+                per_file_meta = json.loads(per_file_metadata)
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=f"Invalid metadata JSON: {e}")
+
+        # Auto-generate KB description via LLM if not supplied and enrichment enabled
+        if (not description or not description.strip()) and enable_llm_enrichment:
+            try:
+                from framework.services import ServiceRegistry
+                from framework.llm.llm_service import LLMService
+                llm_service = ServiceRegistry.get('llm_service', LLMService)
+                file_list_preview = "\n".join([f"- {PathLib(p).name}" for p in saved_files[:20]])
+                prompt = (
+                    "You are summarizing a knowledge base composed of uploaded documents.\n"
+                    "Write a concise 2-4 sentence description suitable for end-users.\n"
+                    "Focus on what kinds of information the KB contains and typical use-cases.\n\n"
+                    f"Files (sample):\n{file_list_preview}\n\n"
+                    "Return only the description."
+                )
+                completion = await llm_service.create_chat_completion(
+                    messages=[{"role": "user", "content": prompt}],
+                    model="gpt-4o-mini",
+                    temperature=0.2,
+                    stream=False
+                )
+                if completion and hasattr(completion, 'choices') and completion.choices:
+                    description = (completion.choices[0].message.content or "").strip()
+            except Exception as e:
+                logger.warning(f"Failed to auto-generate KB description: {e}")
+
         # Create KnowledgeBase directly
         kb = KnowledgeBase(
             name=name,
@@ -472,7 +546,11 @@ async def create_knowledge_base(
             similarity_threshold=similarity_threshold,
             chunk_size=chunk_size,
             chunk_overlap=chunk_overlap,
-            vector_db_type="faiss",  # Default to FAISS
+            vector_db_type=vector_db_type or "faiss",
+            # New options
+            default_metadata=default_metadata,
+            per_file_metadata=per_file_meta,
+            enable_llm_enrichment=enable_llm_enrichment,
         )
         
         # Register and initialize

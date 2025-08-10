@@ -20,8 +20,14 @@ class DocxKnowledgeSource(BaseKnowledgeSource):
         # Legacy parameters for backward compatibility
         chunk_size: int = 1000,
         chunk_overlap: int = 200,
+        enable_llm_enrichment: bool = False,
+        extra_metadata: Optional[dict] = None,
+        per_file_metadata: Optional[dict] = None,
     ):
         self.paths = paths
+        self.enable_llm_enrichment = enable_llm_enrichment
+        self.extra_metadata = extra_metadata or {}
+        self.per_file_metadata = per_file_metadata or {}
         
         # Use provided config or create DOCX-specific default
         if chunking_config:
@@ -117,8 +123,25 @@ class DocxKnowledgeSource(BaseKnowledgeSource):
                     **docx_metadata  # Include DOCX-specific metadata
                 }
 
+                # Merge user-supplied metadata (global and per-file)
+                try:
+                    from pathlib import Path as _Path
+                    base = _Path(file_path).name
+                    per_file = self.per_file_metadata.get(base, {})
+                    if self.extra_metadata:
+                        chunking_metadata.update(self.extra_metadata)
+                    if per_file:
+                        chunking_metadata.update(per_file)
+                except Exception:
+                    pass
+
                 # Split content into enhanced chunks
-                enhanced_chunks = self.chunker.chunk_text(content, chunking_metadata)
+                enhanced_chunks = await self.chunker.chunk_text_with_metadata(
+                    content,
+                    file_path,
+                    chunking_metadata,
+                    enable_llm_enrichment=self.enable_llm_enrichment
+                )
 
                 for enhanced_doc in enhanced_chunks:
                     # Convert to base Document format for compatibility

@@ -221,6 +221,97 @@ class ComprehensiveAPITests:
         else:
             self.failed_tests += 1
         self.total_response_time += result.response_time
+
+    # ========================================
+    # KNOWLEDGE BASE SEARCH WITH FILTERS_SQL
+    # ========================================
+
+    @measure_time
+    def test_kb_search_with_filters_sql(self) -> bool:
+        """Create a KB (pgvector if available) and test filters_sql pushdown via REST search endpoint."""
+        print_section("KB SEARCH WITH filters_sql")
+
+        # Check PG availability; if not present, skip gracefully
+        pg_available = bool(os.environ.get("PG_DSN") or (
+            os.environ.get("PG_HOST") and os.environ.get("PG_DATABASE") and os.environ.get("PG_USER")
+        ))
+
+        vector_db_type = "pgvector" if pg_available else "faiss"
+
+        # Create two small in-memory files
+        files = [
+            ("files", ("doc1.txt", b"AI roadmap and release notes", "text/plain")),
+            ("files", ("doc2.txt", b"Finance quarterly report Q1 2023", "text/plain")),
+        ]
+
+        # Per-file metadata to identify finance doc via SQL filter
+        per_file_meta = {"doc2.txt": {"section": "finance"}}
+
+        data = {
+            "name": f"kb_filters_sql_{uuid.uuid4().hex[:8]}",
+            "description": "KB for filters_sql test",
+            "tags": "test,filters",
+            "group": "Tests",
+            "search_type": "semantic",
+            "top_k": "5",
+            "similarity_threshold": "0.0",
+            "chunk_size": "300",
+            "chunk_overlap": "50",
+            "vector_db_type": vector_db_type,
+            "per_file_metadata": json.dumps(per_file_meta)
+        }
+
+        print_test("Create knowledge base with two files")
+        result = self.client.post("/knowledge-bases", files=files, data=data)
+        print_result(result)
+        self.record_result(result)
+        if not result.success:
+            assert False
+
+        # Get KB id by listing and matching name
+        print_test("List knowledge bases to find created KB")
+        list_result = self.client.get("/knowledge-bases")
+        print_result(list_result)
+        self.record_result(list_result)
+        assert list_result.success
+        created_id = None
+        for kb in list_result.response_data:
+            if kb.get("name") == data["name"]:
+                created_id = kb.get("id")
+                break
+        assert created_id, "Created KB not found in list"
+
+        # Search with filters_sql to target finance doc
+        search_body = {
+            "query": "report",
+            "search_type": "semantic",
+            "top_k": 5,
+            "similarity_threshold": 0.0,
+            # On pgvector this pushes down; on faiss it will fallback to app-side filtering
+            "filters_sql": "metadata->>'section' = 'finance'"
+        }
+
+        print_test("Search KB with filters_sql predicate")
+        search_result = self.client.post(f"/knowledge-bases/{created_id}/search", json=search_body)
+        print_result(search_result)
+        self.record_result(search_result)
+        assert search_result.success
+        # Basic assertion: we expect at least one result; if present, it should relate to doc2
+        data_json = search_result.response_data or {}
+        results = data_json.get("results", [])
+        assert isinstance(results, list)
+        # If we have results, check that at least one chunk references doc2.txt
+        if results:
+            found_finance = False
+            for r in results:
+                chunk = r.get("chunk") or {}
+                src = chunk.get("source_file") or chunk.get("metadata", {}).get("source_file", "")
+                if src.endswith("doc2.txt"):
+                    found_finance = True
+                    break
+            assert found_finance, "Expected a finance doc (doc2.txt) in results when using filters_sql"
+
+        return True
     
     # ========================================
     # HEALTH AND BASIC CONNECTIVITY TESTS

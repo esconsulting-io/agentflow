@@ -34,3 +34,7 @@ def get_structured_output_enforcement(schema_json: str) -> str:
         Formatted structured output enforcement block
     """
     return STRUCTURED_OUTPUT_ENFORCEMENT.replace("{SCHEMA_JSON_HERE}", schema_json)
+
+
+
+

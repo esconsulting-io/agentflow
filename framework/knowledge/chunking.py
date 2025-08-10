@@ -147,13 +147,18 @@ class BaseChunker(ABC):
         pass
     
     async def chunk_text_with_metadata(self, text: str, file_path: str = None, 
-                                     metadata: Optional[Dict[str, Any]] = None) -> List[EnhancedDocument]:
+                                     metadata: Optional[Dict[str, Any]] = None,
+                                     enable_llm_enrichment: bool = False) -> List[EnhancedDocument]:
         """Chunk text with enhanced document metadata extraction."""
         # Extract rich document metadata if file path provided
         document_metadata = None
         if file_path:
             try:
-                document_metadata = await metadata_extractor.extract_metadata(file_path, text)
+                document_metadata = await metadata_extractor.extract_metadata(
+                    file_path,
+                    text,
+                    use_llm=enable_llm_enrichment
+                )
                 logger.info(f"Extracted rich metadata for {file_path}")
             except Exception as e:
                 logger.warning(f"Failed to extract metadata for {file_path}: {e}")
@@ -179,6 +184,7 @@ class BaseChunker(ABC):
                     'language': document_metadata.language,
                     'headers': document_metadata.headers,
                     'keywords': document_metadata.keywords,
+                    'llm_summary': document_metadata.summary if hasattr(document_metadata, 'summary') else None,
                 }
                 chunk.metadata = enhanced_metadata
         

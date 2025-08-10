@@ -130,36 +130,68 @@ class MetadataFilterMixin:
         """
         if not filters:
             return True
-        
+
         if not metadata:
             return False
-        
+
+        def eval_filter(obj: Dict[str, Any], flt: Any) -> bool:
+            # Boolean logic support
+            if isinstance(flt, dict) and any(k in flt for k in ("$and", "$or", "$not")):
+                if "$and" in flt:
+                    return all(eval_filter(obj, sub) for sub in flt["$and"])
+                if "$or" in flt:
+                    return any(eval_filter(obj, sub) for sub in flt["$or"])
+                if "$not" in flt:
+                    return not eval_filter(obj, flt["$not"])
+
+            # Field-level conditions
+            if isinstance(flt, dict):
+                for field, condition in flt.items():
+                    # Skip boolean keys already handled
+                    if field in ("$and", "$or", "$not"):
+                        continue
+
+                    # Alias mapping for dates
+                    field_candidates = [field]
+                    if field == "date":
+                        field_candidates = ["created_date", "modified_date"]
+
+                    matched_any_field = False
+                    for candidate in field_candidates:
+                        if candidate not in obj:
+                            continue
+                        metadata_value = obj[candidate]
+
+                        if isinstance(condition, dict) and any(op.startswith('$') for op in condition.keys()):
+                            # Range or operator filter
+                            if self._filter_registry["range"].matches(metadata_value, condition):
+                                matched_any_field = True
+                                break
+                        elif isinstance(condition, list):
+                            # $in-style if provided as list
+                            if metadata_value in condition:
+                                matched_any_field = True
+                                break
+                        elif isinstance(condition, str) and isinstance(metadata_value, str):
+                            if self._filter_registry["contains"].matches(metadata_value, condition) or \
+                               self._filter_registry["exact"].matches(metadata_value, condition):
+                                matched_any_field = True
+                                break
+                        else:
+                            if self._filter_registry["exact"].matches(metadata_value, condition):
+                                matched_any_field = True
+                                break
+
+                    if not matched_any_field:
+                        return False
+
+                return True
+
+            # Unsupported filter type at top-level
+            return False
+
         try:
-            for field, filter_value in filters.items():
-                if field not in metadata:
-                    # Field not present in metadata
-                    return False
-                
-                metadata_value = metadata[field]
-                
-                # Determine filter type and apply
-                if isinstance(filter_value, dict) and any(op.startswith('$') for op in filter_value.keys()):
-                    # Range/operator filter
-                    if not self._filter_registry["range"].matches(metadata_value, filter_value):
-                        return False
-                elif isinstance(filter_value, str) and isinstance(metadata_value, str):
-                    # String comparison - use contains for flexibility
-                    if not self._filter_registry["contains"].matches(metadata_value, filter_value):
-                        # Fall back to exact match
-                        if not self._filter_registry["exact"].matches(metadata_value, filter_value):
-                            return False
-                else:
-                    # Exact match
-                    if not self._filter_registry["exact"].matches(metadata_value, filter_value):
-                        return False
-            
-            return True
-            
+            return eval_filter(metadata, filters)
         except Exception as e:
             logger.warning(f"Error applying metadata filters: {e}")
             return False
@@ -193,6 +225,9 @@ class MetadataFilterMixin:
                 else:
                     # Unsupported operator, use exact match
                     chroma_filters[field] = {"$eq": filter_value}
+            elif isinstance(filter_value, list):
+                # $in equivalent
+                chroma_filters[field] = {"$in": filter_value}
             else:
                 # Simple equality
                 chroma_filters[field] = {"$eq": filter_value}

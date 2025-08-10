@@ -69,6 +69,7 @@ from .sources.docx import DocxKnowledgeSource
 # Import VDB types
 from .vectordb.faiss_db import FaissVectorDB
 from .vectordb.chroma_db import ChromaVectorDB
+from .vectordb.pgvector_db import PGVectorVectorDB
 
 # Import Embedder types
 from .embedders.sentence_transformer import SentenceTransformerEmbedder
@@ -137,6 +138,10 @@ class KnowledgeBase:
         enable_contextual_retrieval: bool = False,
         contextual_model: str = "anthropic/claude-3-haiku-20240307",
         contextual_batch_size: int = 10,
+        # Metadata and enrichment
+        default_metadata: Optional[Dict[str, Any]] = None,
+        per_file_metadata: Optional[Dict[str, Dict[str, Any]]] = None,
+        enable_llm_enrichment: bool = False,
         # UI configuration
         icon_variant: str = "outline",
         icon_color: str = "blue",
@@ -206,6 +211,10 @@ class KnowledgeBase:
         self.enable_contextual_retrieval = enable_contextual_retrieval
         self.contextual_model = contextual_model
         self.contextual_batch_size = contextual_batch_size
+        # Metadata and enrichment
+        self.default_metadata = default_metadata or {}
+        self.per_file_metadata = per_file_metadata or {}
+        self.enable_llm_enrichment = enable_llm_enrichment
         
         # Runtime state
         self._source = None
@@ -285,6 +294,9 @@ class KnowledgeBase:
         elif self.vector_db_type == "chroma":
             path = os.path.join("agent-server", ".chroma", self.name)
             return ChromaVectorDB(path=path, collection_name=self.collection_name, embedder=self.embedder)
+        elif self.vector_db_type == "pgvector":
+            # Provide kb_id to partition logically; embedding_dim left None (pgvector handles dynamic)
+            return PGVectorVectorDB(kb_id=self.id)
         else:
             raise ValueError(f"Unsupported vector DB type: {self.vector_db_type}")
 
@@ -311,22 +323,34 @@ class KnowledgeBase:
         if self.source_type == "file":
             return FileKnowledgeSource(
                 paths=self.source_paths,
-                chunking_config=chunking_config
+                chunking_config=chunking_config,
+                enable_llm_enrichment=self.enable_llm_enrichment,
+                extra_metadata=self.default_metadata,
+                per_file_metadata=self.per_file_metadata
             )
         elif self.source_type == "pdf":
             return PdfKnowledgeSource(
                 paths=self.source_paths,
-                chunking_config=chunking_config
+                chunking_config=chunking_config,
+                enable_llm_enrichment=self.enable_llm_enrichment,
+                extra_metadata=self.default_metadata,
+                per_file_metadata=self.per_file_metadata
             )
         elif self.source_type == "docx":
             return DocxKnowledgeSource(
                 paths=self.source_paths,
-                chunking_config=chunking_config
+                chunking_config=chunking_config,
+                enable_llm_enrichment=self.enable_llm_enrichment,
+                extra_metadata=self.default_metadata,
+                per_file_metadata=self.per_file_metadata
             )
         elif self.source_type == "url":
             return UrlKnowledgeSource(
                 urls=self.source_paths,
-                chunking_config=chunking_config
+                chunking_config=chunking_config,
+                enable_llm_enrichment=self.enable_llm_enrichment,
+                extra_metadata=self.default_metadata,
+                per_file_metadata=self.per_file_metadata
             )
         else:
             # Fallback to file source with legacy parameters for backward compatibility
@@ -575,6 +599,10 @@ class KnowledgeBase:
         filter_by_date_range: Optional[tuple] = None,
         filter_by_language: Optional[str] = None,
         filter_by_file_size_range: Optional[tuple] = None,
+        # Additional controls
+        filters_sql: Optional[str] = None,
+        rerank: Optional[bool] = None,
+        reranker_model: Optional[str] = None,
         **kwargs
     ) -> List[Document]:
         """
@@ -638,7 +666,12 @@ class KnowledgeBase:
             filter_by_date_range=filter_by_date_range,
             filter_by_language=filter_by_language,
             filter_by_file_size_range=filter_by_file_size_range,
-            additional_params=kwargs
+            additional_params={
+                **(kwargs or {}),
+                **({"filters_sql": filters_sql} if filters_sql is not None else {}),
+                **({"rerank": rerank} if rerank is not None else {}),
+                **({"reranker_model": reranker_model} if reranker_model is not None else {}),
+            }
         )
         
         # Execute search using the orchestrator
@@ -863,7 +896,8 @@ class KnowledgeBase:
                     "query_rewriting": self.enable_query_rewriting,
                     "query_expansion": True,
                     "hyde": True,
-                    "surrounding_chunks": True
+                    "surrounding_chunks": True,
+                    "llm_metadata_enrichment": self.enable_llm_enrichment
                 }
             },
         }

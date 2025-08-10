@@ -29,7 +29,10 @@ async def search_knowledge_bases(
     neighboring_chunks_count: int = 0,
     metadata_filters: Optional[Dict[str, Any]] = None,
     kb_filter: Optional[List[str]] = None,  # Optional list of KB IDs to search
-    agent_name: Optional[str] = None
+    agent_name: Optional[str] = None,
+    filters_sql: Optional[str] = None,
+    rerank: Optional[bool] = None,
+    reranker_model: Optional[str] = None
 ) -> Dict[str, Any]:
     """
     Shared search function for knowledge bases.
@@ -112,7 +115,10 @@ async def search_knowledge_bases(
                     enable_hyde=enable_hyde,
                     enable_surrounding_chunks=enable_surrounding_chunks,
                     neighboring_chunks_count=neighboring_chunks_count,
-                    metadata_filters=metadata_filters
+                    metadata_filters=metadata_filters,
+                    filters_sql=filters_sql,
+                    rerank=rerank,
+                    reranker_model=reranker_model
                 )
                 if search_results:
                     all_documents.extend(search_results)
@@ -272,6 +278,9 @@ async def retrieval(
     enable_surrounding_chunks: bool = False,  # Keep disabled to avoid overwhelming results
     neighboring_chunks_count: int = 0,
     metadata_filters: Optional[Dict[str, Any]] = None,
+    filters_sql: Optional[str] = None,
+    rerank: Optional[bool] = None,
+    reranker_model: Optional[str] = None,
     **kwargs  # Framework-injected context
 ) -> AsyncGenerator[RetrievalResult, None]:
     """
@@ -350,7 +359,10 @@ Returns:
         neighboring_chunks_count=neighboring_chunks_count,
         metadata_filters=metadata_filters,
         kb_filter=kb_ids,  # NEW: Use provided KB IDs for filtering
-        agent_name=agent_name
+        agent_name=agent_name,
+        filters_sql=filters_sql,
+        rerank=rerank,
+        reranker_model=reranker_model
     )
     
     # Convert to Pydantic model for structured content type
@@ -498,3 +510,75 @@ async def list_knowledge_bases(
             'updated_at': ['Unknown']
         })
         return error_df 
+
+
+@tool(
+    agent="MasterAgent",
+    tags=["knowledge", "discovery"],
+    group="Knowledge Management",
+    icon="magnifying_glass",
+    description="Describe metadata schema for selected knowledge bases so you can craft filters"
+)
+async def describe_kb_metadata(
+    kb_ids: Optional[List[str]] = None,
+    sample_size: int = 200,
+    **kwargs
+) -> pd.DataFrame:
+    """
+    Inspect documents' metadata across one or more KBs and return a compact schema summary
+    including field names, inferred types, coverage percentage, and example values.
+    """
+    try:
+        # Select KBs
+        all_kbs = KnowledgeBase.list()
+        selected = [kb for kb in all_kbs if (not kb_ids or kb.id in kb_ids)]
+        rows = []
+        for kb in selected:
+            try:
+                # Try to sample from vector DB mappings efficiently
+                docs: List[Any] = []
+                vdb = kb.vector_db
+                if hasattr(vdb, 'doc_map') and vdb.doc_map:
+                    # FAISS path
+                    docs = list(vdb.doc_map.values())[:sample_size]
+                elif hasattr(vdb, 'collection'):
+                    # Chroma path
+                    res = vdb.collection.get()
+                    for i, doc_id in enumerate(res.get('ids', [])[:sample_size]):
+                        docs.append(type('D', (), { 'id': doc_id, 'content': res['documents'][i], 'metadata': res['metadatas'][i] or {} }))
+                else:
+                    # Fallback: run a broad search to collect docs
+                    docs = await kb.search("document", top_k=sample_size, similarity_threshold=0.0)
+
+                # Aggregate metadata
+                field_stats: Dict[str, Dict[str, Any]] = {}
+                for d in docs:
+                    md = getattr(d, 'metadata', {}) or {}
+                    for k, v in md.items():
+                        fs = field_stats.setdefault(k, { 'count': 0, 'types': set(), 'example': None })
+                        fs['count'] += 1
+                        fs['types'].add(type(v).__name__)
+                        if fs['example'] is None and v is not None:
+                            fs['example'] = v if isinstance(v, (str, int, float, bool)) else str(v)[:200]
+
+                total = max(len(docs), 1)
+                for k, fs in field_stats.items():
+                    rows.append({
+                        'kb_id': kb.id,
+                        'kb_name': kb.name,
+                        'field': k,
+                        'types': ",".join(sorted(fs['types'])),
+                        'coverage_pct': round(100.0 * fs['count'] / total, 2),
+                        'example': fs['example']
+                    })
+            except Exception as e:
+                logger.warning(f"Failed schema scan for KB '{kb.name}': {e}")
+                continue
+
+        df = pd.DataFrame(rows)
+        if not df.empty:
+            df = df.sort_values(['kb_name', 'coverage_pct'], ascending=[True, False]).reset_index(drop=True)
+        return df
+    except Exception as e:
+        logger.error(f"Error describing KB metadata: {e}")
+        return pd.DataFrame(columns=['kb_id','kb_name','field','types','coverage_pct','example'])

@@ -65,6 +65,49 @@ def extract_text_parts_from_vision_content(vision_content: List[Dict[str, Any]])
     ]
     return "\n".join(text_parts)
 
+def transform_kb_mentions_in_message(message: str, kb_metadata: List[Dict[str, Any]]) -> str:
+    """
+    Transform @ mentions in the message to provide better context to the agent.
+    
+    Replaces '@kb_name' with '<kb_name knowledge base: UUID>' to give agents
+    clear context about what was referenced, especially useful when multiple
+    KBs are mentioned.
+    
+    Args:
+        message: The original message text that may contain @ mentions
+        kb_metadata: List of KB metadata dicts with 'name', 'id', etc.
+        
+    Returns:
+        Enhanced message with @ mentions replaced with contextual references
+    """
+    import re
+    
+    if not kb_metadata:
+        return message
+    
+    enhanced_message = message
+    
+    # Create a mapping of KB names to their metadata for quick lookup
+    kb_name_to_info = {kb['name']: kb for kb in kb_metadata}
+    
+    # Find all @ mentions in the message (@ followed by word characters, underscores, hyphens)
+    mention_pattern = r'@([a-zA-Z0-9_-]+)'
+    mentions = re.findall(mention_pattern, message)
+    
+    for mentioned_name in mentions:
+        if mentioned_name in kb_name_to_info:
+            kb_info = kb_name_to_info[mentioned_name]
+            
+            # Replace @kb_name with <kb_name knowledge base: short_uuid>
+            old_mention = f"@{mentioned_name}"
+            short_uuid = kb_info['id'][:8] + "..."  # First 8 chars + ...
+            new_reference = f"<{mentioned_name} knowledge base: {short_uuid}>"
+            
+            enhanced_message = enhanced_message.replace(old_mention, new_reference)
+            logger.info(f"Transformed @ mention: '{old_mention}' -> '{new_reference}'")
+    
+    return enhanced_message
+
 
 
 # =============================================================================
@@ -180,14 +223,40 @@ async def chat_with_agent(
         
         # Handle knowledge base search - search and add results if knowledge_base_ids are provided
         kb_results = None
+        kb_metadata_info = None  # NEW: Store KB metadata for enhanced messages
         if request.knowledge_base_ids:
             try:
                 # Import centralized retrieval functionality
                 from tools.internal.retrieval import search_knowledge_bases
+                from framework.knowledge.knowledge_base import KnowledgeBase
                 from config.settings import (
                     DEFAULT_RETRIEVAL_TOP_K, DEFAULT_RETRIEVAL_SEARCH_TYPE,
                     DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD
                 )
+                
+                # NEW: Get metadata for mentioned knowledge bases
+                kb_metadata_info = []
+                for kb_id in request.knowledge_base_ids:
+                    try:
+                        kb = KnowledgeBase.get_by_id(kb_id)
+                        if kb:
+                            kb_stats = kb.get_stats()
+                            kb_info = {
+                                'id': kb.id,
+                                'name': kb.name,
+                                'description': kb.description,
+                                'chunk_count': kb_stats.get('total_chunks', 0),
+                                'file_count': len(kb.source_paths) if kb.source_paths else 0,
+                                'tags': kb.tags if kb.tags else [],
+                                'group': kb.group
+                            }
+                            kb_metadata_info.append(kb_info)
+                        else:
+                            logger.warning(f"Knowledge base with ID {kb_id} not found")
+                    except Exception as e:
+                        logger.warning(f"Error getting metadata for KB {kb_id}: {e}")
+                
+                logger.info(f"Retrieved metadata for {len(kb_metadata_info)} knowledge bases")
                 
                 # Perform knowledge base search using centralized defaults
                 search_result = await search_knowledge_bases(
@@ -220,6 +289,11 @@ async def chat_with_agent(
                 # Don't fail the entire request - just log the error and continue without KB context
                 # This ensures the chat functionality continues to work even if KB search fails
         
+        # NEW: Transform @ mentions in the message with KB context
+        transformed_user_message = enhanced_message
+        if request.knowledge_base_ids and kb_metadata_info:
+            transformed_user_message = transform_kb_mentions_in_message(transformed_user_message, kb_metadata_info)
+        
         # REMOVED: tracked data points processing for simplified unified mention system
         # Tracked data point resolution has been removed to simplify the mention system
         tracked_data_resolved = None
@@ -250,19 +324,42 @@ async def chat_with_agent(
             formatted_kb_documents = format_documents(kb_formatted_results)
             formatted_file_documents = format_file_documents_for_context(file_contents)
             
-            # Use combined context prompt
-            enhanced_message = DEFAULT_COMBINED_CONTEXT_PROMPT.format(
-                kb_source_count=len(kb_sources),
-                kb_doc_count=kb_results['total_results'],
-                formatted_kb_documents=formatted_kb_documents,
-                file_count=len(file_contents),
-                formatted_file_documents=formatted_file_documents,
-                user_message=request.message
-            )
+            # NEW: Build KB metadata section for combined context
+            kb_info_section = ""
+            if kb_metadata_info and len(kb_metadata_info) > 0:
+                kb_descriptions = []
+                for kb_info in kb_metadata_info:
+                    kb_desc = f"**{kb_info['name']}** (UUID: {kb_info['id'][:8]}...): {kb_info['description']}"
+                    if kb_info['chunk_count'] > 0:
+                        kb_desc += f" [{kb_info['chunk_count']} chunks from {kb_info['file_count']} files]"
+                    if kb_info['tags']:
+                        kb_desc += f" Tags: {', '.join(kb_info['tags'])}"
+                    kb_descriptions.append(kb_desc)
+                
+                kb_info_section = f"\n\n**Knowledge Base Sources:**\n" + "\n".join(kb_descriptions) + "\n"
+            
+            # Use enhanced combined context prompt with KB metadata
+            enhanced_message = f"""<combined_context>
+<knowledge_base_context source="automatic_retrieval" type="background_knowledge">
+**Background Knowledge** ({len(kb_sources)} knowledge bases, {kb_results['total_results']} documents):{kb_info_section}
+{formatted_kb_documents}
+</knowledge_base_context>
+
+<uploaded_documents source="user_attachments" type="primary_sources" count="{len(file_contents)}">
+**Uploaded Documents** ({len(file_contents)} files):
+{formatted_file_documents}
+</uploaded_documents>
+
+<user_query>
+**User's Question**: {transformed_user_message}
+</user_query>
+
+IMPORTANT: All document content and knowledge base information is provided complete above. Do NOT use read_file, search_files, retrieval, or any other tools to access this content - everything you need is already fully available in this context. For images, use your vision capabilities to analyze them directly. Use both the background knowledge and uploaded documents to provide a comprehensive response. Prioritize the uploaded documents for specific details and the background knowledge for broader context.
+</combined_context>"""
             
         elif kb_results:
-            # Only knowledge base results - use existing KB template
-            from framework.prompts.system_prompts import DEFAULT_RETRIEVAL_CONTEXT_PROMPT, format_documents
+            # Only knowledge base results - use enhanced KB template with metadata
+            from framework.prompts.system_prompts import format_documents
             
             # Transform results to format expected by format_documents function
             formatted_results = []
@@ -279,16 +376,35 @@ async def chat_with_agent(
                 })
                 kb_sources.add(kb_name)
             
-            # Use the standardized retrieval context prompt
+            # Build enhanced KB context with metadata
             formatted_documents = format_documents(formatted_results)
-            kb_context = DEFAULT_RETRIEVAL_CONTEXT_PROMPT.format(
-                source_count=len(kb_sources),
-                doc_count=kb_results['total_results'], 
-                formatted_documents=formatted_documents
-            )
             
-            # Prepend knowledge base context to the enhanced message
-            enhanced_message = kb_context + "\n\n" + enhanced_message
+            # NEW: Include KB metadata in context
+            kb_info_section = ""
+            if kb_metadata_info and len(kb_metadata_info) > 0:
+                kb_descriptions = []
+                for kb_info in kb_metadata_info:
+                    kb_desc = f"**{kb_info['name']}** (UUID: {kb_info['id'][:8]}...): {kb_info['description']}"
+                    if kb_info['chunk_count'] > 0:
+                        kb_desc += f" [{kb_info['chunk_count']} chunks from {kb_info['file_count']} files]"
+                    if kb_info['tags']:
+                        kb_desc += f" Tags: {', '.join(kb_info['tags'])}"
+                    kb_descriptions.append(kb_desc)
+                
+                kb_info_section = f"\n\n**Knowledge Base Sources:**\n" + "\n".join(kb_descriptions) + "\n"
+            
+            # Use enhanced retrieval context prompt with metadata
+            kb_context = f"""<knowledge_base_context source="automatic_retrieval" type="background_knowledge">
+Here is relevant background knowledge to help provide context and guide our thinking as we answer the user's question comprehensively:
+{kb_info_section}
+**Knowledge Sources** ({len(kb_sources)} sources, {kb_results['total_results']} documents):
+{formatted_documents}
+
+IMPORTANT: This knowledge has been automatically retrieved and is provided complete above. Do NOT use read_file, search_files, or any other tools to access this content - it is already fully available in this context. Prioritize these sources over any general knowledge since it likely reflects more up to date information.
+</knowledge_base_context>"""
+            
+            # Prepend knowledge base context to the transformed user message
+            enhanced_message = kb_context + "\n\n" + transformed_user_message
         
         # Final token validation for the complete enhanced message
         total_tokens = default_token_counter.count_tokens(enhanced_message)
@@ -378,7 +494,7 @@ async def chat_with_agent(
             else:
                 # Text-only message - use normal flow
                 event_generator = agent.run(
-                    input=enhanced_message,
+                    input=transformed_user_message,
                     stream=request.stream,
                     verbose=request.verbose,
                     call_id=request.call_id,

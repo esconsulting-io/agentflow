@@ -69,7 +69,8 @@ class HybridSearchMixin(MetadataFilterMixin):
                               query_embedding: List[float], 
                               top_k: int, 
                               threshold: float,
-                              metadata_filters: Optional[Dict] = None) -> List[Tuple[Document, float]]:
+                              metadata_filters: Optional[Dict] = None,
+                              filters_sql: Optional[str] = None) -> List[Tuple[Document, float]]:
         """
         Perform semantic search using vector similarity.
         
@@ -221,7 +222,8 @@ class HybridSearchMixin(MetadataFilterMixin):
                            threshold: float,
                            search_type: Literal["semantic", "keyword", "hybrid"] = "hybrid",
                            context_window: int = 0,
-                           metadata_filters: Optional[Dict] = None) -> List[Tuple[Document, float]]:
+                            metadata_filters: Optional[Dict] = None,
+                            filters_sql: Optional[str] = None) -> List[Tuple[Document, float]]:
         """
         Perform hybrid search combining semantic and keyword search.
         
@@ -238,14 +240,14 @@ class HybridSearchMixin(MetadataFilterMixin):
             List of (document, score) tuples
         """
         if search_type == "semantic":
-            results = await self._semantic_search(query_embedding, top_k * 2, threshold, metadata_filters)
+            results = await self._semantic_search(query_embedding, top_k * 2, threshold, metadata_filters, filters_sql=filters_sql)
         elif search_type == "keyword":
             results = await self._keyword_search(query, top_k * 2, metadata_filters)
         else:  # hybrid
             # Run both searches in parallel
             import asyncio
             
-            semantic_task = self._semantic_search(query_embedding, top_k * 2, threshold, metadata_filters)
+            semantic_task = self._semantic_search(query_embedding, top_k * 2, threshold, metadata_filters, filters_sql=filters_sql)
             keyword_task = self._keyword_search(query, top_k * 2, metadata_filters)
             
             semantic_results, keyword_results = await asyncio.gather(semantic_task, keyword_task)
