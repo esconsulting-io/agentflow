@@ -20,15 +20,23 @@ from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 
-# Global DuckDB connection (in-memory)
+# Global DuckDB connection (in-memory) with thread safety
+import threading
 _duckdb_connection = None
+_connection_lock = threading.Lock()
 
 def get_duckdb_connection():
-    """Get or create global DuckDB connection."""
+    """Get or create global DuckDB connection in a thread-safe manner."""
     global _duckdb_connection
+    
+    # Double-checked locking pattern for thread safety
     if _duckdb_connection is None:
-        _duckdb_connection = duckdb.connect(':memory:')
-        logger.info("Created new DuckDB in-memory connection")
+        with _connection_lock:
+            # Check again after acquiring lock to prevent race condition
+            if _duckdb_connection is None:
+                _duckdb_connection = duckdb.connect(':memory:')
+                logger.info("Created new DuckDB in-memory connection")
+    
     return _duckdb_connection
 
 

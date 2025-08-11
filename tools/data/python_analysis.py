@@ -69,18 +69,66 @@ def python_analysis(
         ... ''', table_name="data_1", output_file="histogram.png")
     """
     try:
-        # Validate code safety (basic checks)
-        dangerous_keywords = ['import os', 'import sys', 'exec(', 'eval(', '__import__', 'open(']
-        code_lower = code.lower()
+        # Enhanced security validation with comprehensive checks
+        import re
         
-        for keyword in dangerous_keywords:
-            if keyword in code_lower and keyword not in ['import pandas', 'import numpy', 'import matplotlib', 'import seaborn', 'import plotly']:
-                return {
-                    "status": "error",
-                    "message": f"Potentially unsafe code detected: '{keyword}'. Only safe data analysis libraries are allowed.",
-                    "output": "",
-                    "result": None
-                }
+        # Remove comments and strings to avoid false positives
+        code_clean = re.sub(r'#.*?$', '', code, flags=re.MULTILINE)  # Remove comments
+        code_clean = re.sub(r'(["\']).*?\1', '', code_clean)  # Remove string literals
+        code_clean = code_clean.lower()
+        
+        # Comprehensive dangerous patterns - using regex for better detection
+        dangerous_patterns = [
+            r'\bimport\s+os\b',
+            r'\bimport\s+sys\b', 
+            r'\bimport\s+subprocess\b',
+            r'\bfrom\s+os\b',
+            r'\bfrom\s+sys\b',
+            r'\bfrom\s+subprocess\b',
+            r'\bexec\s*\(',
+            r'\beval\s*\(',
+            r'\b__import__\s*\(',
+            r'\bopen\s*\(',
+            r'\bfile\s*\(',
+            r'\bgetattr\s*\(',
+            r'\bsetattr\s*\(',
+            r'\bdelattr\s*\(',
+            r'\b__builtins__\b',
+            r'\b__globals__\b',
+            r'\b__locals__\b',
+            r'\bcompile\s*\(',
+            r'\bbreakpoint\s*\(',
+            r'\bexit\s*\(',
+            r'\bquit\s*\(',
+        ]
+        
+        # Check for dangerous patterns
+        for pattern in dangerous_patterns:
+            if re.search(pattern, code_clean):
+                # Allow specific safe imports
+                safe_imports = ['import pandas', 'import numpy', 'import matplotlib', 
+                              'import seaborn', 'import plotly', 'import sklearn',
+                              'import scipy', 'from pandas', 'from numpy', 
+                              'from matplotlib', 'from seaborn', 'from plotly',
+                              'from sklearn', 'from scipy']
+                
+                is_safe_import = any(safe_import in code.lower() for safe_import in safe_imports)
+                if not is_safe_import:
+                    return {
+                        "status": "error",
+                        "message": f"Potentially unsafe code detected. Only safe data analysis libraries (pandas, numpy, matplotlib, seaborn, plotly, sklearn, scipy) are allowed.",
+                        "output": "",
+                        "result": None
+                    }
+        
+        # Additional checks for obfuscation attempts
+        if '+' in code and any(keyword in code.lower() for keyword in ['import', 'exec', 'eval', 'open']):
+            return {
+                "status": "error", 
+                "message": "String concatenation with potentially dangerous keywords is not allowed.",
+                "output": "",
+                "result": None
+            }
         
         # Prepare execution environment
         execution_code = _prepare_python_execution_code(code, table_name, output_file)
