@@ -16,8 +16,7 @@ from fastapi import FastAPI, HTTPException, Path
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse as FastAPIStreamingResponse
 
-# Add parent directory to Python path for relative imports
-sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# Removed sys.path manipulation; rely on package-relative imports
 
 # Import core components
 from config.settings import MASTER_AGENT_NAME, GLOBAL_KNOWLEDGE_BASES
@@ -536,6 +535,13 @@ if kb_router:
 if doc_router:
     app.include_router(doc_router)
 
+# System router (new)
+try:
+    from app.endpoints.system import router as system_router
+    app.include_router(system_router)
+except Exception as e:
+    logger.warning(f"Failed to include system router: {e}")
+
 # Include new agent endpoint routers
 if management_router:
     app.include_router(management_router)
@@ -602,72 +608,7 @@ async def root():
         "redoc_url": "/redoc"
     }
 
-@app.get("/agents",
-         tags=["agents"],
-         summary="List All Agents",
-         description="Retrieve a list of all registered AI agents with their capabilities and metadata.",
-         response_description="Array of agent information objects with IDs and status")
-async def list_agents():
-    """
-    List all registered agents with full metadata including IDs.
-    
-    This endpoint returns comprehensive information about all agents currently
-    registered in the AgentFlow system, including their capabilities, configurations,
-    and current status.
-    
-    Returns:
-        List[Dict]: Array of agent information objects containing:
-            - id: Unique agent identifier (UUID)
-            - name: Agent name
-            - description: Agent description
-            - icon: Agent icon URL or identifier
-            - capabilities: Agent capabilities (retrieval, planning, etc.)
-            - tool_count: Number of tools available to the agent
-            - sub_agent_count: Number of sub-agents registered
-            - status: Current agent status
-    """
-    response_agents = []
-    
-    for agent_id, agent in agent_registry.list_all():
-        try:
-            # Use the new to_dict method
-            agent_dict = agent.to_dict()
-            agent_dict["id"] = agent_id  # Add registry-specific info
-            agent_dict["status"] = "active"
-            response_agents.append(agent_dict)
-        except Exception as e:
-            logger.error(f"Error fetching info for agent '{agent.name}': {e}", exc_info=True)
-    
-    logger.info(f"Returning {len(response_agents)} agents via /agents endpoint")
-    return response_agents
-
-@app.post("/agents")
-async def create_agent(
-    agent_request: AgentCreationRequest,
-):
-    """Create a new agent."""
-    try:
-        agent = Agent(
-            name=agent_request.name,
-            description=agent_request.description,
-            icon=agent_request.icon,
-            llm_config=agent_request.llm_config,
-            enable_retrieval=agent_request.enable_retrieval,
-            enable_planning=agent_request.enable_planning,
-            enable_reasoning=agent_request.enable_reasoning,
-            enable_reflection=agent_request.enable_reflection,
-        )
-        
-        agent_id = agent_registry.register(agent)
-        
-        # Use the new to_dict method
-        agent_dict = agent.to_dict()
-        agent_dict["id"] = agent_id
-        agent_dict["status"] = "created"
-        return agent_dict
-    except Exception as e:
-        logger.error(f"Error creating agent: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Failed to create agent: {str(e)}")
+# Removed duplicated system endpoints: /agents, /tools, /system/info, /health (moved to app.endpoints.system)
 
 def format_model_display_name(model_name: str, provider: str) -> str:
     """Format model name for proper display."""
@@ -868,129 +809,7 @@ async def list_all_tools():
         logger.info(f"Returning {len(all_tools)} tools via fallback method")
         return all_tools
 
-@app.get("/system/info")
-async def get_system_info():
-    """Get comprehensive system information."""
-    try:
-        # Get agent registry stats
-        agent_count = len(agent_registry)
-        agents_info = []
-        
-        for agent_id, agent in agent_registry.list_all():
-            try:
-                # Use the new to_dict method for consistent structure
-                agent_dict = agent.to_dict()
-                agent_dict["id"] = agent_id
-                agent_dict["status"] = "active"
-                agents_info.append(agent_dict)
-            except Exception as e:
-                logger.warning(f"Error getting info for agent {agent_id}: {e}")
-        
-        # Get knowledge base stats
-        try:
-            from framework.knowledge.knowledge_base import KnowledgeBase
-            kb_count = len(KnowledgeBase.list())
-        except Exception as e:
-            logger.warning(f"Error getting KB count: {e}")
-            kb_count = 0
-        
-        return {
-            "status": "operational",
-            "version": "2.0.0",
-            "agents": {
-                "count": agent_count,
-                "details": agents_info
-            },
-            "knowledge_bases": {
-                "count": kb_count
-            },
-            "capabilities": {
-                "streaming": True,
-                "event_system": True,
-                "tool_calling": True,
-                "knowledge_retrieval": True,
-                "agent_management": True
-            },
-            "endpoints": {
-                "agents": "/agents",
-                "agent_chat": "/agent/{agent_id}/chat",
-                "agent_run": "/agent/{agent_id}/run",
-                "tools": "/tools",
-                "knowledge_bases": "/knowledge-bases",
-                "system_info": "/system/info"
-            }
-        }
-    except Exception as e:
-        logger.error(f"Error getting system info: {e}", exc_info=True)
-        return {
-            "status": "error",
-            "error": str(e)
-        }
-
-@app.get("/health")
-async def health_check():
-    """Comprehensive health check endpoint."""
-    try:
-        health_status = {
-            "status": "healthy",
-            "timestamp": time.time(),
-            "checks": {}
-        }
-        
-        # Check agent registry
-        try:
-            agent_count = len(agent_registry)
-            health_status["checks"]["agent_registry"] = {
-                "status": "healthy",
-                "agent_count": agent_count
-            }
-        except Exception as e:
-            health_status["checks"]["agent_registry"] = {
-                "status": "unhealthy",
-                "error": str(e)
-            }
-            health_status["status"] = "unhealthy"
-        
-        # Check knowledge bases
-        try:
-            from framework.knowledge.knowledge_base import KnowledgeBase
-            kb_count = len(KnowledgeBase.list())
-            health_status["checks"]["knowledge_bases"] = {
-                "status": "healthy",
-                "kb_count": kb_count
-            }
-        except Exception as e:
-            health_status["checks"]["knowledge_bases"] = {
-                "status": "unhealthy",
-                "error": str(e)
-            }
-            health_status["status"] = "degraded"
-        
-        # Check master agent
-        try:
-            master_agent_id, master_agent = get_master_agent()
-            health_status["checks"]["master_agent"] = {
-                "status": "healthy",
-                "agent_id": master_agent_id,
-                "agent_name": master_agent.name
-            }
-        except Exception as e:
-            health_status["checks"]["master_agent"] = {
-                "status": "unhealthy",
-                "error": str(e)
-            }
-            health_status["status"] = "unhealthy"
-        
-        return health_status
-        
-    except Exception as e:
-        logger.error(f"Error in health check: {e}", exc_info=True)
-        return {
-            "status": "unhealthy",
-            "error": str(e),
-            "timestamp": time.time()
-        }
-
+# Removed duplicated system endpoints: /agents, /tools, /system/info, /health (moved to app.endpoints.system)
 
 # =============================================================================
 # MAIN EXECUTION

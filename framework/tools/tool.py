@@ -355,7 +355,7 @@ class Tool(Executable):
         if provided_schema is not None:
             self.args_schema = provided_schema
         else:
-            # Generate enhanced schema from function signature
+            # Generate schema from a single source of truth
             self.args_schema = self._generate_enhanced_schema()
         
         # Infer content type from return type annotation
@@ -384,48 +384,23 @@ class Tool(Executable):
         except Exception as e:
             logger.warning(f"Failed to generate schema for tool '{self.name}': {e}")
             # Fallback to basic schema generation
-            return self._generate_basic_schema()
+            return None
     
     def _generate_basic_schema(self) -> Optional[Type]:
         """
-        Fallback basic schema generation if enhanced schema fails.
+        Deprecated: Use clean_validation.create_model_from_signature instead to maintain a single source of truth.
         """
         if not self.func:
             return None
-            
         try:
-            sig = inspect.signature(self.func)
-            type_hints = get_type_hints(self.func)
-            
-            fields = {}
-            
-            for param_name, param in sig.parameters.items():
-                # Skip self, cls, *args, and **kwargs parameters
-                if param_name in ('self', 'cls'):
-                    continue
-                if param.kind in (param.VAR_POSITIONAL, param.VAR_KEYWORD):
-                    continue
-                
-                # Get type annotation
-                param_type = type_hints.get(param_name, Any)
-                
-                # Handle default values
-                if param.default == param.empty:
-                    field_info = Field(description=self.param_descriptions.get(param_name, ""))
-                else:
-                    field_info = Field(
-                        default=param.default,
-                        description=self.param_descriptions.get(param_name, "")
-                    )
-                
-                fields[param_name] = (param_type, field_info)
-            
-            # Create the model
-            model_name = f"{self.func.__name__}Schema"
-            return create_model(model_name, **fields)
-        
+            from .clean_validation import create_model_from_signature
+            return create_model_from_signature(
+                func=self.func,
+                func_name=self.func.__name__,
+                param_descriptions=self.param_descriptions
+            )
         except Exception as e:
-            logger.error(f"Failed to generate even basic schema for tool '{self.name}': {e}")
+            logger.error(f"Failed to generate schema via clean_validation for tool '{self.name}': {e}")
             return None
     
     def _setup_retry_config(self) -> Dict[str, Any]:
