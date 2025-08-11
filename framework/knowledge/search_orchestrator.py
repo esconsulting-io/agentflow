@@ -310,7 +310,15 @@ class SearchExecutor:
             search_type=search_type.value,
             context_window=request.neighboring_chunks_count if request.enable_surrounding_chunks else 0,
             metadata_filters=enhanced_filters,
-            filters_sql=filters_sql
+            filters_sql=filters_sql,
+            alpha=request.additional_params.get('alpha'),
+            rrf_k=request.additional_params.get('rrf_k'),
+            freshness_boost=request.additional_params.get('freshness_boost'),
+            freshness_half_life_days=request.additional_params.get('freshness_half_life_days'),
+            title_alpha=request.additional_params.get('title_alpha'),
+            query_title_embedding=request.additional_params.get('query_title_embedding'),
+            field_alphas=request.additional_params.get('field_alphas'),
+            query_field_embeddings=request.additional_params.get('query_field_embeddings')
         )
 
 

@@ -13,10 +13,17 @@ from framework.knowledge.base import Document
 
 @pytest.mark.asyncio
 async def test_rerank_toggle(tmp_path):
+    # Provide a minimal dummy source path to satisfy KB initialization
+    import tempfile, os
+    tmpdir = tempfile.mkdtemp()
+    src_file = os.path.join(tmpdir, "doc.txt")
+    with open(src_file, "w", encoding="utf-8") as f:
+        f.write("alpha beta gamma\n")
+
     kb = KnowledgeBase(
         name="rerank_kb",
         description="KB for rerank toggle",
-        source_paths=[],
+        source_paths=[src_file],
         enable_reranking=False,  # disabled at KB level
     )
     await KnowledgeBase.register(kb, auto_initialize=True)

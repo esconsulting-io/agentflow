@@ -3,8 +3,12 @@ import json
 from typing import Any, Optional, Dict, Union, List
 from enum import Enum
 from pydantic import BaseModel, Field
+from typing import TYPE_CHECKING
 
-from framework.models.core_models import ErrorInfo
+# Avoid importing framework modules at import time to prevent circular imports.
+# Only import ErrorInfo for type checking; import at runtime inside methods.
+if TYPE_CHECKING:  # pragma: no cover
+    from framework.models.core_models import ErrorInfo
 
 # --- Error Recovery Strategies ---
 
@@ -26,8 +30,9 @@ class FrameworkError(Exception):
         self.message = message
         self.details = details or {}
 
-    def to_error_info(self) -> ErrorInfo:
+    def to_error_info(self) -> 'ErrorInfo':
         """Convert exception to ErrorInfo model."""
+        from framework.models.core_models import ErrorInfo  # Local import to avoid circular import
         return ErrorInfo(
             message=self.message,
             type=self.__class__.__name__,
@@ -74,8 +79,9 @@ class ToolError(FrameworkError):
     def __str__(self):
         return f"{type(self).__name__}(Tool: {self.tool_name}): {self.message}"
 
-    def to_error_info(self) -> ErrorInfo:
+    def to_error_info(self) -> 'ErrorInfo':
         """Convert exception to ErrorInfo model."""
+        from framework.models.core_models import ErrorInfo  # Local import to avoid circular import
         return ErrorInfo(
             message=self.message,
             type=self.__class__.__name__,

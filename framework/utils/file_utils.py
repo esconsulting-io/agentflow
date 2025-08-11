@@ -211,6 +211,25 @@ async def save_uploaded_files(files: List[UploadFile], kb_name: str) -> List[str
     return saved_files
 
 
+async def save_temp_file(content: bytes, suffix: str = "", prefix: str = "kb_") -> str:
+    """Create and save a temporary file, returning its path.
+    This helper is used by tests that expect a function to materialize temp files.
+    """
+    import tempfile
+    fd, path = tempfile.mkstemp(suffix=suffix, prefix=prefix)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(content)
+    except Exception:
+        # Ensure descriptor closed on error
+        try:
+            os.close(fd)
+        except Exception:
+            pass
+        raise
+    return path
+
+
 def determine_source_type(file_paths: List[str]) -> str:
     """Determine the appropriate source type based on file extensions."""
     extensions = [Path(path).suffix.lower() for path in file_paths]

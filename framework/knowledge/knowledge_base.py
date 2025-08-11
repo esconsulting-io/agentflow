@@ -196,6 +196,17 @@ class KnowledgeBase:
         # Vector database configuration
         self.vector_db_type = vector_db_type
         self.collection_name = collection_name or name
+        # Multi-vector configuration
+        self.enable_multi_vector: bool = bool(kwargs.get("enable_multi_vector", False))
+        # field weights like {"title": 0.3, "section_title": 0.1, "summary": 0.2}
+        self.multi_vector_weights: Dict[str, float] = kwargs.get("multi_vector_weights", {"title": 0.3, "body": 0.7})
+        # fields to embed in addition to body
+        self.multi_vector_fields: List[str] = kwargs.get("multi_vector_fields", ["title", "section_title", "summary", "description"])  # user or LLM-generated
+        # If PGVector is in use, pass fields to VDB so it can create columns
+        # Retrieval presets and KB-level defaults
+        self.retrieval_preset: Optional[str] = kwargs.get("retrieval_preset")
+        self.default_title_alpha: Optional[float] = kwargs.get("default_title_alpha")
+        self.default_field_alphas: Dict[str, float] = kwargs.get("default_field_alphas", {})
         
         # Advanced features (initialization time)
         self.enable_reranking = enable_reranking
@@ -296,7 +307,7 @@ class KnowledgeBase:
             return ChromaVectorDB(path=path, collection_name=self.collection_name, embedder=self.embedder)
         elif self.vector_db_type == "pgvector":
             # Provide kb_id to partition logically; embedding_dim left None (pgvector handles dynamic)
-            return PGVectorVectorDB(kb_id=self.id)
+            return PGVectorVectorDB(kb_id=self.id, additional_vector_fields=self.multi_vector_fields)
         else:
             raise ValueError(f"Unsupported vector DB type: {self.vector_db_type}")
 
@@ -462,9 +473,11 @@ class KnowledgeBase:
             return
         
         try:
-            await self.build_or_load()
+            # If no sources are provided, skip build/load but still initialize orchestrator
+            if self.source_paths:
+                await self.build_or_load()
             
-            # Initialize search orchestrator
+            # Initialize search orchestrator regardless of build status
             self._search_orchestrator = SearchOrchestrator(self)
             
             self._initialized = True
@@ -495,7 +508,30 @@ class KnowledgeBase:
                 
                 contents = [doc.content for doc in final_docs]
                 embeddings = await self.embedder.embed_documents(contents)
-                await self.vector_db.add_documents(final_docs, embeddings)
+                title_embeddings = None
+                additional_field_embeddings: Dict[str, List[List[float]]] = {}
+                if self.enable_multi_vector:
+                    titles = []
+                    for d in final_docs:
+                        t = d.metadata.get("title") or d.metadata.get("section_title") or ""
+                        titles.append(t)
+                    try:
+                        title_embeddings = await self.embedder.embed_documents(titles)
+                    except Exception:
+                        title_embeddings = None
+
+                    # Generic fields
+                    for field in self.multi_vector_fields:
+                        if field in ("title", "section_title"):
+                            continue
+                        values = [d.metadata.get(field, "") for d in final_docs]
+                        try:
+                            field_embs = await self.embedder.embed_documents(values)
+                            additional_field_embeddings[field] = field_embs
+                        except Exception:
+                            continue
+
+                await self.vector_db.add_documents(final_docs, embeddings, title_embeddings=title_embeddings, additional_field_embeddings=additional_field_embeddings or None)
                 await self.vector_db.save(self.cache_path)
                 logger.info(f"Knowledge base '{self.name}' built and cached successfully.")
 
@@ -603,6 +639,12 @@ class KnowledgeBase:
         filters_sql: Optional[str] = None,
         rerank: Optional[bool] = None,
         reranker_model: Optional[str] = None,
+        alpha: Optional[float] = None,
+        rrf_k: Optional[int] = None,
+        freshness_boost: Optional[bool] = None,
+        freshness_half_life_days: Optional[float] = None,
+        title_alpha: Optional[float] = None,
+        field_alphas: Optional[Dict[str, float]] = None,
         **kwargs
     ) -> List[Document]:
         """
@@ -671,6 +713,13 @@ class KnowledgeBase:
                 **({"filters_sql": filters_sql} if filters_sql is not None else {}),
                 **({"rerank": rerank} if rerank is not None else {}),
                 **({"reranker_model": reranker_model} if reranker_model is not None else {}),
+                **({"alpha": alpha} if alpha is not None else {}),
+                **({"rrf_k": rrf_k} if rrf_k is not None else {}),
+                **({"freshness_boost": freshness_boost} if freshness_boost is not None else {}),
+                **({"freshness_half_life_days": freshness_half_life_days} if freshness_half_life_days is not None else {}),
+                # Apply KB-level defaults if not provided
+                **({"title_alpha": title_alpha if title_alpha is not None else self.default_title_alpha} if (title_alpha is not None or self.default_title_alpha is not None) else {}),
+                **({"field_alphas": field_alphas if field_alphas is not None else (self.default_field_alphas or None)} if (field_alphas is not None or self.default_field_alphas) else {}),
             }
         )
         
@@ -678,6 +727,9 @@ class KnowledgeBase:
         if not self._search_orchestrator:
             # Fallback: initialize if not already done
             await self.initialize()
+        # Ensure orchestrator exists even if KB was pre-initialized without it
+        if not self._search_orchestrator:
+            self._search_orchestrator = SearchOrchestrator(self)
         
         response = await self._search_orchestrator.search(request)
         return response.results
@@ -883,9 +935,9 @@ class KnowledgeBase:
             "search_type": self.search_type.value,
             "top_k": self.top_k,
             "similarity_threshold": self.similarity_threshold,
+            "vector_db_type": self.vector_db_type,
             # Source configuration at top level
             "source_type": self.source_type,
-            "vector_db_type": self.vector_db_type,
             "chunk_size": self.chunk_size,
             "chunk_overlap": self.chunk_overlap,
             # Capabilities for frontend
@@ -897,9 +949,19 @@ class KnowledgeBase:
                     "query_expansion": True,
                     "hyde": True,
                     "surrounding_chunks": True,
-                    "llm_metadata_enrichment": self.enable_llm_enrichment
+                    "llm_metadata_enrichment": self.enable_llm_enrichment,
+                    "multi_vector": bool(getattr(self, 'enable_multi_vector', False))
                 }
             },
+            # Multi-vector configuration for UI forms
+            "multi_vector": {
+                "enabled": bool(getattr(self, 'enable_multi_vector', False)),
+                "fields": list(getattr(self, 'multi_vector_fields', [])),
+                "default_title_alpha": getattr(self, 'default_title_alpha', None),
+                "default_field_alphas": getattr(self, 'default_field_alphas', {}),
+            },
+            # Preset if set
+            "retrieval_preset": getattr(self, 'retrieval_preset', None),
         }
     
     def __str__(self) -> str:

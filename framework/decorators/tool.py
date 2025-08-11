@@ -31,7 +31,7 @@ Usage:
 
 import inspect
 import ast
-from typing import Any, Dict, List, Optional, Callable, Type, TypeVar, Union, overload
+from typing import Any, Dict, List, Optional, Callable, Type, TypeVar, Union, overload, get_type_hints
 
 try:
     from typing import ParamSpec
@@ -62,6 +62,53 @@ class ToolExample(BaseModel):
 
 
 # === Enhanced Helper Functions ===
+
+def _map_return_annotation_to_openai_type(annotation: Any) -> Optional[str]:
+    """
+    Map a Python return annotation to an OpenAI-friendly JSON Schema base type string.
+    Returns None if the annotation is missing or cannot be determined.
+    """
+    try:
+        if annotation in (inspect.Signature.empty, None):
+            return None
+
+        type_map = {
+            str: "string",
+            int: "integer",
+            float: "number",
+            bool: "boolean",
+            list: "array",
+            dict: "object",
+        }
+
+        if annotation in type_map:
+            return type_map[annotation]
+
+        origin = getattr(annotation, "__origin__", None)
+        args = getattr(annotation, "__args__", ())
+
+        # Handle Optional/Union
+        if origin is Union:
+            non_none = [a for a in args if a is not type(None)]  # noqa: E721
+            if len(non_none) == 1:
+                return _map_return_annotation_to_openai_type(non_none[0])
+            # Fallback for complex unions
+            return "string"
+
+        # Common containers
+        if origin in (list, tuple, set):
+            return "array"
+        if origin is dict:
+            return "object"
+
+        # Classes and custom types
+        if hasattr(annotation, "__name__"):
+            return annotation.__name__
+
+        # Fallback to string form
+        return str(annotation)
+    except Exception:
+        return None
 
 def extract_param_descriptions(docstring: str) -> Dict[str, str]:
     """
@@ -418,6 +465,30 @@ def tool(
                 func_description = docstring.split('\n')[0].strip()
         else:
             func_description = f"Tool: {func_name}"
+
+        # If docstring lacks an explicit returns section, append return type to description when available
+        try:
+            parsed_for_returns = docstring_parser.parse(docstring) if docstring else None
+            has_returns_in_doc = bool(getattr(parsed_for_returns, "returns", None))
+        except Exception:
+            # Fallback: basic substring check
+            has_returns_in_doc = "Returns:" in docstring
+
+        if not has_returns_in_doc:
+            # Determine return annotation
+            return_annotation = None
+            try:
+                hints = get_type_hints(func)
+                return_annotation = hints.get("return", inspect.signature(func).return_annotation)
+            except Exception:
+                try:
+                    return_annotation = inspect.signature(func).return_annotation
+                except Exception:
+                    return_annotation = None
+
+            return_type_str = _map_return_annotation_to_openai_type(return_annotation)
+            if return_type_str:
+                func_description = f"{func_description}\n\nReturns:\n- type: {return_type_str}"
         
         # Extract parameter descriptions and examples from docstring
         param_descriptions = extract_param_descriptions(docstring)

@@ -8,6 +8,7 @@ from pathlib import Path
 import logging
 
 from framework.decorators import tool
+from typing import Literal
 from framework.attachments import get_attachment_content
 from framework.services import ServiceRegistry
 
@@ -150,7 +151,7 @@ async def read_file(path: str, max_lines: int = 0) -> str:
     tags=["file", "filesystem", "list", "directory", "attachment"],
     group="File Operations"
 )
-async def list_files(directory: str, pattern: str = "*") -> str:
+async def list_files(directory: str, pattern: Literal["*", "*.txt", "*.csv", "*.json", "*.md", "*.pdf", "*.docx", "*.xlsx"] = "*") -> str:
     """List files in a directory.
     
     Args:

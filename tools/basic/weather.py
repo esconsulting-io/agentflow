@@ -3,7 +3,7 @@ import asyncio
 import aiohttp
 import ssl
 from datetime import datetime
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Optional, Literal
 
 from pydantic import BaseModel, Field
 from framework import tool
@@ -34,7 +34,10 @@ class WeatherInput(BaseModel):
         max_retry_time=30.0
     )
 )
-async def get_current_weather(location: str, units: str = "imperial") -> dict:
+async def get_current_weather(
+    location: str,
+    units: Literal["metric", "imperial", "kelvin"] = "imperial"
+) -> dict:
     """
     Get current weather conditions for a location using OpenWeatherMap API.
 
@@ -127,7 +130,10 @@ async def get_current_weather(location: str, units: str = "imperial") -> dict:
         max_retry_time=30.0
     )
 )
-async def get_weather_forecast(location: str, units: str = "metric") -> dict:
+async def get_weather_forecast(
+    location: str,
+    units: Literal["metric", "imperial", "kelvin"] = "metric"
+) -> dict:
     """
     Get 5-day weather forecast with 3-hour intervals for a location using OpenWeatherMap API.
 

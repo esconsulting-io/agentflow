@@ -63,7 +63,7 @@ class ChromaVectorDB(BaseVectorDB, HybridSearchMixin):
         self.path = path
         self.collection_name = collection_name
 
-    async def add_documents(self, documents: List[Document], embeddings: List[List[float]]):
+    async def add_documents(self, documents: List[Document], embeddings: List[List[float]], title_embeddings: Optional[List[List[float]]] = None, additional_field_embeddings: Optional[Dict[str, List[List[float]]]] = None):
         """
         Add documents to both ChromaDB collection and BM25 index.
         
@@ -78,7 +78,7 @@ class ChromaVectorDB(BaseVectorDB, HybridSearchMixin):
         self.collection.add(
             ids=[doc.id for doc in documents],
             documents=[doc.content for doc in documents],
-            metadatas=[doc.metadata for doc in documents],
+            metadatas=[(doc.metadata._to_mapping() if hasattr(doc.metadata, "_to_mapping") else dict(doc.metadata)) for doc in documents],
         )
         
         # Update source document mapping for context expansion
@@ -239,6 +239,8 @@ class ChromaVectorDB(BaseVectorDB, HybridSearchMixin):
             logger.debug(f"Metadata filters: {metadata_filters}")
 
         # Use the shared hybrid search implementation
+        # If DuckDB prefilter provided candidate ids in kwargs, prefer server-side where for Chroma
+        # Note: our current path uses filters_sql primarily; for ids, we'd need a different path.
         return await self.hybrid_search(
             query_embedding=query_embedding,
             query=query or "",
@@ -246,7 +248,12 @@ class ChromaVectorDB(BaseVectorDB, HybridSearchMixin):
             threshold=threshold,
             search_type=search_type,
             context_window=context_window,
-            metadata_filters=metadata_filters
+            metadata_filters=metadata_filters,
+            filters_sql=kwargs.get('filters_sql'),
+            alpha=kwargs.get('alpha'),
+            rrf_k=kwargs.get('rrf_k'),
+            freshness_boost=kwargs.get('freshness_boost'),
+            freshness_half_life_days=kwargs.get('freshness_half_life_days')
         )
 
     async def save(self, path: str):

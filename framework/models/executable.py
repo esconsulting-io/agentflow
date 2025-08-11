@@ -16,7 +16,7 @@ import time
 import asyncio
 from abc import ABC, abstractmethod
 from datetime import datetime
-from typing import Any, Dict, List, Optional, AsyncGenerator, AsyncIterator
+from typing import Any, Dict, List, Optional, AsyncGenerator, AsyncIterator, Union
 from enum import Enum
 
 from .enums import ExecutionType
@@ -217,13 +217,14 @@ class Event:
         cls, 
         call_id: str,
         name: str,
-        role: ExecutionType,
+        role: Union[ExecutionType, str],
         input: Any,
         parent_call_id: Optional[str] = None,
         root_call_id: Optional[str] = None,
         metadata: Optional[EventMetadata] = None
     ) -> "Event":
         """Create a start event with execution context."""
+        role_value = role.value if hasattr(role, "value") else str(role)
         return cls(
             type=EventType.START,
             call_id=call_id,
@@ -231,7 +232,7 @@ class Event:
             root_call_id=root_call_id,
             content={
                 "name": name,
-                "role": role.value,
+                "role": role_value,
                 "input": input
             },
             metadata=metadata

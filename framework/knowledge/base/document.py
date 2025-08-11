@@ -8,6 +8,7 @@ upgrade from the basic text-only Document model.
 
 from typing import Dict, List, Optional, Any, Union, Tuple
 from pydantic import BaseModel, Field, validator
+from pydantic import ConfigDict, model_validator
 from enum import Enum
 from datetime import datetime
 import uuid
@@ -71,6 +72,9 @@ class DocumentMetadata(BaseModel):
     """
     Rich metadata for documents including processing information and provenance.
     """
+    # Pydantic configuration
+    model_config = ConfigDict(extra='allow')
+
     # Source information
     source_file: Optional[str] = Field(None, description="Original file path")
     source_url: Optional[str] = Field(None, description="Original URL if web-sourced")
@@ -96,6 +100,80 @@ class DocumentMetadata(BaseModel):
     
     # Custom metadata
     custom: Dict[str, Any] = Field(default_factory=dict, description="Custom metadata fields")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _capture_extras_into_custom(cls, data: Any) -> Any:
+        """Capture any extra keys into the custom dict before model parsing.
+        Supports constructing from a dict with arbitrary keys (e.g., chunk metadata).
+        """
+        if isinstance(data, dict):
+            known_fields = {
+                "source_file", "source_url", "file_size", "file_hash", "mime_type",
+                "title", "author", "creation_date", "modification_date", "language",
+                "page_count", "word_count", "character_count", "document_type", "quality_score",
+                "custom"
+            }
+            extras = {k: v for k, v in data.items() if k not in known_fields}
+            if extras:
+                custom = dict(data.get("custom", {}))
+                custom.update(extras)
+                # Remove extras from top-level and place into custom
+                for k in extras.keys():
+                    data.pop(k, None)
+                data["custom"] = custom
+        return data
+
+    # Mapping-like helpers to interoperate with legacy dict usages
+    def _to_mapping(self) -> Dict[str, Any]:
+        base: Dict[str, Any] = {}
+        for field_name in (
+            "source_file", "source_url", "file_size", "file_hash", "mime_type",
+            "title", "author", "creation_date", "modification_date", "language",
+            "page_count", "word_count", "character_count", "document_type", "quality_score"
+        ):
+            value = getattr(self, field_name, None)
+            if value is not None:
+                base[field_name] = value
+        # Merge custom last to allow overrides
+        base.update(self.custom or {})
+        return base
+
+    def __getitem__(self, key: str) -> Any:
+        if hasattr(self, key):
+            value = getattr(self, key)
+            if value is not None:
+                return value
+        if key in self.custom:
+            return self.custom[key]
+        raise KeyError(key)
+
+    def get(self, key: str, default: Any = None) -> Any:
+        try:
+            return self[key]
+        except KeyError:
+            return default
+
+    def keys(self):
+        return self._to_mapping().keys()
+
+    def items(self):
+        return self._to_mapping().items()
+
+    def __iter__(self):
+        return iter(self.keys())
+
+    def __contains__(self, key: object) -> bool:
+        if not isinstance(key, str):
+            return False
+        return (hasattr(self, key) and getattr(self, key) is not None) or (key in self.custom)
+
+    def update(self, data: Dict[str, Any]) -> None:
+        for k, v in (data or {}).items():
+            if hasattr(self, k):
+                setattr(self, k, v)
+            else:
+                self.custom[k] = v
 
 
 class ProcessingInfo(BaseModel):

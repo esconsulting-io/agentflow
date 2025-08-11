@@ -1,19 +1,45 @@
 """
 Knowledge Framework Base Classes
 
-This module provides both legacy and enhanced base classes for the knowledge system.
+This module re-exports the enhanced document model types and defines abstract
+bases used across the knowledge system.
 """
 
-# Legacy base classes for backward compatibility
 from abc import ABC, abstractmethod
 from typing import AsyncGenerator, List, Dict, Any, Tuple, Optional
-from pydantic import BaseModel
 
-class Document(BaseModel):
-    """Document class for backward compatibility."""
-    id: str
-    content: str
-    metadata: Dict[str, Any]
+# Re-export the enhanced document model and related types
+from .document import (
+    Document as Document,
+    LayoutElement,
+    ContentType,
+    DocumentMetadata,
+    ProcessingInfo,
+)
+
+# Re-export processing interfaces
+from .processor import (
+    BaseDocumentProcessor,
+    ProcessingResult,
+    ProcessingStage,
+    ProcessingError,
+    CompositeProcessor,
+)
+
+# Re-export chunking interfaces
+from .chunker import (
+    BaseChunker,
+    ChunkingStrategy,
+    ChunkingResult,
+)
+
+# Re-export content extractor interfaces
+from .extractor import (
+    BaseContentExtractor,
+    ContentElement,
+    ExtractionResult,
+    ExtractionQuality,
+)
 
 class BaseKnowledgeSource(ABC):
     @abstractmethod
@@ -34,7 +60,13 @@ class BaseEmbedder(ABC):
 
 class BaseVectorDB(ABC):
     @abstractmethod
-    async def add_documents(self, documents: List[Document], embeddings: List[List[float]]):
+    async def add_documents(
+        self,
+        documents: List[Document],
+        embeddings: List[List[float]],
+        title_embeddings: Optional[List[List[float]]] = None,
+        additional_field_embeddings: Optional[Dict[str, List[List[float]]]] = None,
+    ):
         pass
 
     @abstractmethod
@@ -65,6 +97,22 @@ class BaseQueryRewriter(ABC):
 
 __all__ = [
     "Document",
+    "LayoutElement",
+    "ContentType",
+    "DocumentMetadata",
+    "ProcessingInfo",
+    "BaseDocumentProcessor",
+    "ProcessingResult",
+    "ProcessingStage",
+    "ProcessingError",
+    "CompositeProcessor",
+    "BaseChunker",
+    "ChunkingStrategy",
+    "ChunkingResult",
+    "BaseContentExtractor",
+    "ContentElement",
+    "ExtractionResult",
+    "ExtractionQuality",
     "BaseKnowledgeSource", 
     "BaseEmbedder", 
     "BaseVectorDB", 

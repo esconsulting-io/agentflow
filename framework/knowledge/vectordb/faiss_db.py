@@ -52,7 +52,7 @@ class FaissVectorDB(BaseVectorDB, HybridSearchMixin):
         bm25_path = f"{base_path}.bm25"
         return index_path, doc_map_path, bm25_path
 
-    async def add_documents(self, documents: List[Document], embeddings: List[List[float]]):
+    async def add_documents(self, documents: List[Document], embeddings: List[List[float]], title_embeddings: Optional[List[List[float]]] = None, additional_field_embeddings: Optional[Dict[str, List[List[float]]]] = None):
         """
         Add documents to both FAISS index and BM25 index.
         
@@ -84,6 +84,25 @@ class FaissVectorDB(BaseVectorDB, HybridSearchMixin):
 
         # Add to FAISS index
         self.index.add_with_ids(embedding_array, faiss_ids)
+
+        # Optional: store title embeddings in a parallel index if provided
+        if title_embeddings is not None:
+            if not hasattr(self, 'title_index') or self.title_index is None:
+                self.title_index = faiss.IndexIDMap(faiss.IndexFlatL2(len(title_embeddings[0])))
+            title_array = np.array(title_embeddings, dtype=np.float32)
+            self.title_index.add_with_ids(title_array, faiss_ids)
+
+        # Generic additional per-field indices
+        if additional_field_embeddings:
+            if not hasattr(self, 'field_indices'):
+                self.field_indices = {}
+            for field_name, field_embs in additional_field_embeddings.items():
+                if not field_embs:
+                    continue
+                if field_name not in self.field_indices or self.field_indices[field_name] is None:
+                    self.field_indices[field_name] = faiss.IndexIDMap(faiss.IndexFlatL2(len(field_embs[0])))
+                field_array = np.array(field_embs, dtype=np.float32)
+                self.field_indices[field_name].add_with_ids(field_array, faiss_ids)
 
         # Update document mappings
         for i, doc in enumerate(documents):
@@ -197,7 +216,7 @@ class FaissVectorDB(BaseVectorDB, HybridSearchMixin):
     async def search(
         self, query_embedding: List[float], top_k: int, threshold: float, query: Optional[str] = None,
         search_type: Literal["semantic", "keyword", "hybrid"] = "semantic", 
-        context_window: int = 0, metadata_filters: Optional[Dict] = None
+        context_window: int = 0, metadata_filters: Optional[Dict] = None, **kwargs
     ) -> List[Tuple[Document, float]]:
         """
         Search the FAISS database using the shared hybrid search implementation.
@@ -226,8 +245,21 @@ class FaissVectorDB(BaseVectorDB, HybridSearchMixin):
             threshold=threshold,
             search_type=search_type,
             context_window=context_window,
-            metadata_filters=metadata_filters
+            metadata_filters=metadata_filters,
+            filters_sql=kwargs.get('filters_sql'),
+            alpha=kwargs.get('alpha'),
+            rrf_k=kwargs.get('rrf_k'),
+            freshness_boost=kwargs.get('freshness_boost'),
+            freshness_half_life_days=kwargs.get('freshness_half_life_days'),
+            title_alpha=kwargs.get('title_alpha'),
+            query_title_embedding=kwargs.get('query_title_embedding'),
+            field_alphas=kwargs.get('field_alphas'),
+            query_field_embeddings=kwargs.get('query_field_embeddings')
         )
+
+    # Compatibility for legacy tests expecting a tokenizer helper
+    def _tokenize_text(self, text: str) -> List[str]:
+        return self.tokenizer.tokenize(text)
 
     async def save(self, path: str):
         """

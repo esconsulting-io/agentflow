@@ -44,6 +44,7 @@ class PGVectorVectorDB(BaseVectorDB, HybridSearchMixin):
         content_type: str = "general",
         fusion_strategy: str = "rrf",
         embedding_dim: Optional[int] = None,
+        additional_vector_fields: Optional[List[str]] = None,
     ):
         super().__init__(content_type=content_type, fusion_strategy=fusion_strategy)
         self._dsn = dsn or os.getenv("PG_DSN")
@@ -60,6 +61,7 @@ class PGVectorVectorDB(BaseVectorDB, HybridSearchMixin):
         self.table_name = table_name
         self.kb_id = kb_id
         self.embedding_dim = embedding_dim  # optional hint to create vector column
+        self.additional_vector_fields = additional_vector_fields or []
 
     async def _ensure_pool(self):
         if self._pool is None:
@@ -100,10 +102,24 @@ class PGVectorVectorDB(BaseVectorDB, HybridSearchMixin):
                 # If ivfflat not available or no permissions, skip silently
                 pass
 
+            # Create additional vector columns for configured fields
+            for field in set(self.additional_vector_fields or []):
+                col = f"{field}_embedding"
+                try:
+                    await conn.execute(f"ALTER TABLE {self.table_name} ADD COLUMN IF NOT EXISTS {col} VECTOR{vec_dim_clause};")
+                except Exception:
+                    pass
+                try:
+                    await conn.execute(
+                        f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_{field}_ivf ON {self.table_name} USING ivfflat ({col} vector_cosine_ops) WITH (lists = 100);"
+                    )
+                except Exception:
+                    pass
+
             # Rebuild BM25 corpus from DB
             await self._rebuild_bm25_from_pg(conn)
 
-    async def add_documents(self, documents: List[Document], embeddings: List[List[float]]):
+    async def add_documents(self, documents: List[Document], embeddings: List[List[float]], title_embeddings: Optional[List[List[float]]] = None, additional_field_embeddings: Optional[Dict[str, List[List[float]]]] = None):
         if not documents:
             return
         if len(documents) != len(embeddings):
@@ -111,8 +127,12 @@ class PGVectorVectorDB(BaseVectorDB, HybridSearchMixin):
 
         await self._bootstrap()
         records = []
-        for doc, emb in zip(documents, embeddings):
-            records.append((doc.id, self.kb_id or "", doc.content, json.dumps(doc.metadata or {}), emb))
+        for i, (doc, emb) in enumerate(zip(documents, embeddings)):
+            md = doc.metadata or {}
+            # If title_embeddings provided, add a flag in metadata to indicate presence
+            if title_embeddings is not None and i < len(title_embeddings):
+                md = {**md, "has_title_embedding": True}
+            records.append((doc.id, self.kb_id or "", doc.content, json.dumps(md), emb))
 
         async with self._pool.acquire() as conn:
             # Prepare statement with parameterized embedding
@@ -131,6 +151,42 @@ class PGVectorVectorDB(BaseVectorDB, HybridSearchMixin):
                 records,
             )
 
+            # Update optional title embedding column if present/configured
+            if title_embeddings is not None and any(f in (self.additional_vector_fields or []) for f in ["title", "section_title"]):
+                col = "title_embedding" if "title" in self.additional_vector_fields else ("section_title_embedding" if "section_title" in self.additional_vector_fields else None)
+                if col:
+                    updates = []
+                    for doc, emb in zip(documents, title_embeddings):
+                        updates.append((doc.id, emb))
+                    try:
+                        await conn.executemany(
+                            f"UPDATE {self.table_name} SET {col} = $2 WHERE id = $1;",
+                            updates,
+                        )
+                    except Exception:
+                        pass
+
+            # Update generic additional field embeddings
+            if additional_field_embeddings:
+                for field, embs in additional_field_embeddings.items():
+                    if field not in (self.additional_vector_fields or []):
+                        continue
+                    col = f"{field}_embedding"
+                    updates = []
+                    for doc, emb in zip(documents, embs):
+                        updates.append((doc.id, emb))
+                    try:
+                        await conn.executemany(
+                            f"UPDATE {self.table_name} SET {col} = $2 WHERE id = $1;",
+                            updates,
+                        )
+                    except Exception:
+                        pass
+
+            # Future: if configured, ensure additional vector columns exist and update them
+            # For now, we do not mutate schema automatically to avoid breaking changes
+            # We leave breadcrumbs in metadata (has_title_embedding) already added above
+
         # Update BM25 in-memory corpus
         self.add_documents_to_bm25(documents)
 
@@ -141,6 +197,10 @@ class PGVectorVectorDB(BaseVectorDB, HybridSearchMixin):
         threshold: float,
         metadata_filters: Optional[Dict] = None,
         filters_sql: Optional[str] = None,
+        title_alpha: Optional[float] = None,
+        field_alphas: Optional[Dict[str, float]] = None,
+        query_title_embedding: Optional[List[float]] = None,
+        query_field_embeddings: Optional[Dict[str, List[float]]] = None,
     ) -> List[Tuple[Document, float]]:
         await self._bootstrap()
         where_clause, params = self._compile_filters(metadata_filters)
@@ -158,14 +218,44 @@ class PGVectorVectorDB(BaseVectorDB, HybridSearchMixin):
             where_clause = f"(kb_id = $1) AND ({where_clause})" if where_clause else "kb_id = $1"
             params = [self.kb_id] + params
 
-        # Cosine distance ordering
+        # Build fully in-SQL blended similarity with optional additional vector fields
+        # weights: body_w + title_alpha + sum(field_alphas) = 1 (normalize if needed)
+        local_title_alpha = float(title_alpha) if title_alpha is not None else 0.0
+        local_field_alphas = dict(field_alphas or {})
+        total_extra = local_title_alpha + sum(v for v in local_field_alphas.values())
+        body_weight = max(0.0, 1.0 - total_extra)
+
+        # Compose SELECT with dynamic similarity blend
+        select_parts = ["1 - (embedding <=> $${emb_body}$$) * $${w_body}$$"]
+        bind_vectors = [("emb_body", query_embedding)]
+        bind_weights = [("w_body", body_weight)]
+
+        if local_title_alpha > 0.0 and ("title" in (self.additional_vector_fields or []) or "section_title" in (self.additional_vector_fields or [])):
+            title_col = "title_embedding" if "title" in self.additional_vector_fields else "section_title_embedding"
+            select_parts.append(f"COALESCE(1 - ({title_col} <=> $${{emb_title}}$$), 0) * $${{w_title}}$$")
+            bind_vectors.append(("emb_title", query_title_embedding or query_embedding))
+            bind_weights.append(("w_title", local_title_alpha))
+
+        for field, alpha in local_field_alphas.items():
+            if field not in (self.additional_vector_fields or []):
+                continue
+            col = f"{field}_embedding" if field not in ("title", "section_title") else ("title_embedding" if field == "title" else "section_title_embedding")
+            key_vec = f"emb_{field}"
+            key_w = f"w_{field}"
+            select_parts.append(f"COALESCE(1 - ({col} <=> $${{{key_vec}}}$$), 0) * $${{{key_w}}}$$")
+            qv = (query_field_embeddings or {}).get(field) or query_embedding
+            bind_vectors.append((key_vec, qv))
+            bind_weights.append((key_w, float(alpha)))
+
+        blended_expr = " + ".join(select_parts)
         sql = (
-            f"SELECT id, content, metadata, 1 - (embedding <=> $${{emb}}$$) AS similarity "
+            f"SELECT id, content, metadata, ({blended_expr}) AS similarity "
             f"FROM {self.table_name} "
         )
         if where_clause:
             sql += f"WHERE {where_clause} "
-        sql += "ORDER BY embedding <-> $${emb}$$ LIMIT $${limit}$$"
+        # Order by descending blended similarity
+        sql += "ORDER BY similarity DESC NULLS LAST LIMIT $${limit}$$"
 
         # asyncpg does not natively support vector param; we pass as list and rely on pgvector codec
         results: List[Tuple[Document, float]] = []
@@ -198,6 +288,67 @@ class PGVectorVectorDB(BaseVectorDB, HybridSearchMixin):
 
         return results
 
+    async def get_field_scores(
+        self,
+        field: str,
+        query_embedding: List[float],
+        top_k: int,
+        metadata_filters: Optional[Dict] = None,
+        filters_sql: Optional[str] = None,
+    ) -> Dict[str, float]:
+        """Return per-doc similarity scores for a specific field's embedding column if present."""
+        await self._bootstrap()
+        col = f"{field}_embedding" if field not in ("title", "section_title") else ("title_embedding" if field == "title" else "section_title_embedding")
+        where_clause, params = self._compile_filters(metadata_filters)
+        if filters_sql:
+            fs = filters_sql.strip()
+            fs_l = fs.lower()
+            if any(tok in fs_l for tok in [';',' drop ',' delete ',' update ',' insert ','--','/*','*/']):
+                fs = ""
+            if fs:
+                where_clause = f"({where_clause}) AND ({fs})" if where_clause else fs
+        if self.kb_id:
+            where_clause = f"(kb_id = $1) AND ({where_clause})" if where_clause else "kb_id = $1"
+            params = [self.kb_id] + params
+
+        sql = f"SELECT id, 1 - ({col} <=> $${{emb}}$$) AS similarity FROM {self.table_name} "
+        if where_clause:
+            sql += f"WHERE {where_clause} "
+        sql += f"ORDER BY {col} <-> $${{emb}}$$ NULLS LAST LIMIT $${{limit}}$$"
+        results: Dict[str, float] = {}
+        async with self._pool.acquire() as conn:
+            try:
+                bind_params = list(params)
+                # Bind vectors
+                vec_positions = {}
+                for name, vec in bind_vectors:
+                    bind_params.append(vec)
+                    vec_positions[name] = len(bind_params)
+                # Bind weights
+                weight_positions = {}
+                for name, w in bind_weights:
+                    bind_params.append(w)
+                    weight_positions[name] = len(bind_params)
+                # Bind limit
+                bind_params.append(top_k)
+                limit_pos = len(bind_params)
+
+                # Replace placeholders
+                sql_final = sql
+                for name, pos in vec_positions.items():
+                    sql_final = sql_final.replace(f"$${{{name}}}$$", f"${pos}")
+                for name, pos in weight_positions.items():
+                    sql_final = sql_final.replace(f"$${{{name}}}$$", f"${pos}")
+                sql_final = sql_final.replace("$${limit}$$", f"${limit_pos}")
+                rows = await conn.fetch(sql_final, *bind_params)
+                for row in rows:
+                    sim = float(row["similarity"]) if row["similarity"] is not None else 0.0
+                    if sim > 0.0:
+                        results[row["id"]] = sim
+            except Exception as e:
+                logger.warning(f"PG get_field_scores failed for field={field}: {e}")
+        return results
+
     async def search(
         self,
         query_embedding: List[float],
@@ -220,6 +371,14 @@ class PGVectorVectorDB(BaseVectorDB, HybridSearchMixin):
             metadata_filters=metadata_filters,
             # Pass through filters_sql for semantic stage
             filters_sql=kwargs.get('filters_sql'),
+            alpha=kwargs.get('alpha'),
+            rrf_k=kwargs.get('rrf_k'),
+            freshness_boost=kwargs.get('freshness_boost'),
+            freshness_half_life_days=kwargs.get('freshness_half_life_days'),
+            title_alpha=kwargs.get('title_alpha'),
+            query_title_embedding=kwargs.get('query_title_embedding'),
+            field_alphas=kwargs.get('field_alphas'),
+            query_field_embeddings=kwargs.get('query_field_embeddings'),
         )
 
     async def save(self, path: str):

@@ -6,7 +6,7 @@ Uses @tool decorator for clean tool integration.
 
 import uuid
 import time
-from typing import Optional, List, Dict, Any, AsyncGenerator, Union
+from typing import Optional, List, Dict, Any, AsyncGenerator, Union, Literal
 
 from framework import tool
 from framework.knowledge.knowledge_base import KnowledgeBase
@@ -20,7 +20,7 @@ logger = get_logger()
 async def search_knowledge_bases(
     query: str,
     top_k: int = 5,
-    search_type: str = "hybrid",
+    search_type: Literal["semantic", "keyword", "hybrid"] = "hybrid",
     similarity_threshold: Optional[float] = None,
     enable_query_rewrite: bool = True,
     enable_query_expansion: bool = False,
@@ -32,7 +32,15 @@ async def search_knowledge_bases(
     agent_name: Optional[str] = None,
     filters_sql: Optional[str] = None,
     rerank: Optional[bool] = None,
-    reranker_model: Optional[str] = None
+    reranker_model: Optional[str] = None,
+    # Fusion and scoring knobs
+    alpha: Optional[float] = None,
+    rrf_k: Optional[int] = None,
+    freshness_boost: Optional[bool] = None,
+    freshness_half_life_days: Optional[float] = None,
+    # Multi-vector blending
+    title_alpha: Optional[float] = None,
+    field_alphas: Optional[Dict[str, float]] = None,
 ) -> Dict[str, Any]:
     """
     Shared search function for knowledge bases.
@@ -118,7 +126,15 @@ async def search_knowledge_bases(
                     metadata_filters=metadata_filters,
                     filters_sql=filters_sql,
                     rerank=rerank,
-                    reranker_model=reranker_model
+                    reranker_model=reranker_model,
+                    # Fusion and freshness
+                    alpha=alpha,
+                    rrf_k=rrf_k,
+                    freshness_boost=freshness_boost,
+                    freshness_half_life_days=freshness_half_life_days,
+                    # Multi-vector blending
+                    title_alpha=title_alpha,
+                    field_alphas=field_alphas,
                 )
                 if search_results:
                     all_documents.extend(search_results)
@@ -270,7 +286,7 @@ async def retrieval(
     conversation_history: Optional[List[Dict[str, Any]]] = None,
     agent_name: Optional[str] = None,
     top_k: int = 5,
-    search_type: str = "hybrid",  # Default to hybrid for best results
+    search_type: Literal["semantic", "keyword", "hybrid"] = "hybrid",  # Default to hybrid
     similarity_threshold: Optional[float] = None,
     enable_query_rewrite: bool = True,  # Enable LLM query enhancement by default
     enable_query_expansion: bool = False,  # Enable query expansion by default  

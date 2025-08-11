@@ -36,7 +36,7 @@ class ContentElement(BaseModel):
     binary_data: Optional[bytes] = Field(None, description="Binary data for images/files")
     
     # Quality and confidence
-    quality: ExtractionQuality = Field(description="Quality assessment of extraction")
+    quality: ExtractionQuality = Field(default=ExtractionQuality.LOW, description="Quality assessment of extraction")
     confidence_score: float = Field(ge=0.0, le=1.0, description="Confidence in extraction quality")
     
     # Metadata

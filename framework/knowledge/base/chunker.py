@@ -164,6 +164,8 @@ class BaseChunker(ABC):
         chunk_metadata = parent_doc.metadata.copy(deep=True)
         chunk_metadata.custom['chunk_index'] = chunk_index
         chunk_metadata.custom['total_chunks'] = chunk_metadata.custom.get('total_chunks', 1)
+        # Preserve chunking strategy for downstream consumers/tests
+        chunk_metadata.custom['chunk_strategy'] = self.strategy.value
         chunk_metadata.word_count = len(content.split())
         chunk_metadata.character_count = len(content)
         

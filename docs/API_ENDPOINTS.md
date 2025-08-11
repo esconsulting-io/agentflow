@@ -162,7 +162,21 @@ POST   /agent/{agent_id}/kb/{kb_id}/search               # Search agent KB
   "enable_surrounding_chunks": false,  // Include neighboring chunks
   "neighboring_chunks_count": 0,       // Number of neighboring chunks
   "metadata_filters": {},              // Optional metadata filters (supports $and/$or/$not, ranges, $in)
-  "filters_sql": "metadata->>'section' = 'finance'" // Optional SQL predicate (PGVector pushdown; FAISS uses app-side prefilter)
+  "filters_sql": "metadata->>'section' = 'finance'", // Optional SQL predicate (PGVector pushdown; FAISS uses app-side prefilter)
+  // Fusion and freshness controls (optional)
+  "alpha": 0.6,                        // Weight semantic vs keyword (1.0 semantic only)
+  "rrf_k": 60,                         // RRF fusion parameter
+  "freshness_boost": true,             // Apply time-decay boosting using modified_date/created_date
+  "freshness_half_life_days": 30,      // Half-life for time decay
+  // Multi-vector blending (optional; requires embeddings for these fields)
+  "title_alpha": 0.2,                  // Blend title/section_title similarity
+  "field_alphas": {                    // Per-field weights (e.g., summary/description)
+    "summary": 0.15,
+    "description": 0.1
+  },
+  // Reranking (optional)
+  "rerank": false,
+  "reranker_model": "sentence-transformers/all-MiniLM-L6-v2"
 }
 ```
 
@@ -235,16 +249,26 @@ vector_db_type: str               # "faiss" (default), "chroma", or "pgvector"
 user_metadata: str (JSON)         # Global metadata applied to all files
 per_file_metadata: str (JSON)     # { "filename": { ... }, ... }
 enable_llm_enrichment: bool       # If true: LLM summaries/topics per file and auto KB description if empty
+enable_multi_vector: bool         # If true: compute/store additional embeddings (title/section/summary/description)
+multi_vector_fields: str (JSON)   # e.g., '["title","section_title","summary","description"]'
+default_title_alpha: float        # Optional KB-level default for title blending (0..1)
 ```
 
 Notes:
 - If `archive` is provided, the backend unpacks it and ingests supported files along with any `files` provided.
 - When using `vector_db_type=pgvector`, ensure Postgres and the pgvector extension are available and env configured (`PG_DSN` or `PG_HOST/PORT/USER/PASSWORD/DATABASE`).
+- For PGVector with multi-vector enabled, the system will create additional vector columns and ANN indexes per configured field and use in-SQL blended scoring at search time.
 
 **Search Type Behavior:**
 - `semantic`: Uses vector similarity, applies `similarity_threshold`
 - `keyword`: Uses BM25 ranking, ignores `similarity_threshold`
 - `hybrid`: Combines both methods, `similarity_threshold` only filters semantic results
+
+**Advanced Retrieval Controls:**
+- Fusion: `alpha` (semantic vs keyword), `rrf_k` (RRF parameter)
+- Freshness: `freshness_boost`, `freshness_half_life_days`
+- Multi-vector: `title_alpha`, `field_alphas` (per-field weights)
+- Reranking: `rerank`, `reranker_model`
 ```
 
 ### File Attachment Endpoints

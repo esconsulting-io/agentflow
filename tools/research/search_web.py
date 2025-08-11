@@ -1,7 +1,7 @@
 import json
 import os
 import re
-from typing import Any
+from typing import Any, Literal
 import httpx
 from pydantic import BaseModel
 

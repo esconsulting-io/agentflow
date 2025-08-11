@@ -64,6 +64,17 @@ class SearchRequest(BaseModel):
     # Filters
     metadata_filters: Optional[Dict] = None
     filters_sql: Optional[str] = None
+    # Fusion and scoring knobs
+    alpha: Optional[float] = None
+    rrf_k: Optional[int] = None
+    freshness_boost: Optional[bool] = None
+    freshness_half_life_days: Optional[float] = None
+    # Multi-vector blending
+    title_alpha: Optional[float] = None
+    field_alphas: Optional[Dict[str, float]] = None
+    # Reranking
+    rerank: Optional[bool] = None
+    reranker_model: Optional[str] = None
 
 
 class KnowledgeBaseRequest(BaseModel):
@@ -415,6 +426,17 @@ async def search_knowledge_base(
             neighboring_chunks_count=search_request.neighboring_chunks_count,
             metadata_filters=search_request.metadata_filters,
             filters_sql=search_request.filters_sql,
+            # Fusion & freshness
+            alpha=search_request.alpha,
+            rrf_k=search_request.rrf_k,
+            freshness_boost=search_request.freshness_boost,
+            freshness_half_life_days=search_request.freshness_half_life_days,
+            # Multi-vector blending
+            title_alpha=search_request.title_alpha,
+            field_alphas=search_request.field_alphas,
+            # Reranking
+            rerank=search_request.rerank,
+            reranker_model=search_request.reranker_model,
             kb_filter=[kb.id],  # Use the KB's actual UUID instead of name
             agent_name=None
         )
@@ -434,6 +456,7 @@ async def search_knowledge_base(
 async def create_knowledge_base(
     files: List[UploadFile] = File(None),
     archive: Optional[UploadFile] = File(None),
+    archive_bytes: Optional[bytes] = File(None),
     name: str = Form(...),
     description: str = Form(...),
     tags: str = Form(""),  # Comma-separated tags
@@ -447,7 +470,11 @@ async def create_knowledge_base(
     vector_db_type: str = Form("faiss"),
     user_metadata: Optional[str] = Form(None),  # JSON string applied to all files
     per_file_metadata: Optional[str] = Form(None),  # JSON mapping filename -> metadata dict
-    enable_llm_enrichment: bool = Form(False)  # Generate summaries/descriptions via LLM
+    enable_llm_enrichment: bool = Form(False),  # Generate summaries/descriptions via LLM
+    # Multi-vector options
+    enable_multi_vector: bool = Form(False),
+    multi_vector_fields: Optional[str] = Form(None),  # JSON list of fields
+    default_title_alpha: Optional[float] = Form(None),
 ):
     """Create a new knowledge base from uploaded files."""
     try:
@@ -458,31 +485,98 @@ async def create_knowledge_base(
         # Collect all input files (regular uploads + optional archive unzip)
         all_files: List[UploadFile] = []
         if files:
-            all_files.extend(files)
+            # Process any ZIPs uploaded via the 'files' field by extracting their contents
+            from framework.utils.file_utils import save_temp_file
+            import zipfile, tempfile, os as _os
+            from starlette.datastructures import UploadFile as StarletteUploadFile
+            for file_obj in files:
+                try:
+                    if (file_obj.filename or "").lower().endswith(".zip"):
+                        zip_bytes = await file_obj.read()
+                        if not zip_bytes:
+                            continue
+                        tmp_zip = await save_temp_file(zip_bytes, suffix=".zip", prefix=f"kb_{name}_")
+                        extract_dir = tempfile.mkdtemp(prefix=f"kb_{name}_")
+                        try:
+                            with zipfile.ZipFile(tmp_zip, 'r') as zf:
+                                zf.extractall(extract_dir)
+                            for root, _, filenames in _os.walk(extract_dir):
+                                for fn in filenames:
+                                    full = _os.path.join(root, fn)
+                                    ext = PathLib(full).suffix.lower()
+                                    if ext not in SUPPORTED_FILE_TYPES:
+                                        continue
+                                    mime, _ = mimetypes.guess_type(full)
+                                    f = StarletteUploadFile(filename=PathLib(full).name, file=open(full, 'rb'))
+                                    # Best-effort content type
+                                    try:
+                                        f.content_type = mime or 'application/octet-stream'
+                                    except Exception:
+                                        pass
+                                    all_files.append(f)  # type: ignore
+                        except Exception as e:
+                            logger.warning(f"Failed to process zip in files: {e}")
+                    else:
+                        # Non-zip file; include as-is
+                        all_files.append(file_obj)
+                except Exception as e:
+                    logger.warning(f"Error handling uploaded file '{getattr(file_obj, 'filename', 'unknown')}': {e}")
         
-        if archive is not None:
+        if archive is not None or archive_bytes is not None:
             # Save archive temporarily and unpack
             from framework.utils.file_utils import save_temp_file
             import zipfile, tempfile, os as _os
-            tmp_path = await save_temp_file(archive)
-            extract_dir = tempfile.mkdtemp(prefix=f"kb_{name}_")
-            try:
-                with zipfile.ZipFile(tmp_path, 'r') as zf:
-                    zf.extractall(extract_dir)
-                # Walk extracted dir and build pseudo-UploadFile objects for supported files
-                from starlette.datastructures import UploadFile as StarletteUploadFile
-                for root, _, filenames in _os.walk(extract_dir):
-                    for fn in filenames:
-                        full = _os.path.join(root, fn)
-                        mime, _ = mimetypes.guess_type(full)
-                        # Wrap as UploadFile-like for our existing save pipeline
-                        f = StarletteUploadFile(filename=fn)
-                        f.file = open(full, 'rb')
-                        all_files.append(f)  # type: ignore
-            except Exception as e:
-                logger.warning(f"Failed to process archive: {e}")
+            # Read uploaded archive bytes and save to a temp file path
+            # Robustly read archive bytes
+            data_bytes = b""
+            if archive_bytes:
+                data_bytes = archive_bytes
+            elif archive is not None:
+                try:
+                    data_bytes = await archive.read()
+                except Exception:
+                    data_bytes = b""
+                if not data_bytes:
+                    try:
+                        await archive.seek(0)
+                        data_bytes = await archive.read()
+                    except Exception:
+                        try:
+                            # Fallback to sync file handle
+                            archive.file.seek(0)
+                            data_bytes = archive.file.read()
+                        except Exception:
+                            data_bytes = b""
+            if data_bytes:
+                tmp_path = await save_temp_file(data_bytes, suffix=".zip", prefix=f"kb_{name}_")
+                extract_dir = tempfile.mkdtemp(prefix=f"kb_{name}_")
+                try:
+                    with zipfile.ZipFile(tmp_path, 'r') as zf:
+                        zf.extractall(extract_dir)
+                    # Walk extracted dir and build pseudo-UploadFile objects for supported files
+                    from starlette.datastructures import UploadFile as StarletteUploadFile
+                    for root, _, filenames in _os.walk(extract_dir):
+                        for fn in filenames:
+                            full = _os.path.join(root, fn)
+                            # Only include supported types
+                            ext = PathLib(full).suffix.lower()
+                            if ext not in SUPPORTED_FILE_TYPES:
+                                continue
+                            # Wrap as UploadFile-like for our existing save pipeline
+                            mime, _ = mimetypes.guess_type(full)
+                            f = StarletteUploadFile(filename=PathLib(full).name, file=open(full, 'rb'))
+                            try:
+                                f.content_type = mime or 'application/octet-stream'
+                            except Exception:
+                                pass
+                            all_files.append(f)  # type: ignore
+                except Exception as e:
+                    logger.warning(f"Failed to process archive: {e}")
         
         if not all_files:
+            # If archive field was provided but produced no extracted files, treat as bad archive
+            if archive is not None:
+                raise HTTPException(status_code=400, detail="Invalid or empty archive provided")
             raise HTTPException(status_code=400, detail="No files provided. Upload files or an archive.")
         
         # Validate and save
@@ -498,6 +592,7 @@ async def create_knowledge_base(
         # Parse optional metadata JSON
         default_metadata: Optional[Dict[str, Any]] = None
         per_file_meta: Optional[Dict[str, Dict[str, Any]]] = None
+        fields_list: Optional[List[str]] = None
         try:
             if user_metadata:
                 import json
@@ -505,8 +600,11 @@ async def create_knowledge_base(
             if per_file_metadata:
                 import json
                 per_file_meta = json.loads(per_file_metadata)
+            if multi_vector_fields:
+                import json
+                fields_list = json.loads(multi_vector_fields)
         except Exception as e:
-            raise HTTPException(status_code=400, detail=f"Invalid metadata JSON: {e}")
+            raise HTTPException(status_code=400, detail=f"Invalid metadata or fields JSON: {e}")
 
         # Auto-generate KB description via LLM if not supplied and enrichment enabled
         if (not description or not description.strip()) and enable_llm_enrichment:
@@ -551,17 +649,20 @@ async def create_knowledge_base(
             default_metadata=default_metadata,
             per_file_metadata=per_file_meta,
             enable_llm_enrichment=enable_llm_enrichment,
+            enable_multi_vector=enable_multi_vector,
+            multi_vector_fields=fields_list or ["title", "section_title", "summary", "description"],
+            default_title_alpha=default_title_alpha,
         )
         
         # Register and initialize
         await KnowledgeBase.register(kb, auto_initialize=True)
         
-        logger.info(f"Created knowledge base '{name}' with {len(files)} files")
+        logger.info(f"Created knowledge base '{name}' with {len(saved_files)} files")
         
         return {
             "message": f"Knowledge base '{name}' created successfully",
             "name": name,
-            "files_uploaded": len(files),
+            "files_uploaded": len(saved_files),
             "status": "completed",
             "configuration": kb.to_dict()
         }
