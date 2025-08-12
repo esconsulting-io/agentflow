@@ -32,6 +32,13 @@ MODEL_REGISTRY: Dict[str, ModelSpec] = {
     "openai/gpt-3.5-turbo": ModelSpec("GPT-3.5 Turbo", 16385, "openai", "Fast and efficient"),
     "gpt-o3": ModelSpec("GPT-o3", 200000, "openai", "OpenAI's most advanced reasoning model"),
     "openai/gpt-o3": ModelSpec("GPT-o3", 200000, "openai", "OpenAI's most advanced reasoning model"),
+    # OpenAI GPT-5 series
+    "gpt-5": ModelSpec("GPT-5", 400000, "openai", "OpenAI's latest flagship model"),
+    "openai/gpt-5": ModelSpec("GPT-5", 400000, "openai", "OpenAI's latest flagship model"),
+    "gpt-5-mini": ModelSpec("GPT-5 mini", 400000, "openai", "Smaller, cost-optimized GPT-5"),
+    "openai/gpt-5-mini": ModelSpec("GPT-5 mini", 400000, "openai", "Smaller, cost-optimized GPT-5"),
+    "gpt-5-nano": ModelSpec("GPT-5 nano", 400000, "openai", "Fastest, most efficient GPT-5"),
+    "openai/gpt-5-nano": ModelSpec("GPT-5 nano", 400000, "openai", "Fastest, most efficient GPT-5"),
     
     # Anthropic Claude Models  
     "claude-3-5-sonnet-20241022": ModelSpec("Claude 3.5 Sonnet", 200000, "anthropic", "Anthropic's most capable model"),
@@ -40,6 +47,10 @@ MODEL_REGISTRY: Dict[str, ModelSpec] = {
     "anthropic/claude-3-5-haiku-20241022": ModelSpec("Claude 3.5 Haiku", 200000, "anthropic", "Fast and efficient Claude model"),
     "claude-sonnet-4-20250514": ModelSpec("Claude Sonnet 4", 200000, "anthropic", "Latest Claude Sonnet model"),
     "anthropic/claude-sonnet-4-20250514": ModelSpec("Claude Sonnet 4", 200000, "anthropic", "Latest Claude Sonnet model"),
+    "claude-opus-4-20250522": ModelSpec("Claude Opus 4", 200000, "anthropic", "Claude 4 flagship model"),
+    "anthropic/claude-opus-4-20250522": ModelSpec("Claude Opus 4", 200000, "anthropic", "Claude 4 flagship model"),
+    "claude-opus-4.1-20250805": ModelSpec("Claude Opus 4.1", 200000, "anthropic", "Claude 4.1 enhanced model"),
+    "anthropic/claude-opus-4.1-20250805": ModelSpec("Claude Opus 4.1", 200000, "anthropic", "Claude 4.1 enhanced model"),
     
     # XAI Grok Models
     "grok-beta": ModelSpec("Grok Beta", 100000, "xai", "XAI's conversational AI with real-time knowledge"),

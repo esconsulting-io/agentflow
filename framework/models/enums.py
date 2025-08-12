@@ -42,6 +42,10 @@ class SupportedModel(str, Enum):
     OPENAI_GPT_4 = "openai/gpt-4"
     OPENAI_GPT_3_5_TURBO = "openai/gpt-3.5-turbo"
     OPENAI_GPT_3_5_TURBO_INSTRUCT = "openai/gpt-3.5-turbo-instruct"
+    # OpenAI GPT-5 series
+    OPENAI_GPT_5 = "openai/gpt-5"
+    OPENAI_GPT_5_MINI = "openai/gpt-5-mini"
+    OPENAI_GPT_5_NANO = "openai/gpt-5-nano"
     
     # OpenAI Future/Preview Models
     OPENAI_O3 = "openai/o3"
@@ -62,6 +66,10 @@ class SupportedModel(str, Enum):
     ANTHROPIC_CLAUDE_3_OPUS = "anthropic/claude-3-opus-20240229"
     ANTHROPIC_CLAUDE_3_SONNET = "anthropic/claude-3-sonnet-20240229"
     ANTHROPIC_CLAUDE_3_HAIKU = "anthropic/claude-3-haiku-20240307"
+    # Claude 4 series
+    ANTHROPIC_CLAUDE_SONNET_4 = "anthropic/claude-sonnet-4-20250514"
+    ANTHROPIC_CLAUDE_OPUS_4 = "anthropic/claude-opus-4-20250522"
+    ANTHROPIC_CLAUDE_OPUS_4_1 = "anthropic/claude-opus-4.1-20250805"
     
     # === Google Models ===
     GOOGLE_GEMINI_PRO = "gemini/gemini-pro"
@@ -105,6 +113,9 @@ class SupportedModel(str, Enum):
             cls.OPENAI_GPT_4_1.value,
             cls.OPENAI_GPT_4_1_MINI.value,
             cls.OPENAI_GPT_4_5_PREVIEW.value,
+            cls.OPENAI_GPT_5.value,
+            cls.OPENAI_GPT_5_MINI.value,
+            cls.OPENAI_GPT_5_NANO.value,
             
             # XAI Grok vision models
             cls.XAI_GROK_3_BETA.value,
@@ -115,6 +126,9 @@ class SupportedModel(str, Enum):
             cls.ANTHROPIC_CLAUDE_3_5_SONNET.value,
             cls.ANTHROPIC_CLAUDE_3_OPUS.value,
             cls.ANTHROPIC_CLAUDE_3_SONNET.value,
+            cls.ANTHROPIC_CLAUDE_SONNET_4.value,
+            cls.ANTHROPIC_CLAUDE_OPUS_4.value,
+            cls.ANTHROPIC_CLAUDE_OPUS_4_1.value,
             
             # Google vision models
             cls.GOOGLE_GEMINI_PRO_VISION.value,
