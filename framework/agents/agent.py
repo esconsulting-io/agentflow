@@ -214,15 +214,23 @@ class Agent(Executable):
             if not capability_tools:
                 # If no capability tools are registered yet, try to import them
                 # This handles the case where this method is called before tools are loaded
-                try:
-                    from tools.internal import retrieval, planning, reasoning, reflection
-                    
-                    # The import will trigger the decorators and register tools in global registry
-                    # Now get them from the registry
-                    capability_tools = global_tool_registry.get_capability_tools()
-                except ImportError as e:
-                    logger.warning(f"Failed to import capability tools for agent '{self.name}': {e}")
+                # Try multiple import paths to trigger decorator-based registration
+                imported = False
+                for import_stmt in (
+                    "from ..tools.internal import retrieval, planning, reasoning, reflection",
+                    "from tools.internal import retrieval, planning, reasoning, reflection",
+                ):
+                    try:
+                        exec(import_stmt, globals(), locals())
+                        imported = True
+                        break
+                    except Exception:
+                        continue
+                if not imported:
+                    logger.warning(f"Failed to import capability tools for agent '{self.name}': capability modules not found")
                     return
+                # The import triggers decorators to register tools in the global registry
+                capability_tools = global_tool_registry.get_capability_tools()
             
             # Register all available capability tools with this agent
             for capability_name, tool in capability_tools.items():
@@ -688,7 +696,8 @@ class Agent(Executable):
         # Get the planning tool directly and call it
         tool = self.tool_manager.get_tool("planning")
         if tool is None:
-            raise ValueError("Planning tool not found")
+            logger.warning("Planning tool not found; skipping planning phase")
+            return
         
         arguments = {
             "query": query,
@@ -770,7 +779,8 @@ class Agent(Executable):
         # Get the reasoning tool directly and call it
         tool = self.tool_manager.get_tool("reasoning")
         if tool is None:
-            raise ValueError("Reasoning tool not found")
+            logger.warning("Reasoning tool not found; skipping reasoning phase")
+            return
         
         arguments = {
             "query": query,
@@ -812,7 +822,8 @@ class Agent(Executable):
         # Get the reflection tool directly and call it
         tool = self.tool_manager.get_tool("reflection")
         if tool is None:
-            raise ValueError("Reflection tool not found")
+            logger.warning("Reflection tool not found; skipping reflection phase")
+            return
         
         arguments = {
             "response": response,

@@ -69,7 +69,7 @@ from .sources.docx import DocxKnowledgeSource
 # Import VDB types
 from .vectordb.faiss_db import FaissVectorDB
 from .vectordb.chroma_db import ChromaVectorDB
-from .vectordb.pgvector_db import PGVectorVectorDB
+from .vectordb.pgvector_db import PGVectorDB
 
 # Import Embedder types
 from .embedders.sentence_transformer import SentenceTransformerEmbedder
@@ -270,10 +270,14 @@ class KnowledgeBase:
             raise ValueError(f"Search type must be string or SearchType enum, got {type(search_type)}")
     
     def _get_config_hash(self) -> str:
-        """Creates a hash of the config to use as a cache key."""
+        """Creates a hash of the config to use as a cache key.
+
+        Use only stable inputs so caches persist across process restarts and instances.
+        """
         source_paths = sorted(self.source_paths or [])
+        collection_key = self.collection_name or self.name
         hash_content = (
-            f"{self._id}:{self.source_type}:{','.join(source_paths)}:"
+            f"{self.name}:{collection_key}:{self.source_type}:{','.join(source_paths)}:"
             f"{self.chunk_size}:{self.chunk_overlap}:{self.vector_db_type}"
         )
         if self.enable_reranking:
@@ -283,31 +287,28 @@ class KnowledgeBase:
         return hashlib.md5(hash_content.encode()).hexdigest()
     
     def _is_cache_valid(self) -> bool:
-        """Checks if the cached index is up-to-date."""
-        if not self.vector_db.index_exists(self.cache_path):
-            return False
+        """Checks if the cached index is up-to-date in a backend-agnostic way.
 
-        # Check if any source file is newer than the cache file
+        Delegates existence checks to the vector DB and, if desired, backends can
+        implement stronger staleness detection. For file-backed sources, we do a
+        lightweight presence check only.
+        """
         try:
-            cache_mod_time = os.path.getmtime(f"{self.cache_path}.faiss")
-            for path in self.source_paths:
-                if os.path.exists(path) and os.path.getmtime(path) > cache_mod_time:
-                    return False
-        except (FileNotFoundError, OSError):
+            return bool(self.vector_db.index_exists(self.cache_path))
+        except Exception:
             return False
-
-        return True
     
     def _create_vector_db(self) -> BaseVectorDB:
         """Factory method to create the appropriate vector DB."""
         if self.vector_db_type == "faiss":
             return FaissVectorDB()
         elif self.vector_db_type == "chroma":
-            path = os.path.join("agent-server", ".chroma", self.name)
+            # Store Chroma data alongside other KB caches under uploads
+            path = os.path.join("uploads", ".cache", "knowledge", "chroma", self.name)
             return ChromaVectorDB(path=path, collection_name=self.collection_name, embedder=self.embedder)
         elif self.vector_db_type == "pgvector":
             # Provide kb_id to partition logically; embedding_dim left None (pgvector handles dynamic)
-            return PGVectorVectorDB(kb_id=self.id, additional_vector_fields=self.multi_vector_fields)
+            return PGVectorDB(kb_id=self.id, additional_vector_fields=self.multi_vector_fields)
         else:
             raise ValueError(f"Unsupported vector DB type: {self.vector_db_type}")
 
@@ -923,6 +924,14 @@ class KnowledgeBase:
     
     def to_dict(self) -> Dict[str, Any]:
         """Serialize KB metadata for LLM discovery and UI display."""
+        # Determine backend support for multi-vector features
+        try:
+            vector_db = self.vector_db
+            multi_backend_supported = isinstance(vector_db, (FaissVectorDB, PGVectorDB))
+        except Exception:
+            multi_backend_supported = False
+
+        multi_vector_effective = bool(getattr(self, 'enable_multi_vector', False) and multi_backend_supported)
         return {
             "name": self.name,
             "description": self.description,
@@ -950,12 +959,12 @@ class KnowledgeBase:
                     "hyde": True,
                     "surrounding_chunks": True,
                     "llm_metadata_enrichment": self.enable_llm_enrichment,
-                    "multi_vector": bool(getattr(self, 'enable_multi_vector', False))
+                    "multi_vector": multi_vector_effective
                 }
             },
             # Multi-vector configuration for UI forms
             "multi_vector": {
-                "enabled": bool(getattr(self, 'enable_multi_vector', False)),
+                "enabled": multi_vector_effective,
                 "fields": list(getattr(self, 'multi_vector_fields', [])),
                 "default_title_alpha": getattr(self, 'default_title_alpha', None),
                 "default_field_alphas": getattr(self, 'default_field_alphas', {}),

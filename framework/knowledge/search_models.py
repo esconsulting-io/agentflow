@@ -170,7 +170,12 @@ class SearchResult:
     
     def to_document(self, kb_name: str, enable_surrounding_chunks: bool = False) -> Document:
         """Convert to final Document with enriched metadata."""
-        metadata = self.document.metadata.copy()
+        # Pydantic v2: copy via model_copy to avoid deprecation
+        metadata = (
+            self.document.metadata.model_copy()
+            if hasattr(self.document.metadata, "model_copy")
+            else self.document.metadata.copy()
+        )
         metadata.update({
             'score': float(self.score),
             'knowledge_base': kb_name,

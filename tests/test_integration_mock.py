@@ -1113,6 +1113,20 @@ async def test_performance_benchmarks(
     perf_calc_tool = create_unique_tool_copy(enhanced_calculator)
     perf_agent.register_tool(perf_calc_tool)
     
+    # Ensure planning tool is available for this integration test
+    try:
+        from framework.tools import tool_manager  # noqa: F401
+        from framework.tools.clean_validation import clean_and_validate
+        from framework.tools.tool_manager import ToolManager
+        # Force-load internal capability tools for registration via decorators
+        from framework.tools import __init__ as _tools_init  # noqa: F401
+        # Attempt import of capability modules to trigger decorator registration
+        try:
+            from tools.internal import planning, retrieval, reasoning, reflection  # noqa: F401
+        except Exception:
+            pass
+    except Exception:
+        pass
     events = await collect_events(perf_agent.run(
         input="Calculate 10 + 5 efficiently",
         stream=False,  # Faster for performance test

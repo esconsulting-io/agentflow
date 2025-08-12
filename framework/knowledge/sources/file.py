@@ -100,7 +100,7 @@ class FileKnowledgeSource(BaseKnowledgeSource):
                         content=enhanced_doc.content,
                         metadata={
                             **enhanced_doc.metadata,
-                            "chunk_quality": enhanced_doc.quality_metrics.dict() if enhanced_doc.quality_metrics else None,
+                            "chunk_quality": (enhanced_doc.quality_metrics.model_dump() if hasattr(enhanced_doc.quality_metrics, "model_dump") else enhanced_doc.quality_metrics.dict()) if enhanced_doc.quality_metrics else None,
                             "chunking_strategy": self.chunking_config.strategy.value,
                             "token_count": enhanced_doc.quality_metrics.token_count if enhanced_doc.quality_metrics else None,
                             "character_count": enhanced_doc.quality_metrics.character_count if enhanced_doc.quality_metrics else None,

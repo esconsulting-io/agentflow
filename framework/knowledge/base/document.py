@@ -7,7 +7,7 @@ upgrade from the basic text-only Document model.
 """
 
 from typing import Dict, List, Optional, Any, Union, Tuple
-from pydantic import BaseModel, Field, validator
+from pydantic import BaseModel, Field, field_validator
 from pydantic import ConfigDict, model_validator
 from enum import Enum
 from datetime import datetime
@@ -58,7 +58,7 @@ class LayoutElement(BaseModel):
     class Config:
         arbitrary_types_allowed = True
         
-    @validator('bbox')
+    @field_validator('bbox')
     def validate_bbox(cls, v):
         """Ensure bbox has exactly 4 coordinates."""
         if len(v) != 4:
@@ -309,7 +309,8 @@ class Document(BaseModel):
     
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary for serialization."""
-        return self.dict()
+        # Pydantic v2: prefer model_dump when available
+        return self.model_dump() if hasattr(self, "model_dump") else self.dict()
     
     @classmethod
     def from_legacy_document(cls, legacy_doc: Any) -> "Document":

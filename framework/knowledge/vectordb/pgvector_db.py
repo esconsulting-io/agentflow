@@ -16,6 +16,7 @@ Notes:
 from __future__ import annotations
 
 import os
+import datetime
 from typing import List, Tuple, Any, Dict, Optional, Literal
 
 import asyncio
@@ -31,7 +32,7 @@ from framework.knowledge.search_config import distance_to_similarity
 logger = get_logger()
 
 
-class PGVectorVectorDB(BaseVectorDB, HybridSearchMixin):
+class PGVectorDB(BaseVectorDB, HybridSearchMixin):
     """
     PostgreSQL + pgvector implementation with shared hybrid search behavior.
     """
@@ -129,10 +130,28 @@ class PGVectorVectorDB(BaseVectorDB, HybridSearchMixin):
         records = []
         for i, (doc, emb) in enumerate(zip(documents, embeddings)):
             md = doc.metadata or {}
+            # Normalize metadata to a JSON-serializable dict
+            # Prefer flattened mapping so custom fields are top-level (for filters_sql)
+            if hasattr(md, "_to_mapping"):
+                md = md._to_mapping()
+            elif hasattr(md, "model_dump"):
+                md = md.model_dump()
+            elif not isinstance(md, dict):
+                md = dict(md)
             # If title_embeddings provided, add a flag in metadata to indicate presence
             if title_embeddings is not None and i < len(title_embeddings):
                 md = {**md, "has_title_embedding": True}
-            records.append((doc.id, self.kb_id or "", doc.content, json.dumps(md), emb))
+            def _json_default(o):
+                if isinstance(o, (datetime.datetime, datetime.date)):
+                    return o.isoformat()
+                if isinstance(o, set):
+                    return list(o)
+                # Last resort: string cast to avoid failures
+                return str(o)
+
+            # Convert embedding list to pgvector literal string, to avoid driver codec issues
+            emb_vec = "[" + ", ".join(str(float(x)) for x in emb) + "]"
+            records.append((doc.id, self.kb_id or "", doc.content, json.dumps(md, default=_json_default), emb_vec))
 
         async with self._pool.acquire() as conn:
             # Prepare statement with parameterized embedding
@@ -140,7 +159,7 @@ class PGVectorVectorDB(BaseVectorDB, HybridSearchMixin):
             await conn.executemany(
                 f"""
                 INSERT INTO {self.table_name} (id, kb_id, content, metadata, embedding)
-                VALUES ($1, $2, $3, $4::jsonb, $5)
+                VALUES ($1, $2, $3, $4::jsonb, $5::vector)
                 ON CONFLICT (id) DO UPDATE SET
                     kb_id = EXCLUDED.kb_id,
                     content = EXCLUDED.content,
@@ -159,9 +178,11 @@ class PGVectorVectorDB(BaseVectorDB, HybridSearchMixin):
                     for doc, emb in zip(documents, title_embeddings):
                         updates.append((doc.id, emb))
                     try:
+                        # Ensure we cast to vector explicitly
+                        updates_vec = [(doc_id, "[" + ", ".join(str(float(x)) for x in vec) + "]") for doc_id, vec in updates]
                         await conn.executemany(
-                            f"UPDATE {self.table_name} SET {col} = $2 WHERE id = $1;",
-                            updates,
+                            f"UPDATE {self.table_name} SET {col} = $2::vector WHERE id = $1;",
+                            updates_vec,
                         )
                     except Exception:
                         pass
@@ -176,9 +197,10 @@ class PGVectorVectorDB(BaseVectorDB, HybridSearchMixin):
                     for doc, emb in zip(documents, embs):
                         updates.append((doc.id, emb))
                     try:
+                        updates_vec = [(doc_id, "[" + ", ".join(str(float(x)) for x in vec) + "]") for doc_id, vec in updates]
                         await conn.executemany(
-                            f"UPDATE {self.table_name} SET {col} = $2 WHERE id = $1;",
-                            updates,
+                            f"UPDATE {self.table_name} SET {col} = $2::vector WHERE id = $1;",
+                            updates_vec,
                         )
                     except Exception:
                         pass
@@ -203,20 +225,21 @@ class PGVectorVectorDB(BaseVectorDB, HybridSearchMixin):
         query_field_embeddings: Optional[Dict[str, List[float]]] = None,
     ) -> List[Tuple[Document, float]]:
         await self._bootstrap()
-        where_clause, params = self._compile_filters(metadata_filters)
-        # Optional raw SQL filter (sanitized)
+        # Only push down kb_id and raw filters_sql. Apply metadata_filters in Python for correctness.
+        params: List[Any] = []
+        where_parts: List[str] = []
+        if self.kb_id:
+            kb_pos = len(params) + 1
+            where_parts.append(f"kb_id = ${kb_pos}")
+            params.append(self.kb_id)
         if filters_sql:
             fs = filters_sql.strip()
             fs_l = fs.lower()
-            # Basic sanitation: block dangerous tokens
             if any(tok in fs_l for tok in [';',' drop ',' delete ',' update ',' insert ','--','/*','*/']):
                 logger.warning("filters_sql rejected due to potentially unsafe content")
-                fs = ""
-            if fs:
-                where_clause = f"({where_clause}) AND ({fs})" if where_clause else fs
-        if self.kb_id:
-            where_clause = f"(kb_id = $1) AND ({where_clause})" if where_clause else "kb_id = $1"
-            params = [self.kb_id] + params
+            else:
+                where_parts.append(f"({fs})")
+        where_clause = " AND ".join(where_parts)
 
         # Build fully in-SQL blended similarity with optional additional vector fields
         # weights: body_w + title_alpha + sum(field_alphas) = 1 (normalize if needed)
@@ -226,13 +249,14 @@ class PGVectorVectorDB(BaseVectorDB, HybridSearchMixin):
         body_weight = max(0.0, 1.0 - total_extra)
 
         # Compose SELECT with dynamic similarity blend
-        select_parts = ["1 - (embedding <=> $${emb_body}$$) * $${w_body}$$"]
-        bind_vectors = [("emb_body", query_embedding)]
-        bind_weights = [("w_body", body_weight)]
+        # Normalize cosine distance [0,2] to similarity [0,1]
+        select_parts = ["(1 - (embedding <=> $${emb_body}$$::vector) / 2.0) * $${w_body}$$"]
+        bind_vectors: List[Tuple[str, List[float]]] = [("emb_body", query_embedding)]
+        bind_weights: List[Tuple[str, float]] = [("w_body", body_weight)]
 
         if local_title_alpha > 0.0 and ("title" in (self.additional_vector_fields or []) or "section_title" in (self.additional_vector_fields or [])):
-            title_col = "title_embedding" if "title" in self.additional_vector_fields else "section_title_embedding"
-            select_parts.append(f"COALESCE(1 - ({title_col} <=> $${{emb_title}}$$), 0) * $${{w_title}}$$")
+            title_col = "title_embedding" if "title" in (self.additional_vector_fields or []) else "section_title_embedding"
+            select_parts.append(f"COALESCE((1 - ({title_col} <=> $${{emb_title}}$$::vector) / 2.0), 0) * $${{w_title}}$$")
             bind_vectors.append(("emb_title", query_title_embedding or query_embedding))
             bind_weights.append(("w_title", local_title_alpha))
 
@@ -242,7 +266,7 @@ class PGVectorVectorDB(BaseVectorDB, HybridSearchMixin):
             col = f"{field}_embedding" if field not in ("title", "section_title") else ("title_embedding" if field == "title" else "section_title_embedding")
             key_vec = f"emb_{field}"
             key_w = f"w_{field}"
-            select_parts.append(f"COALESCE(1 - ({col} <=> $${{{key_vec}}}$$), 0) * $${{{key_w}}}$$")
+            select_parts.append(f"COALESCE((1 - ({col} <=> $${{{key_vec}}}$$::vector) / 2.0), 0) * $${{{key_w}}}$$")
             qv = (query_field_embeddings or {}).get(field) or query_embedding
             bind_vectors.append((key_vec, qv))
             bind_weights.append((key_w, float(alpha)))
@@ -254,30 +278,55 @@ class PGVectorVectorDB(BaseVectorDB, HybridSearchMixin):
         )
         if where_clause:
             sql += f"WHERE {where_clause} "
-        # Order by descending blended similarity
-        sql += "ORDER BY similarity DESC NULLS LAST LIMIT $${limit}$$"
+        # Order by descending blended similarity with deterministic tie-breaker
+        sql += "ORDER BY similarity DESC NULLS LAST, id ASC LIMIT $${limit}$$"
 
         # asyncpg does not natively support vector param; we pass as list and rely on pgvector codec
         results: List[Tuple[Document, float]] = []
         async with self._pool.acquire() as conn:
             try:
-                # Build dynamic query with proper bind positions
-                # We'll append embedding and limit at the end
-                bind_params = list(params)
-                bind_params.append(query_embedding)
-                bind_params.append(top_k)
+                # Build dynamic query with proper bind positions in the order: existing params, vectors, weights, limit
+                bind_params: List[Any] = list(params)
 
-                # Replace $${emb}$$ and $${limit}$$ with numbered params
-                # Determine next bind positions
-                emb_pos = len(params) + 1
-                limit_pos = len(params) + 2
-                sql_final = sql.replace("$${emb}$$", f"${emb_pos}").replace("$${limit}$$", f"${limit_pos}")
+                # Track positions for replacements
+                placeholder_positions: Dict[str, int] = {}
+
+                # Append vectors as pgvector literal strings to avoid codec issues
+                for name, vec in bind_vectors:
+                    vec_literal = "[" + ", ".join(str(float(x)) for x in vec) + "]"
+                    bind_params.append(vec_literal)
+                    placeholder_positions[name] = len(bind_params)
+
+                # Append weights
+                for name, w in bind_weights:
+                    bind_params.append(w)
+                    placeholder_positions[name] = len(bind_params)
+
+                # Append limit
+                bind_params.append(top_k)
+                placeholder_positions["limit"] = len(bind_params)
+
+                # Replace all placeholders with numbered params
+                sql_final = sql
+                for name, pos in placeholder_positions.items():
+                    sql_final = sql_final.replace(f"$${{{name}}}$$", f"${pos}")
 
                 rows = await conn.fetch(sql_final, *bind_params)
                 for row in rows:
                     similarity = float(row["similarity"]) if row["similarity"] is not None else 0.0
                     if similarity >= threshold:
-                        md = row["metadata"] or {}
+                        # Ensure metadata is a dict (jsonb comes back as str if casted inadvertently)
+                        md_raw = row["metadata"]
+                        if isinstance(md_raw, str):
+                            try:
+                                md = json.loads(md_raw)
+                            except Exception:
+                                md = {}
+                        else:
+                            md = md_raw or {}
+                        # Flatten custom metadata for consistent filtering
+                        if isinstance(md, dict) and isinstance(md.get("custom"), dict):
+                            md = {**md, **md["custom"]}
                         if metadata_filters and not self.matches_metadata_filters(md, metadata_filters):
                             continue
                         doc = Document(id=row["id"], content=row["content"], metadata={**md, 'source': 'semantic', 'semantic_score': similarity})
@@ -308,38 +357,26 @@ class PGVectorVectorDB(BaseVectorDB, HybridSearchMixin):
             if fs:
                 where_clause = f"({where_clause}) AND ({fs})" if where_clause else fs
         if self.kb_id:
-            where_clause = f"(kb_id = $1) AND ({where_clause})" if where_clause else "kb_id = $1"
-            params = [self.kb_id] + params
+            kb_pos = len(params) + 1
+            where_clause = (f"(kb_id = ${kb_pos}) AND ({where_clause})" if where_clause else f"kb_id = ${kb_pos}")
+            params = params + [self.kb_id]
 
-        sql = f"SELECT id, 1 - ({col} <=> $${{emb}}$$) AS similarity FROM {self.table_name} "
+        sql = f"SELECT id, 1 - ({col} <-> $${{emb}}$$::vector) AS similarity FROM {self.table_name} "
         if where_clause:
             sql += f"WHERE {where_clause} "
         sql += f"ORDER BY {col} <-> $${{emb}}$$ NULLS LAST LIMIT $${{limit}}$$"
         results: Dict[str, float] = {}
         async with self._pool.acquire() as conn:
             try:
-                bind_params = list(params)
-                # Bind vectors
-                vec_positions = {}
-                for name, vec in bind_vectors:
-                    bind_params.append(vec)
-                    vec_positions[name] = len(bind_params)
-                # Bind weights
-                weight_positions = {}
-                for name, w in bind_weights:
-                    bind_params.append(w)
-                    weight_positions[name] = len(bind_params)
-                # Bind limit
+                bind_params: List[Any] = list(params)
+                # Bind vector and limit
+                bind_params.append(query_embedding)
+                emb_pos = len(bind_params)
                 bind_params.append(top_k)
                 limit_pos = len(bind_params)
 
                 # Replace placeholders
-                sql_final = sql
-                for name, pos in vec_positions.items():
-                    sql_final = sql_final.replace(f"$${{{name}}}$$", f"${pos}")
-                for name, pos in weight_positions.items():
-                    sql_final = sql_final.replace(f"$${{{name}}}$$", f"${pos}")
-                sql_final = sql_final.replace("$${limit}$$", f"${limit_pos}")
+                sql_final = sql.replace("$${emb}$$", f"${emb_pos}").replace("$${limit}$$", f"${limit_pos}")
                 rows = await conn.fetch(sql_final, *bind_params)
                 for row in rows:
                     sim = float(row["similarity"]) if row["similarity"] is not None else 0.0
@@ -348,6 +385,37 @@ class PGVectorVectorDB(BaseVectorDB, HybridSearchMixin):
             except Exception as e:
                 logger.warning(f"PG get_field_scores failed for field={field}: {e}")
         return results
+
+    async def _create_document_from_id(self, doc_id: str) -> Document:
+        await self._bootstrap()
+        async with self._pool.acquire() as conn:
+            try:
+                if self.kb_id:
+                    row = await conn.fetchrow(
+                        f"SELECT id, content, metadata FROM {self.table_name} WHERE id = $1 AND kb_id = $2",
+                        doc_id,
+                        self.kb_id,
+                    )
+                else:
+                    row = await conn.fetchrow(
+                        f"SELECT id, content, metadata FROM {self.table_name} WHERE id = $1",
+                        doc_id,
+                    )
+                if not row:
+                    return None  # type: ignore
+                md_raw = row["metadata"]
+                if isinstance(md_raw, str):
+                    try:
+                        md = json.loads(md_raw)
+                    except Exception:
+                        md = {}
+                else:
+                    md = md_raw or {}
+                if isinstance(md, dict) and isinstance(md.get("custom"), dict):
+                    md = {**md, **md["custom"]}
+                return Document(id=row["id"], content=row["content"], metadata=md)
+            except Exception:
+                return None  # type: ignore
 
     async def search(
         self,
@@ -399,7 +467,17 @@ class PGVectorVectorDB(BaseVectorDB, HybridSearchMixin):
                 rows = await conn.fetch(f"SELECT id, content, metadata FROM {self.table_name} WHERE kb_id = $1", self.kb_id)
             else:
                 rows = await conn.fetch(f"SELECT id, content, metadata FROM {self.table_name}")
-            documents = [Document(id=r["id"], content=r["content"], metadata=r["metadata"] or {}) for r in rows]
+            documents = []
+            for r in rows:
+                md_raw = r["metadata"]
+                if isinstance(md_raw, str):
+                    try:
+                        md = json.loads(md_raw)
+                    except Exception:
+                        md = {}
+                else:
+                    md = md_raw or {}
+                documents.append(Document(id=r["id"], content=r["content"], metadata=md))
             if documents:
                 self.add_documents_to_bm25(documents)
         except Exception as e:
@@ -413,33 +491,53 @@ class PGVectorVectorDB(BaseVectorDB, HybridSearchMixin):
         params: List[Any] = []
 
         def add_simple_clause(field: str, value: Any):
+            is_date_field = field in ("created_date", "modified_date", "date")
+            def _to_param(v: Any) -> Any:
+                if is_date_field and isinstance(v, str):
+                    try:
+                        return datetime.date.fromisoformat(v)
+                    except Exception:
+                        return v
+                return v
             if isinstance(value, dict) and any(op.startswith('$') for op in value.keys()):
                 parts = []
                 for op, v in value.items():
                     idx_inner = len(params) + 1
                     if op == "$gte":
-                        parts.append(f"(metadata->>$${{f}}$$) >= ${idx_inner}")
+                        if is_date_field:
+                            parts.append(f"(metadata->> '$${{f}}$$')::date >= ${idx_inner}::date")
+                        else:
+                            parts.append(f"(metadata->> '$${{f}}$$') >= ${idx_inner}::text")
                     elif op == "$lte":
-                        parts.append(f"(metadata->>$${{f}}$$) <= ${idx_inner}")
+                        if is_date_field:
+                            parts.append(f"(metadata->> '$${{f}}$$')::date <= ${idx_inner}::date")
+                        else:
+                            parts.append(f"(metadata->> '$${{f}}$$') <= ${idx_inner}::text")
                     elif op == "$gt":
-                        parts.append(f"(metadata->>$${{f}}$$) > ${idx_inner}")
+                        if is_date_field:
+                            parts.append(f"(metadata->> '$${{f}}$$')::date > ${idx_inner}::date")
+                        else:
+                            parts.append(f"(metadata->> '$${{f}}$$') > ${idx_inner}::text")
                     elif op == "$lt":
-                        parts.append(f"(metadata->>$${{f}}$$) < ${idx_inner}")
+                        if is_date_field:
+                            parts.append(f"(metadata->> '$${{f}}$$')::date < ${idx_inner}::date")
+                        else:
+                            parts.append(f"(metadata->> '$${{f}}$$') < ${idx_inner}::text")
                     else:
-                        parts.append(f"(metadata->>$${{f}}$$) = ${idx_inner}")
-                    params.append(str(v))
+                        parts.append(f"(metadata->> '$${{f}}$$') = ${idx_inner}::text")
+                    params.append(_to_param(v))
                 clause = " AND ".join(parts).replace("$${f}$$", field)
                 return f"({clause})"
             elif isinstance(value, list):
                 # IN list
                 placeholders = []
                 for v in value:
-                    params.append(str(v))
+                    params.append(_to_param(v))
                     placeholders.append(f"${len(params)}")
-                return f"(metadata->>$${{f}}$$) IN (" + ", ".join(placeholders) + ")".replace("$${f}$$", field)
+                return f"(metadata->> '$${{f}}$$') IN (" + ", ".join(placeholders) + ")".replace("$${f}$$", field)
             else:
-                params.append(str(value))
-                return f"(metadata->>$${{f}}$$) = ${len(params)}".replace("$${f}$$", field)
+                params.append(_to_param(value))
+                return f"(metadata->> '$${{f}}$$') = ${len(params)}::text".replace("$${f}$$", field)
 
         def compile_node(node: Any) -> str:
             if not isinstance(node, dict):

@@ -74,11 +74,34 @@ class ChromaVectorDB(BaseVectorDB, HybridSearchMixin):
         if not documents:
             return
 
-        # Add to ChromaDB collection
-        self.collection.add(
+        # Upsert into ChromaDB collection to avoid duplicates on rebuild
+        # Sanitize metadata to scalars per Chroma constraints
+        import json
+
+        def _sanitize_metadata(md: Dict[str, Any]) -> Dict[str, Any]:
+            sanitized: Dict[str, Any] = {}
+            for k, v in (md or {}).items():
+                if v is None or isinstance(v, (str, int, float, bool)):
+                    sanitized[k] = v
+                elif isinstance(v, (list, dict)):
+                    try:
+                        sanitized[k] = json.dumps(v)
+                    except Exception:
+                        sanitized[k] = str(v)
+                else:
+                    # Fallback to string for unsupported types
+                    try:
+                        sanitized[k] = str(v)
+                    except Exception:
+                        sanitized[k] = None
+            return sanitized
+
+        metadatas_sanitized = [_sanitize_metadata(getattr(doc, 'metadata', {}) or {}) for doc in documents]
+
+        self.collection.upsert(
             ids=[doc.id for doc in documents],
             documents=[doc.content for doc in documents],
-            metadatas=[(doc.metadata._to_mapping() if hasattr(doc.metadata, "_to_mapping") else dict(doc.metadata)) for doc in documents],
+            metadatas=metadatas_sanitized,
         )
         
         # Update source document mapping for context expansion

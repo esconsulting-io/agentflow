@@ -29,6 +29,11 @@ from framework.logging.enhanced_logger import (
     conversation_id_var, 
     message_id_var, 
 )
+# Ensure capability tools are registered early via decorators
+try:
+    import framework.startup  # noqa: F401
+except Exception:
+    pass
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.tools.tool import Tool

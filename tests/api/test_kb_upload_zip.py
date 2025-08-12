@@ -8,6 +8,7 @@ Requires server to be running locally on port 8000.
 import io
 import os
 import zipfile
+import uuid
 import requests
 import pytest
 
@@ -26,8 +27,9 @@ def test_create_kb_with_zip_archive(tmp_path):
     files = {
         'archive': ('kb_docs.zip', zbytes.getvalue(), 'application/zip')
     }
+    unique_name = f"zip_kb_test_{uuid.uuid4().hex[:8]}"
     data = {
-        'name': 'zip_kb_test',
+        'name': unique_name,
         'description': 'KB from zip upload',
         'tags': 'test,zip',
         'group': 'Tests',

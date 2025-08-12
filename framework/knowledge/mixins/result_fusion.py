@@ -130,7 +130,7 @@ class ReciprocalRankFusion(ResultFusionStrategy):
             
             # Enhance document metadata with fusion information
             if hasattr(doc, 'metadata'):
-                doc.metadata = doc.metadata.copy()
+                doc.metadata = doc.metadata.model_copy() if hasattr(doc.metadata, "model_copy") else doc.metadata.copy()
             else:
                 doc.metadata = {}
             
@@ -220,7 +220,7 @@ class WeightedScoreFusion(ResultFusionStrategy):
             
             # Enhance metadata
             if hasattr(doc, 'metadata'):
-                doc.metadata = doc.metadata.copy()
+                doc.metadata = doc.metadata.model_copy() if hasattr(doc.metadata, "model_copy") else doc.metadata.copy()
             else:
                 doc.metadata = {}
             
@@ -305,7 +305,7 @@ class BordaCountFusion(ResultFusionStrategy):
             
             # Enhance metadata
             if hasattr(doc, 'metadata'):
-                doc.metadata = doc.metadata.copy()
+                doc.metadata = doc.metadata.model_copy() if hasattr(doc.metadata, "model_copy") else doc.metadata.copy()
             else:
                 doc.metadata = {}
             

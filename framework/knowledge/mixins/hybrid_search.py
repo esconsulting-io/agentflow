@@ -183,7 +183,8 @@ class HybridSearchMixin(MetadataFilterMixin):
                         normalized_score = normalize_bm25_score(score)
                         
                         # Add keyword search metadata
-                        doc.metadata = doc.metadata.copy()
+                        # Prefer Pydantic v2 model_copy when available
+                        doc.metadata = doc.metadata.model_copy() if hasattr(doc.metadata, "model_copy") else doc.metadata.copy()
                         doc.metadata.update({
                             'source': 'keyword',
                             'bm25_score': score,
@@ -414,7 +415,7 @@ class HybridSearchMixin(MetadataFilterMixin):
                                 chunk_score = get_context_score(score, distance_from_match)
                             
                             # Mark context chunks in metadata
-                            chunk_metadata = chunk.metadata.copy()
+                            chunk_metadata = chunk.metadata.model_copy() if hasattr(chunk.metadata, "model_copy") else chunk.metadata.copy()
                             chunk_metadata['is_context_chunk'] = (i != primary_index)
                             chunk_metadata['context_distance'] = abs(i - primary_index)
                             

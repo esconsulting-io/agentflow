@@ -20,7 +20,8 @@ from framework.knowledge.utils import get_document_type_from_extension
 # Optional imports for enhanced metadata extraction
 try:
     from langchain.text_splitter import MarkdownHeaderTextSplitter
-    from langchain.document_loaders import UnstructuredPDFLoader
+    # Migrate to community loader per deprecation
+    from langchain_community.document_loaders import UnstructuredPDFLoader
     LANGCHAIN_AVAILABLE = True
 except ImportError:
     LANGCHAIN_AVAILABLE = False

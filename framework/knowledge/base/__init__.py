@@ -27,11 +27,30 @@ from .processor import (
 )
 
 # Re-export chunking interfaces
-from .chunker import (
-    BaseChunker,
-    ChunkingStrategy,
-    ChunkingResult,
-)
+# Backward-compat chunking re-exports. Prefer `framework.knowledge.chunking`.
+try:
+    from .chunker import (
+        BaseChunker,
+        ChunkingStrategy,
+        ChunkingResult,
+    )
+except Exception:
+    # Fallback to new consolidated module if legacy is removed
+    from framework.knowledge.chunking import BaseChunker, ChunkingStrategy  # type: ignore
+    from pydantic import BaseModel  # type: ignore
+    from typing import List, Optional
+
+    class ChunkingResult(BaseModel):  # minimal fallback for type stability
+        chunks: List[Document]
+        original_length: int
+        total_chunks: int
+        avg_chunk_size: float
+        semantic_coherence_score: Optional[float] = None
+        boundary_quality_score: Optional[float] = None
+        strategy_used: ChunkingStrategy
+        processing_time_ms: float
+        warnings: List[str] = []  # type: ignore
+        errors: List[str] = []    # type: ignore
 
 # Re-export content extractor interfaces
 from .extractor import (
