@@ -1236,6 +1236,14 @@ class Agent(Executable):
                                     final_result = event.content.get('result', '')
                                     if final_result:
                                         tool_result = str(final_result)
+                                elif event.type == EventType.APPROVAL_DENIED:
+                                    tool_had_error = True
+                                    tool_result = f"The user denied the request to execute the {tool_name} tool."
+                                    break
+                                elif event.type == EventType.APPROVAL_TIMEOUT:
+                                    tool_had_error = True
+                                    tool_result = f"Execution of the {tool_name} tool was not approved in time."
+                                    break
                                 elif event.type == EventType.ERROR:
                                     tool_had_error = True
                                     tool_result = f"Tool {tool_name} failed with error (see event stream)"
