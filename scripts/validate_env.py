@@ -57,6 +57,13 @@ def check_environment_variables() -> List[Tuple[str, bool, str]]:
     required_vars = [
         ("OPENAI_API_KEY", True),
         ("LOG_LEVEL", False),
+        # GraphQL default profile (optional but recommended)
+        ("GRAPHQL_DEFAULT_URL", False),
+        ("GRAPHQL_DEFAULT_BEARER_TOKEN", False),
+        # Backward compatibility for tasks (optional)
+        ("TASKS_GRAPHQL_URL", False),
+        ("BEARER_TOKEN", False),
+        # Salesforce (optional)
         ("SALESFORCE_USERNAME", False),
         ("SALESFORCE_PASSWORD", False),
         ("SALESFORCE_SECURITY_TOKEN", False),
