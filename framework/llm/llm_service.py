@@ -125,6 +125,10 @@ class OpenAICompletionService:
         # Normalize model name: strip provider prefix (e.g., "openai/gpt-4o" -> "gpt-4o")
         # OpenAI SDK expects just the model name, not the LiteLLM format
         normalized_model = model.split("/", 1)[1] if "/" in model else model
+
+        # GPT-5 models only support default temperature=1
+        if "gpt-5" in normalized_model:
+            temperature = 1.0
         
         return LLMParams(
             model=normalized_model,
@@ -288,6 +292,35 @@ class OpenAICompletionService:
         logger.debug(f"Creating {operation_type} with API call params: {api_call_params}")
         
         try:
+            # GPT-5 models may not support streaming in some orgs; gracefully degrade
+            if stream and ("gpt-5" in api_call_params.get("model", "")):
+                non_stream_params = api_call_params.copy()
+                non_stream_params["stream"] = False
+                non_stream_result = await self.client.chat.completions.create(**non_stream_params)
+                logger.debug("Successfully created completion (non-stream) - wrapping as stream")
+                
+                # Build a minimal async generator that yields one chunk with delta.content
+                from types import SimpleNamespace
+                async def single_chunk_generator():
+                    content = None
+                    try:
+                        if non_stream_result.choices:
+                            choice0 = non_stream_result.choices[0]
+                            # Handle different SDK response structures
+                            if hasattr(choice0, "message") and getattr(choice0.message, "content", None):
+                                content = choice0.message.content
+                            elif hasattr(choice0, "delta") and getattr(choice0.delta, "content", None):
+                                content = choice0.delta.content
+                    except Exception:
+                        content = None
+                    chunk = SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=content))])
+                    yield chunk
+                
+                if context and hasattr(context, 'add_llm_metrics'):
+                    return self._wrap_stream_with_metrics(single_chunk_generator(), messages, model, context)
+                return single_chunk_generator()
+            
+            # Normal path
             result = await self.client.chat.completions.create(**api_call_params)
             logger.debug(f"Successfully created {operation_type}")
             

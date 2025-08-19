@@ -62,6 +62,7 @@ class ToolInfo(BaseModel):
     icon_variant: Optional[str] = None
     icon_color: Optional[str] = None
     animation_type: Optional[str] = None
+    requires_approval: Optional[bool] = None
 
 class SubAgentInfo(BaseModel):
     """Sub-agent information response model."""
@@ -163,6 +164,72 @@ class ToolRegistrationRequest(BaseModel):
     parameters: Dict[str, Any] = Field(default_factory=dict)
     tags: List[str] = Field(default_factory=list)
     group: Optional[str] = None
+    # UI/visual metadata
+    icon: Optional[str] = None
+    icon_color: Optional[str] = None
+    require_approval: bool = False
+    # Schema/UX
+    args_schema: Optional[Dict[str, Any]] = None
+    param_descriptions: Optional[Dict[str, str]] = None
+    examples: Optional[List[Dict[str, Any]]] = None
+    # Security/runtime
+    secure_execution: bool = True
+    execution_timeout: Optional[float] = None
+    # Registration targets
+    target_sub_agent_id: Optional[str] = None
+    target_agent_ids: Optional[List[str]] = None
+    # Optional LLM usage inside the tool
+    llm_usage: Optional[Dict[str, Any]] = None
+    # Optional client credentials toggles/config
+    credentials: Optional[Dict[str, Any]] = None
+
+
+class ToolGenerationRequest(BaseModel):
+    """Request model to generate tool function code via LLM."""
+    specification: str
+    # Optional structured inputs definition from UI
+    inputs: Optional[List[Dict[str, Any]]] = None  # [{name, type, required, description}]
+    output_structure: Optional[Dict[str, Any]] = None  # optional JSON schema
+    system_prompt: Optional[str] = None
+    model_override: Optional[str] = None
+    temperature_override: Optional[float] = None
+    # Visual/behavior cues
+    name: Optional[str] = None
+    description: Optional[str] = None
+    require_approval: bool = False
+    icon: Optional[str] = None
+    tags: Optional[List[str]] = None
+    group: Optional[str] = None
+    # Authoring context
+    attachment_ids: Optional[List[str]] = None
+    knowledge_base_ids: Optional[List[str]] = None
+
+
+class ToolDryRunRequest(BaseModel):
+    """Request model to dry-run tool code in sandbox with mock/user inputs."""
+    function_code: str
+    arguments: Dict[str, Any] = Field(default_factory=dict)
+    # Optional hints
+    args_schema: Optional[Dict[str, Any]] = None
+    execution_timeout: Optional[float] = None
+    # Context
+    attachment_ids: Optional[List[str]] = None
+    knowledge_base_ids: Optional[List[str]] = None
+    # Optional LLM usage in sandbox (Phase 2 for proxying; accepted now for forward-compat)
+    llm_usage: Optional[Dict[str, Any]] = None
+
+
+class ToolPersistenceRequest(BaseModel):
+    """Request model to persist a tool as a decorated module for auto-discovery."""
+    name: str
+    description: str
+    function_code: str
+    tags: List[str] = Field(default_factory=list)
+    group: Optional[str] = None
+    icon: Optional[str] = None
+    icon_color: Optional[str] = None
+    require_approval: bool = False
+    module_name: Optional[str] = None  # optional preferred filename (without .py)
 
 class SubAgentRegistrationRequest(BaseModel):
     """Request model for registering sub-agents."""
@@ -209,6 +276,7 @@ class ToolInfoResponse(BaseModel):
     icon_color: Optional[str] = None
     animation_type: Optional[str] = None
     examples: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
+    requires_approval: Optional[bool] = None
 
 class SubAgentInfoResponse(BaseModel):
     """Response model for sub-agent information."""

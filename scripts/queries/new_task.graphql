@@ -1,0 +1,38 @@
+mutation NewTask($input: NewTaskInput!) {
+  newTask(input: $input) {
+    task {
+      uuid
+      order
+      name
+      description
+      hasDescription
+      completedAt
+      dueAt
+      isAgenda
+      isFollowUp
+      dueMeeting {
+        uuid
+        name
+        startDateTime
+        __typename
+      }
+      record {
+        id
+        name
+        type
+        __typename
+      }
+      assignees {
+        userId
+        firstName
+        lastName
+        email
+        __typename
+      }
+      createdAt
+      updatedAt
+      __typename
+    }
+    __typename
+  }
+}

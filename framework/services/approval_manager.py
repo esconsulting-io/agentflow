@@ -50,6 +50,12 @@ class ApprovalManager:
         
         logger.info("ApprovalManager initialized")
     
+    # Global mode to control approval behavior at runtime
+    # Modes:
+    #  - "enforce": require approvals according to tool settings
+    #  - "auto_approve": bypass and auto-approve all tool calls
+    approval_mode: str = "enforce"
+
     async def request_approval(
         self, 
         request: ApprovalRequest, 
@@ -67,8 +73,19 @@ class ApprovalManager:
         """
         start_time = time.time()
         
-        # Check if approval should be bypassed
-        if context and context.should_bypass_approval():
+        # 0. Global auto-approve mode
+        if getattr(self, "approval_mode", "enforce") == "auto_approve":
+            logger.info(f"Auto-approving tool {request.tool_name} due to global approval_mode=auto_approve")
+            return ApprovalResponse(
+                request_id=request.id,
+                status="approved",
+                reason="Globally auto-approved",
+                approver="system",
+                auto_approved=True
+            )
+
+        # 1. Check if approval should be bypassed (only when not enforcing)
+        if getattr(self, "approval_mode", "enforce") != "enforce" and context and context.should_bypass_approval():
             logger.info(f"Bypassing approval for tool {request.tool_name} - context bypass")
             return ApprovalResponse(
                 request_id=request.id,
@@ -77,8 +94,8 @@ class ApprovalManager:
                 approver="system"
             )
         
-        # Check if tool call should be bypassed due to request settings
-        if request.is_bypassed():
+        # 2. Check if tool call should be bypassed due to request settings (only when not enforcing)
+        if getattr(self, "approval_mode", "enforce") != "enforce" and request.is_bypassed():
             logger.info(f"Bypassing approval for tool {request.tool_name} - request bypass: {request._bypass_reason}")
             return ApprovalResponse(
                 request_id=request.id,
@@ -87,8 +104,8 @@ class ApprovalManager:
                 approver=request._bypass_source or "system"
             )
         
-        # Check auto-approval eligibility
-        if await self._should_auto_approve(request):
+        # 3. Check auto-approval eligibility (disabled when enforcing)
+        if getattr(self, "approval_mode", "enforce") != "enforce" and await self._should_auto_approve(request):
             logger.info(f"Auto-approving tool {request.tool_name} based on success history")
             return ApprovalResponse(
                 request_id=request.id,
@@ -177,6 +194,46 @@ class ApprovalManager:
             logger.info(f"Approval request {request_id} {response.status} by {approver_id}")
         
         return True
+
+    async def wait_for_response(self, request_id: str) -> ApprovalResponse:
+        """Wait for an existing approval request to be resolved and handle cleanup/stats.
+        
+        This is used when a request has already been pre-registered (e.g., to emit an
+        approval_required event to the UI) and we need to await the decision on the
+        same request ID rather than creating a duplicate request.
+        """
+        if request_id not in self.approval_futures:
+            # If the request isn't tracked, treat as timeout-like failure for safety
+            logger.warning(f"wait_for_response called for unknown approval request {request_id}")
+            return ApprovalResponse(
+                request_id=request_id,
+                status="timeout",
+                reason="Approval request not found",
+                approver="system"
+            )
+
+        request = self.pending_approvals.get(request_id)
+        # Fallback start time if request missing (shouldn't happen under normal flow)
+        start_epoch = request.timestamp.timestamp() if request else time.time()
+
+        try:
+            response = await self.approval_futures[request_id]
+
+            # Compute response time relative to request timestamp when available
+            response_time = max(0.0, time.time() - start_epoch)
+            try:
+                # Update stats if we still have the original request
+                if request:
+                    await self._update_stats(request.tool_id, response, response_time)
+            except Exception as stats_err:
+                logger.warning(f"Failed to update approval stats for {request_id}: {stats_err}")
+
+            return response
+        finally:
+            try:
+                await self._cleanup_request(request_id)
+            except Exception as cleanup_err:
+                logger.warning(f"Failed to cleanup approval request {request_id}: {cleanup_err}")
     
     async def get_pending_approvals(
         self, 

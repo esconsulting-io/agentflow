@@ -19,6 +19,7 @@ from framework.vision import (
 )
 from framework.models.enums import FileType
 from framework.utils.sse import create_sse_response
+from framework.models.executable import EventType
 from framework.services.conversation_title_service import ConversationTitleService
 from .shared import (
     BaseAgentRequest, ToolCallRequest, SubAgentCallRequest,
@@ -547,12 +548,25 @@ async def run_tool_directly(
             message_id=message_id
         )
         
-        # Collect the result from the events
+        # Collect the result from the events, but handle approval flow explicitly
+        approval_payload = None
         result = None
         async for event in event_generator:
+            # Handle approval requirement by returning early with explicit payload
+            if getattr(event, 'type', None) == EventType.APPROVAL_REQUIRED:
+                approval_payload = {
+                    "approval_required": True,
+                    "approval": event.content,
+                }
+                break
             if hasattr(event, 'content') and event.content is not None:
                 result = event.content
+                # do not break immediately; prefer approval handling if it arrives first
                 break
+        
+        if approval_payload is not None:
+            # 202 Accepted indicates further user action required
+            return approval_payload
         
         if result is None:
             result = "Tool execution completed"
@@ -631,12 +645,12 @@ async def run_sub_agent_directly(
         
         # Return streaming response
         return create_sse_response(event_generator)
-    
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Error running sub-agent: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+    # Note: legacy alias code removed from this endpoint; nothing beyond this line
 
 @router.post("/{agent_id}/call_subagent/{subagent_id}")
 async def call_sub_agent_directly(

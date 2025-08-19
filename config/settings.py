@@ -7,7 +7,7 @@ from typing import Dict, Any, Optional, List
 
 # ============ CORE LLM DEFAULTS ============
 # Using LiteLLM format for multi-provider support
-DEFAULT_AGENT_LLM_MODEL = "openai/gpt-4o"
+DEFAULT_AGENT_LLM_MODEL = "openai/gpt-4o-mini"
 DEFAULT_AGENT_LLM_TEMPERATURE = 0.1
 DEFAULT_AGENT_MAX_TOKENS = 2048
 

@@ -7,16 +7,21 @@ This module contains endpoints for managing agents, tools, and sub-agents:
 - DELETE to remove tools and sub-agents
 """
 
+from __future__ import annotations
+
 from typing import List
 from fastapi import APIRouter, HTTPException, Path
 
 from .shared import (
     AgentInfo, ToolInfo, SubAgentInfo, AgentInfoResponse, ToolInfoResponse, 
     SubAgentInfoResponse, AgentConfigResponse, SubAgentConfigResponse,
-    ToolRegistrationRequest, SubAgentRegistrationRequest, SubAgentToolRegistrationRequest,
+    ToolRegistrationRequest, ToolGenerationRequest, ToolDryRunRequest, ToolPersistenceRequest,
+    SubAgentRegistrationRequest, SubAgentToolRegistrationRequest,
     get_agent_by_id, get_agent_registry, logger
 )
 from framework.agents.sub_agent import SubAgent
+from framework.models.approval_models import ApprovalConfig
+from pydantic import BaseModel
 
 # Create router
 router = APIRouter(prefix="/agent", tags=["agent-management"])
@@ -170,12 +175,19 @@ async def list_tools(
         
         # Use the API format to get data matching ToolInfo model
         tools_api = agent.tool_manager.list_tools(format="api")
+        # Enrich with approval flag if available
+        enriched = []
+        for td in tools_api:
+            try:
+                tool_obj = agent.tool_manager.get_tool(td.get("name"))
+                if tool_obj and hasattr(tool_obj, "requires_approval"):
+                    td["requires_approval"] = bool(tool_obj.requires_approval())
+            except Exception:
+                pass
+            enriched.append(ToolInfo(**td))
         
-        # Convert to ToolInfo objects
-        tools = [ToolInfo(**tool_dict) for tool_dict in tools_api]
-        
-        logger.debug(f"Agent '{agent.name}' has {len(tools)} tools available")
-        return tools
+        logger.debug(f"Agent '{agent.name}' has {len(enriched)} tools available")
+        return enriched
     except HTTPException:
         # Re-raise HTTPExceptions (like 404) without wrapping
         raise
@@ -209,13 +221,42 @@ async def get_tool_info(
             parameters=parameters,
             group=getattr(tool, 'group', None),
             tags=getattr(tool, 'tags', []),
-            examples=tool.get_examples()
+            examples=tool.get_examples(),
+            requires_approval=bool(tool.requires_approval()) if hasattr(tool, 'requires_approval') else None
         )
     except HTTPException:
         # Re-raise HTTPExceptions (like 404) without wrapping
         raise
     except Exception as e:
         logger.error(f"Error getting tool info: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+from pydantic import BaseModel
+
+class ToolApprovalUpdate(BaseModel):
+    enabled: bool
+    timeout: int = 300
+
+@router.put("/{agent_id}/tools/{tool_identifier}/approval")
+async def update_tool_approval(
+    agent_id: str,
+    tool_identifier: str,
+    update: ToolApprovalUpdate
+):
+    try:
+        agent = get_agent_by_id(agent_id)
+        tool = agent.tool_manager.get_tool_by_identifier(tool_identifier)
+        if not tool:
+            raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
+        if update.enabled:
+            tool.approval_config = ApprovalConfig(enabled=True, timeout=update.timeout or 300)
+        else:
+            tool.approval_config = None
+        return {"success": True, "requires_approval": bool(getattr(tool, 'requires_approval') and tool.requires_approval())}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to update tool approval: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 # =============================================================================
@@ -310,22 +351,301 @@ async def register_tool(
         
         # Import Tool class
         from framework.tools.tool import Tool
+        from framework.models.approval_models import ApprovalConfig
         
         # Create tool instance
+        approval_cfg = ApprovalConfig(enabled=True) if request.require_approval else None
+        tool_kwargs = {}
+        if request.args_schema is not None:
+            tool_kwargs["args_schema"] = request.args_schema
+        if request.param_descriptions is not None:
+            tool_kwargs["param_descriptions"] = request.param_descriptions
+        if request.examples is not None:
+            tool_kwargs["examples"] = request.examples
+        if request.execution_timeout is not None:
+            tool_kwargs["execution_timeout"] = request.execution_timeout
         tool = Tool(
             name=request.name,
             description=request.description,
             function_code=request.function_code,
             tags=request.tags,
-            group=request.group
+            group=request.group,
+            icon=request.icon,
+            icon_color=request.icon_color,
+            secure_execution=request.secure_execution,
+            llm_usage=request.llm_usage,
+            credentials=request.credentials,
+            approval_config=approval_cfg,
+            **tool_kwargs
         )
         
         # Register with agent
         agent.register_tool(tool)
+
+        # Optionally register with additional targets
+        if request.target_agent_ids:
+            registry = get_agent_registry()
+            for target_id in request.target_agent_ids:
+                try:
+                    target_agent = registry.get_by_id(target_id)
+                    if target_agent and target_agent is not agent:
+                        target_agent.register_tool(tool)
+                except Exception:
+                    continue
+
+        if request.target_sub_agent_id:
+            # Attach to a specific sub-agent under this agent
+            sub_agent = agent.get_sub_agent_by_identifier(request.target_sub_agent_id)
+            if sub_agent:
+                sub_agent.register_tool(tool)
         
         return {"message": f"Tool '{request.name}' registered successfully with agent '{agent_id}'"}
     except Exception as e:
         logger.error(f"Error registering tool: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# -----------------------------------------------------------------------------
+# Tool Generation via LLM
+# -----------------------------------------------------------------------------
+
+@router.post("/{agent_id}/tools/generate")
+async def generate_tool_code(
+    request: ToolGenerationRequest,
+    agent_id: str = Path(..., description="The agent ID")
+):
+    """Generate Python function code for a tool using the configured LLM service."""
+    try:
+        # Access LLM service via ServiceRegistry to align with existing design
+        from framework.services import ServiceRegistry
+        llm_service = ServiceRegistry.get('llm_service')
+
+        # Build prompt using specification and optional inputs/output
+        spec = request.specification.strip()
+        name_hint = f"\nDesired name: {request.name}" if request.name else ""
+        desc_hint = f"\nDesired description: {request.description}" if request.description else ""
+        approval_hint = "\nThis tool requires human approval before execution." if request.require_approval else ""
+        inputs_hint = f"\nInputs (JSON): {request.inputs}" if request.inputs else ""
+        output_hint = f"\nOutput structure (JSON Schema): {request.output_structure}" if request.output_structure else ""
+        style_requirements = (
+            "\nRequirements: single Python function, robust docstring, explicit type hints, "
+            "no external network calls, pure function body."
+        )
+        prompt = (
+            "You are a senior engineer generating a Python tool function.\n"
+            f"Specification:\n{spec}{name_hint}{desc_hint}{approval_hint}{inputs_hint}{output_hint}{style_requirements}\n"
+            "Return ONLY the Python code for a single function."
+        )
+
+        model = request.model_override or None
+        temperature = request.temperature_override if request.temperature_override is not None else 0.3
+
+        messages = []
+        if request.system_prompt:
+            messages.append({"role": "system", "content": request.system_prompt})
+        messages.append({"role": "user", "content": prompt})
+
+        # Call LLM (non-streaming)
+        response = await llm_service.create_chat_completion(
+            messages=messages,
+            model=model or 'openai/gpt-4o',
+            temperature=temperature,
+            stream=False
+        )
+        # Robust content extraction across providers/shapes
+        content = None
+        try:
+            if hasattr(response, 'choices'):
+                choice0 = response.choices[0]
+                if hasattr(choice0, 'message') and hasattr(choice0.message, 'content'):
+                    content = choice0.message.content
+                elif hasattr(choice0, 'delta') and hasattr(choice0.delta, 'content'):
+                    content = choice0.delta.content
+            elif isinstance(response, dict):
+                choices = response.get('choices') or []
+                if choices:
+                    msg = choices[0].get('message') or {}
+                    content = msg.get('content')
+        except Exception:
+            content = None
+        if content is None and isinstance(response, str):
+            content = response
+        if not content:
+            # Last-resort fallback: return a scaffold so UI doesn't break
+            scaffold = (
+                "def generated_tool(input: str) -> dict:\n"
+                "    \"\"\"Generated scaffold. Replace with real logic.\n\n"
+                "    Returns:\n"
+                "        dict: result\n"
+                "    \"\"\"\n"
+                "    return {'status': 'ok'}\n"
+            )
+            return {"function_code": scaffold}
+
+        # Extract first fenced code block if present; else return content
+        code_text = content
+        if "```" in code_text:
+            segments = code_text.split("```")
+            extracted = None
+            for i in range(1, len(segments)):
+                seg = segments[i].strip()
+                if not seg:
+                    continue
+                if "\n" in seg:
+                    first_line, rest = seg.split("\n", 1)
+                    if first_line.lower().startswith("python") or first_line.lower() in {"py", "python3"}:
+                        extracted = rest
+                    else:
+                        extracted = seg
+                else:
+                    extracted = seg
+                if extracted:
+                    break
+            code_text = (extracted or "").strip()
+        else:
+            code_text = code_text.strip()
+
+        # === Build args_schema from generated code (AI chooses inputs) ===
+        def _build_args_schema_from_code(code_str: str) -> dict:
+            import ast
+            try:
+                tree = ast.parse(code_str)
+                func = None
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.FunctionDef):
+                        func = node
+                        break
+                if not func:
+                    return {}
+                properties = {}
+                required = []
+                # Simple python->JSON schema type mapping
+                def map_type(ann: str) -> str:
+                    t = ann.lower()
+                    if t in {"int", "float"}: return "number"
+                    if t in {"str", "path", "text"}: return "string"
+                    if t in {"bool", "boolean"}: return "boolean"
+                    if t in {"list", "tuple", "set", "sequence"}: return "array"
+                    if t in {"dict", "mapping"}: return "object"
+                    return "string"
+                for arg in func.args.args:
+                    if arg.arg in ("self", "cls"):  # skip methods
+                        continue
+                    # Determine default
+                    has_default = False
+                    # Match defaults by aligning from the end
+                    if func.args.defaults:
+                        arg_index = func.args.args.index(arg)
+                        defaults_start = len(func.args.args) - len(func.args.defaults)
+                        if arg_index >= defaults_start:
+                            has_default = True
+                    # Determine annotation
+                    ann = ""
+                    try:
+                        if arg.annotation is not None:
+                            ann = ast.unparse(arg.annotation)  # type: ignore
+                    except Exception:
+                        ann = ""
+                    json_type = map_type(ann) if ann else "string"
+                    properties[arg.arg] = {"type": json_type}
+                    if not has_default:
+                        required.append(arg.arg)
+                schema = {"type": "object", "properties": properties}
+                if required:
+                    schema["required"] = required
+                return schema
+            except Exception:
+                return {}
+
+        args_schema = _build_args_schema_from_code(code_text)
+
+        return {
+            "function_code": code_text,
+            "name": request.name,
+            "description": request.description,
+            "require_approval": request.require_approval,
+            "icon": request.icon,
+            "tags": request.tags or [],
+            "group": request.group,
+            "args_schema": args_schema
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error generating tool code: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# -----------------------------------------------------------------------------
+# Tool Dry-run (Sandbox Execution)
+# -----------------------------------------------------------------------------
+
+@router.post("/{agent_id}/tools/dry-run")
+async def dry_run_tool(
+    request: ToolDryRunRequest,
+    agent_id: str = Path(..., description="The agent ID")
+):
+    """Execute provided tool code in a sandbox with arguments and return results (no registration)."""
+    try:
+        # Build a temporary Tool instance with secure execution enabled
+        from framework.tools.tool import Tool
+        exec_timeout = request.execution_timeout if request.execution_timeout is not None else 10.0
+        tool = Tool(
+            name="_dry_run_tool",
+            description="Temporary tool for dry-run",
+            function_code=request.function_code,
+            secure_execution=True,
+            execution_timeout=exec_timeout,
+            args_schema=request.args_schema if request.args_schema else None
+        )
+
+        # Validate and execute via the secure path
+        # We call the internal secure execution directly using the Tool's API
+        # Prepare a minimal execution context through the public run interface
+        # However, for dry-run we avoid streaming and call the secure executor path
+        validated_args = request.arguments or {}
+        # Execute securely
+        result = await tool._execute_securely(validated_args, context=None)  # type: ignore
+        return {"success": True, "result": result}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error during tool dry-run: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# -----------------------------------------------------------------------------
+# Tool Persistence (Optional - writes a decorated tool file)
+# -----------------------------------------------------------------------------
+
+@router.post("/{agent_id}/tools/persist")
+async def persist_tool(
+    request: ToolPersistenceRequest,
+    agent_id: str = Path(..., description="The agent ID")
+):
+    """Persist tool code to tools/user/ as a decorated module for auto-discovery on restart."""
+    try:
+        import os
+        base_dir = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
+        tools_user_dir = os.path.join(base_dir, 'tools', 'user')
+        os.makedirs(tools_user_dir, exist_ok=True)
+        filename = (request.module_name or request.name.lower().replace(' ', '_')) + '.py'
+        path = os.path.join(tools_user_dir, filename)
+
+        decorator_lines = [
+            "from framework.decorators import tool",
+            "",
+            f"@tool(name=\"{request.name}\", description=\"{request.description}\", icon=\"{request.icon or ''}\", icon_color=\"{request.icon_color or ''}\")",
+        ]
+        code = request.function_code.strip()
+        contents = "\n".join(decorator_lines) + "\n" + code + "\n"
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(contents)
+        return {"message": "Tool persisted", "path": path}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error persisting tool: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 @router.delete("/{agent_id}/tools/{tool_identifier}")

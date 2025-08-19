@@ -101,9 +101,12 @@ class LiteLLMService:
         response_format: Optional[Dict[str, str]] = None,
     ) -> LLMParams:
         """Prepare parameters for LLM request (same interface as OpenAI service)."""
+        # GPT-5 models only support default temperature=1
+        adjusted_temperature = 1.0 if ("gpt-5" in model) else temperature
+
         return LLMParams(
             model=model,
-            temperature=temperature,
+            temperature=adjusted_temperature,
             messages=messages,
             stream=stream,
             tools=tools,
@@ -230,12 +233,17 @@ class LiteLLMService:
         # Use provided model or fall back to default
         target_model = model or self.default_model
         
+        # Adjust temperature for GPT-5 family
+        adjusted_temperature = 1.0 if ("gpt-5" in target_model) else temperature
+        # Force non-stream for GPT-5 family to avoid org verification requirement
+        adjusted_stream = False if (stream and ("gpt-5" in target_model)) else stream
+
         # Prepare parameters (same interface as OpenAI service)
         params = self._prepare_llm_params(
             messages=messages,
             model=target_model,
-            temperature=temperature,
-            stream=stream,
+            temperature=adjusted_temperature,
+            stream=adjusted_stream,
             tools=tools,
             tool_choice=tool_choice,
             response_format=response_format,
@@ -245,8 +253,8 @@ class LiteLLMService:
         litellm_params = {
             "model": target_model,
             "messages": messages,
-            "temperature": temperature,
-            "stream": stream,
+            "temperature": adjusted_temperature,
+            "stream": adjusted_stream,
         }
         
         # Add optional parameters
@@ -265,11 +273,13 @@ class LiteLLMService:
             # Create models list for fallbacks
             models = [target_model] + self.fallback_models if self.enable_fallbacks else [target_model]
             
-            if stream:
-                # For streaming, use acompletion
-                result = await acompletion(**litellm_params)
+            if adjusted_stream and ("gpt-5" in target_model):
+                # Degrade to non-stream for GPT-5 if streaming unsupported in org
+                non_stream_params = litellm_params.copy()
+                non_stream_params["stream"] = False
+                result = await acompletion(**non_stream_params)
             else:
-                # For non-streaming, use acompletion without stream
+                # For streaming or non-streaming
                 result = await acompletion(**litellm_params)
             
             logger.debug(f"Successfully created {operation_type} with LiteLLM")

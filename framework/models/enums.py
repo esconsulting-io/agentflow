@@ -160,7 +160,7 @@ class SupportedModel(str, Enum):
     @classmethod 
     def get_default_text_model(cls) -> str:
         """Get the default text-only model for non-vision tasks."""
-        return cls.OPENAI_GPT_4O.value
+        return cls.OPENAI_GPT_4O_MINI.value
         
     @classmethod
     def get_provider_models(cls, provider: str) -> list[str]:

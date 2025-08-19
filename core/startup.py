@@ -75,6 +75,9 @@ async def _create_openai_service():
     
     ServiceRegistry.register('llm_service', llm_service)
     logger.info("OpenAI LLM service registered in ServiceRegistry.")
+    # Ensure sandbox uses RestrictedPython by default for stability
+    import os as _os
+    _os.environ.setdefault("AGENTFLOW_DISABLE_WASM", "true")
 
 
 async def _create_litellm_service():

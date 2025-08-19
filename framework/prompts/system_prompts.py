@@ -103,6 +103,17 @@ Best regards</body>
 <cc>manager@company.com</cc>
 <attachments>q4_budget.xlsx, meeting_notes.pdf</attachments>
 </email_draft>
+
+<task>
+{
+  "name": "Follow up with ACME on renewal",
+  "description": "Send recap email with pricing options and next steps",
+  "due_date": "2025-09-01",
+  "assignees": ["alex@example.com", "jamie@example.com"],
+  "record": { "name": "ACME Corp", "type": "Account" },
+  "status": "incomplete"
+}
+</task>
 </ui_formatting>
 
 <data_analysis_workflow>

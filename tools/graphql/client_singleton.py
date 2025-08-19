@@ -7,6 +7,7 @@ from typing import Any, Dict, Optional
 
 import httpx
 from dotenv import load_dotenv
+import json
 
 from framework.base_client import BaseClientSingleton, client
 from config.error_handling import ToolError
@@ -91,11 +92,29 @@ class GraphQLClient:
             "variables": variables or {},
         }
 
+        auth_scheme = os.getenv("GRAPHQL_AUTH_SCHEME", "Bearer").strip()
         headers = {
-            "Authorization": f"Bearer {prof.bearer_token}",
+            "Authorization": f"{auth_scheme} {prof.bearer_token}".strip(),
             "Content-Type": "application/json",
             "Accept": "application/json",
         }
+
+        # Optional API key header support
+        api_key = os.getenv("GRAPHQL_API_KEY")
+        if api_key:
+            headers["x-api-key"] = api_key
+
+        # Optional additional headers from env (JSON string)
+        extra_headers_env = os.getenv("GRAPHQL_EXTRA_HEADERS")
+        if extra_headers_env:
+            try:
+                env_headers = json.loads(extra_headers_env)
+                if isinstance(env_headers, dict):
+                    # Normalize keys to strings
+                    headers.update({str(k): str(v) for k, v in env_headers.items()})
+            except Exception:
+                # Silently ignore malformed env to avoid breaking requests
+                pass
         if extra_headers:
             headers.update(extra_headers)
 

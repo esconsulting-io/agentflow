@@ -440,6 +440,16 @@ class Executable(ABC):
             conversation_history=conversation_history,
             cancellation_token=cancellation_token
         )
+
+        # Set a sensible default content type for inputs if not provided
+        try:
+            if getattr(context.metadata, "content_type", None) is None:
+                context.metadata.content_type = (
+                    "json" if isinstance(input, (dict, list)) else "text"
+                )
+        except Exception:
+            # Never let metadata issues break execution
+            pass
         
         # Emit START event (controlled by verbose)
         if verbose:
@@ -596,6 +606,15 @@ class Executable(ABC):
                     metrics = None
                 
                 # Always emit END event
+                # Update content type for results when possible
+                try:
+                    if isinstance(final_result, (dict, list)):
+                        context.metadata.content_type = "json"
+                    elif isinstance(final_result, str):
+                        context.metadata.content_type = "text"
+                except Exception:
+                    pass
+
                 yield Event.end(
                     call_id=call_id,
                     result=final_result,

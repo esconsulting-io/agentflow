@@ -510,6 +510,15 @@ def tool(
             # Use existing shared tool instance
             tool_instance = existing_tool
             logger.debug(f"Using existing shared tool instance '{func_name}' (ID: {tool_instance.id})")
+            # Ensure approval configuration is updated when redecorating with require_approval
+            # Only overwrite if a new approval_config is provided
+            try:
+                if approval_config is not None:
+                    tool_instance.approval_config = approval_config
+                    logger.debug(f"Updated approval_config for existing tool '{func_name}'")
+            except Exception:
+                # Be resilient if the existing instance doesn't expose the attribute as expected
+                pass
         else:
             # Create new Tool instance and register it globally
             tool_instance = Tool(

@@ -15,7 +15,8 @@ logger = logging.getLogger(__name__)
     description="Performs basic calculations with two numbers using standard mathematical operators",
     tags=["math", "arithmetic", "calculation"],
     group="Calculator",
-    icon="calculator"
+    icon="calculator",
+    require_approval=True,
 )
 async def calculator(
     number1: float,
