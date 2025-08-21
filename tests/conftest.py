@@ -10,6 +10,24 @@ import asyncio
 import os
 import sys
 import time
+import types
+
+# Pre-stub heavy optional modules so core tests can run without extra deps
+sys.modules.setdefault('fitz', types.SimpleNamespace())  # PyMuPDF
+sys.modules.setdefault('aiohttp', types.SimpleNamespace())
+sys.modules.setdefault('sentence_transformers', types.SimpleNamespace(SentenceTransformer=object))
+sys.modules.setdefault('bs4', types.SimpleNamespace(BeautifulSoup=object))
+sys.modules.setdefault('framework.knowledge.sources.url', types.SimpleNamespace(UrlKnowledgeSource=object))
+sys.modules.setdefault('docx', types.SimpleNamespace())
+sys.modules.setdefault('faiss', types.SimpleNamespace())
+# Proper chromadb package stub with utils submodule (must be a module, not a SimpleNamespace)
+import types as _types_pkg_top
+_chromadb_pkg = _types_pkg_top.ModuleType('chromadb')
+_chromadb_utils_pkg = _types_pkg_top.ModuleType('chromadb.utils')
+setattr(_chromadb_utils_pkg, 'embedding_functions', _types_pkg_top.SimpleNamespace())
+setattr(_chromadb_pkg, 'utils', _chromadb_utils_pkg)
+sys.modules['chromadb'] = _chromadb_pkg
+sys.modules['chromadb.utils'] = _chromadb_utils_pkg
 from typing import Dict, Any, List, Optional
 from unittest.mock import Mock
 
@@ -679,3 +697,20 @@ def pytest_collection_modifyitems(config, items):
         # Auto-mark slow tests based on patterns
         if any(pattern in item.name.lower() for pattern in ["comprehensive", "full", "end_to_end"]):
             item.add_marker(pytest.mark.slow)
+
+
+class _StubClientSession:
+    def __init__(self, *args, **kwargs):
+        pass
+
+aiohttp_stub = sys.modules.setdefault('aiohttp', types.SimpleNamespace())
+setattr(aiohttp_stub, 'ClientSession', _StubClientSession)
+
+# Proper chromadb package stub with utils submodule
+import types as _types_pkg
+chromadb_pkg = _types_pkg.ModuleType('chromadb')
+chromadb_utils_pkg = _types_pkg.ModuleType('chromadb.utils')
+setattr(chromadb_utils_pkg, 'embedding_functions', _types_pkg.SimpleNamespace())
+setattr(chromadb_pkg, 'utils', chromadb_utils_pkg)
+sys.modules['chromadb'] = chromadb_pkg
+sys.modules['chromadb.utils'] = chromadb_utils_pkg

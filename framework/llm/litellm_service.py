@@ -213,6 +213,26 @@ class LiteLLMService:
                         context.add_llm_metrics(0, token_count, incremental_cost, model, None, None)
                     else:
                         context.add_llm_metrics(0, token_count, 0.0, model, None, None)
+
+        # After streaming completes, finalize context window usage to include output tokens
+        if self.enable_token_counting and context_window is not None:
+            try:
+                total_tokens_used = input_tokens + output_tokens
+                final_usage_percentage = (total_tokens_used / context_window) * 100.0
+                # Update latest context metrics
+                context.add_llm_metrics(0, 0, 0.0, model, context_window, final_usage_percentage)
+                # Capture per-request metrics for UI consumption
+                try:
+                    context.add_custom_metric("primary_input_tokens", input_tokens)
+                    context.add_custom_metric("primary_output_tokens", output_tokens)
+                    context.add_custom_metric("primary_total_tokens", total_tokens_used)
+                    context.add_custom_metric("primary_model", model)
+                    context.add_custom_metric("primary_context_window_size", context_window)
+                    context.add_custom_metric("primary_context_usage_percentage", final_usage_percentage)
+                except Exception:
+                    pass
+            except Exception:
+                pass
     
     async def create_chat_completion(
         self,
@@ -308,6 +328,17 @@ class LiteLLMService:
                         
                         context.add_llm_metrics(input_tokens, output_tokens, cost, target_model,
                                               context_window_size, context_usage_percentage)
+                        # Expose per-request metrics
+                        try:
+                            context.add_custom_metric("primary_input_tokens", input_tokens)
+                            context.add_custom_metric("primary_output_tokens", output_tokens)
+                            context.add_custom_metric("primary_total_tokens", (input_tokens + output_tokens))
+                            context.add_custom_metric("primary_model", target_model)
+                            if context_window_size is not None and context_usage_percentage is not None:
+                                context.add_custom_metric("primary_context_window_size", context_window_size)
+                                context.add_custom_metric("primary_context_usage_percentage", context_usage_percentage)
+                        except Exception:
+                            pass
             
             return result
             
@@ -351,6 +382,16 @@ class LiteLLMService:
                                     
                                     context.add_llm_metrics(input_tokens, output_tokens, cost, fallback_model,
                                                           context_window_size, context_usage_percentage)
+                                    try:
+                                        context.add_custom_metric("primary_input_tokens", input_tokens)
+                                        context.add_custom_metric("primary_output_tokens", output_tokens)
+                                        context.add_custom_metric("primary_total_tokens", (input_tokens + output_tokens))
+                                        context.add_custom_metric("primary_model", fallback_model)
+                                        if context_window_size is not None and context_usage_percentage is not None:
+                                            context.add_custom_metric("primary_context_window_size", context_window_size)
+                                            context.add_custom_metric("primary_context_usage_percentage", context_usage_percentage)
+                                    except Exception:
+                                        pass
                         
                         return result
                         

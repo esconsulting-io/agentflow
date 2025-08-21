@@ -27,10 +27,12 @@ ALLOWED_IMPORTS = [
 
 
 @tool(
+    agent="MasterAgent",
     name="python_analysis",
     description="Execute Python code for data analysis in a secure sandbox. Access loaded DuckDB tables as pandas DataFrames.",
     tags=["data", "python", "analysis", "sandbox"],
-    group="data_analysis"
+    group="data_analysis",
+    icon="code",
 )
 def python_analysis(
     code: str,
@@ -88,6 +90,11 @@ def python_analysis(
         # Create secure executor
         executor = SecureExecutor(timeout=MAX_EXECUTION_TIME)
         
+        # Inject shared DuckDB connection for table access
+        injected_globals = {
+            "conn": get_duckdb_connection(),
+        }
+
         # Execute code securely
         logger.info(f"Executing Python analysis code{'with table ' + table_name if table_name else ''}")
         
@@ -95,7 +102,8 @@ def python_analysis(
             code=execution_code,
             function_name="execute_analysis", 
             args=(),
-            kwargs={}
+            kwargs={},
+            injected_globals=injected_globals
         )
         
         if not result.success:
@@ -107,21 +115,31 @@ def python_analysis(
                 "execution_time": result.execution_time
             }
         
-        # Parse the result
-        output_lines = result.output.strip().split('\n') if result.output else []
-        analysis_output = '\n'.join(output_lines[:-1]) if len(output_lines) > 1 else ""
-        
         # Try to parse the last line as JSON result
         final_result = None
+        raw_output = (result.output or "").strip()
+        output_lines = raw_output.split('\n') if raw_output else []
         if output_lines:
+            # Parse last JSON blob (SecureExecutor already prints json.dumps(result))
             try:
                 final_result = json.loads(output_lines[-1])
             except (json.JSONDecodeError, ValueError):
-                analysis_output = result.output
+                final_result = None
+        
+        # If the returned object indicates error, reflect that in status
+        if isinstance(final_result, dict) and final_result.get("error"):
+            return {
+                "status": "error",
+                "message": f"Analysis execution failed: {final_result.get('error')}",
+                "output": "\n".join([l for l in output_lines[:-1]]),
+                "result": None,
+                "execution_time": result.execution_time,
+                "table_used": table_name,
+            }
         
         return {
             "status": "success",
-            "output": analysis_output,
+            "output": "\n".join([l for l in output_lines[:-1]]) if len(output_lines) > 1 else "",
             "result": final_result,
             "execution_time": result.execution_time,
             "table_used": table_name,
@@ -156,6 +174,7 @@ def execute_analysis():
         # Global variables for user code
         result = None
         df = None
+        output = None
         output_data = {}
         
 """
@@ -163,11 +182,14 @@ def execute_analysis():
     # Add table loading if specified
     if table_name:
         setup_code += f"""
-        # Load table from DuckDB as DataFrame
-        import duckdb
-        conn = duckdb.connect(':memory:')
+        # Load table from DuckDB as DataFrame using shared connection
         try:
-            df = conn.execute("SELECT * FROM {table_name}").fetchdf()
+            try:
+                conn_shared = conn  # Use injected connection if provided
+            except NameError:
+                from tools.data.load_data import get_duckdb_connection
+                conn_shared = get_duckdb_connection()
+            df = conn_shared.execute("SELECT * FROM {table_name}").fetchdf()
             print(f"Loaded table '{table_name}': {{len(df):,}} rows, {{len(df.columns)}} columns")
         except Exception as e:
             print(f"Error loading table '{table_name}': {{e}}")
@@ -184,11 +206,11 @@ def execute_analysis():
 {indented_user_code}
         
         # Capture any variables named 'result' or 'output'
-        if 'result' in locals():
+        if result is not None:
             output_data['result'] = result
-        if 'output' in locals():
+        if output is not None:
             output_data['output'] = output
-        if 'df' in locals() and hasattr(df, 'to_dict'):
+        if df is not None and hasattr(df, 'to_dict'):
             # Include basic info about the DataFrame
             output_data['dataframe_info'] = {{
                 'shape': df.shape,
@@ -206,16 +228,13 @@ def execute_analysis():
         print(f"Error during analysis: {{error_msg}}")
         print(f"Stack trace: {{stack_trace}}")
         return {{"error": error_msg, "traceback": stack_trace}}
-
-# Execute the analysis function and print JSON result
-result = execute_analysis()
-print(json.dumps(result, default=str))
 """
     
     return setup_code
 
 
 @tool(
+    agent="MasterAgent",
     name="python_stats",
     description="Generate comprehensive statistical analysis of a dataset using Python.",
     tags=["data", "statistics", "python", "analysis"],

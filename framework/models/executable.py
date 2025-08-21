@@ -600,7 +600,9 @@ class Executable(ABC):
                         models_used=llm_metrics["models_used"],
                         # Include context window metrics
                         context_window_size=llm_metrics["context_window_size"],
-                        context_usage_percentage=llm_metrics["context_usage_percentage"]
+                        context_usage_percentage=llm_metrics["context_usage_percentage"],
+                        # Include any per-request custom metrics (e.g., primary_* fields)
+                        custom_metrics=context.get_custom_metrics()
                     )
                 else:
                     metrics = None

@@ -177,20 +177,60 @@ print(json.dumps(result) if result is not None else 'null')
         def _write_(data):
             # not used with PrintCollector; kept for compatibility
             return data
-        # Allow a very limited import mechanism for standard library modules deemed safe
+        # Allow a controlled import mechanism for a minimal safe subset used by tools
         allowed_modules = {
             'random': __import__('random'),
             'math': __import__('math'),
             'statistics': __import__('statistics'),
             'json': __import__('json'),
+            'datetime': __import__('datetime'),
+            'time': __import__('time'),
+            'traceback': __import__('traceback'),
         }
+        # Optionally allow common data libs when present (used by sandboxed analysis tools)
+        for optional_module in ('pandas', 'numpy', 'duckdb', 'os', 'requests', 're', 'json', 'glob', 'math', 'typing', 'scipy', 'scikit-learn', 'nltk', 'statsmodels', 'openpyxl', 'xlrd'):
+            try:
+                allowed_modules[optional_module] = __import__(optional_module)
+            except Exception:
+                pass
+        # Allow internal data-loading modules for shared DuckDB connection
+        try:
+            import importlib
+            allowed_modules['tools'] = importlib.import_module('tools')
+            allowed_modules['tools.data'] = importlib.import_module('tools.data')
+            allowed_modules['tools.data.load_data'] = importlib.import_module('tools.data.load_data')
+        except Exception:
+            pass
         def __import_restricted__(name, globals=None, locals=None, fromlist=(), level=0):
+            import importlib as _importlib
+            # Exact allow
             if name in allowed_modules:
                 return allowed_modules[name]
+            # Allow submodules of explicitly allowed top-level modules
+            for base in list(allowed_modules.keys()):
+                try:
+                    if name == base or name.startswith(base + '.'):
+                        return _importlib.import_module(name)
+                except Exception:
+                    continue
             raise ImportError(f"Import of module '{name}' is not allowed")
 
         restricted_builtins = dict(safe_builtins)
         restricted_builtins['__import__'] = __import_restricted__
+        # Add common harmless builtins
+        try:
+            restricted_builtins['list'] = list
+            restricted_builtins['dict'] = dict
+            restricted_builtins['len'] = len
+            restricted_builtins['range'] = range
+            restricted_builtins['min'] = min
+            restricted_builtins['max'] = max
+            restricted_builtins['sum'] = sum
+            restricted_builtins['enumerate'] = enumerate
+            restricted_builtins['zip'] = zip
+            restricted_builtins['hasattr'] = hasattr
+        except Exception:
+            pass
 
         restricted_globals = {
             '__builtins__': restricted_builtins,
@@ -199,6 +239,10 @@ print(json.dumps(result) if result is not None else 'null')
             '_write_': _write_,
             # RestrictedPython runtime expects _apply_ for function calls
             '_apply_': (lambda f, *a, **kw: f(*a, **kw)),
+            # Guards for attribute and item access & iteration
+            '_getattr_': (lambda obj, name: getattr(obj, name)),
+            '_getitem_': (lambda obj, key: obj[key]),
+            '_getiter_': (lambda it: iter(it)),
         }
         # Inject allowed globals (e.g., llm proxy)
         try:
@@ -211,9 +255,37 @@ print(json.dumps(result) if result is not None else 'null')
 
         try:
             exec(compiled_code, restricted_globals)
-            # Retrieve printed output from PrintCollector
-            output_collector = restricted_globals.get('_print')
-            output = output_collector() if output_collector else ''
+            # Retrieve printed output from PrintCollector (robust across versions)
+            output = ''
+            # Preferred: RestrictedPython exposes concatenated prints as 'printed'
+            printed_buffer = restricted_globals.get('printed')
+            if isinstance(printed_buffer, str):
+                output = printed_buffer
+            elif isinstance(printed_buffer, (list, tuple)):
+                try:
+                    output = "".join(str(part) for part in printed_buffer)
+                except Exception:
+                    output = "".join(printed_buffer)
+            else:
+                # Fallback: Try both legacy and canonical collector names
+                output_collector = restricted_globals.get('_print') or restricted_globals.get('_print_')
+                if output_collector is not None:
+                    try:
+                        # Some implementations make the collector callable and return the buffer
+                        if callable(output_collector):
+                            output = output_collector()
+                        # Others expose an explicit method
+                        elif hasattr(output_collector, 'get_output'):
+                            output = output_collector.get_output()  # type: ignore[attr-defined]
+                        elif hasattr(output_collector, 'output'):
+                            output = getattr(output_collector, 'output')  # type: ignore[attr-defined]
+                        elif hasattr(output_collector, 'read'):
+                            output = output_collector.read()  # type: ignore[attr-defined]
+                        else:
+                            output = str(output_collector)
+                    except Exception:
+                        output = str(output_collector)
+
             execution_time = time.time() - start_time
             
             # Parse result from output

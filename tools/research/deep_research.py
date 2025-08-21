@@ -152,7 +152,7 @@ class ResearchState:
     icon="document_magnifying_glass",
     retry_config=RetryConfig(
         strategy=RetryStrategy.NONE,
-        max_retries=0  # Disable retries for deep research to avoid timeout issues
+        max_retries=0
     )
 )
 async def deep_research(

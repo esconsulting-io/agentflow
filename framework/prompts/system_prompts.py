@@ -414,7 +414,9 @@ def format_file_documents_for_context(file_contents: List[Dict[str, Any]], max_p
         filename = metadata['original_name']
         file_id = metadata.get('file_id', 'unknown')
         file_type = metadata.get('file_type', 'unknown')
-        file_text = content['text']
+        # If file is still processing or extremely large, prefer summary
+        processing = metadata.get('processing') is True
+        file_text = content.get('text', '') if not processing else metadata.get('summary', 'Processing...')
         
         # Truncate content if too long
         preview = file_text[:max_preview] + ("..." if len(file_text) > max_preview else "")
@@ -833,13 +835,15 @@ def format_file_attachments(
     for i, file_info in enumerate(file_contents, 1):
         metadata = file_info['metadata']
         content = file_info['content']
+        processing = metadata.get('processing') is True
         
         # Include UUID in document header for LLM reference
         file_id = metadata.get('file_id', 'unknown')
+        file_body = content.get('text') if not processing else (metadata.get('summary') or content.get('summary') or 'Processing...')
         message_parts.extend([
             f"**Document {i}: {metadata['original_name']} (UUID: {file_id})**",
             "---",
-            content['text'],
+            file_body or '',
             "---",
             ""  # Empty line between files
         ])
@@ -868,15 +872,17 @@ def format_single_file_attachment(
     """
     metadata = file_content['metadata']
     content = file_content['content']
+    processing = metadata.get('processing') is True
     
     # Replace @[filename] references with "Document 1" for consistency
     processed_message = user_message.replace(f"@[{metadata['original_name']}]", "Document 1")
     
+    file_body = content.get('text') if not processing else (metadata.get('summary') or content.get('summary') or 'Processing...')
     return (
         f"You have been provided with the following document:\n\n"
         f"**Document 1: {metadata['original_name']}**\n"
         f"---\n"
-        f"{content['text']}\n"
+        f"{file_body or ''}\n"
         f"---\n\n"
         f"User's question: {processed_message}"
     )
