@@ -69,6 +69,16 @@ async def reflection(
         logger.debug(f"Applying LLM config override to reflection: {llm_config_override}")
         llm_config.update(llm_config_override)
     
+    # Ensure required keys exist by falling back to agent defaults when missing
+    try:
+        agent_llm_defaults = agent.config.llm_config or {}
+    except Exception:
+        agent_llm_defaults = {}
+    if "model" not in llm_config and agent_llm_defaults.get("model"):
+        llm_config["model"] = agent_llm_defaults["model"]
+    if "temperature" not in llm_config and "temperature" in agent_llm_defaults:
+        llm_config["temperature"] = agent_llm_defaults["temperature"]
+    
     # Add response format for JSON parsing
     llm_config["response_format"] = {"type": "json_object"}
     

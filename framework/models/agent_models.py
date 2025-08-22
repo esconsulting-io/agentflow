@@ -19,6 +19,7 @@ from config.settings import (
     DEFAULT_REASONING_LLM_CONFIG,
     DEFAULT_REFLECTION_LLM_CONFIG,
     DEFAULT_MAX_REFLECTION_ATTEMPTS,
+    DEFAULT_RETRIEVAL_LLM_CONFIG,
 )
 from .core_models import BaseAgentInfo
 from framework.knowledge.chunking import ChunkingConfig, ChunkingStrategy
@@ -67,6 +68,17 @@ class RetrievalConfig(BaseModel):
     similarity_threshold: float = 0.3
     search_type: Literal["semantic", "hybrid"] = "semantic"
     context_window: int = 0
+
+    def get_llm_config(self, agent_llm_config: Dict[str, Any]) -> Dict[str, Any]:
+        """Return effective LLM config for retrieval features.
+        Falls back to retrieval defaults, then agent defaults.
+        """
+        cfg = (self.llm_config or DEFAULT_RETRIEVAL_LLM_CONFIG).copy()
+        if "model" not in cfg and agent_llm_config.get("model"):
+            cfg["model"] = agent_llm_config["model"]
+        if "temperature" not in cfg and "temperature" in agent_llm_config:
+            cfg["temperature"] = agent_llm_config["temperature"]
+        return cfg
 
 
 class KnowledgeConfig(BaseModel):

@@ -98,6 +98,16 @@ async def planning(
         {"role": "user", "content": user_content}
     ]
     
+    # Ensure required keys exist by falling back to agent defaults when missing
+    try:
+        agent_llm_defaults = agent.config.llm_config or {}
+    except Exception:
+        agent_llm_defaults = {}
+    if "model" not in llm_config and agent_llm_defaults.get("model"):
+        llm_config["model"] = agent_llm_defaults["model"]
+    if "temperature" not in llm_config and "temperature" in agent_llm_defaults:
+        llm_config["temperature"] = agent_llm_defaults["temperature"]
+
     # Create LLM call params for streaming
     params = LLMParams.from_config(
         config=llm_config,
