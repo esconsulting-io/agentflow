@@ -12,9 +12,14 @@ from __future__ import annotations
 from typing import List
 from fastapi import APIRouter, HTTPException, Path
 
+from framework.models.agent_models import (
+    AgentInfo,
+    AgentInfoResponse,
+    SubAgentInfo,
+    SubAgentInfoResponse,
+)
 from .shared import (
-    AgentInfo, ToolInfo, SubAgentInfo, AgentInfoResponse, ToolInfoResponse, 
-    SubAgentInfoResponse, AgentConfigResponse, SubAgentConfigResponse,
+    ToolInfo, ToolInfoResponse, AgentConfigResponse, SubAgentConfigResponse,
     ToolRegistrationRequest, ToolGenerationRequest, ToolDryRunRequest, ToolPersistenceRequest,
     SubAgentRegistrationRequest, SubAgentToolRegistrationRequest,
     get_agent_by_id, get_agent_registry, logger

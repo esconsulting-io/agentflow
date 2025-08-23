@@ -231,7 +231,9 @@ def distance_to_similarity(distance: float) -> float:
     import math
     base = get_scoring_constant("distance_to_similarity_base", 1.0)
     offset = get_scoring_constant("distance_to_similarity_offset", 1.0)
-    return base / (offset + math.sqrt(distance))
+    # Guard against negative distances from fallback search implementations
+    d = max(0.0, float(distance))
+    return base / (offset + math.sqrt(d))
 
 
 def get_context_score(base_score: float, distance_from_match: int) -> float:

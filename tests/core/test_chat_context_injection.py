@@ -15,8 +15,10 @@ sys.modules.setdefault('framework.knowledge.embedders', types.SimpleNamespace(
     SentenceTransformerEmbedder=object,
     OpenAIEmbedder=object,
 ))
-sys.modules.setdefault('framework.knowledge.knowledge_base', types.SimpleNamespace(KnowledgeBase=type('KB', (), {})))
-sys.modules.setdefault('tools.internal.retrieval', types.SimpleNamespace(search_knowledge_bases=lambda **kw: {'results': [], 'total_results': 0}))
+try:
+    from framework.knowledge.knowledge_base import KnowledgeBase as _RealKB  # noqa: F401
+except Exception:
+    sys.modules.setdefault('framework.knowledge.knowledge_base', types.SimpleNamespace(KnowledgeBase=type('KB', (), {})))
 
 
 # Utilities
@@ -217,6 +219,8 @@ async def test_processing_placeholder_injection(monkeypatch):
 @pytest.mark.asyncio
 async def test_kb_only_context_injected(monkeypatch):
     from agentflow.app.endpoints import execution as exec_mod
+    from framework.knowledge.knowledge_base import KnowledgeBase
+    import tempfile, os, shutil
 
     fake_agent = FakeAgent()
     monkeypatch.setattr(exec_mod, 'get_agent_by_id', lambda agent_id: fake_agent)
@@ -224,61 +228,59 @@ async def test_kb_only_context_injected(monkeypatch):
     monkeypatch.setattr(exec_mod, 'build_execution_kwargs', lambda request, include_ids=False, include_capabilities=False, additional_overrides=None: {})
     monkeypatch.setattr(exec_mod, 'build_capability_overrides', lambda request: {})
 
-    # Mock knowledge base retrieval
-    class FakeKB:
-        def __init__(self, id, name, description="Test KB", tags=None, group=None):
-            self.id = id
-            self.name = name
-            self.description = description
-            self.tags = tags or []
-            self.group = group
-            self.source_paths = ["/data/doc1.txt"]
-        def get_stats(self):
-            return { 'total_chunks': 1 }
+    # Create a real KB with content
+    temp_dir = tempfile.mkdtemp()
+    kb_file = os.path.join(temp_dir, 'widgets.txt')
+    with open(kb_file, 'w') as f:
+        f.write(('''
+Widgets are versatile components used in many systems. KB fact about widgets and helpful details for retrieval tests. 
+They can be configured, customized, and combined with other elements to build complex interfaces and workflows. 
+In modern applications, widgets often represent reusable UI or data units with clearly defined responsibilities. 
+Widgets enable dashboards, widgets support status indicators, widgets provide filters and interactive controls. 
+When integrating widgets, developers consider accessibility, performance, and modularity across the stack. 
+A widget library might include charts, tables, forms, buttons, inputs, cards, lists, and panels. 
+Widgets can be themed and localized; widgets can be extended and composed; widgets power dynamic layouts. 
+This paragraph repeats the keyword widgets multiple times so that keyword search finds relevant chunks about widgets and more widgets.
+''').strip())
 
-    def fake_get_by_id(kb_id):
-        return FakeKB(kb_id, name="AcmeKB")
-
-    async def fake_search_knowledge_bases(query, top_k, search_type, similarity_threshold, enable_query_rewrite, enable_query_expansion, enable_hyde, enable_surrounding_chunks, neighboring_chunks_count, metadata_filters, kb_filter, agent_name):
-        return {
-            'results': [
-                {
-                    'kb_name': 'AcmeKB',
-                    'chunk': { 'content': 'KB fact about widgets', 'source_file': 'widgets.txt' }
-                }
-            ],
-            'total_results': 1
-        }
-
-    # Patch imports used inside function
-    monkeypatch.setattr(exec_mod, 'KnowledgeBase', type('KB', (), { 'get_by_id': staticmethod(fake_get_by_id) }))
-    import types
-    fake_tools_mod = types.SimpleNamespace(search_knowledge_bases=fake_search_knowledge_bases)
-    monkeypatch.setitem(exec_mod.__dict__, 'tools', types.SimpleNamespace(internal=fake_tools_mod))
-    # Also support direct import path used in exec_mod
-    import sys
-    sys.modules['tools.internal.retrieval'] = types.SimpleNamespace(search_knowledge_bases=fake_search_knowledge_bases)
-    sys.modules['framework.knowledge.knowledge_base'] = types.SimpleNamespace(KnowledgeBase=type('KB', (), { 'get_by_id': staticmethod(fake_get_by_id) }))
-
-    req = exec_mod.BaseAgentRequest(
-        message="Use the @AcmeKB context",
-        conversation_id="conv2",
-        message_id="m2",
-        stream=False,
-        knowledge_base_ids=["kb-1"]
+    kb = KnowledgeBase(
+        name="AcmeKB",
+        description="Acme KB for tests",
+        source_paths=[kb_file],
+        tags=["test"],
+        search_type="hybrid",
+        chunk_size=100
     )
-    resp = await exec_mod.chat_with_agent(req, agent_id="AnyAgent")
+    try:
+        await KnowledgeBase.register(kb, auto_initialize=True)
 
-    assert isinstance(resp, dict) and 'events' in resp
-    assert fake_agent.last_input is not None
-    # Should contain the KB context block
-    assert "<knowledge_base_context" in fake_agent.last_input
-    assert "KB fact about widgets" in fake_agent.last_input
+        req = exec_mod.BaseAgentRequest(
+            message="Use the @AcmeKB context to discuss widgets",
+            conversation_id="conv2",
+            message_id="m2",
+            stream=False,
+            knowledge_base_ids=[kb.id]
+        )
+        resp = await exec_mod.chat_with_agent(req, agent_id="AnyAgent")
+
+        assert isinstance(resp, dict) and 'events' in resp
+        assert fake_agent.last_input is not None
+        # Should contain the KB context block
+        assert "<knowledge_base_context" in fake_agent.last_input
+        assert "KB fact about widgets" in fake_agent.last_input
+    finally:
+        try:
+            KnowledgeBase.clear()
+        except Exception:
+            pass
+        shutil.rmtree(temp_dir, ignore_errors=True)
 
 
 @pytest.mark.asyncio
 async def test_combined_files_and_kb_injected(monkeypatch):
     from agentflow.app.endpoints import execution as exec_mod
+    from framework.knowledge.knowledge_base import KnowledgeBase
+    import tempfile, os, shutil
 
     fake_agent = FakeAgent()
     monkeypatch.setattr(exec_mod, 'get_agent_by_id', lambda agent_id: fake_agent)
@@ -304,49 +306,51 @@ async def test_combined_files_and_kb_injected(monkeypatch):
         }
     monkeypatch.setattr(exec_mod, 'get_attachment_content', fake_get_attachment_content)
 
-    class FakeKB:
-        def __init__(self, id, name):
-            self.id = id
-            self.name = name
-            self.description = 'KB Desc'
-            self.tags = []
-            self.group = None
-            self.source_paths = ["/data/doc.txt"]
-        def get_stats(self):
-            return { 'total_chunks': 1 }
+    # Create a real KB with content
+    temp_dir = tempfile.mkdtemp()
+    kb_file = os.path.join(temp_dir, 'doc.txt')
+    with open(kb_file, 'w') as f:
+        f.write(('''
+KB content here for combined context test. This knowledge base contains details about product docs and references. 
+Product documentation often includes setup guides, API references, troubleshooting tips, and examples. 
+The knowledge base should return at least one matching chunk for queries that mention KB content here or product docs. 
+By including multiple descriptive sentences, we ensure token counts exceed minimum thresholds for chunk validation and indexing. 
+This ensures combined context formatting includes a knowledge_base_context block with formatted_kb_documents content.
+''').strip())
 
-    def fake_get_by_id(kb_id):
-        return FakeKB(kb_id, name="AcmeKB")
-
-    async def fake_search_knowledge_bases(**kwargs):
-        return {
-            'results': [
-                { 'kb_name': 'AcmeKB', 'chunk': { 'content': 'KB content here', 'source_file': 'doc.txt' } }
-            ],
-            'total_results': 1
-        }
-
-    # Patch modules
-    import types, sys
-    sys.modules['tools.internal.retrieval'] = types.SimpleNamespace(search_knowledge_bases=lambda **kw: fake_search_knowledge_bases(**kw))
-    sys.modules['framework.knowledge.knowledge_base'] = types.SimpleNamespace(KnowledgeBase=type('KB', (), { 'get_by_id': staticmethod(fake_get_by_id) }))
-
-    req = exec_mod.BaseAgentRequest(
-        message="Cross-reference the file and KB",
-        conversation_id="conv3",
-        message_id="m3",
-        stream=False,
-        attachment_ids=["fileA"],
-        knowledge_base_ids=["kb-2"]
+    kb = KnowledgeBase(
+        name="AcmeKB",
+        description="KB for combined test",
+        source_paths=[kb_file],
+        tags=["test"],
+        search_type="hybrid",
+        chunk_size=100
     )
-    resp = await exec_mod.chat_with_agent(req, agent_id="AnyAgent")
+    try:
+        await KnowledgeBase.register(kb, auto_initialize=True)
 
-    assert isinstance(resp, dict) and 'events' in resp
-    assert fake_agent.last_input is not None
-    assert "<combined_context>" in fake_agent.last_input
-    assert "Uploaded Documents" in fake_agent.last_input
-    assert "data.csv" in fake_agent.last_input
-    assert "KB content here" in fake_agent.last_input
+        req = exec_mod.BaseAgentRequest(
+            message="Cross-reference the file and KB: KB content here",
+            conversation_id="conv3",
+            message_id="m3",
+            stream=False,
+            attachment_ids=["fileA"],
+            knowledge_base_ids=[kb.id]
+        )
+        resp = await exec_mod.chat_with_agent(req, agent_id="AnyAgent")
+
+        assert isinstance(resp, dict) and 'events' in resp
+        assert fake_agent.last_input is not None
+        assert "<combined_context>" in fake_agent.last_input
+        assert "Uploaded Documents" in fake_agent.last_input
+        assert "data.csv" in fake_agent.last_input
+        assert "KB content here" in fake_agent.last_input
+    finally:
+        try:
+            KnowledgeBase.clear()
+        except Exception:
+            pass
+        shutil.rmtree(temp_dir, ignore_errors=True)
 
 
 @pytest.mark.asyncio
@@ -380,13 +384,20 @@ async def test_image_attachment_uses_vision_parts(monkeypatch):
 
     # Ensure vision path can build image content without real file IO
     import types, sys
-    sys.modules['framework.vision.image_utils'] = types.SimpleNamespace(
-        encode_image_to_base64=lambda p: 'base64',
-        get_image_mime_type=lambda p: 'image/png',
-        determine_detail_level=lambda p, d: 'low',
-        validate_image_file=lambda p: True,
-        is_image_url=lambda u: False,
-    )
+    img_utils_mod = types.ModuleType('framework.vision.image_utils')
+    import os as _os
+    setattr(img_utils_mod, 'os', _os)
+    setattr(img_utils_mod, 'encode_image_to_base64', lambda p: 'base64')
+    setattr(img_utils_mod, 'get_image_mime_type', lambda p: 'image/png')
+    setattr(img_utils_mod, 'get_image_size', lambda p: (640, 480))
+    setattr(img_utils_mod, 'determine_detail_level', lambda p, d: 'low')
+    setattr(img_utils_mod, 'validate_image_file', lambda p: True)
+    setattr(img_utils_mod, 'is_image_url', lambda u: False)
+    monkeypatch.setitem(sys.modules, 'framework.vision.image_utils', img_utils_mod)
+    # Ensure message_formatter uses permissive validators
+    from framework.vision import message_formatter as _mf
+    monkeypatch.setattr(_mf, 'validate_image_file', lambda p: True, raising=False)
+    monkeypatch.setattr(_mf, 'encode_image_to_base64', lambda p: 'base64', raising=False)
 
     req = exec_mod.BaseAgentRequest(
         message="What is in this image?",
@@ -441,27 +452,37 @@ async def test_llm_receives_combined_context(monkeypatch):
         }
     monkeypatch.setattr(exec_mod, 'get_attachment_content', fake_get_attachment_content)
 
-    # Stub KB retrieval functions
-    import types as _types, sys as _sys
-    _sys.modules['tools.internal.retrieval'] = _types.SimpleNamespace(search_knowledge_bases=lambda **kw: {
-        'results': [{ 'kb_name': 'AcmeKB', 'chunk': { 'content': 'KB content here', 'source_file': 'kb.txt' } }],
-        'total_results': 1
-    })
-    _sys.modules['framework.knowledge.knowledge_base'] = _types.SimpleNamespace(KnowledgeBase=type('KB', (), {
-        'get_by_id': staticmethod(lambda kb_id: type('FakeKB', (), {
-            'id': kb_id, 'name': 'AcmeKB', 'description': 'KB Desc', 'tags': [], 'group': None, 'source_paths': ['/data/kb.txt'],
-            'get_stats': lambda self: { 'total_chunks': 1 }
-        })())
-    }))
+    # Create a real KB and register it
+    from framework.knowledge.knowledge_base import KnowledgeBase
+    import tempfile, os, shutil
+    temp_dir = tempfile.mkdtemp()
+    kb_file = os.path.join(temp_dir, 'kb.txt')
+    with open(kb_file, 'w') as f:
+        f.write(('''
+Tech info and KB content here for combined context LLM test. The repository includes examples, guides, and API details. 
+This text ensures the vector database has content sufficient for chunking and retrieval for the test query. 
+When users ask about Tech info or API details, the knowledge base should provide background context with relevant content. 
+Including multiple sentences and keywords like Tech info, API, guides, and examples helps BM25 keyword search return results.
+''').strip())
+
+    kb = KnowledgeBase(
+        name="AcmeKB",
+        description="KB for LLM combined test",
+        source_paths=[kb_file],
+        tags=["test"],
+        search_type="hybrid",
+        chunk_size=100
+    )
+    await KnowledgeBase.register(kb, auto_initialize=True)
 
     # Build request that includes both file and KB
     req = exec_mod.BaseAgentRequest(
-        message="Use @AcmeKB and the attached doc",
+        message="Use @AcmeKB and the attached doc about Tech info",
         conversation_id="conv-ctx",
         message_id="m-ctx",
         stream=False,
         attachment_ids=["file-ctx"],
-        knowledge_base_ids=["kb-ctx-1"]
+        knowledge_base_ids=[kb.id]
     )
 
     await exec_mod.chat_with_agent(req, agent_id="AnyAgent")
@@ -479,5 +500,11 @@ async def test_llm_receives_combined_context(monkeypatch):
     assert isinstance(user_text, str) and '<combined_context>' in user_text
     assert 'Uploaded Documents' in user_text and 'doc.txt' in user_text
     assert 'knowledge_base_context' in user_text
+    # Cleanup KB
+    try:
+        KnowledgeBase.clear()
+    except Exception:
+        pass
+    shutil.rmtree(temp_dir, ignore_errors=True)
 
 

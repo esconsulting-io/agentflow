@@ -82,7 +82,7 @@ def test_sql_query(tmp_path, monkeypatch):
     async def run():
         return await sql_query(f"SELECT * FROM {table_name} ORDER BY id")
 
-    qresp = asyncio.get_event_loop().run_until_complete(run())
+    qresp = asyncio.run(run())
     assert qresp["status"] == "success"
     assert qresp["summary"]["row_count"] == 4
     assert set(qresp["summary"]["columns"]) >= {"id", "name", "price"}

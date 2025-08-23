@@ -276,10 +276,14 @@ class KnowledgeBase:
         """
         source_paths = sorted(self.source_paths or [])
         collection_key = self.collection_name or self.name
+        # Bump this version whenever indexing/embedding/scoring logic changes to invalidate caches
+        INDEX_VERSION = "2"
         hash_content = (
             f"{self.name}:{collection_key}:{self.source_type}:{','.join(source_paths)}:"
             f"{self.chunk_size}:{self.chunk_overlap}:{self.vector_db_type}"
         )
+        # Include index version so caches rebuild after core logic changes
+        hash_content += f":v{INDEX_VERSION}"
         if self.enable_reranking:
             hash_content += f":rerank_{self.reranker_model}_{self.reranker_top_n}"
         if self.enable_query_rewriting:

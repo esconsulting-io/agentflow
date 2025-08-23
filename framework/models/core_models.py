@@ -9,6 +9,7 @@ import uuid
 from datetime import datetime
 from typing import Any, List, Dict, Optional, Type
 from pydantic import BaseModel, Field, field_validator
+from pydantic import ConfigDict
 
 from .enums import RetryStrategy, MessageRole, ExecutionType, SupportedModel
 
@@ -112,8 +113,8 @@ class LLMParams(BaseModel):
         description="Format specification for the response"
     )
 
-    class Config:
-        extra = "allow"  # Allow extra fields for model-specific parameters
+    # Pydantic v2 config (replaces class Config)
+    model_config = ConfigDict(extra="allow")
 
     @classmethod
     def from_config(cls, config: Dict, messages: List[Dict], stream: bool = False) -> "LLMParams":
@@ -168,9 +169,8 @@ class RetryConfig(BaseModel):
 
 class BaseToolInput(BaseModel):
     """Base model for tool input validation."""
-    class Config:
-        extra = "forbid"  # Prevent extra fields by default
-        validate_assignment = True  # Validate on assignment
+    # Pydantic v2 config (replaces class Config)
+    model_config = ConfigDict(extra="forbid", validate_assignment=True)
 
     def validate_input(self) -> None:
         """Validate input values. Override in subclasses for custom validation."""

@@ -624,3 +624,26 @@ GET /agent/123/prompts/config
 # 6. Reset when needed
 DELETE /agent/123/prompts/config
 ``` 
+
+## LiteLLM multi-provider support
+
+To enable non-OpenAI providers via LiteLLM, set:
+
+- `LLM_PROVIDER=litellm`
+- Provide API keys per provider you use, e.g.:
+  - `OPENAI_API_KEY` for `openai/*`
+  - `ANTHROPIC_API_KEY` for `anthropic/*`
+  - `GOOGLE_API_KEY` for `gemini/*`
+  - `AZURE_API_KEY` and `AZURE_API_BASE` for `azure/*`
+  - `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` for `bedrock/*`
+  - `COHERE_API_KEY` for `cohere/*`
+  - `TOGETHER_API_KEY` for `together/*`
+  - `GROQ_API_KEY` for `groq/*`
+  - `XAI_API_KEY` for `xai/*`
+
+Optional fallbacks:
+
+- `LITELLM_FALLBACK_MODELS="provider/modelA, provider/modelB"`
+- `LITELLM_ENABLE_FALLBACKS=true`
+
+Streaming is supported across providers. If a provider throws a mid-stream error, the system will fall back to a non-stream completion and continue emitting the result as a single chunk, preventing client regressions. 

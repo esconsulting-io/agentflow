@@ -285,13 +285,14 @@ class OpenAICompletionService:
         model: str,
         temperature: float,
         stream: bool = True,
-        tools: Optional[list[dict]] = None,
+        tools: Optional[List[Dict]] = None,
         tool_choice: str = "auto",
         response_format: Optional[Dict[str, str]] = None,
         context: Optional[Any] = None,
     ) -> Any:
-        """Create chat completions (streaming or non-streaming based on stream parameter)."""
-        # OpenAI safely ignores extra parameters like _context fields
+        """
+        Create a chat completion using the OpenAI API with retry logic.
+        """
         params = self._prepare_llm_params(
             messages=messages,
             model=model,

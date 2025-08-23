@@ -21,6 +21,12 @@ from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.tools.tool import Tool
 from framework.models.executable import Event, EventType, EventMetadata
+from framework.models.agent_models import (
+    AgentInfo,
+    AgentInfoResponse,
+    SubAgentInfo,
+    SubAgentInfoResponse,
+)
 from framework.models.enums import ExecutionType, SupportedModel
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.logging.enhanced_logger import get_logger
@@ -40,16 +46,6 @@ logger = get_logger()
 # PYDANTIC MODELS
 # =============================================================================
 
-class AgentInfo(BaseModel):
-    """Agent information response model."""
-    id: str
-    name: str
-    description: Optional[str] = None
-    icon: Optional[str] = None
-    tool_count: int = 0
-    sub_agent_count: int = 0
-    capabilities: Dict[str, bool] = Field(default_factory=dict)
-
 class ToolInfo(BaseModel):
     """Tool information response model."""
     id: str
@@ -64,13 +60,7 @@ class ToolInfo(BaseModel):
     animation_type: Optional[str] = None
     requires_approval: Optional[bool] = None
 
-class SubAgentInfo(BaseModel):
-    """Sub-agent information response model."""
-    id: str
-    name: str
-    description: Optional[str] = None
-    icon: Optional[str] = None
-    tool_schema: Dict[str, Any] = Field(default_factory=dict)
+    # SubAgentInfo centralized in framework.models.agent_models
 
 class BaseAgentRequest(BaseModel):
     """Clean request model with file attachment support."""
@@ -253,15 +243,7 @@ class KnowledgeBaseSearchRequest(BaseModel):
     threshold: float = 0.0
 
 # Response Models
-class AgentInfoResponse(BaseModel):
-    """Response model for agent information."""
-    id: str
-    name: str
-    description: Optional[str] = None
-    icon: Optional[str] = None
-    tool_count: int = 0
-    sub_agent_count: int = 0
-    capabilities: Dict[str, bool] = Field(default_factory=dict)
+    # AgentInfoResponse centralized in framework.models.agent_models
 
 class ToolInfoResponse(BaseModel):
     """Response model for tool information."""
@@ -278,13 +260,7 @@ class ToolInfoResponse(BaseModel):
     examples: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
     requires_approval: Optional[bool] = None
 
-class SubAgentInfoResponse(BaseModel):
-    """Response model for sub-agent information."""
-    id: str
-    name: str
-    description: Optional[str] = None
-    icon: Optional[str] = None
-    tool_schema: Dict[str, Any] = Field(default_factory=dict)
+    # SubAgentInfoResponse centralized in framework.models.agent_models
 
 class AgentConfigResponse(BaseModel):
     """Response model for agent configuration."""

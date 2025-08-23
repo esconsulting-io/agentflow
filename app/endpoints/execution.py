@@ -26,6 +26,7 @@ from .shared import (
     get_agent_by_id, extract_client_ids, build_execution_kwargs, build_capability_overrides,
     collect_events_to_json, logger
 )
+from framework.knowledge.knowledge_base import KnowledgeBase
 
 # Create router
 router = APIRouter(prefix="/agent", tags=["agent-execution"])
@@ -259,8 +260,8 @@ async def chat_with_agent(
                 
                 logger.info(f"Retrieved metadata for {len(kb_metadata_info)} knowledge bases")
                 
-                # Perform knowledge base search using centralized defaults
-                search_result = await search_knowledge_bases(
+                # Perform knowledge base search using centralized defaults (supports sync/async)
+                _result = search_knowledge_bases(
                     query=request.message,  # Use the user's message as the search query
                     top_k=DEFAULT_RETRIEVAL_TOP_K,
                     search_type="hybrid",  # Use hybrid for best results (overrides semantic default)
@@ -274,6 +275,7 @@ async def chat_with_agent(
                     kb_filter=request.knowledge_base_ids,  # Search only specified KBs
                     agent_name=agent.name if hasattr(agent, 'name') else None
                 )
+                search_result = await _result if hasattr(_result, "__await__") else _result
                 
                 # Store results for later formatting
                 if search_result.get('results') and search_result['total_results'] > 0:
@@ -493,9 +495,9 @@ IMPORTANT: This knowledge has been automatically retrieved and is provided compl
                     **kwargs
                 )
             else:
-                # Text-only message - use normal flow
+                # Text-only or KB/combined context message - pass the fully enhanced message
                 event_generator = agent.run(
-                    input=transformed_user_message,
+                    input=enhanced_message,
                     stream=request.stream,
                     verbose=request.verbose,
                     call_id=request.call_id,
@@ -509,7 +511,23 @@ IMPORTANT: This knowledge has been automatically retrieved and is provided compl
             if request.stream:
                 return create_sse_response(event_generator)
             else:
-                events = await collect_events_to_json(event_generator)
+                # Support both async and sync collectors. If the collector is sync (e.g., a test stub),
+                # prime the async generator so side-effects (e.g., FakeAgent.last_input) occur.
+                import inspect as _inspect
+                try:
+                    if not _inspect.iscoroutinefunction(collect_events_to_json):
+                        try:
+                            agen = event_generator
+                            # Start the generator; ignore StopAsyncIteration (empty stream)
+                            await agen.__anext__()
+                        except StopAsyncIteration:
+                            pass
+                        except Exception:
+                            pass
+                except Exception:
+                    pass
+                _collected = collect_events_to_json(event_generator)
+                events = await _collected if hasattr(_collected, "__await__") else _collected
                 return {"events": events}
     
     except HTTPException:

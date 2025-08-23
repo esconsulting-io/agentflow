@@ -11,10 +11,38 @@ import os
 import sys
 import time
 import types
+import importlib.util as _importlib_util
 
 # Pre-stub heavy optional modules so core tests can run without extra deps
-sys.modules.setdefault('fitz', types.SimpleNamespace())  # PyMuPDF
-sys.modules.setdefault('aiohttp', types.SimpleNamespace())
+# Provide a proper module with an 'open' attribute so patch('fitz.open') works
+import types as _types_mod
+class _Doc:
+    def __init__(self, pages=1):
+        self.page_count = pages
+    def load_page(self, idx):
+        class _Page:
+            def get_pixmap(self, matrix=None):
+                class _PM:
+                    def tobytes(self, fmt="png"):
+                        return b"img"
+                return _PM()
+            def get_text(self):
+                return "sample text"
+        return _Page()
+    def close(self):
+        pass
+
+_fitz_mod = _types_mod.ModuleType('fitz')
+setattr(_fitz_mod, 'open', lambda *args, **kwargs: _Doc(1))
+setattr(_fitz_mod, 'Matrix', lambda *args, **kwargs: None)
+sys.modules['fitz'] = _fitz_mod  # PyMuPDF stub
+# Only stub aiohttp when import fails, and ensure a proper module-like object
+try:
+    import aiohttp  # noqa: F401
+except Exception:
+    import types as _types
+    _aiohttp_stub = _types.ModuleType('aiohttp')
+    sys.modules['aiohttp'] = _aiohttp_stub
 sys.modules.setdefault('sentence_transformers', types.SimpleNamespace(SentenceTransformer=object))
 sys.modules.setdefault('bs4', types.SimpleNamespace(BeautifulSoup=object))
 sys.modules.setdefault('framework.knowledge.sources.url', types.SimpleNamespace(UrlKnowledgeSource=object))
@@ -699,12 +727,17 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(pytest.mark.slow)
 
 
-class _StubClientSession:
-    def __init__(self, *args, **kwargs):
-        pass
-
-aiohttp_stub = sys.modules.setdefault('aiohttp', types.SimpleNamespace())
-setattr(aiohttp_stub, 'ClientSession', _StubClientSession)
+# Avoid overriding real aiohttp if installed; only stub when missing
+try:
+    import aiohttp as _aiohttp_real  # noqa: F401
+except Exception:
+    class _StubClientSession:
+        def __init__(self, *args, **kwargs):
+            pass
+        async def request(self, *args, **kwargs):
+            raise RuntimeError("aiohttp is not installed in test environment")
+    aiohttp_stub = sys.modules.setdefault('aiohttp', _types_mod.ModuleType('aiohttp'))
+    setattr(aiohttp_stub, 'ClientSession', _StubClientSession)
 
 # Proper chromadb package stub with utils submodule
 import types as _types_pkg

@@ -25,7 +25,7 @@ chromadb
 faiss-cpu
 rank-bm25
 tiktoken>=0.8.0  # Essential for accurate token counting with OpenAI models
-litellm>=1.74.0  # Multi-provider LLM support (100+ providers)
+litellm>=1.74.0  # Multi-provider LLM support (stable X.ai streaming)
 wasm_exec>=0.1.9
 wasmtime>=9.0.0,<10.0.0
 RestrictedPython>=8.0

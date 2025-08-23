@@ -118,7 +118,7 @@ class KnowledgeConfig(BaseModel):
         base_config.chunk_overlap = self.chunk_overlap
         
         return base_config
-
+ 
 
 class AgentConfig(BaseAgentInfo):
     """Configuration for an agent."""
@@ -200,3 +200,44 @@ class LocationResult(BaseModel):
     detection_method: str  # "browser_geolocation", "ip_geolocation", "session_storage", "manual"
     formatted_address: Optional[str] = None
     map_url: Optional[str] = None
+
+
+# === Agent and Tool Info DTOs (centralized) ===
+class AgentInfo(BaseModel):
+    """Basic information for listing agents."""
+    id: str
+    name: str
+    description: Optional[str] = None
+    icon: Optional[str] = None
+    tool_count: int = 0
+    sub_agent_count: int = 0
+    capabilities: Dict[str, bool] = Field(default_factory=dict)
+
+
+class SubAgentInfo(BaseModel):
+    """Basic information for listing sub-agents."""
+    id: str
+    name: str
+    description: Optional[str] = None
+    icon: Optional[str] = None
+    tool_schema: Dict[str, Any] = Field(default_factory=dict)
+
+
+class AgentInfoResponse(BaseModel):
+    """Response DTO mirroring AgentInfo."""
+    id: str
+    name: str
+    description: Optional[str] = None
+    icon: Optional[str] = None
+    tool_count: int = 0
+    sub_agent_count: int = 0
+    capabilities: Dict[str, bool] = Field(default_factory=dict)
+
+
+class SubAgentInfoResponse(BaseModel):
+    """Response DTO mirroring SubAgentInfo."""
+    id: str
+    name: str
+    description: Optional[str] = None
+    icon: Optional[str] = None
+    tool_schema: Dict[str, Any] = Field(default_factory=dict)
