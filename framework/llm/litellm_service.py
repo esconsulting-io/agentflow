@@ -107,6 +107,12 @@ class LiteLLMService:
         tools: Optional[list[dict]] = None,
         tool_choice: str = "auto",
         response_format: Optional[Dict[str, str]] = None,
+        max_tokens: Optional[int] = None,
+        top_p: Optional[float] = None,
+        frequency_penalty: Optional[float] = None,
+        presence_penalty: Optional[float] = None,
+        stop: Optional[List[str]] = None,
+        seed: Optional[int] = None,
     ) -> LLMParams:
         """Prepare parameters for LLM request (same interface as OpenAI service)."""
         # GPT-5 models only support default temperature=1
@@ -120,6 +126,12 @@ class LiteLLMService:
             tools=tools,
             tool_choice=tool_choice,
             response_format=response_format,
+            **({"max_tokens": max_tokens} if max_tokens is not None else {}),
+            **({"top_p": top_p} if top_p is not None else {}),
+            **({"frequency_penalty": frequency_penalty} if frequency_penalty is not None else {}),
+            **({"presence_penalty": presence_penalty} if presence_penalty is not None else {}),
+            **({"stop": stop} if stop is not None else {}),
+            **({"seed": seed} if seed is not None else {}),
         )
     
     def _calculate_usage_metrics(
@@ -192,6 +204,8 @@ class LiteLLMService:
 
         # Tool call id synthesis counter
         tool_call_seq = 0
+        content_seen = False
+        tool_calls_seen = False
         
         def _extract_delta_content(stream_chunk: Any) -> Optional[str]:
             """Robustly extract delta.content from various provider chunk shapes."""
@@ -237,6 +251,7 @@ class LiteLLMService:
                             tcs = delta.get("tool_calls")
                             if not tcs:
                                 return None
+                            from types import SimpleNamespace
                             norm = []
                             for tc in tcs:
                                 if isinstance(tc, dict):
@@ -244,14 +259,15 @@ class LiteLLMService:
                                     if not tc_id:
                                         tool_call_seq += 1
                                         tc_id = f"tc_{tool_call_seq:04d}"
-                                    norm.append({
-                                        "id": tc_id,
-                                        "type": tc.get("type", "function"),
-                                        "function": {
-                                            "name": ((tc.get("function") or {}).get("name") if isinstance(tc.get("function"), dict) else None),
-                                            "arguments": ((tc.get("function") or {}).get("arguments") if isinstance(tc.get("function"), dict) else None)
-                                        }
-                                    })
+                                    fn = tc.get("function") or {}
+                                    norm.append(SimpleNamespace(
+                                        id=tc_id,
+                                        type=tc.get("type", "function"),
+                                        function=SimpleNamespace(
+                                            name=(fn.get("name") if isinstance(fn, dict) else None),
+                                            arguments=(fn.get("arguments") if isinstance(fn, dict) else None)
+                                        )
+                                    ))
                             return norm
                         else:
                             # Object-like
@@ -263,6 +279,7 @@ class LiteLLMService:
                     tcs = getattr(delta, "tool_calls", None) if delta is not None else None
                     if not tcs:
                         return None
+                    from types import SimpleNamespace
                     norm = []
                     for tc in tcs:
                         # tc may be SimpleNamespace
@@ -273,11 +290,11 @@ class LiteLLMService:
                         fn = getattr(tc, "function", None)
                         fn_name = getattr(fn, "name", None) if fn is not None else None
                         fn_args = getattr(fn, "arguments", None) if fn is not None else None
-                        norm.append({
-                            "id": tc_id,
-                            "type": getattr(tc, "type", "function"),
-                            "function": {"name": fn_name, "arguments": fn_args}
-                        })
+                        norm.append(SimpleNamespace(
+                            id=tc_id,
+                            type=getattr(tc, "type", "function"),
+                            function=SimpleNamespace(name=fn_name, arguments=fn_args)
+                        ))
                     return norm
                 return None
             except Exception:
@@ -316,6 +333,10 @@ class LiteLLMService:
                 ]
             )
             yield emit_first
+            if content_text:
+                content_seen = True
+            if tool_calls:
+                tool_calls_seen = True
 
             # Continue with remaining chunks
             async for chunk in stream_generator:
@@ -357,6 +378,10 @@ class LiteLLMService:
 
                 # Forward normalized chunk downstream
                 yield emit_chunk
+                if content_text:
+                    content_seen = True
+                if tool_calls:
+                    tool_calls_seen = True
 
                 # Add input tokens on first chunk (only once)
                 if not input_tokens_added and self.enable_token_counting and input_tokens > 0:
@@ -388,6 +413,37 @@ class LiteLLMService:
             logger.warning(f"Stream error encountered: {stream_error}")
             raise
 
+        # If no content and no tool calls were produced during streaming, fallback to non-streaming once
+        if not content_seen and not tool_calls_seen:
+            try:
+                non_stream_params = (litellm_params or {}).copy()
+                non_stream_params["stream"] = False
+                from types import SimpleNamespace
+                non_stream_result = await litellm.acompletion(**non_stream_params)
+                # Extract content from non-stream result
+                content = None
+                try:
+                    if hasattr(non_stream_result, "choices") and non_stream_result.choices:
+                        choice0 = non_stream_result.choices[0]
+                        if hasattr(choice0, "message") and getattr(choice0.message, "content", None):
+                            content = choice0.message.content
+                        elif hasattr(choice0, "delta") and getattr(choice0.delta, "content", None):
+                            content = choice0.delta.content
+                    elif isinstance(non_stream_result, dict):
+                        choices = non_stream_result.get("choices") or []
+                        if choices:
+                            c0 = choices[0]
+                            if isinstance(c0, dict):
+                                msg = c0.get("message", {})
+                                content = msg.get("content") or c0.get("text")
+                except Exception:
+                    content = None
+                yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=content), finish_reason=None)])
+                if content:
+                    content_seen = True
+            except Exception as e:
+                logger.warning(f"Non-stream fallback after empty stream failed: {e}")
+
         # After streaming completes, finalize context window usage to include output tokens
         if self.enable_token_counting and context_window is not None:
             try:
@@ -417,6 +473,12 @@ class LiteLLMService:
         tools: Optional[list[dict]] = None,
         tool_choice: str = "auto",
         response_format: Optional[Dict[str, str]] = None,
+        max_tokens: Optional[int] = None,
+        top_p: Optional[float] = None,
+        frequency_penalty: Optional[float] = None,
+        presence_penalty: Optional[float] = None,
+        stop: Optional[List[str]] = None,
+        seed: Optional[int] = None,
         context: Optional[Any] = None,
     ) -> Any:
         """
@@ -441,6 +503,12 @@ class LiteLLMService:
             tools=tools,
             tool_choice=tool_choice,
             response_format=response_format,
+            max_tokens=max_tokens,
+            top_p=top_p,
+            frequency_penalty=frequency_penalty,
+            presence_penalty=presence_penalty,
+            stop=stop,
+            seed=seed,
         )
         
         # Convert to LiteLLM parameters
@@ -466,6 +534,20 @@ class LiteLLMService:
             caps = self.provider_caps.get(provider, self.provider_caps["openai"])  # default caps
             if caps.get("allow_response_format", True):
                 litellm_params["response_format"] = response_format
+
+        # Optional sampling and limits
+        if max_tokens is not None:
+            litellm_params["max_tokens"] = max_tokens
+        if top_p is not None:
+            litellm_params["top_p"] = top_p
+        if frequency_penalty is not None:
+            litellm_params["frequency_penalty"] = frequency_penalty
+        if presence_penalty is not None:
+            litellm_params["presence_penalty"] = presence_penalty
+        if stop is not None:
+            litellm_params["stop"] = stop
+        if seed is not None:
+            litellm_params["seed"] = seed
         
         operation_type = "stream" if stream else "completion"
         logger.debug(f"Creating {operation_type} with LiteLLM model '{target_model}' and temperature {temperature}")

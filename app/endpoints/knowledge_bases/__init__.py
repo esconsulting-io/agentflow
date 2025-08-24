@@ -14,10 +14,14 @@ from . import list_get  # noqa: E402,F401
 from . import files  # noqa: E402,F401
 from . import browse  # noqa: E402,F401
 from . import search  # noqa: E402,F401
-from . import modify  # noqa: E402,F401
+from . import create  # noqa: E402,F401
+from . import update  # noqa: E402,F401
+from . import delete  # noqa: E402,F401
+from . import refresh  # noqa: E402,F401
 from . import summary  # noqa: E402,F401
 from . import chunk_details  # noqa: E402,F401
 from . import documents  # noqa: E402,F401
+from . import preview  # noqa: E402,F401
 
 __all__ = ["router", "doc_router", "logger"]
 

@@ -67,6 +67,7 @@ try:
         s3_management_router
     )
     from app.endpoints.approval import router as approval_router
+    from app.endpoints import llm_router
 except ImportError:
     # For testing when run as standalone script, try relative import
     try:
@@ -89,6 +90,7 @@ except ImportError:
             s3_management_router
         )
         from app.endpoints.approval import router as approval_router
+        from app.endpoints import llm_router
     except ImportError:
         management_router = None
         execution_router = None
@@ -101,6 +103,7 @@ except ImportError:
         tracked_data_points_router = None
         s3_management_router = None
         approval_router = None
+        llm_router = None
 
 # Import enhanced documentation
 try:
@@ -564,6 +567,8 @@ if prompts_router:
         app.include_router(s3_management_router)
 if approval_router:
     app.include_router(approval_router)
+if 'llm_router' in globals() and llm_router:
+    app.include_router(llm_router)
 
 # Set the agent registry reference for endpoints
 try:
@@ -632,6 +637,18 @@ async def list_agents():
             - status: Current agent status
     """
     response_agents = []
+    # Ensure registry populated when lifespan isn't executed (e.g., in-process ASGI tests)
+    try:
+        if not agent_registry:
+            from core.startup import initialize_app, complete_initialization
+            services = await initialize_app()
+            if "master_agent" in services and isinstance(services["master_agent"], Agent):
+                agent_registry.register(services["master_agent"])  # type: ignore
+                from framework.registry import process_pending_sub_agent_registrations
+                process_pending_sub_agent_registrations(agent_registry)
+                complete_initialization(services, agent_registry)
+    except Exception:
+        pass
     
     for agent_id, agent in agent_registry.list_all():
         try:

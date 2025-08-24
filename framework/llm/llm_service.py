@@ -55,6 +55,12 @@ class LLMService(Protocol):
         tools: Optional[List[Dict]] = None,
         tool_choice: str = "auto",
         response_format: Optional[Dict[str, str]] = None,
+        max_tokens: Optional[int] = None,
+        top_p: Optional[float] = None,
+        frequency_penalty: Optional[float] = None,
+        presence_penalty: Optional[float] = None,
+        stop: Optional[List[str]] = None,
+        seed: Optional[int] = None,
         context: Optional[Any] = None,
     ) -> Any:
         """Create a chat completion (streaming or non-streaming based on stream parameter)."""
@@ -120,6 +126,12 @@ class OpenAICompletionService:
         tools: Optional[list[dict]] = None,
         tool_choice: str = "auto",
         response_format: Optional[Dict[str, str]] = None,
+        max_tokens: Optional[int] = None,
+        top_p: Optional[float] = None,
+        frequency_penalty: Optional[float] = None,
+        presence_penalty: Optional[float] = None,
+        stop: Optional[List[str]] = None,
+        seed: Optional[int] = None,
     ) -> LLMParams:
         """Prepare parameters for LLM request."""
         # Normalize model name: strip provider prefix (e.g., "openai/gpt-4o" -> "gpt-4o")
@@ -138,6 +150,12 @@ class OpenAICompletionService:
             tools=tools,
             tool_choice=tool_choice,
             response_format=response_format,
+            **({"max_tokens": max_tokens} if max_tokens is not None else {}),
+            **({"top_p": top_p} if top_p is not None else {}),
+            **({"frequency_penalty": frequency_penalty} if frequency_penalty is not None else {}),
+            **({"presence_penalty": presence_penalty} if presence_penalty is not None else {}),
+            **({"stop": stop} if stop is not None else {}),
+            **({"seed": seed} if seed is not None else {}),
         )
 
     def _handle_llm_error(self, operation: str, error: Exception) -> None:
@@ -288,6 +306,12 @@ class OpenAICompletionService:
         tools: Optional[List[Dict]] = None,
         tool_choice: str = "auto",
         response_format: Optional[Dict[str, str]] = None,
+        max_tokens: Optional[int] = None,
+        top_p: Optional[float] = None,
+        frequency_penalty: Optional[float] = None,
+        presence_penalty: Optional[float] = None,
+        stop: Optional[List[str]] = None,
+        seed: Optional[int] = None,
         context: Optional[Any] = None,
     ) -> Any:
         """
@@ -301,6 +325,12 @@ class OpenAICompletionService:
             tools=tools,
             tool_choice=tool_choice,
             response_format=response_format,
+            max_tokens=max_tokens,
+            top_p=top_p,
+            frequency_penalty=frequency_penalty,
+            presence_penalty=presence_penalty,
+            stop=stop,
+            seed=seed,
         )
         
         api_call_params = params.model_dump(exclude_none=True)

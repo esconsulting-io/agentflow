@@ -1,7 +1,7 @@
 from typing import Any, Dict, List, Optional
 import mimetypes
 from pathlib import Path as PathLib
-from fastapi import HTTPException, Path, UploadFile, File, Form  # type: ignore
+from fastapi import HTTPException, UploadFile, File, Form  # type: ignore
 
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.utils.file_utils import (
@@ -24,11 +24,15 @@ async def create_knowledge_base(
     description: str = Form(...),
     tags: str = Form(""),
     group: str = Form("Knowledge Bases"),
+    icon: Optional[str] = Form(None),
+    icon_color: Optional[str] = Form(None),
+    animation_type: Optional[str] = Form(None),
     search_type: str = Form("semantic"),
     top_k: int = Form(5),
     similarity_threshold: float = Form(0.7),
     chunk_size: int = Form(500),
     chunk_overlap: int = Form(50),
+    chunking_strategy: Optional[str] = Form(None),
     vector_db_type: str = Form("faiss"),
     user_metadata: Optional[str] = Form(None),
     per_file_metadata: Optional[str] = Form(None),
@@ -36,6 +40,7 @@ async def create_knowledge_base(
     enable_multi_vector: bool = Form(False),
     multi_vector_fields: Optional[str] = Form(None),
     default_title_alpha: Optional[float] = Form(None),
+    default_field_alphas: Optional[str] = Form(None),
 ):
     try:
         if KnowledgeBase.get(name):
@@ -147,8 +152,39 @@ async def create_knowledge_base(
             if multi_vector_fields:
                 import json
                 fields_list = json.loads(multi_vector_fields)
+            # Parse optional per-field alpha weights
+            default_field_alphas_map: Optional[Dict[str, float]] = None
+            if default_field_alphas:
+                import json
+                parsed = json.loads(default_field_alphas)
+                if isinstance(parsed, dict):
+                    default_field_alphas_map = {}
+                    for k, v in parsed.items():
+                        try:
+                            fv = float(v)
+                            if fv < 0.0 or fv > 1.0:
+                                raise ValueError()
+                            default_field_alphas_map[str(k)] = fv
+                        except Exception:
+                            raise HTTPException(status_code=400, detail=f"default_field_alphas['{k}'] must be a number between 0 and 1")
+                else:
+                    raise HTTPException(status_code=400, detail="default_field_alphas must be a JSON object mapping field -> number")
         except Exception as e:
             raise HTTPException(status_code=400, detail=f"Invalid metadata or fields JSON: {e}")
+
+        # Strict type validation with clear messages
+        if default_metadata is not None and not isinstance(default_metadata, dict):
+            raise HTTPException(status_code=400, detail="user_metadata must be a JSON object (e.g., {\"department\":\"sales\"})")
+        if per_file_meta is not None:
+            if not isinstance(per_file_meta, dict):
+                raise HTTPException(status_code=400, detail="per_file_metadata must be a JSON object mapping filename -> object")
+            # Ensure values are objects
+            for k, v in per_file_meta.items():
+                if not isinstance(v, dict):
+                    raise HTTPException(status_code=400, detail=f"per_file_metadata['{k}'] must be an object of key/value pairs")
+        if fields_list is not None:
+            if not isinstance(fields_list, list) or not all(isinstance(x, (str,)) for x in fields_list):
+                raise HTTPException(status_code=400, detail="multi_vector_fields must be a JSON array of strings (e.g., [\"title\",\"summary\"])" )
 
         if (not description or not description.strip()) and enable_llm_enrichment:
             try:
@@ -180,12 +216,17 @@ async def create_knowledge_base(
             source_paths=saved_files,
             tags=tags_list,
             group=group,
+            icon=icon or "circle-stack",
+            icon_color=icon_color or "blue",
+            icon_variant="outline",
+            animation_type=animation_type or "none",
             source_type=source_type,
             search_type=search_type,
             top_k=top_k,
             similarity_threshold=similarity_threshold,
             chunk_size=chunk_size,
             chunk_overlap=chunk_overlap,
+            chunking_strategy=chunking_strategy,
             vector_db_type=vector_db_type or "faiss",
             default_metadata=default_metadata,
             per_file_metadata=per_file_meta,
@@ -193,6 +234,7 @@ async def create_knowledge_base(
             enable_multi_vector=enable_multi_vector,
             multi_vector_fields=fields_list or ["title", "section_title", "summary", "description"],
             default_title_alpha=default_title_alpha,
+            default_field_alphas=default_field_alphas_map or {},
         )
 
         await KnowledgeBase.register(kb, auto_initialize=True)
@@ -216,99 +258,5 @@ async def create_knowledge_base(
         except (OSError, PermissionError) as cleanup_error:
             logger.warning(f"Failed to cleanup directory {dir}: {cleanup_error}")
         raise HTTPException(status_code=500, detail=f"Error creating knowledge base: {str(e)}")
-
-
-@router.put("/{id}")
-async def update_knowledge_base(request: Dict[str, Any], id: str = Path(...)):
-    try:
-        kb = KnowledgeBase.get(id)
-        if not kb:
-            raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
-
-        updated_fields: List[str] = []
-        if (desc := request.get("description")) is not None:
-            kb.description = desc
-            updated_fields.append("description")
-        if (tags := request.get("tags")) is not None:
-            kb.tags = tags
-            updated_fields.append("tags")
-        if (group := request.get("group")) is not None:
-            kb.group = group
-            updated_fields.append("group")
-        if (st := request.get("search_type")) is not None:
-            kb.search_type = kb._validate_search_type(st)
-            updated_fields.append("search_type")
-        if (tk := request.get("top_k")) is not None:
-            kb.top_k = tk
-            updated_fields.append("top_k")
-        if (th := request.get("similarity_threshold")) is not None:
-            kb.similarity_threshold = th
-            updated_fields.append("similarity_threshold")
-
-        from datetime import datetime, timezone
-        kb.source_info["last_updated"] = datetime.now(timezone.utc).isoformat()
-
-        result = {
-            "message": f"Knowledge base '{id}' updated successfully",
-            "name": kb.name,
-            "updated_fields": updated_fields,
-            "configuration": kb.to_dict(),
-        }
-        logger.info(f"Updated knowledge base '{id}': {', '.join(updated_fields)}")
-        return result
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error updating knowledge base '{id}': {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error updating knowledge base: {str(e)}")
-
-
-@router.delete("/{id}")
-async def delete_knowledge_base(id: str = Path(...)):
-    try:
-        kb = KnowledgeBase.get(id)
-        if not kb:
-            raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
-
-        if kb.id in KnowledgeBase._knowledge_bases:
-            del KnowledgeBase._knowledge_bases[kb.id]
-        if kb.name in KnowledgeBase._name_to_id:
-            del KnowledgeBase._name_to_id[kb.name]
-
-        await cleanup_kb_data(kb.name)
-        logger.info(f"Deleted knowledge base '{id}'")
-        return {"message": f"Knowledge base '{id}' deleted successfully"}
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error deleting knowledge base '{id}': {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error deleting knowledge base: {str(e)}")
-
-
-@router.post("/{id}/refresh")
-async def refresh_knowledge_base(id: str = Path(...)):
-    try:
-        kb = KnowledgeBase.get(id)
-        if not kb:
-            raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
-
-        await kb.build_or_load()
-        from datetime import datetime, timezone
-        kb.source_info["last_updated"] = datetime.now(timezone.utc).isoformat()
-        stats = kb.get_stats()
-        result = {
-            "message": f"Knowledge base '{id}' refresh completed",
-            "name": kb.name,
-            "files_processed": len(kb.source_paths),
-            "chunks_updated": stats.get("total_chunks", 0),
-            "status": "completed",
-        }
-        logger.info(f"Refreshed knowledge base '{id}'")
-        return result
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error refreshing knowledge base '{id}': {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error refreshing knowledge base: {str(e)}")
 
 

@@ -119,6 +119,7 @@ class KnowledgeBase:
         source_type: str = "file",
         chunk_size: int = 500,
         chunk_overlap: int = 50,
+        chunking_strategy: Optional[str] = None,
         # Search defaults
         search_type: str = "semantic",
         top_k: int = 5,
@@ -145,6 +146,7 @@ class KnowledgeBase:
         # UI configuration
         icon_variant: str = "outline",
         icon_color: str = "blue",
+        animation_type: str = "none",
         **kwargs
     ):
         """
@@ -181,12 +183,15 @@ class KnowledgeBase:
         self.icon = icon
         self.icon_variant = icon_variant
         self.icon_color = icon_color
+        self.animation_type = animation_type
         
         # Source configuration
         self.source_type = source_type
         self.source_paths = source_paths or []
         self.chunk_size = chunk_size
         self.chunk_overlap = chunk_overlap
+        # Optional chunking strategy override (string of ChunkingStrategy)
+        self.chunking_strategy: Optional[str] = chunking_strategy
         
         # Search defaults
         self.search_type = self._validate_search_type(search_type)
@@ -334,6 +339,25 @@ class KnowledgeBase:
         # Override with current settings for backward compatibility
         chunking_config.chunk_size = self.chunk_size
         chunking_config.chunk_overlap = self.chunk_overlap
+        # Optional: override strategy if provided
+        try:
+            if getattr(self, 'chunking_strategy', None):
+                from framework.knowledge.chunking import ChunkingStrategy
+                strategy_map = {
+                    'recursive': ChunkingStrategy.RECURSIVE,
+                    'character': ChunkingStrategy.CHARACTER,
+                    'semantic': ChunkingStrategy.SEMANTIC,
+                    'markdown': ChunkingStrategy.MARKDOWN,
+                    'html': ChunkingStrategy.HTML,
+                    'code': ChunkingStrategy.CODE,
+                    'json': ChunkingStrategy.JSON,
+                    'token': ChunkingStrategy.TOKEN,
+                }
+                cs = strategy_map.get(str(self.chunking_strategy).lower())
+                if cs:
+                    chunking_config.strategy = cs
+        except Exception:
+            pass
         
         # Create source with enhanced chunking
         if self.source_type == "file":
@@ -944,6 +968,7 @@ class KnowledgeBase:
             "icon": self.icon,
             "icon_variant": self.icon_variant,
             "icon_color": self.icon_color,
+            "animation_type": getattr(self, 'animation_type', None),
             # Core search configuration at top level
             "search_type": self.search_type.value,
             "top_k": self.top_k,

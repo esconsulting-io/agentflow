@@ -9,6 +9,7 @@ from .attachments import router as attachments_router, universal_router as unive
 from .prompts import router as prompts_router
 from .tracked_data_points import router as tracked_data_points_router
 from .s3_management import router as s3_management_router
+from .llm import router as llm_router
 
 # Export all routers
 __all__ = [
@@ -21,5 +22,6 @@ __all__ = [
     "universal_attachments_router",
     "prompts_router",
     "tracked_data_points_router",
-    "s3_management_router"
+    "s3_management_router",
+    "llm_router",
 ] 

@@ -11,6 +11,7 @@ async def browse_kb_content(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     source_file: Optional[str] = Query(None),
+    flatten: bool = Query(False),
 ):
     try:
         kb = KnowledgeBase.get(id)
@@ -98,27 +99,72 @@ async def browse_kb_content(
                 documents = docs
                 total_count = len(docs)
 
-            content_result = {
-                "chunks": [
-                    {
-                        "chunk_id": getattr(chunk, 'id', f"chunk_{i}"),
-                        "content": chunk.content,
-                        "source_file": chunk.metadata.get('source_file', 'unknown'),
-                        "chunk_index": chunk.metadata.get('chunk_number', i),
-                        "metadata": chunk.metadata,
-                    }
-                    for i, chunk in enumerate(documents)
-                ],
-                "pagination": {
-                    "page": page,
-                    "page_size": page_size,
-                    "total_pages": (total_count + page_size - 1) // page_size,
-                    "total_chunks": total_count,
-                    "has_next": page < (total_count + page_size - 1) // page_size,
-                    "has_previous": page > 1,
-                },
-                "filter": {"source_file": source_file},
-            }
+            if flatten:
+                rows: List[Any] = []
+                for i, chunk in enumerate(documents):
+                    md = chunk.metadata or {}
+                    qm = md.get('chunk_quality') or {}
+                    token_count = qm.get('token_count') if isinstance(qm, dict) else None
+                    if token_count is None:
+                        token_count = md.get('token_count')
+                    description = md.get('llm_summary') or md.get('description') or (chunk.content[:400] if chunk.content else '')
+                    rows.append({
+                        'source_file': md.get('source_file', 'unknown'),
+                        'chunk_id': getattr(chunk, 'id', f"chunk_{i}"),
+                        'chunk_index': md.get('chunk_number', i),
+                        'description': description,
+                        'token_count': token_count,
+                        'language': md.get('language'),
+                        'keywords': md.get('keywords'),
+                        'created_date': md.get('created_date'),
+                        'modified_date': md.get('modified_date'),
+                    })
+
+                content_result = {
+                    'rows': rows,
+                    'columns': [
+                        'source_file',
+                        'chunk_id',
+                        'chunk_index',
+                        'description',
+                        'token_count',
+                        'language',
+                        'keywords',
+                        'created_date',
+                        'modified_date',
+                    ],
+                    'pagination': {
+                        'page': page,
+                        'page_size': page_size,
+                        'total_pages': (total_count + page_size - 1) // page_size,
+                        'total_chunks': total_count,
+                        'has_next': page < (total_count + page_size - 1) // page_size,
+                        'has_previous': page > 1,
+                    },
+                    'filter': {'source_file': source_file},
+                }
+            else:
+                content_result = {
+                    "chunks": [
+                        {
+                            "chunk_id": getattr(chunk, 'id', f"chunk_{i}"),
+                            "content": chunk.content,
+                            "source_file": chunk.metadata.get('source_file', 'unknown'),
+                            "chunk_index": chunk.metadata.get('chunk_number', i),
+                            "metadata": chunk.metadata,
+                        }
+                        for i, chunk in enumerate(documents)
+                    ],
+                    "pagination": {
+                        "page": page,
+                        "page_size": page_size,
+                        "total_pages": (total_count + page_size - 1) // page_size,
+                        "total_chunks": total_count,
+                        "has_next": page < (total_count + page_size - 1) // page_size,
+                        "has_previous": page > 1,
+                    },
+                    "filter": {"source_file": source_file},
+                }
         except Exception as e:
             logger.error(f"Error browsing content for KB '{id}': {e}", exc_info=True)
             content_result = {

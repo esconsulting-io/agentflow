@@ -136,6 +136,7 @@ POST   /cancel/all                                        # Cancel all active ex
 ```
 GET    /knowledge-bases                                   # List all knowledge bases
 POST   /knowledge-bases                                   # Create knowledge base
+POST   /knowledge-bases/preview                           # Preview chunking & suggestions for uploads
 GET    /knowledge-bases/{kb_id}                           # Get knowledge base details
 DELETE /knowledge-bases/{kb_id}                           # Delete knowledge base
 POST   /knowledge-bases/{kb_id}/search                    # Search knowledge base
@@ -647,3 +648,107 @@ Optional fallbacks:
 - `LITELLM_ENABLE_FALLBACKS=true`
 
 Streaming is supported across providers. If a provider throws a mid-stream error, the system will fall back to a non-stream completion and continue emitting the result as a single chunk, preventing client regressions. 
+
+## Knowledge Bases
+
+### POST /knowledge-bases/preview
+
+Preview chunking/enrichment on a subset of uploaded files without creating a KB.
+
+Request (multipart/form-data):
+- files: one or more files (supports .zip archives)
+- chunk_size: number (default 500)
+- chunk_overlap: number (default 50)
+- chunking_strategy: string (recursive|character|semantic|markdown|html|code|json|token)
+- enable_llm_enrichment: boolean
+- user_metadata: JSON string (object)
+- per_file_metadata: JSON string (filename -> object)
+- max_files: number (optional; server-capped 1..5, default 3)
+- max_chunks_per_file: number (optional; server-capped 1..20, default 5)
+
+Response 200 (truncated):
+```json
+{
+  "preview": {
+    "files": [
+      {
+        "filename": "doc1.txt",
+        "source_type": "file",
+        "chunks": [
+          { "id": "...", "chunk_index": 0, "content_preview": "...", "metadata": {"...": "..."}, "quality": {"token_count": 123, "character_count": 456, "word_count": 78} }
+        ],
+        "metrics": {
+          "sampled_chunks": 5,
+          "approx_word_count": 320,
+          "approx_token_count": 980,
+          "approx_character_count": 2100
+        }
+      }
+    ],
+    "chunking": { "chunk_size": 500, "chunk_overlap": 50, "chunking_strategy": "recursive" },
+    "metrics": { "total_files_sampled": 2, "total_sampled_chunks": 10 },
+    "supported_strategies": ["recursive", "character", "semantic", "markdown", "html", "code", "json", "token"],
+    "warnings": ["Chunk overlap is high (>50% of size); may cause redundancy."]
+  },
+  "suggestions": {
+    "user_metadata_keys": ["department", "keywords"],
+    "multi_vector_fields": ["title", "summary"],
+    "llm_enrichment_recommended": true
+  }
+}
+```
+
+Errors:
+- 400 Invalid metadata JSON: detailed message
+- 400 No files provided / no valid files in upload 
+
+Notes:
+- Future: optional `stream=true` (SSE) to progressively emit per-file preview events without blocking. Default JSON remains unchanged. 
+
+## Streaming Preview (UI + API)
+
+The preview endpoint supports progressive results via Server-Sent Events.
+
+API (no change to default JSON behavior):
+- Send `stream=true` (form field) to receive SSE events.
+- Event types: `header`, `file`, `suggestions`, `done`, `error`.
+
+UI Usage (TypeScript):
+```ts
+import { previewKnowledgeBaseStream } from '@/services/api.kb'
+
+const controller = previewKnowledgeBaseStream(
+  {
+    files, // File[]
+    chunk_size: 1000,
+    chunk_overlap: 200,
+    chunking_strategy: 'recursive',
+    max_files: 3,
+    max_chunks_per_file: 5,
+  },
+  {
+    onHeader: (h) => { /* initialize header + chunking metadata */ },
+    onFile: (f) => { /* append f to preview.files and update metrics */ },
+    onSuggestions: (s) => { /* store suggestions */ },
+    onDone: (d) => { /* finalize metrics */ },
+    onError: (e) => { /* show error */ },
+    onClose: () => { /* cleanup */ },
+  }
+)
+
+// To cancel an in-flight preview
+controller.abort()
+```
+
+Notes:
+- When `stream` is omitted or false, the endpoint returns a single JSON response as before.
+- The UI service also exposes the non-streaming `previewKnowledgeBase()` convenience function. 
+
+### POST /knowledge-bases
+
+Validation notes:
+- user_metadata: must be a JSON object, e.g. {"department":"sales"}
+- per_file_metadata: must be a JSON object mapping filename -> object
+- multi_vector_fields: must be a JSON array of strings, e.g. ["title","summary"]
+
+Requests that violate these constraints return 400 with a clear error message. 

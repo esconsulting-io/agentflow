@@ -1,0 +1,197 @@
+from typing import Any, Dict, List, Optional
+
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
+
+from framework.logging.enhanced_logger import get_logger
+from framework.utils.sse import create_sse_response, safe_json_serialize
+from framework.services import ServiceRegistry
+from config.settings import (
+    DEFAULT_AGENT_LLM_MODEL,
+    DEFAULT_AGENT_LLM_TEMPERATURE,
+    DEFAULT_AGENT_MAX_TOKENS,
+)
+
+
+router = APIRouter(prefix="/llm", tags=["llm"])
+logger = get_logger()
+
+
+class LLMChatRequest(BaseModel):
+    system_prompt: Optional[str] = None
+    prompt: Optional[str] = None
+    messages: Optional[List[Dict[str, Any]]] = None
+
+    # Core generation params
+    model: Optional[str] = Field(default=None, description="Model id (provider/model). Defaults to config.")
+    temperature: Optional[float] = Field(default=None, ge=0.0, le=2.0)
+    max_tokens: Optional[int] = Field(default=None, ge=1)
+    stream: bool = True
+
+    # Advanced params
+    tools: Optional[List[Dict[str, Any]]] = None
+    tool_choice: Optional[str] = "auto"
+    response_format: Optional[Dict[str, Any]] = None
+    top_p: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    frequency_penalty: Optional[float] = None
+    presence_penalty: Optional[float] = None
+    stop: Optional[List[str]] = None
+    seed: Optional[int] = None
+
+
+class LLMChatResponse(BaseModel):
+    content: Optional[str]
+    model: str
+    usage: Optional[Dict[str, Any]] = None
+
+
+def _build_messages(req: LLMChatRequest) -> List[Dict[str, Any]]:
+    if req.messages and isinstance(req.messages, list) and len(req.messages) > 0:
+        return req.messages
+    if not req.prompt:
+        raise HTTPException(status_code=400, detail="Either 'messages' or 'prompt' must be provided")
+    messages: List[Dict[str, Any]] = []
+    if req.system_prompt:
+        messages.append({"role": "system", "content": req.system_prompt})
+    messages.append({"role": "user", "content": req.prompt})
+    return messages
+
+
+def _extract_chunk_content(chunk: Any) -> Optional[str]:
+    try:
+        # Dict-like
+        if isinstance(chunk, dict):
+            choices = chunk.get("choices") or []
+            if choices:
+                c0 = choices[0]
+                if isinstance(c0, dict):
+                    delta = c0.get("delta") or {}
+                    return delta.get("content")
+        # Object-like
+        if hasattr(chunk, "choices") and chunk.choices:
+            choice0 = chunk.choices[0]
+            delta = getattr(choice0, "delta", None)
+            if delta is not None:
+                return getattr(delta, "content", None)
+        return None
+    except Exception:
+        return None
+
+
+def _extract_finish_reason(obj: Any) -> Optional[str]:
+    try:
+        if isinstance(obj, dict):
+            choices = obj.get("choices") or []
+            if choices:
+                return choices[0].get("finish_reason")
+        elif hasattr(obj, "choices") and obj.choices:
+            return getattr(obj.choices[0], "finish_reason", None)
+        return None
+    except Exception:
+        return None
+
+
+@router.post("/chat")
+async def llm_chat(request: LLMChatRequest):
+    try:
+        llm_service = ServiceRegistry.get('llm_service')
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"LLM service unavailable: {e}")
+
+    # Defaults
+    model = request.model or DEFAULT_AGENT_LLM_MODEL
+    temperature = request.temperature if request.temperature is not None else DEFAULT_AGENT_LLM_TEMPERATURE
+    max_tokens = request.max_tokens if request.max_tokens is not None else DEFAULT_AGENT_MAX_TOKENS
+    messages = _build_messages(request)
+
+    # Non-streaming path
+    if not request.stream:
+        try:
+            result = await llm_service.create_chat_completion(
+                messages=messages,
+                model=model,
+                temperature=temperature,
+                stream=False,
+                tools=request.tools,
+                tool_choice=request.tool_choice or "auto",
+                response_format=request.response_format,
+                max_tokens=max_tokens,
+                top_p=request.top_p,
+                frequency_penalty=request.frequency_penalty,
+                presence_penalty=request.presence_penalty,
+                stop=request.stop,
+                seed=request.seed,
+            )
+
+            # Extract content robustly
+            content: Optional[str] = None
+            usage: Optional[Dict[str, Any]] = None
+            try:
+                if hasattr(result, 'choices'):
+                    choice0 = result.choices[0]
+                    if hasattr(choice0, 'message') and hasattr(choice0.message, 'content'):
+                        content = choice0.message.content
+                    elif hasattr(choice0, 'delta') and hasattr(choice0.delta, 'content'):
+                        content = choice0.delta.content
+                elif isinstance(result, dict):
+                    choices = result.get('choices') or []
+                    if choices:
+                        msg = choices[0].get('message') or {}
+                        content = msg.get('content') or choices[0].get('text')
+            except Exception:
+                content = None
+
+            try:
+                if hasattr(result, 'usage') and result.usage:
+                    usage = {
+                        "prompt_tokens": getattr(result.usage, 'prompt_tokens', None),
+                        "completion_tokens": getattr(result.usage, 'completion_tokens', None),
+                        "total_tokens": getattr(result.usage, 'total_tokens', None),
+                    }
+                elif isinstance(result, dict) and result.get('usage'):
+                    usage = result.get('usage')
+            except Exception:
+                usage = None
+
+            return LLMChatResponse(content=content, model=model, usage=usage)
+        except Exception as e:
+            logger.error(f"LLM non-stream call failed: {e}")
+            raise HTTPException(status_code=500, detail=str(e))
+
+    # Streaming path
+    try:
+        stream_iter = await llm_service.create_chat_completion(
+            messages=messages,
+            model=model,
+            temperature=temperature,
+            stream=True,
+            tools=request.tools,
+            tool_choice=request.tool_choice or "auto",
+            response_format=request.response_format,
+            max_tokens=max_tokens,
+            top_p=request.top_p,
+            frequency_penalty=request.frequency_penalty,
+            presence_penalty=request.presence_penalty,
+            stop=request.stop,
+            seed=request.seed,
+        )
+
+        async def normalized_stream():
+            try:
+                async for chunk in stream_iter:
+                    data = {
+                        "model": model,
+                        "delta": _extract_chunk_content(chunk),
+                        "finish_reason": _extract_finish_reason(chunk),
+                    }
+                    yield data
+            except Exception as e:
+                # Surface a simple error payload; SSE utility will wrap it
+                yield {"error": str(e)}
+
+        return create_sse_response(normalized_stream())
+    except Exception as e:
+        logger.error(f"LLM stream failed: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
