@@ -5,6 +5,8 @@ This module provides a base class for implementing client singletons
 and decorators for registering client dependencies.
 """
 
+from __future__ import annotations
+
 import functools
 import logging
 from typing import Any, Generic, TypeVar

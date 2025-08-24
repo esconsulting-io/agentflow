@@ -26,7 +26,11 @@ from .agent_models import (
     ReflectionConfig,
     RetrievalConfig,
     KnowledgeConfig,
-    AgentConfig
+    AgentConfig,
+    AgentInfo,
+    AgentInfoResponse,
+    SubAgentInfo,
+    SubAgentInfoResponse
 )
 from .enums import (
     MessageRole,
@@ -68,6 +72,10 @@ __all__ = [
     'RetrievalConfig',
     'KnowledgeConfig',
     'AgentConfig',
+    'AgentInfo',
+    'AgentInfoResponse',
+    'SubAgentInfo',
+    'SubAgentInfoResponse',
     
     # Enums  
     'MessageRole',

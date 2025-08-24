@@ -49,6 +49,14 @@ MODEL_PRICING: Dict[str, ModelPricing] = {
     "openai/gpt-4o-mini": ModelPricing(0.00015, 0.0006),
     "openai/gpt-4": ModelPricing(0.03, 0.06),
     "openai/gpt-3.5-turbo": ModelPricing(0.001, 0.002),
+
+    # OpenAI GPT-5 series (per 1K tokens)
+    "gpt-5": ModelPricing(0.00125, 0.01),
+    "openai/gpt-5": ModelPricing(0.00125, 0.01),
+    "gpt-5-mini": ModelPricing(0.00025, 0.002),
+    "openai/gpt-5-mini": ModelPricing(0.00025, 0.002),
+    "gpt-5-nano": ModelPricing(0.00005, 0.0004),
+    "openai/gpt-5-nano": ModelPricing(0.00005, 0.0004),
     
     "xai/grok-3-beta": ModelPricing(0.008, 0.024),
     "xai/grok-3-mini-beta": ModelPricing(0.004, 0.012),
@@ -57,6 +65,13 @@ MODEL_PRICING: Dict[str, ModelPricing] = {
     "anthropic/claude-3-5-sonnet-20241022": ModelPricing(0.003, 0.015),
     "anthropic/claude-3-opus-20240229": ModelPricing(0.015, 0.075),
     "anthropic/claude-3-haiku-20240307": ModelPricing(0.00025, 0.00125),
+    # Anthropic Claude 4 series
+    "claude-sonnet-4-20250514": ModelPricing(0.003, 0.015),
+    "anthropic/claude-sonnet-4-20250514": ModelPricing(0.003, 0.015),
+    "claude-opus-4-20250522": ModelPricing(0.015, 0.075),
+    "anthropic/claude-opus-4-20250522": ModelPricing(0.015, 0.075),
+    "claude-opus-4.1-20250805": ModelPricing(0.015, 0.075),
+    "anthropic/claude-opus-4.1-20250805": ModelPricing(0.015, 0.075),
     
     # Other models can be added here
     # Google, Groq, etc.

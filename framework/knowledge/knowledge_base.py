@@ -69,6 +69,7 @@ from .sources.docx import DocxKnowledgeSource
 # Import VDB types
 from .vectordb.faiss_db import FaissVectorDB
 from .vectordb.chroma_db import ChromaVectorDB
+from .vectordb.pgvector_db import PGVectorDB
 
 # Import Embedder types
 from .embedders.sentence_transformer import SentenceTransformerEmbedder
@@ -118,6 +119,7 @@ class KnowledgeBase:
         source_type: str = "file",
         chunk_size: int = 500,
         chunk_overlap: int = 50,
+        chunking_strategy: Optional[str] = None,
         # Search defaults
         search_type: str = "semantic",
         top_k: int = 5,
@@ -137,9 +139,14 @@ class KnowledgeBase:
         enable_contextual_retrieval: bool = False,
         contextual_model: str = "anthropic/claude-3-haiku-20240307",
         contextual_batch_size: int = 10,
+        # Metadata and enrichment
+        default_metadata: Optional[Dict[str, Any]] = None,
+        per_file_metadata: Optional[Dict[str, Dict[str, Any]]] = None,
+        enable_llm_enrichment: bool = False,
         # UI configuration
         icon_variant: str = "outline",
         icon_color: str = "blue",
+        animation_type: str = "none",
         **kwargs
     ):
         """
@@ -176,12 +183,15 @@ class KnowledgeBase:
         self.icon = icon
         self.icon_variant = icon_variant
         self.icon_color = icon_color
+        self.animation_type = animation_type
         
         # Source configuration
         self.source_type = source_type
         self.source_paths = source_paths or []
         self.chunk_size = chunk_size
         self.chunk_overlap = chunk_overlap
+        # Optional chunking strategy override (string of ChunkingStrategy)
+        self.chunking_strategy: Optional[str] = chunking_strategy
         
         # Search defaults
         self.search_type = self._validate_search_type(search_type)
@@ -191,6 +201,17 @@ class KnowledgeBase:
         # Vector database configuration
         self.vector_db_type = vector_db_type
         self.collection_name = collection_name or name
+        # Multi-vector configuration
+        self.enable_multi_vector: bool = bool(kwargs.get("enable_multi_vector", False))
+        # field weights like {"title": 0.3, "section_title": 0.1, "summary": 0.2}
+        self.multi_vector_weights: Dict[str, float] = kwargs.get("multi_vector_weights", {"title": 0.3, "body": 0.7})
+        # fields to embed in addition to body
+        self.multi_vector_fields: List[str] = kwargs.get("multi_vector_fields", ["title", "section_title", "summary", "description"])  # user or LLM-generated
+        # If PGVector is in use, pass fields to VDB so it can create columns
+        # Retrieval presets and KB-level defaults
+        self.retrieval_preset: Optional[str] = kwargs.get("retrieval_preset")
+        self.default_title_alpha: Optional[float] = kwargs.get("default_title_alpha")
+        self.default_field_alphas: Dict[str, float] = kwargs.get("default_field_alphas", {})
         
         # Advanced features (initialization time)
         self.enable_reranking = enable_reranking
@@ -206,6 +227,10 @@ class KnowledgeBase:
         self.enable_contextual_retrieval = enable_contextual_retrieval
         self.contextual_model = contextual_model
         self.contextual_batch_size = contextual_batch_size
+        # Metadata and enrichment
+        self.default_metadata = default_metadata or {}
+        self.per_file_metadata = per_file_metadata or {}
+        self.enable_llm_enrichment = enable_llm_enrichment
         
         # Runtime state
         self._source = None
@@ -250,12 +275,20 @@ class KnowledgeBase:
             raise ValueError(f"Search type must be string or SearchType enum, got {type(search_type)}")
     
     def _get_config_hash(self) -> str:
-        """Creates a hash of the config to use as a cache key."""
+        """Creates a hash of the config to use as a cache key.
+
+        Use only stable inputs so caches persist across process restarts and instances.
+        """
         source_paths = sorted(self.source_paths or [])
+        collection_key = self.collection_name or self.name
+        # Bump this version whenever indexing/embedding/scoring logic changes to invalidate caches
+        INDEX_VERSION = "2"
         hash_content = (
-            f"{self.name}:{self.source_type}:{','.join(source_paths)}:"
+            f"{self.name}:{collection_key}:{self.source_type}:{','.join(source_paths)}:"
             f"{self.chunk_size}:{self.chunk_overlap}:{self.vector_db_type}"
         )
+        # Include index version so caches rebuild after core logic changes
+        hash_content += f":v{INDEX_VERSION}"
         if self.enable_reranking:
             hash_content += f":rerank_{self.reranker_model}_{self.reranker_top_n}"
         if self.enable_query_rewriting:
@@ -263,28 +296,28 @@ class KnowledgeBase:
         return hashlib.md5(hash_content.encode()).hexdigest()
     
     def _is_cache_valid(self) -> bool:
-        """Checks if the cached index is up-to-date."""
-        if not self.vector_db.index_exists(self.cache_path):
-            return False
+        """Checks if the cached index is up-to-date in a backend-agnostic way.
 
-        # Check if any source file is newer than the cache file
+        Delegates existence checks to the vector DB and, if desired, backends can
+        implement stronger staleness detection. For file-backed sources, we do a
+        lightweight presence check only.
+        """
         try:
-            cache_mod_time = os.path.getmtime(f"{self.cache_path}.faiss")
-            for path in self.source_paths:
-                if os.path.exists(path) and os.path.getmtime(path) > cache_mod_time:
-                    return False
-        except (FileNotFoundError, OSError):
+            return bool(self.vector_db.index_exists(self.cache_path))
+        except Exception:
             return False
-
-        return True
     
     def _create_vector_db(self) -> BaseVectorDB:
         """Factory method to create the appropriate vector DB."""
         if self.vector_db_type == "faiss":
             return FaissVectorDB()
         elif self.vector_db_type == "chroma":
-            path = os.path.join("agent-server", ".chroma", self.name)
+            # Store Chroma data alongside other KB caches under uploads
+            path = os.path.join("uploads", ".cache", "knowledge", "chroma", self.name)
             return ChromaVectorDB(path=path, collection_name=self.collection_name, embedder=self.embedder)
+        elif self.vector_db_type == "pgvector":
+            # Provide kb_id to partition logically; embedding_dim left None (pgvector handles dynamic)
+            return PGVectorDB(kb_id=self.id, additional_vector_fields=self.multi_vector_fields)
         else:
             raise ValueError(f"Unsupported vector DB type: {self.vector_db_type}")
 
@@ -306,27 +339,58 @@ class KnowledgeBase:
         # Override with current settings for backward compatibility
         chunking_config.chunk_size = self.chunk_size
         chunking_config.chunk_overlap = self.chunk_overlap
+        # Optional: override strategy if provided
+        try:
+            if getattr(self, 'chunking_strategy', None):
+                from framework.knowledge.chunking import ChunkingStrategy
+                strategy_map = {
+                    'recursive': ChunkingStrategy.RECURSIVE,
+                    'character': ChunkingStrategy.CHARACTER,
+                    'semantic': ChunkingStrategy.SEMANTIC,
+                    'markdown': ChunkingStrategy.MARKDOWN,
+                    'html': ChunkingStrategy.HTML,
+                    'code': ChunkingStrategy.CODE,
+                    'json': ChunkingStrategy.JSON,
+                    'token': ChunkingStrategy.TOKEN,
+                }
+                cs = strategy_map.get(str(self.chunking_strategy).lower())
+                if cs:
+                    chunking_config.strategy = cs
+        except Exception:
+            pass
         
         # Create source with enhanced chunking
         if self.source_type == "file":
             return FileKnowledgeSource(
                 paths=self.source_paths,
-                chunking_config=chunking_config
+                chunking_config=chunking_config,
+                enable_llm_enrichment=self.enable_llm_enrichment,
+                extra_metadata=self.default_metadata,
+                per_file_metadata=self.per_file_metadata
             )
         elif self.source_type == "pdf":
             return PdfKnowledgeSource(
                 paths=self.source_paths,
-                chunking_config=chunking_config
+                chunking_config=chunking_config,
+                enable_llm_enrichment=self.enable_llm_enrichment,
+                extra_metadata=self.default_metadata,
+                per_file_metadata=self.per_file_metadata
             )
         elif self.source_type == "docx":
             return DocxKnowledgeSource(
                 paths=self.source_paths,
-                chunking_config=chunking_config
+                chunking_config=chunking_config,
+                enable_llm_enrichment=self.enable_llm_enrichment,
+                extra_metadata=self.default_metadata,
+                per_file_metadata=self.per_file_metadata
             )
         elif self.source_type == "url":
             return UrlKnowledgeSource(
                 urls=self.source_paths,
-                chunking_config=chunking_config
+                chunking_config=chunking_config,
+                enable_llm_enrichment=self.enable_llm_enrichment,
+                extra_metadata=self.default_metadata,
+                per_file_metadata=self.per_file_metadata
             )
         else:
             # Fallback to file source with legacy parameters for backward compatibility
@@ -438,9 +502,11 @@ class KnowledgeBase:
             return
         
         try:
-            await self.build_or_load()
+            # If no sources are provided, skip build/load but still initialize orchestrator
+            if self.source_paths:
+                await self.build_or_load()
             
-            # Initialize search orchestrator
+            # Initialize search orchestrator regardless of build status
             self._search_orchestrator = SearchOrchestrator(self)
             
             self._initialized = True
@@ -471,7 +537,30 @@ class KnowledgeBase:
                 
                 contents = [doc.content for doc in final_docs]
                 embeddings = await self.embedder.embed_documents(contents)
-                await self.vector_db.add_documents(final_docs, embeddings)
+                title_embeddings = None
+                additional_field_embeddings: Dict[str, List[List[float]]] = {}
+                if self.enable_multi_vector:
+                    titles = []
+                    for d in final_docs:
+                        t = d.metadata.get("title") or d.metadata.get("section_title") or ""
+                        titles.append(t)
+                    try:
+                        title_embeddings = await self.embedder.embed_documents(titles)
+                    except Exception:
+                        title_embeddings = None
+
+                    # Generic fields
+                    for field in self.multi_vector_fields:
+                        if field in ("title", "section_title"):
+                            continue
+                        values = [d.metadata.get(field, "") for d in final_docs]
+                        try:
+                            field_embs = await self.embedder.embed_documents(values)
+                            additional_field_embeddings[field] = field_embs
+                        except Exception:
+                            continue
+
+                await self.vector_db.add_documents(final_docs, embeddings, title_embeddings=title_embeddings, additional_field_embeddings=additional_field_embeddings or None)
                 await self.vector_db.save(self.cache_path)
                 logger.info(f"Knowledge base '{self.name}' built and cached successfully.")
 
@@ -575,6 +664,16 @@ class KnowledgeBase:
         filter_by_date_range: Optional[tuple] = None,
         filter_by_language: Optional[str] = None,
         filter_by_file_size_range: Optional[tuple] = None,
+        # Additional controls
+        filters_sql: Optional[str] = None,
+        rerank: Optional[bool] = None,
+        reranker_model: Optional[str] = None,
+        alpha: Optional[float] = None,
+        rrf_k: Optional[int] = None,
+        freshness_boost: Optional[bool] = None,
+        freshness_half_life_days: Optional[float] = None,
+        title_alpha: Optional[float] = None,
+        field_alphas: Optional[Dict[str, float]] = None,
         **kwargs
     ) -> List[Document]:
         """
@@ -638,13 +737,28 @@ class KnowledgeBase:
             filter_by_date_range=filter_by_date_range,
             filter_by_language=filter_by_language,
             filter_by_file_size_range=filter_by_file_size_range,
-            additional_params=kwargs
+            additional_params={
+                **(kwargs or {}),
+                **({"filters_sql": filters_sql} if filters_sql is not None else {}),
+                **({"rerank": rerank} if rerank is not None else {}),
+                **({"reranker_model": reranker_model} if reranker_model is not None else {}),
+                **({"alpha": alpha} if alpha is not None else {}),
+                **({"rrf_k": rrf_k} if rrf_k is not None else {}),
+                **({"freshness_boost": freshness_boost} if freshness_boost is not None else {}),
+                **({"freshness_half_life_days": freshness_half_life_days} if freshness_half_life_days is not None else {}),
+                # Apply KB-level defaults if not provided
+                **({"title_alpha": title_alpha if title_alpha is not None else self.default_title_alpha} if (title_alpha is not None or self.default_title_alpha is not None) else {}),
+                **({"field_alphas": field_alphas if field_alphas is not None else (self.default_field_alphas or None)} if (field_alphas is not None or self.default_field_alphas) else {}),
+            }
         )
         
         # Execute search using the orchestrator
         if not self._search_orchestrator:
             # Fallback: initialize if not already done
             await self.initialize()
+        # Ensure orchestrator exists even if KB was pre-initialized without it
+        if not self._search_orchestrator:
+            self._search_orchestrator = SearchOrchestrator(self)
         
         response = await self._search_orchestrator.search(request)
         return response.results
@@ -838,6 +952,14 @@ class KnowledgeBase:
     
     def to_dict(self) -> Dict[str, Any]:
         """Serialize KB metadata for LLM discovery and UI display."""
+        # Determine backend support for multi-vector features
+        try:
+            vector_db = self.vector_db
+            multi_backend_supported = isinstance(vector_db, (FaissVectorDB, PGVectorDB))
+        except Exception:
+            multi_backend_supported = False
+
+        multi_vector_effective = bool(getattr(self, 'enable_multi_vector', False) and multi_backend_supported)
         return {
             "name": self.name,
             "description": self.description,
@@ -846,13 +968,14 @@ class KnowledgeBase:
             "icon": self.icon,
             "icon_variant": self.icon_variant,
             "icon_color": self.icon_color,
+            "animation_type": getattr(self, 'animation_type', None),
             # Core search configuration at top level
             "search_type": self.search_type.value,
             "top_k": self.top_k,
             "similarity_threshold": self.similarity_threshold,
+            "vector_db_type": self.vector_db_type,
             # Source configuration at top level
             "source_type": self.source_type,
-            "vector_db_type": self.vector_db_type,
             "chunk_size": self.chunk_size,
             "chunk_overlap": self.chunk_overlap,
             # Capabilities for frontend
@@ -863,9 +986,20 @@ class KnowledgeBase:
                     "query_rewriting": self.enable_query_rewriting,
                     "query_expansion": True,
                     "hyde": True,
-                    "surrounding_chunks": True
+                    "surrounding_chunks": True,
+                    "llm_metadata_enrichment": self.enable_llm_enrichment,
+                    "multi_vector": multi_vector_effective
                 }
             },
+            # Multi-vector configuration for UI forms
+            "multi_vector": {
+                "enabled": multi_vector_effective,
+                "fields": list(getattr(self, 'multi_vector_fields', [])),
+                "default_title_alpha": getattr(self, 'default_title_alpha', None),
+                "default_field_alphas": getattr(self, 'default_field_alphas', {}),
+            },
+            # Preset if set
+            "retrieval_preset": getattr(self, 'retrieval_preset', None),
         }
     
     def __str__(self) -> str:

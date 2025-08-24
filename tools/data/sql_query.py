@@ -10,7 +10,7 @@ import json
 import uuid
 import os
 from pathlib import Path
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Optional, Literal
 import duckdb
 
 from framework.decorators import tool
@@ -33,7 +33,11 @@ def ensure_results_directory() -> str:
     return str(results_path)
 
 
-async def save_query_result(df, query: str, format: str = "json") -> Optional[Dict[str, Any]]:
+async def save_query_result(
+    df,
+    query: str,
+    format: Literal["json", "csv"] = "json"
+) -> Optional[Dict[str, Any]]:
     """
     Save query results to file and return file info + summary.
     Now includes S3 integration for cloud storage.

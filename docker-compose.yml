@@ -95,7 +95,7 @@ services:
 
   # Optional: PostgreSQL for persistent data storage
   postgres:
-    image: postgres:15-alpine
+    image: pgvector/pgvector:pg16
     container_name: agentflow-postgres
     environment:
       - POSTGRES_DB=${POSTGRES_DB:-agentflow}
@@ -105,7 +105,7 @@ services:
       - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
-      - ./sql/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+      - ./sql:/docker-entrypoint-initdb.d:ro
     networks:
       - agentflow-network
     restart: unless-stopped

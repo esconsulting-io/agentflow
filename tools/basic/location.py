@@ -9,7 +9,7 @@ Detects user location using multiple methods:
 
 import httpx
 import asyncio
-from typing import Optional, Dict, Any, AsyncGenerator
+from typing import Optional, Dict, Any, AsyncGenerator, Literal
 
 from framework import tool
 from framework.models.agent_models import LocationResult
@@ -27,7 +27,7 @@ logger = get_logger()
     description="Detect user's location using IP geolocation or browser data"
 )
 async def get_user_location(
-    method: str = "auto",  # "auto", "ip", "browser", "manual"
+    method: Literal["auto", "ip", "manual"] = "auto",
     latitude: Optional[float] = None,  # For manual location setting
     longitude: Optional[float] = None,  # For manual location setting
     **kwargs  # Framework-injected context

@@ -16,7 +16,8 @@ from fastapi import FastAPI, HTTPException, Path
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse as FastAPIStreamingResponse
 
-# Removed sys.path manipulation; rely on package-relative imports
+# Add parent directory to Python path for relative imports
+sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 # Import core components
 from config.settings import MASTER_AGENT_NAME, GLOBAL_KNOWLEDGE_BASES
@@ -28,6 +29,11 @@ from framework.logging.enhanced_logger import (
     conversation_id_var, 
     message_id_var, 
 )
+# Ensure capability tools are registered early via decorators
+try:
+    import framework.startup  # noqa: F401
+except Exception:
+    pass
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.tools.tool import Tool
@@ -61,6 +67,7 @@ try:
         s3_management_router
     )
     from app.endpoints.approval import router as approval_router
+    from app.endpoints import llm_router
 except ImportError:
     # For testing when run as standalone script, try relative import
     try:
@@ -83,6 +90,7 @@ except ImportError:
             s3_management_router
         )
         from app.endpoints.approval import router as approval_router
+        from app.endpoints import llm_router
     except ImportError:
         management_router = None
         execution_router = None
@@ -95,6 +103,7 @@ except ImportError:
         tracked_data_points_router = None
         s3_management_router = None
         approval_router = None
+        llm_router = None
 
 # Import enhanced documentation
 try:
@@ -230,31 +239,8 @@ def _kill_process_on_port(port: int):
     """Kill any process running on the specified port."""
     import subprocess
     try:
-        # Validate port is actually an integer to prevent injection
-        if not isinstance(port, int) or port < 1 or port > 65535:
-            logger.warning(f"Invalid port number: {port}", event=LogEventType.SYSTEM_WARNING)
-            return
-            
-        # Use separate subprocess calls to avoid shell injection
-        # First, find processes using the port
-        lsof_result = subprocess.run(
-            ["lsof", "-ti", f"tcp:{port}"], 
-            capture_output=True, 
-            text=True, 
-            timeout=5
-        )
-        
-        if lsof_result.returncode == 0 and lsof_result.stdout.strip():
-            pids = lsof_result.stdout.strip().split('\n')
-            # Kill each process individually
-            for pid in pids:
-                if pid.strip().isdigit():
-                    subprocess.run(["kill", "-9", pid.strip()], timeout=5)
-                    logger.info(f"Killed process {pid} on port {port}", event=LogEventType.SYSTEM_INFO)
-    except subprocess.TimeoutExpired:
-        logger.warning(f"Timeout while trying to kill process on port {port}", event=LogEventType.SYSTEM_WARNING)
-    except FileNotFoundError:
-        logger.warning("lsof command not found, cannot kill process on port", event=LogEventType.SYSTEM_WARNING)
+        cmd = f"lsof -ti tcp:{port} | xargs kill -9"
+        subprocess.run(cmd, shell=True, check=False)
     except Exception as kill_err:
         logger.warning(f"Could not kill process on port {port}: {kill_err}", event=LogEventType.SYSTEM_WARNING)
 
@@ -558,13 +544,6 @@ if kb_router:
 if doc_router:
     app.include_router(doc_router)
 
-# System router (new)
-try:
-    from app.endpoints.system import router as system_router
-    app.include_router(system_router)
-except Exception as e:
-    logger.warning(f"Failed to include system router: {e}")
-
 # Include new agent endpoint routers
 if management_router:
     app.include_router(management_router)
@@ -588,6 +567,8 @@ if prompts_router:
         app.include_router(s3_management_router)
 if approval_router:
     app.include_router(approval_router)
+if 'llm_router' in globals() and llm_router:
+    app.include_router(llm_router)
 
 # Set the agent registry reference for endpoints
 try:
@@ -631,7 +612,84 @@ async def root():
         "redoc_url": "/redoc"
     }
 
-# Removed duplicated system endpoints: /agents, /tools, /system/info, /health (moved to app.endpoints.system)
+@app.get("/agents",
+         tags=["agents"],
+         summary="List All Agents",
+         description="Retrieve a list of all registered AI agents with their capabilities and metadata.",
+         response_description="Array of agent information objects with IDs and status")
+async def list_agents():
+    """
+    List all registered agents with full metadata including IDs.
+    
+    This endpoint returns comprehensive information about all agents currently
+    registered in the AgentFlow system, including their capabilities, configurations,
+    and current status.
+    
+    Returns:
+        List[Dict]: Array of agent information objects containing:
+            - id: Unique agent identifier (UUID)
+            - name: Agent name
+            - description: Agent description
+            - icon: Agent icon URL or identifier
+            - capabilities: Agent capabilities (retrieval, planning, etc.)
+            - tool_count: Number of tools available to the agent
+            - sub_agent_count: Number of sub-agents registered
+            - status: Current agent status
+    """
+    response_agents = []
+    # Ensure registry populated when lifespan isn't executed (e.g., in-process ASGI tests)
+    try:
+        if not agent_registry:
+            from core.startup import initialize_app, complete_initialization
+            services = await initialize_app()
+            if "master_agent" in services and isinstance(services["master_agent"], Agent):
+                agent_registry.register(services["master_agent"])  # type: ignore
+                from framework.registry import process_pending_sub_agent_registrations
+                process_pending_sub_agent_registrations(agent_registry)
+                complete_initialization(services, agent_registry)
+    except Exception:
+        pass
+    
+    for agent_id, agent in agent_registry.list_all():
+        try:
+            # Use the new to_dict method
+            agent_dict = agent.to_dict()
+            agent_dict["id"] = agent_id  # Add registry-specific info
+            agent_dict["status"] = "active"
+            response_agents.append(agent_dict)
+        except Exception as e:
+            logger.error(f"Error fetching info for agent '{agent.name}': {e}", exc_info=True)
+    
+    logger.info(f"Returning {len(response_agents)} agents via /agents endpoint")
+    return response_agents
+
+@app.post("/agents")
+async def create_agent(
+    agent_request: AgentCreationRequest,
+):
+    """Create a new agent."""
+    try:
+        agent = Agent(
+            name=agent_request.name,
+            description=agent_request.description,
+            icon=agent_request.icon,
+            llm_config=agent_request.llm_config,
+            enable_retrieval=agent_request.enable_retrieval,
+            enable_planning=agent_request.enable_planning,
+            enable_reasoning=agent_request.enable_reasoning,
+            enable_reflection=agent_request.enable_reflection,
+        )
+        
+        agent_id = agent_registry.register(agent)
+        
+        # Use the new to_dict method
+        agent_dict = agent.to_dict()
+        agent_dict["id"] = agent_id
+        agent_dict["status"] = "created"
+        return agent_dict
+    except Exception as e:
+        logger.error(f"Error creating agent: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Failed to create agent: {str(e)}")
 
 def format_model_display_name(model_name: str, provider: str) -> str:
     """Format model name for proper display."""
@@ -832,7 +890,129 @@ async def list_all_tools():
         logger.info(f"Returning {len(all_tools)} tools via fallback method")
         return all_tools
 
-# Removed duplicated system endpoints: /agents, /tools, /system/info, /health (moved to app.endpoints.system)
+@app.get("/system/info")
+async def get_system_info():
+    """Get comprehensive system information."""
+    try:
+        # Get agent registry stats
+        agent_count = len(agent_registry)
+        agents_info = []
+        
+        for agent_id, agent in agent_registry.list_all():
+            try:
+                # Use the new to_dict method for consistent structure
+                agent_dict = agent.to_dict()
+                agent_dict["id"] = agent_id
+                agent_dict["status"] = "active"
+                agents_info.append(agent_dict)
+            except Exception as e:
+                logger.warning(f"Error getting info for agent {agent_id}: {e}")
+        
+        # Get knowledge base stats
+        try:
+            from framework.knowledge.knowledge_base import KnowledgeBase
+            kb_count = len(KnowledgeBase.list())
+        except Exception as e:
+            logger.warning(f"Error getting KB count: {e}")
+            kb_count = 0
+        
+        return {
+            "status": "operational",
+            "version": "2.0.0",
+            "agents": {
+                "count": agent_count,
+                "details": agents_info
+            },
+            "knowledge_bases": {
+                "count": kb_count
+            },
+            "capabilities": {
+                "streaming": True,
+                "event_system": True,
+                "tool_calling": True,
+                "knowledge_retrieval": True,
+                "agent_management": True
+            },
+            "endpoints": {
+                "agents": "/agents",
+                "agent_chat": "/agent/{agent_id}/chat",
+                "agent_run": "/agent/{agent_id}/run",
+                "tools": "/tools",
+                "knowledge_bases": "/knowledge-bases",
+                "system_info": "/system/info"
+            }
+        }
+    except Exception as e:
+        logger.error(f"Error getting system info: {e}", exc_info=True)
+        return {
+            "status": "error",
+            "error": str(e)
+        }
+
+@app.get("/health")
+async def health_check():
+    """Comprehensive health check endpoint."""
+    try:
+        health_status = {
+            "status": "healthy",
+            "timestamp": time.time(),
+            "checks": {}
+        }
+        
+        # Check agent registry
+        try:
+            agent_count = len(agent_registry)
+            health_status["checks"]["agent_registry"] = {
+                "status": "healthy",
+                "agent_count": agent_count
+            }
+        except Exception as e:
+            health_status["checks"]["agent_registry"] = {
+                "status": "unhealthy",
+                "error": str(e)
+            }
+            health_status["status"] = "unhealthy"
+        
+        # Check knowledge bases
+        try:
+            from framework.knowledge.knowledge_base import KnowledgeBase
+            kb_count = len(KnowledgeBase.list())
+            health_status["checks"]["knowledge_bases"] = {
+                "status": "healthy",
+                "kb_count": kb_count
+            }
+        except Exception as e:
+            health_status["checks"]["knowledge_bases"] = {
+                "status": "unhealthy",
+                "error": str(e)
+            }
+            health_status["status"] = "degraded"
+        
+        # Check master agent
+        try:
+            master_agent_id, master_agent = get_master_agent()
+            health_status["checks"]["master_agent"] = {
+                "status": "healthy",
+                "agent_id": master_agent_id,
+                "agent_name": master_agent.name
+            }
+        except Exception as e:
+            health_status["checks"]["master_agent"] = {
+                "status": "unhealthy",
+                "error": str(e)
+            }
+            health_status["status"] = "unhealthy"
+        
+        return health_status
+        
+    except Exception as e:
+        logger.error(f"Error in health check: {e}", exc_info=True)
+        return {
+            "status": "unhealthy",
+            "error": str(e),
+            "timestamp": time.time()
+        }
+
 
 # =============================================================================
 # MAIN EXECUTION

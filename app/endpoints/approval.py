@@ -37,6 +37,10 @@ class ApprovalListResponse(BaseModel):
     page: int
     page_size: int
 
+class ApprovalSettings(BaseModel):
+    """Global approval settings."""
+    mode: str = Field("enforce", pattern="^(enforce|auto_approve)$")
+
 
 class ApprovalStatsResponse(BaseModel):
     """Response model for approval statistics."""
@@ -90,6 +94,37 @@ async def verify_approver_permissions(
 
 
 # === API Endpoints ===
+
+# Settings endpoints MUST come before dynamic /{approval_id} route to avoid shadowing
+@router.get("/settings", response_model=ApprovalSettings)
+async def get_approval_settings(
+    user_id: str = Depends(get_current_user)
+):
+    """Get current approval settings."""
+    try:
+        manager = get_approval_manager()
+        mode = getattr(manager, "approval_mode", "enforce")
+        return ApprovalSettings(mode=mode)
+    except Exception as e:
+        logger.error(f"Failed to get approval settings: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.put("/settings", response_model=ApprovalSettings)
+async def update_approval_settings(
+    settings: ApprovalSettings,
+    user_id: str = Depends(get_current_user)
+):
+    """Update approval settings."""
+    try:
+        manager = get_approval_manager()
+        setattr(manager, "approval_mode", settings.mode)
+        logger.info(f"Updated approval_mode to {settings.mode}")
+        return settings
+    except Exception as e:
+        logger.error(f"Failed to update approval settings: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
 
 @router.get("/pending", response_model=ApprovalListResponse)
 async def get_pending_approvals(
@@ -177,6 +212,8 @@ async def get_approval_request(
     except Exception as e:
         logger.error(f"Failed to get approval request {approval_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+
 
 
 @router.post("/{approval_id}/respond")

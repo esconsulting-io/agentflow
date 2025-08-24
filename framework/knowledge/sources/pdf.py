@@ -6,6 +6,7 @@ from typing import List, AsyncGenerator, Optional
 import fitz  # PyMuPDF
 from framework.knowledge.base import BaseKnowledgeSource, Document
 from framework.knowledge.chunking import DocumentSplitter, ChunkingConfig, get_document_type_config
+from framework.attachments.enhanced_pdf_parser import enhanced_pdf_parser
 
 logger = logging.getLogger(__name__)
 
@@ -20,8 +21,14 @@ class PdfKnowledgeSource(BaseKnowledgeSource):
         # Legacy parameters for backward compatibility
         chunk_size: int = 800,
         chunk_overlap: int = 150,
+        enable_llm_enrichment: bool = False,
+        extra_metadata: Optional[dict] = None,
+        per_file_metadata: Optional[dict] = None,
     ):
         self.paths = paths
+        self.enable_llm_enrichment = enable_llm_enrichment
+        self.extra_metadata = extra_metadata or {}
+        self.per_file_metadata = per_file_metadata or {}
         
         # Use provided config or create PDF-specific default
         if chunking_config:
@@ -74,8 +81,17 @@ class PdfKnowledgeSource(BaseKnowledgeSource):
                 continue
 
             try:
-                # Read PDF asynchronously
-                content, pdf_metadata = await self._read_pdf(file_path)
+                # Try enhanced PDF parser (sycamore/vision/fallback) for richer metadata
+                try:
+                    parsed = await enhanced_pdf_parser.parse(file_path)
+                    content = parsed.get('text', '') or ''
+                    pdf_metadata = parsed.get('structured', {}) or {}
+                    # Flatten structured metadata for chunking context
+                    if 'page_count' in parsed.get('structured', {}):
+                        pdf_metadata['page_count'] = parsed['structured']['page_count']
+                except Exception:
+                    # Fallback to basic PyMuPDF reader
+                    content, pdf_metadata = await self._read_pdf(file_path)
                 
                 if not content.strip():
                     logger.warning(f"No text content found in PDF {file_path}. Skipping.")
@@ -95,8 +111,25 @@ class PdfKnowledgeSource(BaseKnowledgeSource):
                     **pdf_metadata  # Include PDF-specific metadata
                 }
 
+                # Merge user-supplied metadata (global and per-file)
+                try:
+                    from pathlib import Path as _Path
+                    base = _Path(file_path).name
+                    per_file = self.per_file_metadata.get(base, {})
+                    if self.extra_metadata:
+                        chunking_metadata.update(self.extra_metadata)
+                    if per_file:
+                        chunking_metadata.update(per_file)
+                except Exception:
+                    pass
+
                 # Split content into enhanced chunks with rich metadata
-                enhanced_chunks = await self.chunker.chunk_text_with_metadata(content, file_path, chunking_metadata)
+                enhanced_chunks = await self.chunker.chunk_text_with_metadata(
+                    content,
+                    file_path,
+                    chunking_metadata,
+                    enable_llm_enrichment=self.enable_llm_enrichment
+                )
 
                 for enhanced_doc in enhanced_chunks:
                     # Convert to base Document format for compatibility

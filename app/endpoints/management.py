@@ -7,16 +7,26 @@ This module contains endpoints for managing agents, tools, and sub-agents:
 - DELETE to remove tools and sub-agents
 """
 
+from __future__ import annotations
+
 from typing import List
 from fastapi import APIRouter, HTTPException, Path
 
+from framework.models.agent_models import (
+    AgentInfo,
+    AgentInfoResponse,
+    SubAgentInfo,
+    SubAgentInfoResponse,
+)
 from .shared import (
-    AgentInfo, ToolInfo, SubAgentInfo, AgentInfoResponse, ToolInfoResponse, 
-    SubAgentInfoResponse, AgentConfigResponse, SubAgentConfigResponse,
-    ToolRegistrationRequest, SubAgentRegistrationRequest, SubAgentToolRegistrationRequest,
+    ToolInfo, ToolInfoResponse, AgentConfigResponse, SubAgentConfigResponse,
+    ToolRegistrationRequest, ToolGenerationRequest, ToolDryRunRequest, ToolPersistenceRequest,
+    SubAgentRegistrationRequest, SubAgentToolRegistrationRequest,
     get_agent_by_id, get_agent_registry, logger
 )
 from framework.agents.sub_agent import SubAgent
+from framework.models.approval_models import ApprovalConfig
+from pydantic import BaseModel
 
 # Create router
 router = APIRouter(prefix="/agent", tags=["agent-management"])
@@ -156,22 +166,38 @@ async def get_agent_config(agent_id: str) -> AgentConfigResponse:
 async def list_tools(
     agent_id: str = Path(..., description="The agent ID")
 ):
-    """List all tools available to an agent."""
+    """List all tools available to an agent.
+    
+    For MasterAgent: Returns all centrally registered tools from the global tool registry.
+    For other agents: Returns tools specifically registered to that agent.
+    
+    This reflects the centralized tool architecture where most tools are registered 
+    to MasterAgent during application startup.
+    """
     try:
         agent = get_agent_by_id(agent_id)
+        logger.debug(f"Listing tools for agent: {agent.name}")
         
         # Use the API format to get data matching ToolInfo model
         tools_api = agent.tool_manager.list_tools(format="api")
+        # Enrich with approval flag if available
+        enriched = []
+        for td in tools_api:
+            try:
+                tool_obj = agent.tool_manager.get_tool(td.get("name"))
+                if tool_obj and hasattr(tool_obj, "requires_approval"):
+                    td["requires_approval"] = bool(tool_obj.requires_approval())
+            except Exception:
+                pass
+            enriched.append(ToolInfo(**td))
         
-        # Convert to ToolInfo objects
-        tools = [ToolInfo(**tool_dict) for tool_dict in tools_api]
-        
-        return tools
+        logger.debug(f"Agent '{agent.name}' has {len(enriched)} tools available")
+        return enriched
     except HTTPException:
         # Re-raise HTTPExceptions (like 404) without wrapping
         raise
     except Exception as e:
-        logger.error(f"Error listing tools: {e}")
+        logger.error(f"Error listing tools for agent {agent_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 @router.get("/{agent_id}/tools/{tool_identifier}")
@@ -200,13 +226,42 @@ async def get_tool_info(
             parameters=parameters,
             group=getattr(tool, 'group', None),
             tags=getattr(tool, 'tags', []),
-            examples=tool.get_examples()
+            examples=tool.get_examples(),
+            requires_approval=bool(tool.requires_approval()) if hasattr(tool, 'requires_approval') else None
         )
     except HTTPException:
         # Re-raise HTTPExceptions (like 404) without wrapping
         raise
     except Exception as e:
         logger.error(f"Error getting tool info: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+from pydantic import BaseModel
+
+class ToolApprovalUpdate(BaseModel):
+    enabled: bool
+    timeout: int = 300
+
+@router.put("/{agent_id}/tools/{tool_identifier}/approval")
+async def update_tool_approval(
+    agent_id: str,
+    tool_identifier: str,
+    update: ToolApprovalUpdate
+):
+    try:
+        agent = get_agent_by_id(agent_id)
+        tool = agent.tool_manager.get_tool_by_identifier(tool_identifier)
+        if not tool:
+            raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
+        if update.enabled:
+            tool.approval_config = ApprovalConfig(enabled=True, timeout=update.timeout or 300)
+        else:
+            tool.approval_config = None
+        return {"success": True, "requires_approval": bool(getattr(tool, 'requires_approval') and tool.requires_approval())}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to update tool approval: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 # =============================================================================
@@ -301,22 +356,301 @@ async def register_tool(
         
         # Import Tool class
         from framework.tools.tool import Tool
+        from framework.models.approval_models import ApprovalConfig
         
         # Create tool instance
+        approval_cfg = ApprovalConfig(enabled=True) if request.require_approval else None
+        tool_kwargs = {}
+        if request.args_schema is not None:
+            tool_kwargs["args_schema"] = request.args_schema
+        if request.param_descriptions is not None:
+            tool_kwargs["param_descriptions"] = request.param_descriptions
+        if request.examples is not None:
+            tool_kwargs["examples"] = request.examples
+        if request.execution_timeout is not None:
+            tool_kwargs["execution_timeout"] = request.execution_timeout
         tool = Tool(
             name=request.name,
             description=request.description,
             function_code=request.function_code,
             tags=request.tags,
-            group=request.group
+            group=request.group,
+            icon=request.icon,
+            icon_color=request.icon_color,
+            secure_execution=request.secure_execution,
+            llm_usage=request.llm_usage,
+            credentials=request.credentials,
+            approval_config=approval_cfg,
+            **tool_kwargs
         )
         
         # Register with agent
         agent.register_tool(tool)
+
+        # Optionally register with additional targets
+        if request.target_agent_ids:
+            registry = get_agent_registry()
+            for target_id in request.target_agent_ids:
+                try:
+                    target_agent = registry.get_by_id(target_id)
+                    if target_agent and target_agent is not agent:
+                        target_agent.register_tool(tool)
+                except Exception:
+                    continue
+
+        if request.target_sub_agent_id:
+            # Attach to a specific sub-agent under this agent
+            sub_agent = agent.get_sub_agent_by_identifier(request.target_sub_agent_id)
+            if sub_agent:
+                sub_agent.register_tool(tool)
         
         return {"message": f"Tool '{request.name}' registered successfully with agent '{agent_id}'"}
     except Exception as e:
         logger.error(f"Error registering tool: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# -----------------------------------------------------------------------------
+# Tool Generation via LLM
+# -----------------------------------------------------------------------------
+
+@router.post("/{agent_id}/tools/generate")
+async def generate_tool_code(
+    request: ToolGenerationRequest,
+    agent_id: str = Path(..., description="The agent ID")
+):
+    """Generate Python function code for a tool using the configured LLM service."""
+    try:
+        # Access LLM service via ServiceRegistry to align with existing design
+        from framework.services import ServiceRegistry
+        llm_service = ServiceRegistry.get('llm_service')
+
+        # Build prompt using specification and optional inputs/output
+        spec = request.specification.strip()
+        name_hint = f"\nDesired name: {request.name}" if request.name else ""
+        desc_hint = f"\nDesired description: {request.description}" if request.description else ""
+        approval_hint = "\nThis tool requires human approval before execution." if request.require_approval else ""
+        inputs_hint = f"\nInputs (JSON): {request.inputs}" if request.inputs else ""
+        output_hint = f"\nOutput structure (JSON Schema): {request.output_structure}" if request.output_structure else ""
+        style_requirements = (
+            "\nRequirements: single Python function, robust docstring, explicit type hints, "
+            "no external network calls, pure function body."
+        )
+        prompt = (
+            "You are a senior engineer generating a Python tool function.\n"
+            f"Specification:\n{spec}{name_hint}{desc_hint}{approval_hint}{inputs_hint}{output_hint}{style_requirements}\n"
+            "Return ONLY the Python code for a single function."
+        )
+
+        model = request.model_override or None
+        temperature = request.temperature_override if request.temperature_override is not None else 0.3
+
+        messages = []
+        if request.system_prompt:
+            messages.append({"role": "system", "content": request.system_prompt})
+        messages.append({"role": "user", "content": prompt})
+
+        # Call LLM (non-streaming)
+        response = await llm_service.create_chat_completion(
+            messages=messages,
+            model=model or 'openai/gpt-4o',
+            temperature=temperature,
+            stream=False
+        )
+        # Robust content extraction across providers/shapes
+        content = None
+        try:
+            if hasattr(response, 'choices'):
+                choice0 = response.choices[0]
+                if hasattr(choice0, 'message') and hasattr(choice0.message, 'content'):
+                    content = choice0.message.content
+                elif hasattr(choice0, 'delta') and hasattr(choice0.delta, 'content'):
+                    content = choice0.delta.content
+            elif isinstance(response, dict):
+                choices = response.get('choices') or []
+                if choices:
+                    msg = choices[0].get('message') or {}
+                    content = msg.get('content')
+        except Exception:
+            content = None
+        if content is None and isinstance(response, str):
+            content = response
+        if not content:
+            # Last-resort fallback: return a scaffold so UI doesn't break
+            scaffold = (
+                "def generated_tool(input: str) -> dict:\n"
+                "    \"\"\"Generated scaffold. Replace with real logic.\n\n"
+                "    Returns:\n"
+                "        dict: result\n"
+                "    \"\"\"\n"
+                "    return {'status': 'ok'}\n"
+            )
+            return {"function_code": scaffold}
+
+        # Extract first fenced code block if present; else return content
+        code_text = content
+        if "```" in code_text:
+            segments = code_text.split("```")
+            extracted = None
+            for i in range(1, len(segments)):
+                seg = segments[i].strip()
+                if not seg:
+                    continue
+                if "\n" in seg:
+                    first_line, rest = seg.split("\n", 1)
+                    if first_line.lower().startswith("python") or first_line.lower() in {"py", "python3"}:
+                        extracted = rest
+                    else:
+                        extracted = seg
+                else:
+                    extracted = seg
+                if extracted:
+                    break
+            code_text = (extracted or "").strip()
+        else:
+            code_text = code_text.strip()
+
+        # === Build args_schema from generated code (AI chooses inputs) ===
+        def _build_args_schema_from_code(code_str: str) -> dict:
+            import ast
+            try:
+                tree = ast.parse(code_str)
+                func = None
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.FunctionDef):
+                        func = node
+                        break
+                if not func:
+                    return {}
+                properties = {}
+                required = []
+                # Simple python->JSON schema type mapping
+                def map_type(ann: str) -> str:
+                    t = ann.lower()
+                    if t in {"int", "float"}: return "number"
+                    if t in {"str", "path", "text"}: return "string"
+                    if t in {"bool", "boolean"}: return "boolean"
+                    if t in {"list", "tuple", "set", "sequence"}: return "array"
+                    if t in {"dict", "mapping"}: return "object"
+                    return "string"
+                for arg in func.args.args:
+                    if arg.arg in ("self", "cls"):  # skip methods
+                        continue
+                    # Determine default
+                    has_default = False
+                    # Match defaults by aligning from the end
+                    if func.args.defaults:
+                        arg_index = func.args.args.index(arg)
+                        defaults_start = len(func.args.args) - len(func.args.defaults)
+                        if arg_index >= defaults_start:
+                            has_default = True
+                    # Determine annotation
+                    ann = ""
+                    try:
+                        if arg.annotation is not None:
+                            ann = ast.unparse(arg.annotation)  # type: ignore
+                    except Exception:
+                        ann = ""
+                    json_type = map_type(ann) if ann else "string"
+                    properties[arg.arg] = {"type": json_type}
+                    if not has_default:
+                        required.append(arg.arg)
+                schema = {"type": "object", "properties": properties}
+                if required:
+                    schema["required"] = required
+                return schema
+            except Exception:
+                return {}
+
+        args_schema = _build_args_schema_from_code(code_text)
+
+        return {
+            "function_code": code_text,
+            "name": request.name,
+            "description": request.description,
+            "require_approval": request.require_approval,
+            "icon": request.icon,
+            "tags": request.tags or [],
+            "group": request.group,
+            "args_schema": args_schema
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error generating tool code: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# -----------------------------------------------------------------------------
+# Tool Dry-run (Sandbox Execution)
+# -----------------------------------------------------------------------------
+
+@router.post("/{agent_id}/tools/dry-run")
+async def dry_run_tool(
+    request: ToolDryRunRequest,
+    agent_id: str = Path(..., description="The agent ID")
+):
+    """Execute provided tool code in a sandbox with arguments and return results (no registration)."""
+    try:
+        # Build a temporary Tool instance with secure execution enabled
+        from framework.tools.tool import Tool
+        exec_timeout = request.execution_timeout if request.execution_timeout is not None else 10.0
+        tool = Tool(
+            name="_dry_run_tool",
+            description="Temporary tool for dry-run",
+            function_code=request.function_code,
+            secure_execution=True,
+            execution_timeout=exec_timeout,
+            args_schema=request.args_schema if request.args_schema else None
+        )
+
+        # Validate and execute via the secure path
+        # We call the internal secure execution directly using the Tool's API
+        # Prepare a minimal execution context through the public run interface
+        # However, for dry-run we avoid streaming and call the secure executor path
+        validated_args = request.arguments or {}
+        # Execute securely
+        result = await tool._execute_securely(validated_args, context=None)  # type: ignore
+        return {"success": True, "result": result}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error during tool dry-run: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# -----------------------------------------------------------------------------
+# Tool Persistence (Optional - writes a decorated tool file)
+# -----------------------------------------------------------------------------
+
+@router.post("/{agent_id}/tools/persist")
+async def persist_tool(
+    request: ToolPersistenceRequest,
+    agent_id: str = Path(..., description="The agent ID")
+):
+    """Persist tool code to tools/user/ as a decorated module for auto-discovery on restart."""
+    try:
+        import os
+        base_dir = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
+        tools_user_dir = os.path.join(base_dir, 'tools', 'user')
+        os.makedirs(tools_user_dir, exist_ok=True)
+        filename = (request.module_name or request.name.lower().replace(' ', '_')) + '.py'
+        path = os.path.join(tools_user_dir, filename)
+
+        decorator_lines = [
+            "from framework.decorators import tool",
+            "",
+            f"@tool(name=\"{request.name}\", description=\"{request.description}\", icon=\"{request.icon or ''}\", icon_color=\"{request.icon_color or ''}\")",
+        ]
+        code = request.function_code.strip()
+        contents = "\n".join(decorator_lines) + "\n" + code + "\n"
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(contents)
+        return {"message": "Tool persisted", "path": path}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error persisting tool: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 @router.delete("/{agent_id}/tools/{tool_identifier}")
@@ -443,7 +777,11 @@ async def unregister_sub_agent(
 
 @router.get("/{agent_id}/subagents/{subagent_id}/tools")
 async def get_subagent_tools(agent_id: str, subagent_id: str) -> List[ToolInfo]:
-    """Get tools available to a specific sub-agent."""
+    """Get tools available to a specific sub-agent.
+    
+    Sub-agents inherit all tools from their master agent plus any sub-agent specific tools.
+    This reflects the centralized tool architecture where most tools are registered to MasterAgent.
+    """
     try:
         logger.debug(f"Getting sub-agent tools for agent_id={agent_id}, subagent_id={subagent_id}")
         agent = get_agent_by_id(agent_id)
@@ -456,27 +794,46 @@ async def get_subagent_tools(agent_id: str, subagent_id: str) -> List[ToolInfo]:
         if not sub_agent:
             raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
         
-        logger.debug(f"Sub-agent name: {sub_agent.name}, has_tool_manager: {hasattr(sub_agent, 'tool_manager')}")
+        logger.debug(f"Sub-agent name: {sub_agent.name}")
         
-        # Get tools from sub-agent using the API format
-        tools = []
+        # Start with tools inherited from master agent (the centralized tool repository)
+        inherited_tools = []
+        inherited_tool_ids = set()
+        
+        if hasattr(agent, 'tool_manager') and agent.tool_manager:
+            try:
+                logger.debug(f"Getting inherited tools from master agent '{agent.name}'")
+                inherited_tools_api = agent.tool_manager.list_tools(format="api")
+                inherited_tools = [ToolInfo(**tool_dict) for tool_dict in inherited_tools_api]
+                inherited_tool_ids = {tool.id for tool in inherited_tools if hasattr(tool, 'id')}
+                logger.debug(f"Sub-agent inherits {len(inherited_tools)} tools from master agent")
+            except Exception as master_error:
+                logger.warning(f"Failed to get inherited tools from master agent: {master_error}")
+                inherited_tools = []
+        
+        # Add any sub-agent specific tools (avoiding duplicates)
+        subagent_specific_tools = []
         if hasattr(sub_agent, 'tool_manager') and sub_agent.tool_manager:
             try:
-                logger.debug(f"Attempting to get tools from sub-agent tool manager")
-                tools_api = sub_agent.tool_manager.list_tools(format="api")
-                logger.debug(f"Got {len(tools_api)} tools from tool manager")
-                # Use ToolInfo instead of ToolInfoResponse for consistency with list_tools endpoint
-                tools = [ToolInfo(**tool_dict) for tool_dict in tools_api]
-                logger.debug(f"Converted to {len(tools)} ToolInfo objects")
-            except Exception as tool_error:
-                logger.warning(f"Failed to get tools from sub-agent '{subagent_id}' tool manager: {tool_error}")
-                # Fall back to empty tools list instead of failing
-                tools = []
-        else:
-            logger.debug(f"Sub-agent '{subagent_id}' has no tool_manager")
+                logger.debug(f"Getting sub-agent specific tools")
+                subagent_tools_api = sub_agent.tool_manager.list_tools(format="api")
+                for tool_dict in subagent_tools_api:
+                    tool = ToolInfo(**tool_dict)
+                    # Only add if not already inherited (avoid duplicates)
+                    if not hasattr(tool, 'id') or tool.id not in inherited_tool_ids:
+                        subagent_specific_tools.append(tool)
+                logger.debug(f"Sub-agent has {len(subagent_specific_tools)} specific tools")
+            except Exception as subagent_error:
+                logger.warning(f"Failed to get sub-agent specific tools: {subagent_error}")
+                subagent_specific_tools = []
         
-        logger.debug(f"Returning {len(tools)} tools for sub-agent {subagent_id}")
-        return tools
+        # Combine inherited tools + sub-agent specific tools
+        all_tools = inherited_tools + subagent_specific_tools
+        
+        logger.debug(f"Returning {len(all_tools)} total tools for sub-agent {subagent_id} "
+                    f"({len(inherited_tools)} inherited + {len(subagent_specific_tools)} specific)")
+        return all_tools
+        
     except HTTPException:
         # Re-raise HTTPExceptions (like 404) without wrapping
         raise
@@ -643,3 +1000,721 @@ async def get_subagent_config(agent_id: str, subagent_id: str) -> SubAgentConfig
         tool_count=len(sub_agent.tool_manager.list_tools()) if hasattr(sub_agent, 'tool_manager') else 0,
         sub_agent_count=0  # Sub-agents don't have nested sub-agents
     ) 
+
+
+# =============================================================================
+# MCP EXPORT (Sub-Agent → MCP Server bundle)
+# =============================================================================
+
+class MCPExportOptions(BaseModel):
+    include_tools: bool = True
+    selected_tool_names: list[str] | None = None
+    include_kbs: bool = False
+    selected_kb_ids: list[str] | None = None
+    kb_backend: str | None = None  # 'faiss' | 'pgvector' | None
+    include_services: list[str] = []  # e.g., ['salesforce']
+    include_env_values: dict[str, str] | None = None  # optional, may contain API keys
+    runtime_mode: str = "standalone"  # 'standalone' (vendored) | 'package'
+
+
+@router.post("/{agent_id}/subagents/{subagent_id}/export/mcp")
+async def export_subagent_as_mcp(
+    agent_id: str,
+    subagent_id: str,
+    options: MCPExportOptions
+):
+    """Export a sub-agent as a downloadable MCP server bundle (zip)."""
+    try:
+        import io
+        import json as _json
+        import textwrap
+        from zipfile import ZipFile, ZIP_DEFLATED
+
+        agent = get_agent_by_id(agent_id)
+        sub_agent = agent.get_sub_agent_by_identifier(subagent_id)
+        if not sub_agent:
+            raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
+
+        # Fetch sub-agent config snapshot
+        sub_cfg = await get_subagent_config(agent_id, subagent_id)  # reuse existing function
+
+        # Collect tools (filter if selected)
+        tools_for_export = []
+        if options.include_tools:
+            try:
+                all_tools = await get_subagent_tools(agent_id, subagent_id)
+                # Export ALL available tools by default if none specified
+                if options.selected_tool_names:
+                    name_set = set(options.selected_tool_names)
+                    tools_for_export = [t for t in all_tools if t.name in name_set]
+                else:
+                    tools_for_export = all_tools
+            except Exception:
+                tools_for_export = []
+
+        # KB metadata and artifacts
+        kb_manifest = []
+        kb_artifacts: list[tuple[str, bytes]] = []  # (zip_path, data)
+        if options.include_kbs:
+            try:
+                from framework.knowledge.knowledge_base import KnowledgeBase
+                # If no selection provided, include ALL registered KBs by default
+                kb_ids = options.selected_kb_ids if options.selected_kb_ids else [kb.id for kb in KnowledgeBase.get_all()]
+                for kb_id in kb_ids:
+                    kb = KnowledgeBase.get_by_id(kb_id)
+                    if not kb:
+                        continue
+                    stats = kb.get_stats()
+                    # Determine embedding metadata (best-effort)
+                    embedding_model = None
+                    embedding_dimension = None
+                    try:
+                        # Prefer OpenAI embedder default (dimension depends on model)
+                        from framework.knowledge.embedders.openai_embedder import OpenAIEmbedder
+                        em = OpenAIEmbedder()
+                        embedding_model = em.model
+                        embedding_dimension = em.get_embedding_dimension()
+                    except Exception:
+                        try:
+                            from framework.knowledge.embedders.sentence_transformer import SentenceTransformerEmbedder
+                            se = SentenceTransformerEmbedder()
+                            embedding_model = getattr(se, 'model_name', 'sentence-transformers/all-MiniLM-L6-v2')
+                            embedding_dimension = 384
+                        except Exception:
+                            embedding_model = 'unknown'
+                            embedding_dimension = None
+
+                    kb_manifest.append({
+                        "id": kb.id,
+                        "name": kb.name,
+                        "description": kb.description,
+                        "backend": options.kb_backend or getattr(kb, 'vector_db_type', 'unknown'),
+                        "stats": stats,
+                        "embedding_model": embedding_model,
+                        "embedding_dimension": embedding_dimension
+                    })
+
+                    # For FAISS, bundle cached artifacts alongside
+                    try:
+                        if (options.kb_backend or getattr(kb, 'vector_db_type', '').lower()) == "faiss":
+                            base_path = getattr(kb, 'cache_path', None)
+                            if base_path:
+                                import os as _os
+                                import pickle as _pickle
+                                import json as _json_local
+                                faiss_path = f"{base_path}.faiss"
+                                pkl_path = f"{base_path}.pkl"
+                                # Read if present and add to zip under kb_data/<kb_name>/
+                                kb_dir = f"kb_data/{kb.name}"
+                                if _os.path.exists(faiss_path):
+                                    with open(faiss_path, "rb") as f:
+                                        kb_artifacts.append((f"{kb_dir}/index.faiss", f.read()))
+                                # Convert doc_map.pkl to doc_map.json for standalone use
+                                if _os.path.exists(pkl_path):
+                                    try:
+                                        with open(pkl_path, "rb") as f:
+                                            data = _pickle.load(f)
+                                        doc_map = data.get("doc_map", {}) if isinstance(data, dict) else {}
+                                        # Create a plain JSON serializable mapping: faiss_id -> {id, content, metadata}
+                                        plain_doc_map = {}
+                                        # Build reverse mapping faiss_id -> document from stored order if available
+                                        # The FAISS ids assigned were sequential starting at 0; recover by enumerating
+                                        # the stored doc_map keys if present; else iterate values
+                                        for faiss_id, doc in doc_map.items():
+                                            try:
+                                                plain_doc_map[int(faiss_id)] = {
+                                                    "id": getattr(doc, 'id', None),
+                                                    "content": getattr(doc, 'content', None),
+                                                    "metadata": getattr(doc, 'metadata', {})
+                                                }
+                                            except Exception:
+                                                continue
+                                        kb_artifacts.append((f"{kb_dir}/doc_map.json", _json_local.dumps(plain_doc_map).encode("utf-8")))
+                                    except Exception:
+                                        pass
+                        # For PGVector, attempt to dump documents+embeddings to JSON
+                        elif (options.kb_backend or getattr(kb, 'vector_db_type', '').lower()) == "pgvector":
+                            try:
+                                import asyncpg as _asyncpg
+                                from framework.knowledge.vectordb.pgvector_db import PGVectorDB as _PGV
+                                vdb = _PGV(kb_id=kb.id)
+                                await vdb._ensure_pool()
+                                async with vdb._pool.acquire() as conn:  # type: ignore
+                                    rows = await conn.fetch(
+                                        "SELECT id, kb_id, content, metadata::text AS metadata_text, embedding::text AS embedding_text FROM kb_documents WHERE kb_id = $1",
+                                        kb.id,
+                                    )
+                                docs = []
+                                for r in rows:
+                                    md_text = r.get("metadata_text")
+                                    try:
+                                        md = _json.loads(md_text) if md_text else {}
+                                    except Exception:
+                                        md = {}
+                                    emb_text = r.get("embedding_text") or "[]"
+                                    # Try JSON parse; fallback to manual
+                                    try:
+                                        embedding = _json.loads(emb_text)
+                                        if not isinstance(embedding, list):
+                                            raise ValueError("bad emb")
+                                    except Exception:
+                                        try:
+                                            emb_str = emb_text.strip().strip('[]')
+                                            embedding = [float(x.strip()) for x in emb_str.split(',') if x.strip()]
+                                        except Exception:
+                                            embedding = []
+                                    docs.append({
+                                        "id": r.get("id"),
+                                        "kb_id": r.get("kb_id"),
+                                        "content": r.get("content"),
+                                        "metadata": md,
+                                        "embedding": embedding,
+                                    })
+                                # Write one file per KB
+                                kb_json = _json.dumps(docs, ensure_ascii=False).encode("utf-8")
+                                kb_artifacts.append((f"data/pgvector/{kb.name}.json", kb_json))
+                            except Exception:
+                                # Non-fatal if DB not reachable; skip dump
+                                pass
+                    except Exception:
+                        # Non-fatal: continue without artifacts
+                        pass
+            except Exception:
+                kb_manifest = []
+
+        # Build zip in-memory
+        buf = io.BytesIO()
+        with ZipFile(buf, mode="w", compression=ZIP_DEFLATED) as zf:
+            # README
+            readme = f"""
+            # MCP Server for Sub-Agent: {sub_cfg.name}
+
+            Quickstart:
+            1) Create virtualenv and install dependencies:
+               python3 -m venv .venv && source .venv/bin/activate
+               pip install -r requirements.txt
+
+            2) Copy .env.sample to .env and set API keys as needed.
+
+            3) Run server:
+               python mcp_server.py
+
+            4) In Claude Desktop, add a custom MCP server pointing to this command.
+
+            Notes:
+            - KB backend: {options.kb_backend or 'none'}
+            - Services: {', '.join(options.include_services) or 'none'}
+            """.strip()
+            zf.writestr("README.md", readme + "\n")
+
+            # requirements.txt (minimal baseline; extend as we grow)
+            reqs = textwrap.dedent("""
+            python-dotenv>=1.0.0
+            openai>=1.30.0
+            # If using MCP Python SDK, add the correct package when available.
+            # mcp-server (placeholder)
+            """)
+            # Add vendor-specific deps if selected
+            if options.include_services:
+                # Example: Salesforce client deps placeholder
+                if any(s.lower().startswith("salesforce") for s in options.include_services):
+                    reqs += "\nsimple-salesforce>=1.12.6\n"
+            # Vector backends
+            if options.kb_backend == "faiss":
+                reqs += "\nfaiss-cpu>=1.7.4\n"
+            elif options.kb_backend == "pgvector":
+                reqs += "\npsycopg2-binary>=2.9.9\n"
+            zf.writestr("requirements.txt", reqs)
+
+            # .env.sample
+            sample_env_lines = [
+                "# Copy to .env and fill in values",
+                "OPENAI_API_KEY=",
+                "ANTHROPIC_API_KEY=",
+            ]
+            # PGVector variables
+            if (options.kb_backend or "").lower() == "pgvector":
+                sample_env_lines += [
+                    "PG_HOST=localhost",
+                    "PG_PORT=5432",
+                    "PG_USER=postgres",
+                    "PG_PASSWORD=postgres",
+                    "PG_DATABASE=agent_kb",
+                    "# Alternatively provide a full DSN:",
+                    "# PG_DSN=postgresql://postgres:postgres@localhost:5432/agent_kb",
+                ]
+            # Service-specific keys
+            if any(s.lower().startswith("salesforce") for s in options.include_services):
+                sample_env_lines += [
+                    "SALESFORCE_USERNAME=",
+                    "SALESFORCE_PASSWORD=",
+                    "SALESFORCE_SECURITY_TOKEN=",
+                    "SALESFORCE_DOMAIN=login",
+                ]
+            zf.writestr(".env.sample", "\n".join(sample_env_lines) + "\n")
+
+            # Optional .env with provided values (if any requested)
+            if options.include_env_values:
+                env_lines = [f"{k}={v}" for k, v in options.include_env_values.items()]
+                zf.writestr(".env", "\n".join(env_lines) + "\n")
+
+            # docker-compose for pgvector
+            if options.kb_backend == "pgvector":
+                compose = textwrap.dedent("""
+                version: '3.8'
+                services:
+                  pgvector:
+                    image: ankane/pgvector
+                    environment:
+                      - POSTGRES_USER=postgres
+                      - POSTGRES_PASSWORD=postgres
+                      - POSTGRES_DB=agent_kb
+                    ports:
+                      - "5432:5432"
+                    volumes:
+                      - pgvector_data:/var/lib/postgresql/data
+                volumes:
+                  pgvector_data:
+                """)
+                zf.writestr("docker-compose.yml", compose)
+                # SQL bootstrap
+                pg_sql = textwrap.dedent("""
+                CREATE EXTENSION IF NOT EXISTS vector;
+                CREATE TABLE IF NOT EXISTS kb_documents (
+                    id TEXT PRIMARY KEY,
+                    kb_id TEXT,
+                    content TEXT,
+                    metadata JSONB,
+                    embedding VECTOR(1536)
+                );
+                CREATE INDEX IF NOT EXISTS idx_kb_documents_kb ON kb_documents(kb_id);
+                CREATE INDEX IF NOT EXISTS idx_kb_documents_meta ON kb_documents USING GIN (metadata);
+                CREATE INDEX IF NOT EXISTS idx_kb_documents_emb_ivf ON kb_documents USING ivfflat (embedding vector_cosine_ops) WITH (lists = 100);
+                """)
+                zf.writestr("sql/init.sql", pg_sql)
+                # Import loader script
+                import_loader = textwrap.dedent('''
+                import os
+                import json
+                import psycopg2
+
+                def get_dsn():
+                    dsn = os.getenv('PG_DSN')
+                    if dsn:
+                        return dsn
+                    host = os.getenv('PG_HOST', 'localhost')
+                    port = os.getenv('PG_PORT', '5432')
+                    user = os.getenv('PG_USER', 'postgres')
+                    password = os.getenv('PG_PASSWORD', '')
+                    database = os.getenv('PG_DATABASE', 'postgres')
+                    return f"host={host} port={port} user={user} password={password} dbname={database}"
+
+                def main():
+                    root = os.path.join(os.getcwd(), 'data', 'pgvector')
+                    if not os.path.isdir(root):
+                        print('No data to import.')
+                        return
+                    dsn = get_dsn()
+                    conn = psycopg2.connect(dsn)
+                    try:
+                        cur = conn.cursor()
+                        for fname in os.listdir(root):
+                            if not fname.endswith('.json'):
+                                continue
+                            path = os.path.join(root, fname)
+                            with open(path, 'r', encoding='utf-8') as f:
+                                docs = json.load(f) or []
+                            for doc in docs:
+                                doc_id = doc.get('id')
+                                kb_id = doc.get('kb_id', '')
+                                content = doc.get('content', '')
+                                md = json.dumps(doc.get('metadata', {}))
+                                emb = '[' + ', '.join(str(float(x)) for x in (doc.get('embedding') or [])) + ']'
+                                cur.execute(
+                                    """
+                                    INSERT INTO kb_documents (id, kb_id, content, metadata, embedding)
+                                    VALUES (%s, %s, %s, %s::jsonb, %s::vector)
+                                    ON CONFLICT (id) DO UPDATE SET
+                                        kb_id = EXCLUDED.kb_id,
+                                        content = EXCLUDED.content,
+                                        metadata = EXCLUDED.metadata,
+                                        embedding = EXCLUDED.embedding
+                                    """,
+                                    (doc_id, kb_id, content, md, emb)
+                                )
+                            print(f"Imported {len(docs)} docs from {fname}")
+                        conn.commit()
+                        print('Import complete')
+                    finally:
+                        conn.close()
+
+                if __name__ == '__main__':
+                    main()
+                ''')
+                zf.writestr("scripts/import_pgvector.py", import_loader)
+
+            # Sub-agent manifest
+            zf.writestr(
+                "config/sub_agent.json",
+                _json.dumps(sub_cfg.model_dump(), indent=2)
+            )
+
+            # KB manifest
+            if kb_manifest:
+                zf.writestr("config/kbs.json", _json.dumps(kb_manifest, indent=2))
+                # Write bundled FAISS artifacts if any
+                for rel_path, data in kb_artifacts:
+                    zf.writestr(rel_path, data)
+
+            # Tools manifest + handlers for code-backed tools
+            if tools_for_export:
+                tools_serialized = []
+                tool_modules_written = set()
+                for t in tools_for_export:
+                    # Include basic schema if available on ToolInfo
+                    params = getattr(t, 'parameters', None) if hasattr(t, 'parameters') else None
+                    try:
+                        # Some ToolInfo may expose as dict
+                        if not params and isinstance(t, dict):
+                            params = t.get('parameters')
+                    except Exception:
+                        params = None
+                    t_name = t.name if not isinstance(t, dict) else t.get('name')
+                    tools_serialized.append({
+                        "id": getattr(t, 'id', None) if not isinstance(t, dict) else t.get('id'),
+                        "name": t_name,
+                        "description": t.description if not isinstance(t, dict) else t.get('description'),
+                        "group": getattr(t, 'group', None) if not isinstance(t, dict) else t.get('group'),
+                        "tags": getattr(t, 'tags', None) if not isinstance(t, dict) else t.get('tags'),
+                        "parameters": params
+                    })
+                    # Attempt to write handler if function_code available on Tool object
+                    try:
+                        tool_obj = None
+                        # Lookup by name on sub_agent first, then master agent
+                        if t_name:
+                            tool_obj = sub_agent.tool_manager.get_tool(t_name)
+                            if not tool_obj:
+                                tool_obj = agent.tool_manager.get_tool(t_name)
+                        function_code = getattr(tool_obj, 'function_code', None) if tool_obj else None
+                        if function_code and t_name:
+                            # Sanitize module name
+                            safe_name = ''.join([c if (c.isalnum() or c == '_') else '_' for c in t_name])
+                            if safe_name not in tool_modules_written:
+                                zf.writestr(f"handlers/tools/{safe_name}.py", function_code if function_code.endswith("\n") else function_code + "\n")
+                                tool_modules_written.add(safe_name)
+                    except Exception:
+                        # Non-fatal; skip code export
+                        pass
+                zf.writestr("config/tools.json", _json.dumps(tools_serialized, indent=2))
+
+            # Minimal MCP server entrypoint (placeholder, to be expanded)
+            server_py = textwrap.dedent("""
+            import os
+            import sys
+            import json
+            import math
+            from typing import List, Dict, Any
+            from dotenv import load_dotenv
+
+            # Optional dependencies
+            try:
+                import faiss  # type: ignore
+            except Exception:
+                faiss = None
+            try:
+                import psycopg2  # type: ignore
+            except Exception:
+                psycopg2 = None
+
+            # OpenAI client
+            try:
+                from openai import OpenAI
+            except Exception:
+                OpenAI = None
+
+            def load_config() -> Dict[str, Any]:
+                with open(os.path.join('config', 'sub_agent.json'), 'r', encoding='utf-8') as f:
+                    return json.load(f)
+
+            def _load_tools_manifest() -> List[Dict[str, Any]]:
+                p = os.path.join('config', 'tools.json')
+                if not os.path.exists(p):
+                    return []
+                try:
+                    with open(p, 'r', encoding='utf-8') as f:
+                        return json.load(f) or []
+                except Exception:
+                    return []
+
+            def list_tools(cfg: Dict[str, Any]) -> List[Dict[str, Any]]:
+                tools: List[Dict[str, Any]] = []
+                # Sub-agent primary tool
+                name = cfg.get('name', 'SubAgent')
+                parameters = {{
+                    "type": "object",
+                    "properties": {{
+                        "message": {{"type": "string", "description": "User's request for the sub-agent"}},
+                        "additional_context": {{"type": "string", "description": "Extra context for better answers"}},
+                        "top_k": {{"type": "integer", "default": 5}},
+                        "similarity_threshold": {{"type": "number", "default": 0.3}}
+                    }},
+                    "required": ["message", "additional_context"]
+                }}
+                tools.append({"name": name, "description": cfg.get('description') or f"Sub-agent: {name}", "input_schema": parameters})
+                # Exported tools with schemas
+                for t in _load_tools_manifest():
+                    t_name = t.get('name')
+                    t_desc = t.get('description') or (f"Tool: {t_name}" if t_name else "Tool")
+                    t_params = t.get('parameters') or {"type": "object", "properties": {}}
+                    if t_name and isinstance(t_params, dict):
+                        tools.append({"name": t_name, "description": t_desc, "input_schema": t_params})
+                return tools
+
+            def _detect_kb_embedding() -> str:
+                # Read embedding model from kbs.json if available; fallback to env or default
+                try:
+                    with open(os.path.join('config', 'kbs.json'), 'r', encoding='utf-8') as f:
+                        kbs = json.load(f) or []
+                    if isinstance(kbs, list) and len(kbs) > 0:
+                        model = kbs[0].get('embedding_model')
+                        if model:
+                            return model
+                except Exception:
+                    pass
+                return os.getenv('OPENAI_EMBEDDING_MODEL', 'text-embedding-3-small')
+
+            def _openai_embed(texts: List[str], model: str | None = None) -> List[List[float]]:
+                if OpenAI is None:
+                    raise RuntimeError("openai package not available")
+                api_key = os.getenv('OPENAI_API_KEY')
+                if not api_key:
+                    raise RuntimeError("OPENAI_API_KEY not set")
+                client = OpenAI(api_key=api_key)
+                use_model = model or _detect_kb_embedding()
+                resp = client.embeddings.create(model=use_model, input=texts)
+                return [d.embedding for d in resp.data]
+
+            def _faiss_search(query_vec: List[float], kb_dir: str, top_k: int, threshold: float) -> List[Dict[str, Any]]:
+                if faiss is None:
+                    return []
+                import numpy as np
+                idx_path = os.path.join(kb_dir, 'index.faiss')
+                doc_map_path = os.path.join(kb_dir, 'doc_map.json')
+                if not os.path.exists(idx_path) or not os.path.exists(doc_map_path):
+                    return []
+                index = faiss.read_index(idx_path)
+                q = np.array([query_vec], dtype=np.float32)
+                distances, ids = index.search(q, top_k)
+                with open(doc_map_path, 'r', encoding='utf-8') as f:
+                    doc_map = json.load(f)
+                results = []
+                for d, i in zip(distances[0], ids[0]):
+                    if int(i) == -1:
+                        continue
+                    # Convert L2 distance to similarity in [0,1] approx
+                    sim = 1.0 / (1.0 + float(d)) if not math.isnan(float(d)) else 0.0
+                    if sim < threshold:
+                        continue
+                    doc = doc_map.get(str(int(i))) or doc_map.get(int(i))
+                    if not doc:
+                        continue
+                    results.append({"content": doc.get("content", ""), "metadata": doc.get("metadata", {{}}), "similarity": sim})
+                return results
+
+            def _pgvector_search(query_vec: List[float], top_k: int, threshold: float) -> List[Dict[str, Any]]:
+                if psycopg2 is None:
+                    return []
+                dsn = os.getenv('PG_DSN')
+                if not dsn:
+                    host = os.getenv('PG_HOST', 'localhost')
+                    port = os.getenv('PG_PORT', '5432')
+                    user = os.getenv('PG_USER', 'postgres')
+                    password = os.getenv('PG_PASSWORD', '')
+                    database = os.getenv('PG_DATABASE', 'postgres')
+                    dsn = f"host={host} port={port} user={user} password={password} dbname={database}"
+                conn = psycopg2.connect(dsn)
+                try:
+                    cur = conn.cursor()
+                    # Use cosine similarity: 1 - (embedding <=> query)
+                    vec_literal = '[' + ', '.join(str(float(x)) for x in query_vec) + ']'
+                    sql = '''
+                        SELECT id, content, metadata::text, 1 - (embedding <=> %s::vector) AS similarity
+                        FROM kb_documents
+                        ORDER BY similarity DESC NULLS LAST, id ASC
+                        LIMIT %s
+                    '''
+                    cur.execute(sql, (vec_literal, int(top_k)))
+                    rows = cur.fetchall()
+                    results = []
+                    for rid, content, metadata_text, sim in rows:
+                        sim = float(sim) if sim is not None else 0.0
+                        if sim < threshold:
+                            continue
+                        try:
+                            md = json.loads(metadata_text) if metadata_text else {{}}
+                        except Exception:
+                            md = {{}}
+                        results.append({"id": rid, "content": content, "metadata": md, "similarity": sim})
+                    return results
+                finally:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+
+            def _gather_kb_context(message: str, top_k: int, threshold: float) -> str:
+                # Embed message
+                query_vec = _openai_embed([message])[0]
+                # Search FAISS KBs bundled under kb_data
+                aggregated = []
+                kb_root = os.path.join(os.getcwd(), 'kb_data')
+                if os.path.isdir(kb_root):
+                    for name in os.listdir(kb_root):
+                        kb_dir = os.path.join(kb_root, name)
+                        if os.path.isdir(kb_dir):
+                            aggregated.extend(_faiss_search(query_vec, kb_dir, top_k, threshold))
+                # Optionally search PGVector if configured
+                if os.getenv('PG_HOST') or os.getenv('PG_DSN'):
+                    aggregated.extend(_pgvector_search(query_vec, top_k, threshold))
+                # Format context
+                if not aggregated:
+                    return ""
+                # Deduplicate by content
+                seen = set()
+                items = []
+                for r in sorted(aggregated, key=lambda x: x.get('similarity', 0), reverse=True)[:top_k]:
+                    c = (r.get('content') or '').strip()
+                    if not c or c in seen:
+                        continue
+                    seen.add(c)
+                    items.append(f"- {c}")
+                return "\n".join(items)
+
+            def _chat_completion(prompt: str, model: str, temperature: float = 0.3) -> str:
+                if OpenAI is None:
+                    raise RuntimeError("openai package not available")
+                api_key = os.getenv('OPENAI_API_KEY')
+                if not api_key:
+                    raise RuntimeError("OPENAI_API_KEY not set")
+                client = OpenAI(api_key=api_key)
+                resp = client.chat.completions.create(
+                    model=model,
+                    temperature=temperature,
+                    messages=[
+                        {"role": "system", "content": "You are a helpful sub-agent."},
+                        {"role": "user", "content": prompt}
+                    ]
+                )
+                return resp.choices[0].message.content or ""
+
+            def run_subagent(cfg: Dict[str, Any], params: Dict[str, Any]) -> Dict[str, Any]:
+                message = params.get('message', '')
+                additional_context = params.get('additional_context', '')
+                top_k = int(params.get('top_k', 5) or 5)
+                threshold = float(params.get('similarity_threshold', 0.3) or 0.3)
+                # Build KB context
+                kb_context = _gather_kb_context(message, top_k, threshold)
+                # Compose prompt
+                prompt_parts = []
+                if additional_context:
+                    prompt_parts.append(f"Additional context:\n{additional_context}")
+                if kb_context:
+                    prompt_parts.append(f"Relevant knowledge base snippets:\n{kb_context}")
+                prompt_parts.append(f"User request:\n{message}")
+                prompt = "\n\n".join(p for p in prompt_parts if p)
+                # Model config
+                llm_cfg = cfg.get('llm_config') or {}
+                model = llm_cfg.get('model') or os.getenv('OPENAI_MODEL', 'gpt-4o-mini')
+                temperature = float(llm_cfg.get('temperature') or 0.3)
+                answer = _chat_completion(prompt, model=model, temperature=temperature)
+                return {"result": answer}
+
+            def main():
+                load_dotenv()
+                cfg = load_config()
+                for line in sys.stdin:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        req = json.loads(line)
+                        method = req.get('method')
+                        if method == 'tools/list':
+                            result = list_tools(cfg)
+                        elif method == 'tools/call':
+                            params = req.get('params') or {}
+                            tool_name = params.get('tool') or params.get('name')
+                            if not tool_name or tool_name == cfg.get('name'):
+                                result = run_subagent(cfg, params)
+                            else:
+                                # Try dynamic handler import
+                                try:
+                                    safe_name = ''.join([c if (str(c).isalnum() or c == '_') else '_' for c in tool_name])
+                                    hp = os.path.join(os.getcwd(), 'handlers', 'tools')
+                                    if hp not in sys.path:
+                                        sys.path.insert(0, hp)
+                                    mod = __import__(safe_name)
+                                    fn = getattr(mod, safe_name, None) or getattr(mod, 'main', None)
+                                    if callable(fn):
+                                        arg_keys = [k for k in params.keys() if k not in ('tool', 'name')]
+                                        arg_obj = {k: params[k] for k in arg_keys}
+                                        out = fn(**arg_obj) if isinstance(arg_obj, dict) else fn(arg_obj)
+                                        result = {"result": out}
+                                    else:
+                                        result = {"result": f"No callable found in handlers/tools/{safe_name}.py. Define function '{safe_name}(**kwargs)' or 'main(**kwargs)'."}
+                                except Exception as e:
+                                    result = {"result": f"Error calling tool '{tool_name}': {e}"}
+                        else:
+                            result = {"error": f"Unknown method: {method}"}
+                        resp = {"jsonrpc": "2.0", "id": req.get('id'), "result": result}
+                        sys.stdout.write(json.dumps(resp) + "\n")
+                        sys.stdout.flush()
+                    except Exception as e:
+                        err = {"jsonrpc": "2.0", "id": None, "error": {"code": -32603, "message": str(e)}}
+                        sys.stdout.write(json.dumps(err) + "\n")
+                        sys.stdout.flush()
+
+            if __name__ == '__main__':
+                main()
+            """)
+            zf.writestr("mcp_server.py", server_py)
+
+            # Optional service shims
+            if options.include_services:
+                services_init = """# Service adapters for exported MCP server\n"""
+                zf.writestr("services/__init__.py", services_init)
+
+                # Salesforce adapter
+                if any(s.lower().startswith("salesforce") for s in options.include_services):
+                    salesforce_py = textwrap.dedent("""
+                    import os
+                    from dotenv import load_dotenv
+                    from simple_salesforce import Salesforce
+
+                    def get_salesforce_client():
+                        load_dotenv()
+                        access_token = os.getenv("SALESFORCE_ACCESS_TOKEN")
+                        instance_url = os.getenv("SALESFORCE_INSTANCE_URL")
+                        if not access_token or not instance_url:
+                            raise RuntimeError("Missing Salesforce credentials in environment")
+                        return Salesforce(instance_url=instance_url.rstrip('/'), session_id=access_token)
+                    """)
+                    zf.writestr("services/salesforce.py", salesforce_py)
+
+        buf.seek(0)
+
+        from fastapi.responses import StreamingResponse
+        filename = f"mcp_server_{sub_cfg.name.replace(' ', '_')}.zip"
+        return StreamingResponse(
+            buf,
+            media_type="application/zip",
+            headers={
+                "Content-Disposition": f"attachment; filename={filename}"
+            }
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error exporting MCP bundle: {e}")
+        raise HTTPException(status_code=500, detail=str(e))

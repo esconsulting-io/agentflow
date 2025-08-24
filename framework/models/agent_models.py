@@ -19,6 +19,7 @@ from config.settings import (
     DEFAULT_REASONING_LLM_CONFIG,
     DEFAULT_REFLECTION_LLM_CONFIG,
     DEFAULT_MAX_REFLECTION_ATTEMPTS,
+    DEFAULT_RETRIEVAL_LLM_CONFIG,
 )
 from .core_models import BaseAgentInfo
 from framework.knowledge.chunking import ChunkingConfig, ChunkingStrategy
@@ -68,6 +69,17 @@ class RetrievalConfig(BaseModel):
     search_type: Literal["semantic", "hybrid"] = "semantic"
     context_window: int = 0
 
+    def get_llm_config(self, agent_llm_config: Dict[str, Any]) -> Dict[str, Any]:
+        """Return effective LLM config for retrieval features.
+        Falls back to retrieval defaults, then agent defaults.
+        """
+        cfg = (self.llm_config or DEFAULT_RETRIEVAL_LLM_CONFIG).copy()
+        if "model" not in cfg and agent_llm_config.get("model"):
+            cfg["model"] = agent_llm_config["model"]
+        if "temperature" not in cfg and "temperature" in agent_llm_config:
+            cfg["temperature"] = agent_llm_config["temperature"]
+        return cfg
+
 
 class KnowledgeConfig(BaseModel):
     """Configuration for knowledge base integration."""
@@ -106,7 +118,7 @@ class KnowledgeConfig(BaseModel):
         base_config.chunk_overlap = self.chunk_overlap
         
         return base_config
-
+ 
 
 class AgentConfig(BaseAgentInfo):
     """Configuration for an agent."""
@@ -188,3 +200,44 @@ class LocationResult(BaseModel):
     detection_method: str  # "browser_geolocation", "ip_geolocation", "session_storage", "manual"
     formatted_address: Optional[str] = None
     map_url: Optional[str] = None
+
+
+# === Agent and Tool Info DTOs (centralized) ===
+class AgentInfo(BaseModel):
+    """Basic information for listing agents."""
+    id: str
+    name: str
+    description: Optional[str] = None
+    icon: Optional[str] = None
+    tool_count: int = 0
+    sub_agent_count: int = 0
+    capabilities: Dict[str, bool] = Field(default_factory=dict)
+
+
+class SubAgentInfo(BaseModel):
+    """Basic information for listing sub-agents."""
+    id: str
+    name: str
+    description: Optional[str] = None
+    icon: Optional[str] = None
+    tool_schema: Dict[str, Any] = Field(default_factory=dict)
+
+
+class AgentInfoResponse(BaseModel):
+    """Response DTO mirroring AgentInfo."""
+    id: str
+    name: str
+    description: Optional[str] = None
+    icon: Optional[str] = None
+    tool_count: int = 0
+    sub_agent_count: int = 0
+    capabilities: Dict[str, bool] = Field(default_factory=dict)
+
+
+class SubAgentInfoResponse(BaseModel):
+    """Response DTO mirroring SubAgentInfo."""
+    id: str
+    name: str
+    description: Optional[str] = None
+    icon: Optional[str] = None
+    tool_schema: Dict[str, Any] = Field(default_factory=dict)

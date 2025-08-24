@@ -102,10 +102,12 @@ class SearchRequest:
         
         # Range filters
         if self.filter_by_date_range:
-            enhanced_filters["date"] = {
-                "$gte": self.filter_by_date_range[0],
-                "$lte": self.filter_by_date_range[1]
-            }
+            start, end = self.filter_by_date_range
+            # Map to created_date and modified_date via boolean OR
+            enhanced_filters["$or"] = [
+                {"created_date": {"$gte": start, "$lte": end}},
+                {"modified_date": {"$gte": start, "$lte": end}},
+            ]
         if self.filter_by_file_size_range:
             enhanced_filters["file_size"] = {
                 "$gte": self.filter_by_file_size_range[0],
@@ -168,7 +170,12 @@ class SearchResult:
     
     def to_document(self, kb_name: str, enable_surrounding_chunks: bool = False) -> Document:
         """Convert to final Document with enriched metadata."""
-        metadata = self.document.metadata.copy()
+        # Pydantic v2: copy via model_copy to avoid deprecation
+        metadata = (
+            self.document.metadata.model_copy()
+            if hasattr(self.document.metadata, "model_copy")
+            else self.document.metadata.copy()
+        )
         metadata.update({
             'score': float(self.score),
             'knowledge_base': kb_name,

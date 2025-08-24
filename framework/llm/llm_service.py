@@ -55,6 +55,12 @@ class LLMService(Protocol):
         tools: Optional[List[Dict]] = None,
         tool_choice: str = "auto",
         response_format: Optional[Dict[str, str]] = None,
+        max_tokens: Optional[int] = None,
+        top_p: Optional[float] = None,
+        frequency_penalty: Optional[float] = None,
+        presence_penalty: Optional[float] = None,
+        stop: Optional[List[str]] = None,
+        seed: Optional[int] = None,
         context: Optional[Any] = None,
     ) -> Any:
         """Create a chat completion (streaming or non-streaming based on stream parameter)."""
@@ -120,11 +126,21 @@ class OpenAICompletionService:
         tools: Optional[list[dict]] = None,
         tool_choice: str = "auto",
         response_format: Optional[Dict[str, str]] = None,
+        max_tokens: Optional[int] = None,
+        top_p: Optional[float] = None,
+        frequency_penalty: Optional[float] = None,
+        presence_penalty: Optional[float] = None,
+        stop: Optional[List[str]] = None,
+        seed: Optional[int] = None,
     ) -> LLMParams:
         """Prepare parameters for LLM request."""
         # Normalize model name: strip provider prefix (e.g., "openai/gpt-4o" -> "gpt-4o")
         # OpenAI SDK expects just the model name, not the LiteLLM format
         normalized_model = model.split("/", 1)[1] if "/" in model else model
+
+        # GPT-5 models only support default temperature=1
+        if "gpt-5" in normalized_model:
+            temperature = 1.0
         
         return LLMParams(
             model=normalized_model,
@@ -134,6 +150,12 @@ class OpenAICompletionService:
             tools=tools,
             tool_choice=tool_choice,
             response_format=response_format,
+            **({"max_tokens": max_tokens} if max_tokens is not None else {}),
+            **({"top_p": top_p} if top_p is not None else {}),
+            **({"frequency_penalty": frequency_penalty} if frequency_penalty is not None else {}),
+            **({"presence_penalty": presence_penalty} if presence_penalty is not None else {}),
+            **({"stop": stop} if stop is not None else {}),
+            **({"seed": seed} if seed is not None else {}),
         )
 
     def _handle_llm_error(self, operation: str, error: Exception) -> None:
@@ -253,6 +275,27 @@ class OpenAICompletionService:
                     else:
                         context.add_llm_metrics(0, token_count, 0.0, model, None, None)
 
+        # After streaming completes, finalize context window usage to include output tokens
+        if self.enable_token_counting and context_window is not None:
+            try:
+                total_tokens_used = input_tokens + output_tokens
+                final_usage_percentage = (total_tokens_used / context_window) * 100.0
+                # Update latest context window metrics so END event reflects full usage
+                context.add_llm_metrics(0, 0, 0.0, model, context_window, final_usage_percentage)
+                # Expose per-request primary call metrics for UI consumption
+                try:
+                    context.add_custom_metric("primary_input_tokens", input_tokens)
+                    context.add_custom_metric("primary_output_tokens", output_tokens)
+                    context.add_custom_metric("primary_total_tokens", total_tokens_used)
+                    context.add_custom_metric("primary_model", model)
+                    context.add_custom_metric("primary_context_window_size", context_window)
+                    context.add_custom_metric("primary_context_usage_percentage", final_usage_percentage)
+                except Exception:
+                    pass
+            except Exception:
+                # Do not fail the stream on metric finalization issues
+                pass
+
     @retry_decorator
     async def create_chat_completion(
         self,
@@ -260,13 +303,20 @@ class OpenAICompletionService:
         model: str,
         temperature: float,
         stream: bool = True,
-        tools: Optional[list[dict]] = None,
+        tools: Optional[List[Dict]] = None,
         tool_choice: str = "auto",
         response_format: Optional[Dict[str, str]] = None,
+        max_tokens: Optional[int] = None,
+        top_p: Optional[float] = None,
+        frequency_penalty: Optional[float] = None,
+        presence_penalty: Optional[float] = None,
+        stop: Optional[List[str]] = None,
+        seed: Optional[int] = None,
         context: Optional[Any] = None,
     ) -> Any:
-        """Create chat completions (streaming or non-streaming based on stream parameter)."""
-        # OpenAI safely ignores extra parameters like _context fields
+        """
+        Create a chat completion using the OpenAI API with retry logic.
+        """
         params = self._prepare_llm_params(
             messages=messages,
             model=model,
@@ -275,6 +325,12 @@ class OpenAICompletionService:
             tools=tools,
             tool_choice=tool_choice,
             response_format=response_format,
+            max_tokens=max_tokens,
+            top_p=top_p,
+            frequency_penalty=frequency_penalty,
+            presence_penalty=presence_penalty,
+            stop=stop,
+            seed=seed,
         )
         
         api_call_params = params.model_dump(exclude_none=True)
@@ -288,6 +344,35 @@ class OpenAICompletionService:
         logger.debug(f"Creating {operation_type} with API call params: {api_call_params}")
         
         try:
+            # GPT-5 models may not support streaming in some orgs; gracefully degrade
+            if stream and ("gpt-5" in api_call_params.get("model", "")):
+                non_stream_params = api_call_params.copy()
+                non_stream_params["stream"] = False
+                non_stream_result = await self.client.chat.completions.create(**non_stream_params)
+                logger.debug("Successfully created completion (non-stream) - wrapping as stream")
+                
+                # Build a minimal async generator that yields one chunk with delta.content
+                from types import SimpleNamespace
+                async def single_chunk_generator():
+                    content = None
+                    try:
+                        if non_stream_result.choices:
+                            choice0 = non_stream_result.choices[0]
+                            # Handle different SDK response structures
+                            if hasattr(choice0, "message") and getattr(choice0.message, "content", None):
+                                content = choice0.message.content
+                            elif hasattr(choice0, "delta") and getattr(choice0.delta, "content", None):
+                                content = choice0.delta.content
+                    except Exception:
+                        content = None
+                    chunk = SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=content))])
+                    yield chunk
+                
+                if context and hasattr(context, 'add_llm_metrics'):
+                    return self._wrap_stream_with_metrics(single_chunk_generator(), messages, model, context)
+                return single_chunk_generator()
+            
+            # Normal path
             result = await self.client.chat.completions.create(**api_call_params)
             logger.debug(f"Successfully created {operation_type}")
             
@@ -315,6 +400,17 @@ class OpenAICompletionService:
                         
                         context.add_llm_metrics(input_tokens, output_tokens, cost, model,
                                               context_window_size, context_usage_percentage)
+                        # Also add per-request primary-call metrics for UI display
+                        try:
+                            context.add_custom_metric("primary_input_tokens", input_tokens)
+                            context.add_custom_metric("primary_output_tokens", output_tokens)
+                            context.add_custom_metric("primary_total_tokens", (input_tokens + output_tokens))
+                            context.add_custom_metric("primary_model", model)
+                            if context_window_size is not None and context_usage_percentage is not None:
+                                context.add_custom_metric("primary_context_window_size", context_window_size)
+                                context.add_custom_metric("primary_context_usage_percentage", context_usage_percentage)
+                        except Exception:
+                            pass
             
             return result
         except (APIConnectionError, APITimeoutError) as e:

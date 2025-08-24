@@ -338,7 +338,7 @@ class PromptBuilder:
             context_dict = {}
             for name, context in self.context_data.items():
                 if hasattr(context, 'dict'):
-                    context_dict[name] = context.dict()
+                    context_dict[name] = context.model_dump() if hasattr(context, 'model_dump') else context.dict()
                 else:
                     context_dict[name] = context
             
@@ -528,8 +528,8 @@ class PromptBuilder:
         """
         return {
             "agent_name": self.agent_name,
-            "blocks": [block.dict() for block in self.blocks.values()],
-            "context_data": {k: v.dict() for k, v in self.context_data.items()},
+            "blocks": [block.model_dump() if hasattr(block, 'model_dump') else block.dict() for block in self.blocks.values()],
+            "context_data": {k: (v.model_dump() if hasattr(v, 'model_dump') else v.dict()) for k, v in self.context_data.items()},
             "include_datetime": self.include_datetime,
             "include_tools": self.include_tools,
             "custom_instructions": self.custom_instructions

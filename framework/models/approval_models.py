@@ -37,12 +37,15 @@ class ApprovalRequest(BaseModel):
     agent_name: Optional[str] = None
     call_id: Optional[str] = None
     
+    # Optional list of specific approvers allowed to act on this request
+    approvers: Optional[List[str]] = None
+    
     # Bypass information (not accessible to agents)
     bypass_reason: Optional[str] = Field(default=None)
     bypass_source: Optional[str] = Field(default=None)
     
     class Config:
-        allow_population_by_field_name = True
+        validate_by_name = True
         
     def is_bypassed(self) -> bool:
         """Check if this request has been bypassed."""

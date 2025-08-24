@@ -30,7 +30,7 @@ from ..llm.retry_manager import RetryManager
 from ..services import ServiceRegistry
 from ..logging.enhanced_logger import get_logger
 from ..utils.serialization import serialize_tool_result, json_serialize_fallback
-from ..utils.kwargs_utils import build_call_id
+from ..utils.kwargs_utils import build_call_id, build_llm_overrides_simple
 
 from config.settings import (
     DEFAULT_AGENT_LLM_CONFIG, 
@@ -668,7 +668,7 @@ class Agent(Executable):
 
     # --- Individual Capability Methods ---
     
-    async def plan(self, query: str, conversation_history: Optional[List[Dict[str, Any]]] = None, call_id: Optional[str] = None, verbose: Optional[bool] = None, parent_call_id: Optional[str] = None, root_call_id: Optional[str] = None, conversation_id: Optional[str] = None, message_id: Optional[str] = None) -> AsyncIterator[Event]:
+    async def plan(self, query: str, conversation_history: Optional[List[Dict[str, Any]]] = None, call_id: Optional[str] = None, verbose: Optional[bool] = None, parent_call_id: Optional[str] = None, root_call_id: Optional[str] = None, conversation_id: Optional[str] = None, message_id: Optional[str] = None, model_override: Optional[str] = None, temperature_override: Optional[float] = None) -> AsyncIterator[Event]:
         """
         Execute planning capability directly.
         
@@ -696,6 +696,9 @@ class Agent(Executable):
             "agent_name": self.name
         }
         
+        # Pass UI overrides into tool context for LLM config
+        llm_config_override = build_llm_overrides_simple(model=model_override, temperature=temperature_override)
+        
         async for event in tool.run(
             input=json.dumps(arguments, default=json_serialize_fallback),
             call_id=call_id or build_call_id("planning"),
@@ -705,7 +708,8 @@ class Agent(Executable):
             verbose=verbose if verbose is not None else False,
             conversation_id=conversation_id,
             message_id=message_id,
-            conversation_history=conversation_history or []
+            conversation_history=conversation_history or [],
+            _context={"llm_config_override": llm_config_override} if llm_config_override else {}
         ):
             yield event
     
@@ -750,7 +754,7 @@ class Agent(Executable):
         ):
             yield event
     
-    async def reason(self, query: str, conversation_history: Optional[List[Dict[str, Any]]] = None, call_id: Optional[str] = None, verbose: Optional[bool] = None, parent_call_id: Optional[str] = None, root_call_id: Optional[str] = None, conversation_id: Optional[str] = None, message_id: Optional[str] = None) -> AsyncIterator[Event]:
+    async def reason(self, query: str, conversation_history: Optional[List[Dict[str, Any]]] = None, call_id: Optional[str] = None, verbose: Optional[bool] = None, parent_call_id: Optional[str] = None, root_call_id: Optional[str] = None, conversation_id: Optional[str] = None, message_id: Optional[str] = None, model_override: Optional[str] = None, temperature_override: Optional[float] = None) -> AsyncIterator[Event]:
         """
         Execute reasoning capability directly.
         
@@ -778,6 +782,9 @@ class Agent(Executable):
             "agent_name": self.name
         }
         
+        # Pass UI overrides into tool context for LLM config
+        llm_config_override = build_llm_overrides_simple(model=model_override, temperature=temperature_override)
+        
         async for event in tool.run(
             input=json.dumps(arguments, default=json_serialize_fallback),
             call_id=call_id or build_call_id("reasoning"),
@@ -787,11 +794,12 @@ class Agent(Executable):
             verbose=verbose if verbose is not None else False,
             conversation_id=conversation_id,
             message_id=message_id,
-            conversation_history=conversation_history or []
+            conversation_history=conversation_history or [],
+            _context={"llm_config_override": llm_config_override} if llm_config_override else {}
         ):
             yield event
     
-    async def reflect(self, response: str, original_query: str, conversation_history: Optional[List[Dict[str, Any]]] = None, call_id: Optional[str] = None, verbose: Optional[bool] = None, parent_call_id: Optional[str] = None, root_call_id: Optional[str] = None, conversation_id: Optional[str] = None, message_id: Optional[str] = None) -> AsyncIterator[Event]:
+    async def reflect(self, response: str, original_query: str, conversation_history: Optional[List[Dict[str, Any]]] = None, call_id: Optional[str] = None, verbose: Optional[bool] = None, parent_call_id: Optional[str] = None, root_call_id: Optional[str] = None, conversation_id: Optional[str] = None, message_id: Optional[str] = None, model_override: Optional[str] = None, temperature_override: Optional[float] = None) -> AsyncIterator[Event]:
         """
         Execute reflection capability directly.
         
@@ -821,6 +829,9 @@ class Agent(Executable):
             "agent_name": self.name
         }
         
+        # Pass UI overrides into tool context for LLM config
+        llm_config_override = build_llm_overrides_simple(model=model_override, temperature=temperature_override)
+        
         async for event in tool.run(
             input=json.dumps(arguments, default=json_serialize_fallback),
             call_id=call_id or build_call_id("reflection"),
@@ -830,7 +841,8 @@ class Agent(Executable):
             verbose=verbose if verbose is not None else False,
             conversation_id=conversation_id,
             message_id=message_id,
-            conversation_history=conversation_history or []
+            conversation_history=conversation_history or [],
+            _context={"llm_config_override": llm_config_override} if llm_config_override else {}
         ):
             yield event
     
@@ -998,14 +1010,14 @@ class Agent(Executable):
         
         # Handle the stream generator - let errors bubble up naturally
         async for chunk in stream_generator:  # type: ignore
-            if not chunk.choices:
+            if not getattr(chunk, 'choices', None):
                 continue
             
             choice = chunk.choices[0]
-            delta = choice.delta
+            delta = getattr(choice, 'delta', None) or getattr(choice, 'message', None) or type('D', (), {})()
             
             # Handle content streaming
-            if delta.content:
+            if getattr(delta, 'content', None):
                 content_buffer += delta.content
                 yield Event.delta(
                     call_id=context.call_id,
@@ -1016,7 +1028,7 @@ class Agent(Executable):
                 )
             
             # Handle tool calls streaming
-            if delta.tool_calls:
+            if getattr(delta, 'tool_calls', None):
                 self._process_tool_call_deltas(delta.tool_calls, tool_calls_buffer)
             
             # Handle completion

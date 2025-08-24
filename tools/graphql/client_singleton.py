@@ -1,0 +1,198 @@
+from __future__ import annotations
+
+import logging
+import os
+from dataclasses import dataclass
+from typing import Any, Dict, Optional
+
+import httpx
+from dotenv import load_dotenv
+import json
+
+from framework.base_client import BaseClientSingleton, client
+from config.error_handling import ToolError
+
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class GraphQLProfile:
+    base_url: str
+    bearer_token: str
+
+
+class GraphQLClient:
+    """
+    Generic async GraphQL client supporting multiple profiles via environment variables.
+
+    Profiles and env var mapping:
+      - default profile:
+          TASKS_GRAPHQL_URL, BEARER_TOKEN (or GRAPHQL_DEFAULT_URL, GRAPHQL_DEFAULT_BEARER_TOKEN)
+      - named profile "X":
+          GRAPHQL_X_URL, GRAPHQL_X_BEARER_TOKEN
+    """
+
+    def __init__(self) -> None:
+        load_dotenv(override=True)
+        self._profiles: dict[str, GraphQLProfile] = {}
+        self._load_default_profile()
+        self._load_named_profiles()
+
+    def _load_default_profile(self) -> None:
+        base_url = (
+            os.getenv("GRAPHQL_DEFAULT_URL")
+            or os.getenv("TASKS_GRAPHQL_URL")
+        )
+        token = (
+            os.getenv("GRAPHQL_DEFAULT_BEARER_TOKEN")
+            or os.getenv("BEARER_TOKEN")
+        )
+        if base_url and token:
+            self._profiles["default"] = GraphQLProfile(base_url=base_url, bearer_token=token)
+
+    def _load_named_profiles(self) -> None:
+        # Scan env for GRAPHQL_<NAME>_URL and GRAPHQL_<NAME>_BEARER_TOKEN pairs
+        for key, value in os.environ.items():
+            if not key.startswith("GRAPHQL_") or not key.endswith("_URL"):
+                continue
+            name = key[len("GRAPHQL_") : -len("_URL")].lower()
+            url = value
+            token_key = f"GRAPHQL_{name.upper()}_BEARER_TOKEN"
+            token = os.getenv(token_key)
+            if url and token:
+                self._profiles[name] = GraphQLProfile(base_url=url, bearer_token=token)
+
+    def _get_profile(self, profile: Optional[str]) -> GraphQLProfile:
+        profile_key = (profile or "default").lower()
+        if profile_key not in self._profiles:
+            raise ToolError(
+                message=f"GraphQL profile '{profile_key}' is not configured",
+                tool_name="graphql_client",
+                details={"available_profiles": list(self._profiles.keys())},
+                is_retryable=False,
+            )
+        return self._profiles[profile_key]
+
+    async def execute(
+        self,
+        operation_name: str,
+        query: str,
+        variables: Optional[Dict[str, Any]] = None,
+        *,
+        profile: Optional[str] = None,
+        extra_headers: Optional[Dict[str, str]] = None,
+        timeout: float = 30.0,
+    ) -> Dict[str, Any]:
+        prof = self._get_profile(profile)
+
+        payload = {
+            "operationName": operation_name,
+            "query": query,
+            "variables": variables or {},
+        }
+
+        auth_scheme = os.getenv("GRAPHQL_AUTH_SCHEME", "Bearer").strip()
+        headers = {
+            "Authorization": f"{auth_scheme} {prof.bearer_token}".strip(),
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+
+        # Optional API key header support
+        api_key = os.getenv("GRAPHQL_API_KEY")
+        if api_key:
+            headers["x-api-key"] = api_key
+
+        # Optional additional headers from env (JSON string)
+        extra_headers_env = os.getenv("GRAPHQL_EXTRA_HEADERS")
+        if extra_headers_env:
+            try:
+                env_headers = json.loads(extra_headers_env)
+                if isinstance(env_headers, dict):
+                    # Normalize keys to strings
+                    headers.update({str(k): str(v) for k, v in env_headers.items()})
+            except Exception:
+                # Silently ignore malformed env to avoid breaking requests
+                pass
+        if extra_headers:
+            headers.update(extra_headers)
+
+        logger.info(f"GraphQL request: {operation_name} (profile={profile or 'default'})")
+
+        try:
+            async with httpx.AsyncClient(timeout=timeout) as client_http:
+                response = await client_http.post(prof.base_url, json=payload, headers=headers)
+        except httpx.HTTPError as e:
+            logger.error(f"HTTP error during GraphQL request: {e}")
+            raise ToolError(
+                message=f"HTTP error during GraphQL request: {e}",
+                tool_name="graphql_client",
+                details={"operation": operation_name, "profile": profile or "default"},
+                is_retryable=True,
+                error_type="HTTP_ERROR",
+            )
+
+        if response.status_code != 200:
+            try:
+                error_body: Any = response.json()
+            except Exception:
+                error_body = response.text
+            logger.error(f"GraphQL request failed: {response.status_code} {error_body}")
+            raise ToolError(
+                message=f"GraphQL request failed with status {response.status_code}",
+                tool_name="graphql_client",
+                details={
+                    "operation": operation_name,
+                    "profile": profile or "default",
+                    "response": error_body,
+                },
+                is_retryable=False,
+                error_type="GRAPHQL_HTTP_ERROR",
+            )
+
+        data = response.json()
+
+        if isinstance(data, dict) and data.get("errors"):
+            logger.error(f"GraphQL responded with errors: {data['errors']}")
+            raise ToolError(
+                message="GraphQL responded with errors",
+                tool_name="graphql_client",
+                details={
+                    "operation": operation_name,
+                    "profile": profile or "default",
+                    "errors": data.get("errors"),
+                },
+                is_retryable=False,
+                error_type="GRAPHQL_ERRORS",
+            )
+
+        return data.get("data", data)
+
+
+@client(name="graphql")
+class GraphQLClientSingleton(BaseClientSingleton[GraphQLClient]):
+    """GraphQL client singleton (multi-profile)."""
+
+    def __init__(self):
+        super().__init__(GraphQLClient, name="graphql")
+
+    async def _initialize(self) -> None:
+        # Initialize immediately; configuration is via env
+        try:
+            self._instance = GraphQLClient()
+            self._is_initialized = True
+        except Exception as e:
+            logger.error(f"Failed to initialize GraphQL client: {e}")
+            self._instance = None
+
+
+async def get_graphql_client() -> GraphQLClient | None:
+    from framework.base_client import get_client
+
+    return await get_client("graphql")
+
+
+__all__ = ["get_graphql_client", "GraphQLClient"]
+
+

@@ -229,19 +229,40 @@ async def get_attachment_content(file_id: str) -> Optional[Dict[str, Any]]:
     file_path = metadata.get("file_path")
     s3_key = metadata.get("s3_key")
     
-    # Try local file first
+    # Try local file first. If missing, attempt to locate by filename in known upload dirs.
     if file_path and os.path.exists(file_path):
         try:
-            # Re-parse the file to get current content
             parser = get_parser(file_path)
             content = await parser.parse(file_path)
-            
-            return {
-                "metadata": metadata,
-                "content": content
-            }
+            return {"metadata": metadata, "content": content}
         except Exception as e:
             logger.warning(f"Error reading local file for attachment {file_id}: {e}")
+    else:
+        # Attempt recovery: search by original filename in expected local directories
+        try:
+            original_name = metadata.get("original_name")
+            conversation_id = metadata.get("conversation_id", "unknown")
+            agent_id = metadata.get("agent_id", "unknown")
+            candidate_dirs = [
+                os.path.join(UPLOADS_DIR, f"{agent_id}_{conversation_id}"),
+                os.path.join(UPLOADS_DIR, "universal", conversation_id),
+            ]
+            for directory in candidate_dirs:
+                if os.path.isdir(directory):
+                    import glob
+                    pattern = os.path.join(directory, f"*{original_name}")
+                    matches = glob.glob(pattern)
+                    if matches:
+                        recovered_path = matches[0]
+                        logger.info(f"Recovered local path for attachment {file_id}: {recovered_path}")
+                        # Update metadata with recovered path for future calls
+                        metadata["file_path"] = recovered_path
+                        save_attachment_metadata(metadata)
+                        parser = get_parser(recovered_path)
+                        content = await parser.parse(recovered_path)
+                        return {"metadata": metadata, "content": content}
+        except Exception as e:
+            logger.debug(f"Local recovery search failed for {file_id}: {e}")
     
     # Try S3 if local file not available and S3 key exists
     if s3_key and ServiceRegistry.has('s3_service'):

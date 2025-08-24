@@ -282,6 +282,43 @@ class SearchExecutor:
         enhanced_filters = request.get_enhanced_filters()
         
         # Execute search
+        # For vector DBs without native server-side filtering (FAISS), optional DuckDB prefilter using filters_sql
+        filters_sql = request.additional_params.get("filters_sql")
+        if filters_sql and not hasattr(self.kb.vector_db, 'collection') and not hasattr(self.kb.vector_db, '_pool'):
+            try:
+                import duckdb  # Already in requirements
+                # Build an in-memory table of documents (id, content, metadata)
+                # For FAISS, we have doc_map
+                candidates = None
+                vdb = self.kb.vector_db
+                if hasattr(vdb, 'doc_map') and vdb.doc_map:
+                    rows = [(doc.id, doc.content, doc.metadata or {}) for doc in vdb.doc_map.values()]
+                    con = duckdb.connect(database=':memory:')
+                    con.execute("CREATE TABLE docs(id VARCHAR, content VARCHAR, metadata JSON);")
+                    con.register('rows_view', rows)
+                    con.execute("INSERT INTO docs SELECT * FROM rows_view;")
+                    # Restrict filters_sql to SELECT id FROM docs WHERE ...
+                    safe_sql = filters_sql.strip()
+                    if not safe_sql.lower().startswith('select'):
+                        safe_sql = f"SELECT id FROM docs WHERE {safe_sql}"
+                    result = con.execute(safe_sql).fetchall()
+                    candidates = set(r[0] for r in result)
+                    con.close()
+                if candidates:
+                    # Run search and post-filter by candidate ids
+                    results = await self.kb.vector_db.search(
+                        query_embedding=query_embedding,
+                        top_k=top_k,
+                        threshold=threshold,
+                        query=query,
+                        search_type=search_type.value,
+                        context_window=request.neighboring_chunks_count if request.enable_surrounding_chunks else 0,
+                        metadata_filters=enhanced_filters
+                    )
+                    return [(doc, score) for doc, score in results if getattr(doc, 'id', None) in candidates]
+            except Exception as e:
+                logger.warning(f"DuckDB prefilter failed; falling back to standard path: {e}")
+
         return await self.kb.vector_db.search(
             query_embedding=query_embedding,
             top_k=top_k,
@@ -289,7 +326,16 @@ class SearchExecutor:
             query=query,
             search_type=search_type.value,
             context_window=request.neighboring_chunks_count if request.enable_surrounding_chunks else 0,
-            metadata_filters=enhanced_filters
+            metadata_filters=enhanced_filters,
+            filters_sql=filters_sql,
+            alpha=request.additional_params.get('alpha'),
+            rrf_k=request.additional_params.get('rrf_k'),
+            freshness_boost=request.additional_params.get('freshness_boost'),
+            freshness_half_life_days=request.additional_params.get('freshness_half_life_days'),
+            title_alpha=request.additional_params.get('title_alpha'),
+            query_title_embedding=request.additional_params.get('query_title_embedding'),
+            field_alphas=request.additional_params.get('field_alphas'),
+            query_field_embeddings=request.additional_params.get('query_field_embeddings')
         )
 
 
@@ -326,9 +372,25 @@ class ResultProcessor:
         # Step 3: Convert to Document format
         documents = self._convert_to_documents(ranked_results, request)
         
-        # Step 4: Apply reranking if enabled
-        if self.kb.reranker and documents:
-            documents = await self._apply_reranking(documents, processed_query.processed_query)
+        # Step 4: Apply reranking if enabled or explicitly requested
+        try:
+            should_rerank = bool(self.kb.reranker)
+            if request.additional_params and 'rerank' in request.additional_params:
+                should_rerank = bool(request.additional_params.get('rerank'))
+
+            if should_rerank and documents:
+                # Optionally create a reranker on the fly if requested and not present
+                if self.kb.reranker is None and request.additional_params.get('rerank'):
+                    try:
+                        from framework.knowledge.rerankers.sentence_transformer import SentenceTransformerReranker
+                        model_name = request.additional_params.get('reranker_model') or self.kb.reranker_model
+                        self.kb._reranker = SentenceTransformerReranker(model_name=model_name)
+                    except Exception as e:
+                        logger.warning(f"Failed to initialize reranker dynamically: {e}")
+
+                documents = await self._apply_reranking(documents, processed_query.processed_query)
+        except Exception as e:
+            logger.warning(f"Reranking step failed: {e}")
         
         # Step 5: Final trimming
         return documents[:request.top_k]

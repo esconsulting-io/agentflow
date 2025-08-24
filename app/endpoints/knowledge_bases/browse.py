@@ -1,0 +1,183 @@
+from typing import Any, List, Optional
+from fastapi import HTTPException, Path, Query  # type: ignore
+
+from framework.knowledge.knowledge_base import KnowledgeBase
+from . import router, logger
+
+
+@router.get("/{id}/content")
+async def browse_kb_content(
+    id: str = Path(...),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    source_file: Optional[str] = Query(None),
+    flatten: bool = Query(False),
+):
+    try:
+        kb = KnowledgeBase.get(id)
+        if not kb:
+            raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
+
+        if not kb._initialized:
+            await kb.initialize()
+
+        try:
+            documents: List[Any] = []
+            total_count = 0
+            vdb = kb.vector_db
+
+            if hasattr(vdb, 'doc_map') and isinstance(getattr(vdb, 'doc_map', None), dict):
+                all_docs = list(vdb.doc_map.values())
+                if source_file:
+                    all_docs = [d for d in all_docs if source_file in d.metadata.get('source_file', '') or d.metadata.get('source_file', '').endswith(source_file)]
+                all_docs.sort(key=lambda d: (d.metadata.get('source_file', ''), d.metadata.get('chunk_number', 0)))
+                total_count = len(all_docs)
+                start_idx = (page - 1) * page_size
+                end_idx = start_idx + page_size
+                documents = all_docs[start_idx:end_idx]
+
+            elif hasattr(vdb, 'collection') and getattr(vdb, 'collection', None) is not None:
+                try:
+                    res = vdb.collection.get()
+                    ids = res.get('ids', []) or []
+                    docs = res.get('documents', []) or []
+                    metas = res.get('metadatas', []) or []
+                    items = []
+                    for i, _id in enumerate(ids):
+                        md = metas[i] or {}
+                        if source_file:
+                            src = md.get('source_file', '')
+                            if source_file not in src and not src.endswith(source_file):
+                                continue
+                        from framework.knowledge.base import Document as KBDocument
+                        items.append(KBDocument(id=_id, content=docs[i], metadata=md))
+                    items.sort(key=lambda d: (d.metadata.get('source_file', ''), d.metadata.get('chunk_number', 0)))
+                    total_count = len(items)
+                    start_idx = (page - 1) * page_size
+                    end_idx = start_idx + page_size
+                    documents = items[start_idx:end_idx]
+                except Exception:
+                    documents = []
+                    total_count = 0
+
+            elif hasattr(vdb, '_pool'):
+                try:
+                    await vdb._bootstrap()
+                    where_sql = ""
+                    params: List[Any] = []
+                    if getattr(vdb, 'kb_id', None):
+                        where_sql = "kb_id = $1"
+                        params.append(getattr(vdb, 'kb_id'))
+                    if source_file:
+                        clause = "metadata->>'source_file' LIKE $${sf}$$"
+                        sf_value = f"%{source_file}"
+                        if where_sql:
+                            where_sql = f"({where_sql}) AND ({clause.replace('$${sf}$$', f'${len(params)+1}')} )"
+                        else:
+                            where_sql = clause.replace("$${sf}$$", f"${len(params)+1}")
+                        params.append(sf_value)
+                    count_sql = f"SELECT COUNT(*) FROM {vdb.table_name} " + (f"WHERE {where_sql}" if where_sql else "")
+                    offset = (page - 1) * page_size
+                    page_sql = f"SELECT id, content, metadata FROM {vdb.table_name} " + (f"WHERE {where_sql} " if where_sql else "") + "ORDER BY id LIMIT $${limit}$$ OFFSET $${offset}$$"
+                    async with vdb._pool.acquire() as conn:
+                        total_count = await conn.fetchval(count_sql, *params)
+                        bind_params = list(params)
+                        bind_params.append(page_size)
+                        limit_pos = len(bind_params)
+                        bind_params.append(offset)
+                        offset_pos = len(bind_params)
+                        sql_final = page_sql.replace("$${limit}$$", f"${limit_pos}").replace("$${offset}$$", f"${offset_pos}")
+                        rows = await conn.fetch(sql_final, *bind_params)
+                        from framework.knowledge.base import Document as KBDocument
+                        documents = [KBDocument(id=r['id'], content=r['content'], metadata=r['metadata'] or {}) for r in rows]
+                except Exception:
+                    documents = []
+                    total_count = 0
+
+            else:
+                docs = await kb.search(query="*", top_k=page_size, similarity_threshold=0.0)
+                documents = docs
+                total_count = len(docs)
+
+            if flatten:
+                rows: List[Any] = []
+                for i, chunk in enumerate(documents):
+                    md = chunk.metadata or {}
+                    qm = md.get('chunk_quality') or {}
+                    token_count = qm.get('token_count') if isinstance(qm, dict) else None
+                    if token_count is None:
+                        token_count = md.get('token_count')
+                    description = md.get('llm_summary') or md.get('description') or (chunk.content[:400] if chunk.content else '')
+                    rows.append({
+                        'source_file': md.get('source_file', 'unknown'),
+                        'chunk_id': getattr(chunk, 'id', f"chunk_{i}"),
+                        'chunk_index': md.get('chunk_number', i),
+                        'description': description,
+                        'token_count': token_count,
+                        'language': md.get('language'),
+                        'keywords': md.get('keywords'),
+                        'created_date': md.get('created_date'),
+                        'modified_date': md.get('modified_date'),
+                    })
+
+                content_result = {
+                    'rows': rows,
+                    'columns': [
+                        'source_file',
+                        'chunk_id',
+                        'chunk_index',
+                        'description',
+                        'token_count',
+                        'language',
+                        'keywords',
+                        'created_date',
+                        'modified_date',
+                    ],
+                    'pagination': {
+                        'page': page,
+                        'page_size': page_size,
+                        'total_pages': (total_count + page_size - 1) // page_size,
+                        'total_chunks': total_count,
+                        'has_next': page < (total_count + page_size - 1) // page_size,
+                        'has_previous': page > 1,
+                    },
+                    'filter': {'source_file': source_file},
+                }
+            else:
+                content_result = {
+                    "chunks": [
+                        {
+                            "chunk_id": getattr(chunk, 'id', f"chunk_{i}"),
+                            "content": chunk.content,
+                            "source_file": chunk.metadata.get('source_file', 'unknown'),
+                            "chunk_index": chunk.metadata.get('chunk_number', i),
+                            "metadata": chunk.metadata,
+                        }
+                        for i, chunk in enumerate(documents)
+                    ],
+                    "pagination": {
+                        "page": page,
+                        "page_size": page_size,
+                        "total_pages": (total_count + page_size - 1) // page_size,
+                        "total_chunks": total_count,
+                        "has_next": page < (total_count + page_size - 1) // page_size,
+                        "has_previous": page > 1,
+                    },
+                    "filter": {"source_file": source_file},
+                }
+        except Exception as e:
+            logger.error(f"Error browsing content for KB '{id}': {e}", exc_info=True)
+            content_result = {
+                "chunks": [],
+                "pagination": {"page": page, "page_size": page_size, "total_pages": 0, "total_chunks": 0},
+                "error": str(e),
+            }
+        logger.info(f"Returning page {page} of content for knowledge base '{id}'")
+        return content_result
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error browsing content for KB '{id}': {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Error browsing content: {str(e)}")
+
+

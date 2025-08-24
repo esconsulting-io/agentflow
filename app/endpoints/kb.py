@@ -28,32 +28,67 @@ async def list_agent_knowledge_bases(
     try:
         agent = get_agent_by_id(agent_id)
         
-        # Get knowledge bases from agent
+        # Get knowledge bases from agent using the proper method
         knowledge_bases = []
-        if hasattr(agent, 'knowledge_bases') and agent.knowledge_bases:
-            for kb_id in agent.knowledge_bases:
-                try:
-                    # Try to get KB info from registry
-                    from framework.knowledge.knowledge_base import KnowledgeBase
-                    kb = KnowledgeBase.get_by_id(kb_id)
-                    if kb:
+        try:
+            # Use the agent's list_knowledge_bases() method to get KB names
+            kb_names = agent.list_knowledge_bases() if hasattr(agent, 'list_knowledge_bases') else []
+            logger.debug(f"Agent {agent_id} has {len(kb_names)} knowledge bases: {kb_names}")
+            
+            if kb_names:
+                from framework.knowledge.knowledge_base import KnowledgeBase
+                for kb_name in kb_names:
+                    try:
+                        # Get KB by name and extract full info structure matching frontend expectations
+                        kb = KnowledgeBase.get_by_name(kb_name)
+                        if kb:
+                            kb_stats = kb.get_stats()
+                            knowledge_bases.append({
+                                "id": kb.id,
+                                "name": kb.name,
+                                "description": getattr(kb, 'description', None),
+                                "document_count": getattr(kb, 'document_count', 0),
+                                "status": getattr(kb, 'status', 'active'),
+                                # Add missing fields that frontend expects
+                                "search_type": getattr(kb, 'search_type', 'semantic'),
+                                "file_count": len(kb.source_paths) if kb.source_paths else 0,
+                                "chunk_count": kb_stats.get("total_chunks", 0),
+                                "tags": getattr(kb, 'tags', []),
+                                "group": getattr(kb, 'group', 'Knowledge Bases'),
+                                "icon": getattr(kb, 'icon', 'circle-stack'),
+                                "icon_variant": getattr(kb, 'icon_variant', 'outline'),
+                                "icon_color": getattr(kb, 'icon_color', 'blue'),
+                                "top_k": getattr(kb, 'top_k', 5),
+                                "similarity_threshold": getattr(kb, 'similarity_threshold', 0.3),
+                                "created_at": kb_stats.get("created_at", "2024-01-01T00:00:00Z"),
+                                "updated_at": kb_stats.get("updated_at", "2024-01-01T00:00:00Z")
+                            })
+                        else:
+                            logger.warning(f"Knowledge base '{kb_name}' not found in registry")
+                    except Exception as e:
+                        logger.warning(f"Error getting KB '{kb_name}': {e}")
+                        # Add basic info even if KB can't be loaded with all expected fields
                         knowledge_bases.append({
-                            "id": kb_id,
-                            "name": getattr(kb, 'name', kb_id),
-                            "description": getattr(kb, 'description', None),
-                            "document_count": getattr(kb, 'document_count', 0),
-                            "status": getattr(kb, 'status', 'active')
+                            "id": kb_name,
+                            "name": kb_name,
+                            "description": None,
+                            "document_count": 0,
+                            "status": "unknown",
+                            "search_type": "semantic",
+                            "file_count": 0,
+                            "chunk_count": 0,
+                            "tags": [],
+                            "group": "Knowledge Bases",
+                            "icon": "circle-stack",
+                            "icon_variant": "outline",
+                            "icon_color": "blue",
+                            "top_k": 5,
+                            "similarity_threshold": 0.3,
+                            "created_at": "2024-01-01T00:00:00Z",
+                            "updated_at": "2024-01-01T00:00:00Z"
                         })
-                except Exception as e:
-                    logger.warning(f"Error getting KB {kb_id}: {e}")
-                    # Add basic info even if KB can't be loaded
-                    knowledge_bases.append({
-                        "id": kb_id,
-                        "name": kb_id,
-                        "description": None,
-                        "document_count": 0,
-                        "status": "unknown"
-                    })
+        except Exception as e:
+            logger.warning(f"Error getting knowledge bases for agent {agent_id}: {e}")
         
         return {
             "agent_id": agent_id,

@@ -8,6 +8,7 @@ from pathlib import Path
 import logging
 
 from framework.decorators import tool
+from typing import Literal
 from framework.attachments import get_attachment_content
 from framework.services import ServiceRegistry
 
@@ -148,9 +149,10 @@ async def read_file(path: str, max_lines: int = 0) -> str:
     name="list_files",
     description="List files and directories. For uploaded attachments, use the UUID to list the containing directory. The UUID is shown in document headers like 'UUID: abc-123-def'.",
     tags=["file", "filesystem", "list", "directory", "attachment"],
-    group="File Operations"
+    group="File Operations",
+    icon="document-text",
 )
-async def list_files(directory: str, pattern: str = "*") -> str:
+async def list_files(directory: str, pattern: Literal["*", "*.txt", "*.csv", "*.json", "*.md", "*.pdf", "*.docx", "*.xlsx"] = "*") -> str:
     """List files in a directory.
     
     Args:
@@ -227,7 +229,8 @@ async def list_files(directory: str, pattern: str = "*") -> str:
     name="write_file",
     description="Write or edit files with support for creating new files and targeted edits",
     tags=["file", "filesystem", "write", "edit"],
-    group="File Operations"
+    group="File Operations",
+    icon="document-text",
 )
 async def write_file(
     path: str,

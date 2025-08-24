@@ -13,6 +13,8 @@ from fastapi import APIRouter, HTTPException, UploadFile, File, Form, Path
 from pydantic import BaseModel
 
 from framework.attachments import ingest_file, get_attachment_content, search_attachment_files, delete_attachment, update_attachment_metadata
+from framework.attachments.ingestion import get_attachment_metadata
+from framework.services import ServiceRegistry
 from framework.models.enums import FileType
 from framework.logging.enhanced_logger import get_logger
 from .shared import get_agent_by_id
@@ -422,57 +424,80 @@ async def download_attachment(
         raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}")
     
     try:
-        # Get attachment metadata
-        file_content = await get_attachment_content(file_id)
+        # Get attachment metadata WITHOUT re-parsing content
+        file_content = get_attachment_metadata(file_id)
         
         if not file_content:
             raise HTTPException(status_code=404, detail=f"Attachment not found: {file_id}")
         
-        metadata = file_content["metadata"]
+        metadata = file_content
         
         # Verify attachment belongs to this agent
         if metadata["agent_id"] != agent_id:
             raise HTTPException(status_code=403, detail="Attachment belongs to different agent")
         
-        # Try to find local file first
+        # Try to find local file first with recovery search
         file_path = metadata.get("file_path")
         local_file_found = file_path and os.path.exists(file_path)
         
         if not local_file_found:
             # Look for files that match the original name pattern as fallback
             conversation_id = metadata.get("conversation_id", "unknown")
-            upload_dir = f"uploads/attachments/{agent_id}_{conversation_id}"
-            
+            possible_dirs = [
+                f"uploads/attachments/{agent_id}_{conversation_id}",
+                f"uploads/attachments/universal/{conversation_id}",
+            ]
             import glob
-            pattern = os.path.join(upload_dir, f"*{metadata['original_name']}")
-            matching_files = glob.glob(pattern)
-            
-            if matching_files and os.path.exists(matching_files[0]):
-                file_path = matching_files[0]
-                local_file_found = True
+            for upload_dir in possible_dirs:
+                pattern = os.path.join(upload_dir, f"*{metadata['original_name']}")
+                matching_files = glob.glob(pattern)
+                if matching_files and os.path.exists(matching_files[0]):
+                    file_path = matching_files[0]
+                    local_file_found = True
+                    break
         
+        # Validate file (non-empty; for PDFs, magic header check)
+        if local_file_found:
+            try:
+                is_pdf = str(metadata.get("original_name", "")).lower().endswith(".pdf")
+                file_size = os.path.getsize(file_path)
+                if file_size <= 0:
+                    local_file_found = False
+                elif is_pdf:
+                    with open(file_path, "rb") as fh:
+                        header = fh.read(4)
+                    if header != b"%PDF":
+                        logger.warning(f"Invalid PDF header for {file_id} at {file_path}; attempting recovery search")
+                        local_file_found = False
+            except Exception as _:
+                local_file_found = False
+
         if local_file_found:
             logger.info(f"Downloading attachment {file_id} from local file: {file_path}")
-            return FileResponse(
+            # Determine appropriate media type for inline rendering
+            import mimetypes
+            mime, _ = mimetypes.guess_type(metadata["original_name"]) 
+            media_type = mime or 'application/octet-stream'
+            resp = FileResponse(
                 path=file_path,
                 filename=metadata["original_name"],
-                media_type='application/octet-stream'
+                media_type=media_type
             )
+            # Force inline display for images and PDFs
+            if media_type.startswith('image/') or media_type == 'application/pdf':
+                resp.headers['Content-Disposition'] = f"inline; filename=\"{metadata['original_name']}\""
+            return resp
         
         # Try S3 if local file not found
         s3_key = metadata.get("s3_key")
         if s3_key and ServiceRegistry.has('s3_service'):
             try:
-                from framework.services import ServiceRegistry
                 s3_service = ServiceRegistry.get('s3_service')
-                
                 # Generate presigned URL for direct download
                 presigned_url = s3_service.generate_presigned_url(s3_key, expiration=300)  # 5 minutes
-                
                 from fastapi.responses import RedirectResponse
                 logger.info(f"Redirecting download for attachment {file_id} to S3: {s3_key}")
                 return RedirectResponse(url=presigned_url)
-                
             except Exception as e:
                 logger.error(f"Error generating S3 download URL: {e}")
         
@@ -754,13 +779,13 @@ async def download_universal_attachment(
     from fastapi.responses import FileResponse
     
     try:
-        # Get attachment metadata
-        file_content = await get_attachment_content(file_id)
+        # Get attachment metadata WITHOUT re-parsing content
+        file_content = get_attachment_metadata(file_id)
         
         if not file_content:
             raise HTTPException(status_code=404, detail=f"Attachment not found: {file_id}")
         
-        metadata = file_content["metadata"]
+        metadata = file_content
         
         # Try to find local file first
         file_path = metadata.get("file_path")
@@ -788,28 +813,48 @@ async def download_universal_attachment(
                     local_file_found = True
                     break
         
+        # Validate file (non-empty; for PDFs, magic header check)
+        if local_file_found:
+            try:
+                is_pdf = str(metadata.get("original_name", "")).lower().endswith(".pdf")
+                file_size = os.path.getsize(file_path)
+                if file_size <= 0:
+                    local_file_found = False
+                elif is_pdf:
+                    with open(file_path, "rb") as fh:
+                        header = fh.read(4)
+                    if header != b"%PDF":
+                        logger.warning(f"Invalid PDF header for {file_id} at {file_path}; attempting recovery search")
+                        local_file_found = False
+            except Exception as _:
+                local_file_found = False
+
         if local_file_found:
             logger.info(f"Downloading universal attachment {file_id} from local file: {file_path}")
-            return FileResponse(
+            # Determine appropriate media type for inline rendering
+            import mimetypes
+            mime, _ = mimetypes.guess_type(metadata["original_name"]) 
+            media_type = mime or 'application/octet-stream'
+            resp = FileResponse(
                 path=file_path,
                 filename=metadata["original_name"],
-                media_type='application/octet-stream'
+                media_type=media_type
             )
+            # Force inline display for images and PDFs
+            if media_type.startswith('image/') or media_type == 'application/pdf':
+                resp.headers['Content-Disposition'] = f"inline; filename=\"{metadata['original_name']}\""
+            return resp
         
         # Try S3 if local file not found
         s3_key = metadata.get("s3_key")
         if s3_key and ServiceRegistry.has('s3_service'):
             try:
-                from framework.services import ServiceRegistry
                 s3_service = ServiceRegistry.get('s3_service')
-                
                 # Generate presigned URL for direct download
                 presigned_url = s3_service.generate_presigned_url(s3_key, expiration=300)  # 5 minutes
-                
                 from fastapi.responses import RedirectResponse
                 logger.info(f"Redirecting universal download for attachment {file_id} to S3: {s3_key}")
                 return RedirectResponse(url=presigned_url)
-                
             except Exception as e:
                 logger.error(f"Error generating S3 download URL: {e}")
         

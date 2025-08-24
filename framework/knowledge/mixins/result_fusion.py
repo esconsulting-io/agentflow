@@ -84,18 +84,43 @@ class ReciprocalRankFusion(ResultFusionStrategy):
         rrf_scores: Dict[str, float] = defaultdict(float)
         source_info: Dict[str, List[str]] = defaultdict(list)
         
+        # Runtime overrides
+        local_k = kwargs.get('rrf_k', self.k)
+        try:
+            local_k = int(local_k) if local_k is not None else 60
+            if local_k <= 0:
+                local_k = 60
+        except Exception:
+            local_k = 60
+        alpha = kwargs.get('alpha', None)
+        if alpha is not None:
+            try:
+                alpha = float(alpha)
+                if 0.0 <= alpha <= 1.0:
+                    semantic_w = alpha
+                    keyword_w = 1.0 - alpha
+                else:
+                    semantic_w = self.semantic_weight
+                    keyword_w = self.keyword_weight
+            except Exception:
+                semantic_w = self.semantic_weight
+                keyword_w = self.keyword_weight
+        else:
+            semantic_w = self.semantic_weight
+            keyword_w = self.keyword_weight
+
         # Process semantic results
         for rank, (doc, score) in enumerate(semantic_results, 1):
             doc_id = self._get_doc_id(doc)
             doc_map[doc_id] = doc
-            rrf_scores[doc_id] += self.semantic_weight * (1.0 / (self.k + rank))
+            rrf_scores[doc_id] += semantic_w * (1.0 / (local_k + rank))
             source_info[doc_id].append("semantic")
         
         # Process keyword results
         for rank, (doc, score) in enumerate(keyword_results, 1):
             doc_id = self._get_doc_id(doc)
             doc_map[doc_id] = doc
-            rrf_scores[doc_id] += self.keyword_weight * (1.0 / (self.k + rank))
+            rrf_scores[doc_id] += keyword_w * (1.0 / (local_k + rank))
             source_info[doc_id].append("keyword")
         
         # Create final results with enhanced metadata
@@ -105,7 +130,7 @@ class ReciprocalRankFusion(ResultFusionStrategy):
             
             # Enhance document metadata with fusion information
             if hasattr(doc, 'metadata'):
-                doc.metadata = doc.metadata.copy()
+                doc.metadata = doc.metadata.model_copy() if hasattr(doc.metadata, "model_copy") else doc.metadata.copy()
             else:
                 doc.metadata = {}
             
@@ -195,7 +220,7 @@ class WeightedScoreFusion(ResultFusionStrategy):
             
             # Enhance metadata
             if hasattr(doc, 'metadata'):
-                doc.metadata = doc.metadata.copy()
+                doc.metadata = doc.metadata.model_copy() if hasattr(doc.metadata, "model_copy") else doc.metadata.copy()
             else:
                 doc.metadata = {}
             
@@ -280,7 +305,7 @@ class BordaCountFusion(ResultFusionStrategy):
             
             # Enhance metadata
             if hasattr(doc, 'metadata'):
-                doc.metadata = doc.metadata.copy()
+                doc.metadata = doc.metadata.model_copy() if hasattr(doc.metadata, "model_copy") else doc.metadata.copy()
             else:
                 doc.metadata = {}
             

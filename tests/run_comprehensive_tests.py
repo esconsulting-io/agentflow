@@ -171,7 +171,7 @@ class ComprehensiveTestRunner:
                 description="Image processing and vision capabilities"
             ),
             TestFile(
-                "tests/core/test_knowledge_base_fundamentals.py",
+                "tests/core/knowledge_base_fundamentals_test.py",
                 "Knowledge Base Core",
                 TestCategory.CORE,
                 TestSpeed.SLOW,
@@ -186,14 +186,7 @@ class ComprehensiveTestRunner:
                 timeout=60,
                 description="Advanced search functionality and filters"
             ),
-            TestFile(
-                "tests/core/test_multi_kb_search.py",
-                "Multi-KB Search",
-                TestCategory.CORE,
-                TestSpeed.SLOW,
-                timeout=60,
-                description="Cross-knowledge base search capabilities"
-            ),
+            # Removed: tests/core/test_multi_kb_search.py (file no longer exists)
             TestFile(
                 "tests/core/test_multi_kb_retrieval.py",
                 "Multi-KB Retrieval",
@@ -240,6 +233,7 @@ class ComprehensiveTestRunner:
                 timeout=45,
                 description="HTTP cancellation endpoints"
             ),
+            # Some API suites are script-style; run them via python after pytest collection if needed
             
             # INTEGRATION TESTS - Mock and isolated integration
             TestFile(

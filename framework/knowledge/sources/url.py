@@ -20,8 +20,14 @@ class UrlKnowledgeSource(BaseKnowledgeSource):
         # Legacy parameters for backward compatibility
         chunk_size: int = 1000,
         chunk_overlap: int = 200,
+        enable_llm_enrichment: bool = False,
+        extra_metadata: Optional[dict] = None,
+        per_file_metadata: Optional[dict] = None,
     ):
         self.urls = urls
+        self.enable_llm_enrichment = enable_llm_enrichment
+        self.extra_metadata = extra_metadata or {}
+        self.per_file_metadata = per_file_metadata or {}
         
         # Use provided config or create HTML-specific default
         if chunking_config:
@@ -133,8 +139,24 @@ class UrlKnowledgeSource(BaseKnowledgeSource):
                         **url_metadata  # Include URL-specific metadata
                     }
 
+                    # Merge user-supplied metadata (global and per-file-style by URL key)
+                    try:
+                        base = url
+                        per_file = self.per_file_metadata.get(base, {})
+                        if self.extra_metadata:
+                            chunking_metadata.update(self.extra_metadata)
+                        if per_file:
+                            chunking_metadata.update(per_file)
+                    except Exception:
+                        pass
+
                     # Split content into enhanced chunks
-                    enhanced_chunks = self.chunker.chunk_text(content, chunking_metadata)
+                    enhanced_chunks = await self.chunker.chunk_text_with_metadata(
+                        content,
+                        url,
+                        chunking_metadata,
+                        enable_llm_enrichment=self.enable_llm_enrichment
+                    )
 
                     for enhanced_doc in enhanced_chunks:
                         # Convert to base Document format for compatibility

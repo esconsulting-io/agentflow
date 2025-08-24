@@ -69,7 +69,8 @@ class HybridSearchMixin(MetadataFilterMixin):
                               query_embedding: List[float], 
                               top_k: int, 
                               threshold: float,
-                              metadata_filters: Optional[Dict] = None) -> List[Tuple[Document, float]]:
+                              metadata_filters: Optional[Dict] = None,
+                              filters_sql: Optional[str] = None) -> List[Tuple[Document, float]]:
         """
         Perform semantic search using vector similarity.
         
@@ -182,7 +183,8 @@ class HybridSearchMixin(MetadataFilterMixin):
                         normalized_score = normalize_bm25_score(score)
                         
                         # Add keyword search metadata
-                        doc.metadata = doc.metadata.copy()
+                        # Prefer Pydantic v2 model_copy when available
+                        doc.metadata = doc.metadata.model_copy() if hasattr(doc.metadata, "model_copy") else doc.metadata.copy()
                         doc.metadata.update({
                             'source': 'keyword',
                             'search_source': 'keyword',
@@ -222,7 +224,16 @@ class HybridSearchMixin(MetadataFilterMixin):
                            threshold: float,
                            search_type: Literal["semantic", "keyword", "hybrid"] = "hybrid",
                            context_window: int = 0,
-                           metadata_filters: Optional[Dict] = None) -> List[Tuple[Document, float]]:
+                            metadata_filters: Optional[Dict] = None,
+                            filters_sql: Optional[str] = None,
+                            alpha: Optional[float] = None,
+                            rrf_k: Optional[int] = None,
+                            freshness_boost: Optional[bool] = None,
+                            freshness_half_life_days: Optional[float] = None,
+                            title_alpha: Optional[float] = None,
+                            query_title_embedding: Optional[List[float]] = None,
+                            field_alphas: Optional[Dict[str, float]] = None,
+                            query_field_embeddings: Optional[Dict[str, List[float]]] = None) -> List[Tuple[Document, float]]:
         """
         Perform hybrid search combining semantic and keyword search.
         
@@ -239,25 +250,125 @@ class HybridSearchMixin(MetadataFilterMixin):
             List of (document, score) tuples
         """
         if search_type == "semantic":
-            results = await self._semantic_search(query_embedding, top_k * 2, threshold, metadata_filters)
+            results = await self._semantic_search(query_embedding, top_k * 2, threshold, metadata_filters, filters_sql=filters_sql)
         elif search_type == "keyword":
             results = await self._keyword_search(query, top_k * 2, metadata_filters)
         else:  # hybrid
             # Run both searches in parallel
             import asyncio
             
-            semantic_task = self._semantic_search(query_embedding, top_k * 2, threshold, metadata_filters)
+            semantic_task = self._semantic_search(query_embedding, top_k * 2, threshold, metadata_filters, filters_sql=filters_sql)
             keyword_task = self._keyword_search(query, top_k * 2, metadata_filters)
             
             semantic_results, keyword_results = await asyncio.gather(semantic_task, keyword_task)
+
+            # Optional secondary field fusion: title embeddings
+            # If backend has a title index and alpha_title specified via kwargs, we can blend
+            if title_alpha is not None and hasattr(self, 'title_index') and getattr(self, 'title_index') is not None:
+                try:
+                    import numpy as np
+                    query_title_emb = query_title_embedding
+                    if query_title_emb is None:
+                        # Derive title embedding via same query embedding if not provided
+                        query_title_emb = query_embedding
+                    q_arr = np.array([query_title_emb], dtype=np.float32)
+                    distances, faiss_ids = self.title_index.search(q_arr, top_k * 2)
+                    # Map faiss ids to documents
+                    title_scores = {}
+                    from framework.knowledge.search_config import distance_to_similarity
+                    for fid, dist in zip(faiss_ids[0], distances[0]):
+                        if fid != -1:
+                            doc = self.doc_map.get(int(fid)) if hasattr(self, 'doc_map') else None
+                            if doc is not None:
+                                title_scores[doc.id] = max(title_scores.get(doc.id, 0.0), distance_to_similarity(dist))
+                    # Blend title scores into semantic results
+                    blended = []
+                    ta = float(title_alpha)
+                    for doc, s in semantic_results:
+                        ts = title_scores.get(doc.id, 0.0)
+                        blended.append((doc, (1.0 - ta) * s + ta * ts))
+                    semantic_results = blended
+                except Exception:
+                    pass
+
+            # Generic per-field FAISS indices blending
+            if field_alphas:
+                # FAISS per-field indices path
+                if hasattr(self, 'field_indices') and isinstance(self.field_indices, dict):
+                    try:
+                        import numpy as np
+                        from framework.knowledge.search_config import distance_to_similarity
+                        for field, alpha_field in field_alphas.items():
+                            idx = self.field_indices.get(field)
+                            if not idx:
+                                continue
+                            q_emb = None
+                            if query_field_embeddings and field in query_field_embeddings:
+                                q_emb = query_field_embeddings[field]
+                            if q_emb is None:
+                                q_emb = query_embedding
+                            q_arr = np.array([q_emb], dtype=np.float32)
+                            distances, faiss_ids = idx.search(q_arr, top_k * 2)
+                            field_scores = {}
+                            for fid, dist in zip(faiss_ids[0], distances[0]):
+                                if fid != -1:
+                                    doc = self.doc_map.get(int(fid)) if hasattr(self, 'doc_map') else None
+                                    if doc is not None:
+                                        field_scores[doc.id] = max(field_scores.get(doc.id, 0.0), distance_to_similarity(dist))
+                            # Apply blending for this field
+                            for i, (doc, s) in enumerate(semantic_results):
+                                fs = field_scores.get(doc.id, 0.0)
+                                semantic_results[i] = (doc, (1.0 - alpha_field) * s + alpha_field * fs)
+                    except Exception:
+                        pass
+                # PGVector per-field columns path via helper method
+                elif hasattr(self, 'get_field_scores') and callable(getattr(self, 'get_field_scores')):
+                    try:
+                        # For each field, fetch scores from DB and blend
+                        for field, alpha_field in field_alphas.items():
+                            q_emb = None
+                            if query_field_embeddings and field in query_field_embeddings:
+                                q_emb = query_field_embeddings[field]
+                            if q_emb is None:
+                                q_emb = query_embedding
+                            # get_field_scores returns dict id->similarity
+                            field_scores = await self.get_field_scores(field, q_emb, top_k * 2, metadata_filters, filters_sql)
+                            for i, (doc, s) in enumerate(semantic_results):
+                                fs = field_scores.get(doc.id, 0.0)
+                                semantic_results[i] = (doc, (1.0 - alpha_field) * s + alpha_field * fs)
+                    except Exception:
+                        pass
             
-            # Fuse results
-            results = self.fusion_strategy.fuse(semantic_results, keyword_results)
+            # Fuse results with runtime knobs
+            results = self.fusion_strategy.fuse(semantic_results, keyword_results, alpha=alpha, rrf_k=rrf_k)
         
         # Apply context window expansion if requested
         if context_window > 0:
             results = await self._expand_context_window(results, context_window)
         
+        # Optional freshness/time-decay boosting
+        if freshness_boost:
+            from datetime import datetime, timezone
+            import math
+            now = datetime.now(timezone.utc)
+            half_life = freshness_half_life_days or 30.0
+            decay_lambda = math.log(2) / max(half_life, 1e-6)
+            boosted = []
+            for doc, score in results:
+                md = getattr(doc, 'metadata', {}) or {}
+                date_str = md.get('modified_date') or md.get('created_date')
+                if date_str:
+                    try:
+                        # Parse ISO date
+                        dt = datetime.fromisoformat(date_str.replace('Z', '+00:00'))
+                        age_days = max((now - dt).total_seconds() / 86400.0, 0.0)
+                        freshness = math.exp(-decay_lambda * age_days)
+                        score *= (0.5 + 0.5 * freshness)  # clamp to [0.5,1]
+                    except Exception:
+                        pass
+                boosted.append((doc, score))
+            results = boosted
+
         # Sort and limit results
         results.sort(key=lambda x: x[1], reverse=True)
         return results[:top_k]
@@ -305,7 +416,7 @@ class HybridSearchMixin(MetadataFilterMixin):
                                 chunk_score = get_context_score(score, distance_from_match)
                             
                             # Mark context chunks in metadata
-                            chunk_metadata = chunk.metadata.copy()
+                            chunk_metadata = chunk.metadata.model_copy() if hasattr(chunk.metadata, "model_copy") else chunk.metadata.copy()
                             chunk_metadata['is_context_chunk'] = (i != primary_index)
                             chunk_metadata['context_distance'] = abs(i - primary_index)
                             

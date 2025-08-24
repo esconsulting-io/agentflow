@@ -16,7 +16,7 @@ import time
 import asyncio
 from abc import ABC, abstractmethod
 from datetime import datetime
-from typing import Any, Dict, List, Optional, AsyncGenerator, AsyncIterator
+from typing import Any, Dict, List, Optional, AsyncGenerator, AsyncIterator, Union
 from enum import Enum
 
 from .enums import ExecutionType
@@ -217,13 +217,14 @@ class Event:
         cls, 
         call_id: str,
         name: str,
-        role: ExecutionType,
+        role: Union[ExecutionType, str],
         input: Any,
         parent_call_id: Optional[str] = None,
         root_call_id: Optional[str] = None,
         metadata: Optional[EventMetadata] = None
     ) -> "Event":
         """Create a start event with execution context."""
+        role_value = role.value if hasattr(role, "value") else str(role)
         return cls(
             type=EventType.START,
             call_id=call_id,
@@ -231,7 +232,7 @@ class Event:
             root_call_id=root_call_id,
             content={
                 "name": name,
-                "role": role.value,
+                "role": role_value,
                 "input": input
             },
             metadata=metadata
@@ -439,6 +440,16 @@ class Executable(ABC):
             conversation_history=conversation_history,
             cancellation_token=cancellation_token
         )
+
+        # Set a sensible default content type for inputs if not provided
+        try:
+            if getattr(context.metadata, "content_type", None) is None:
+                context.metadata.content_type = (
+                    "json" if isinstance(input, (dict, list)) else "text"
+                )
+        except Exception:
+            # Never let metadata issues break execution
+            pass
         
         # Emit START event (controlled by verbose)
         if verbose:
@@ -589,12 +600,23 @@ class Executable(ABC):
                         models_used=llm_metrics["models_used"],
                         # Include context window metrics
                         context_window_size=llm_metrics["context_window_size"],
-                        context_usage_percentage=llm_metrics["context_usage_percentage"]
+                        context_usage_percentage=llm_metrics["context_usage_percentage"],
+                        # Include any per-request custom metrics (e.g., primary_* fields)
+                        custom_metrics=context.get_custom_metrics()
                     )
                 else:
                     metrics = None
                 
                 # Always emit END event
+                # Update content type for results when possible
+                try:
+                    if isinstance(final_result, (dict, list)):
+                        context.metadata.content_type = "json"
+                    elif isinstance(final_result, str):
+                        context.metadata.content_type = "text"
+                except Exception:
+                    pass
+
                 yield Event.end(
                     call_id=call_id,
                     result=final_result,

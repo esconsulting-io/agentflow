@@ -20,7 +20,8 @@ from framework.knowledge.utils import get_document_type_from_extension
 # Optional imports for enhanced metadata extraction
 try:
     from langchain.text_splitter import MarkdownHeaderTextSplitter
-    from langchain.document_loaders import UnstructuredPDFLoader
+    # Migrate to community loader per deprecation
+    from langchain_community.document_loaders import UnstructuredPDFLoader
     LANGCHAIN_AVAILABLE = True
 except ImportError:
     LANGCHAIN_AVAILABLE = False
@@ -107,7 +108,8 @@ class MetadataExtractor:
         self, 
         file_path: str, 
         content: str = None,
-        extraction_types: List[MetadataType] = None
+        extraction_types: List[MetadataType] = None,
+        use_llm: bool = False
     ) -> DocumentMetadata:
         """
         Extract comprehensive metadata from a document.
@@ -146,6 +148,64 @@ class MetadataExtractor:
             if MetadataType.STRUCTURAL in extraction_types:
                 structural_metadata = self._extract_structural_metadata(content, file_ext)
                 metadata = self._merge_metadata(metadata, structural_metadata)
+
+            # Optional: LLM-driven semantic enrichment (summary, topics)
+            if use_llm:
+                try:
+                    # Defer import to avoid hard dependency if service is not available
+                    from framework.services import ServiceRegistry
+                    from framework.llm.llm_service import LLMService
+
+                    llm_service = ServiceRegistry.get('llm_service', LLMService)
+
+                    # Build a concise prompt using a small model for cost efficiency
+                    prompt = (
+                        "You are helping to catalog a document.\n"
+                        "Given the document content below, provide: \n"
+                        "1) A 1-3 sentence summary (concise, factual).\n"
+                        "2) 5-10 key topics as a comma-separated list.\n\n"
+                        f"Document path: {file_path}\n\n"
+                        "Document content (truncated if long):\n" + content[:4000]
+                    )
+
+                    completion = await llm_service.create_chat_completion(
+                        messages=[{"role": "user", "content": prompt}],
+                        model="gpt-4o-mini",
+                        temperature=0.2,
+                        stream=False
+                    )
+
+                    if completion and hasattr(completion, 'choices') and completion.choices:
+                        output = completion.choices[0].message.content or ""
+                        # Simple parsing: assume first paragraph summary, topics after 'Topics:' or comma list
+                        lines = [l.strip() for l in output.split("\n") if l.strip()]
+                        summary_text = None
+                        topics_list: List[str] = []
+                        if lines:
+                            # First non-empty line(s) until a topics marker looks like summary
+                            # Join first 1-3 lines as summary (bounded)
+                            summary_text = " ".join(lines[:3])
+
+                        # Find topics by scanning for commas or explicit marker
+                        for line in lines:
+                            lowered = line.lower()
+                            if lowered.startswith("topics:"):
+                                topic_str = line.split(":", 1)[1]
+                                topics_list = [t.strip() for t in topic_str.split(",") if t.strip()]
+                                break
+                        if not topics_list:
+                            # Fallback: last line as comma list if it has many commas
+                            last = lines[-1] if lines else ""
+                            if last.count(',') >= 2:
+                                topics_list = [t.strip() for t in last.split(',') if t.strip()]
+
+                        # Store back into metadata object
+                        if summary_text:
+                            metadata.summary = summary_text
+                        if topics_list:
+                            metadata.keywords = topics_list
+                except Exception as e:
+                    logger.warning(f"LLM metadata enrichment failed for {file_path}: {e}")
             
             logger.info(f"Successfully extracted metadata for {file_path}")
             return metadata

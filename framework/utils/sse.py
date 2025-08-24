@@ -144,6 +144,11 @@ def create_sse_response(
                             # Context window usage information (extracted from content for END events)
                             "context_window_size": event.content.get("context_window_size") if isinstance(event.content, dict) else None,
                             "context_usage_percentage": event.content.get("context_usage_percentage") if isinstance(event.content, dict) else None,
+                            # Primary per-request metrics for UI
+                            "primary_total_tokens": event.content.get("custom_metrics", {}).get("primary_total_tokens") if isinstance(event.content, dict) else None,
+                            "primary_model": event.content.get("custom_metrics", {}).get("primary_model") if isinstance(event.content, dict) else None,
+                            "primary_context_window_size": event.content.get("custom_metrics", {}).get("primary_context_window_size") if isinstance(event.content, dict) else None,
+                            "primary_context_usage_percentage": event.content.get("custom_metrics", {}).get("primary_context_usage_percentage") if isinstance(event.content, dict) else None,
                         } if event.metadata else None
                     }
                     

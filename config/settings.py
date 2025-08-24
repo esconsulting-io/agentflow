@@ -7,7 +7,7 @@ from typing import Dict, Any, Optional, List
 
 # ============ CORE LLM DEFAULTS ============
 # Using LiteLLM format for multi-provider support
-DEFAULT_AGENT_LLM_MODEL = "openai/gpt-4o"
+DEFAULT_AGENT_LLM_MODEL = "openai/gpt-4o-mini"
 DEFAULT_AGENT_LLM_TEMPERATURE = 0.1
 DEFAULT_AGENT_MAX_TOKENS = 2048
 
@@ -48,6 +48,8 @@ DEFAULT_RETRIEVAL_TOP_K = 5
 DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD = 0.3
 DEFAULT_RETRIEVAL_SEARCH_TYPE = "semantic"
 DEFAULT_RETRIEVAL_CONTEXT_WINDOW = 0
+DEFAULT_RETRIEVAL_LLM_MODEL = DEFAULT_AGENT_LLM_MODEL
+DEFAULT_RETRIEVAL_LLM_TEMPERATURE = DEFAULT_AGENT_LLM_TEMPERATURE
 
 # ============ RESEARCH TOOL CONFIGURATION ============
 DEFAULT_RESEARCH_MAX_ITERATIONS = 2
@@ -173,6 +175,12 @@ DEFAULT_REASONING_LLM_CONFIG: Dict[str, Any] = {
     "stream": True,
 }
 
+# Retrieval may need LLM settings for query rewriting/reranking; default to agent model unless overridden
+DEFAULT_RETRIEVAL_LLM_CONFIG: Dict[str, Any] = {
+    "model": DEFAULT_RETRIEVAL_LLM_MODEL,
+    "temperature": DEFAULT_RETRIEVAL_LLM_TEMPERATURE,
+}
+
 
 # ============ NOW SAFE TO IMPORT ============
 import os
@@ -249,6 +257,7 @@ __all__ = [
     "DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD",
     "DEFAULT_RETRIEVAL_SEARCH_TYPE",
     "DEFAULT_RETRIEVAL_CONTEXT_WINDOW",
+    "DEFAULT_RETRIEVAL_LLM_CONFIG",
     
     # Timeout and retry configurations
     "DEFAULT_TOOL_TIMEOUT",

@@ -2,6 +2,7 @@
 
 import math
 import logging
+from typing import Literal
 from config.error_handling import ToolError
 from framework.decorators import tool
 
@@ -14,9 +15,14 @@ logger = logging.getLogger(__name__)
     description="Performs basic calculations with two numbers using standard mathematical operators",
     tags=["math", "arithmetic", "calculation"],
     group="Calculator",
-    icon="calculator"
+    icon="calculator",
+    require_approval=True,
 )
-async def calculator(number1: float, number2: float, operator: str) -> str:
+async def calculator(
+    number1: float,
+    number2: float,
+    operator: Literal["+", "-", "*", "/", "^", "sqrt"]
+) -> str:
     """Performs basic calculations with two numbers.
 
     Args:
