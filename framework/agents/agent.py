@@ -1010,14 +1010,14 @@ class Agent(Executable):
         
         # Handle the stream generator - let errors bubble up naturally
         async for chunk in stream_generator:  # type: ignore
-            if not chunk.choices:
+            if not getattr(chunk, 'choices', None):
                 continue
             
             choice = chunk.choices[0]
-            delta = choice.delta
+            delta = getattr(choice, 'delta', None) or getattr(choice, 'message', None) or type('D', (), {})()
             
             # Handle content streaming
-            if delta.content:
+            if getattr(delta, 'content', None):
                 content_buffer += delta.content
                 yield Event.delta(
                     call_id=context.call_id,
@@ -1028,7 +1028,7 @@ class Agent(Executable):
                 )
             
             # Handle tool calls streaming
-            if delta.tool_calls:
+            if getattr(delta, 'tool_calls', None):
                 self._process_tool_call_deltas(delta.tool_calls, tool_calls_buffer)
             
             # Handle completion

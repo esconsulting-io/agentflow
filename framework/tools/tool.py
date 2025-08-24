@@ -163,9 +163,37 @@ class SecureExecutor:
             )
         
         # Create restricted environment
+        import pandas as pd
+        import numpy as np
+        import json
+        import math
+        import statistics
+        from datetime import datetime, timedelta
+        
+        # Create safe builtins with import enabled
+        from RestrictedPython.Guards import safe_globals
+        safe_builtins_with_import = safe_builtins.copy()
+        safe_builtins_with_import['__import__'] = __import__
+        safe_builtins_with_import['_apply_'] = lambda f, *args, **kwargs: f(*args, **kwargs)
+        
+        # Create a proper print collector that captures to our StringIO
+        def print_collector(*args, **kwargs):
+            print(*args, **kwargs)
+        
         restricted_globals = {
-            '__builtins__': safe_builtins,
+            '__builtins__': safe_builtins_with_import,
             '__name__': '__main__',
+            '_print_': print_collector,  # Custom print that goes to captured output
+            # Pre-import safe modules
+            'pandas': pd,
+            'pd': pd,
+            'numpy': np,
+            'np': np,
+            'json': json,
+            'math': math,
+            'statistics': statistics,
+            'datetime': datetime,
+            'timedelta': timedelta,
         }
         
         # Capture output
@@ -178,8 +206,17 @@ class SecureExecutor:
             output = captured_output.getvalue()
             execution_time = time.time() - start_time
             
-            # Parse result from output
-            result = self._parse_result(output)
+            # Try to get the result from the execution context
+            result = None
+            if 'execute_analysis' in restricted_globals:
+                try:
+                    result = restricted_globals['execute_analysis']()
+                except Exception:
+                    pass
+            
+            # If no result from function, parse from output
+            if result is None:
+                result = self._parse_result(output)
             
             return SecureExecutionResult(
                 success=True,

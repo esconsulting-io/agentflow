@@ -87,8 +87,9 @@ def python_analysis(
         # Prepare execution environment
         execution_code = _prepare_python_execution_code(code, table_name, output_file)
         
-        # Create secure executor
+        # Create secure executor - disable WASM for pandas support
         executor = SecureExecutor(timeout=MAX_EXECUTION_TIME)
+        executor._use_wasm = False  # Force RestrictedPython for pandas support
         
         # Inject shared DuckDB connection for table access
         injected_globals = {
@@ -98,12 +99,16 @@ def python_analysis(
         # Execute code securely
         logger.info(f"Executing Python analysis code{'with table ' + table_name if table_name else ''}")
         
+        # Inject globals into the execution code - skip conn as it can't be serialized
+        globals_code = "\n".join([f"{k} = {repr(v)}" for k, v in injected_globals.items() if k != "conn"])
+        
+        full_code = globals_code + "\n\n" + execution_code
+        
         result = executor.execute_securely(
-            code=execution_code,
+            code=full_code,
             function_name="execute_analysis", 
             args=(),
-            kwargs={},
-            injected_globals=injected_globals
+            kwargs={}
         )
         
         if not result.success:
@@ -228,6 +233,11 @@ def execute_analysis():
         print(f"Error during analysis: {{error_msg}}")
         print(f"Stack trace: {{stack_trace}}")
         return {{"error": error_msg, "traceback": stack_trace}}
+
+# Execute the analysis and print result as JSON
+result = execute_analysis()
+import json
+print(json.dumps(result))
 """
     
     return setup_code
