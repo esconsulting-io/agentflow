@@ -214,23 +214,15 @@ class Agent(Executable):
             if not capability_tools:
                 # If no capability tools are registered yet, try to import them
                 # This handles the case where this method is called before tools are loaded
-                # Try multiple import paths to trigger decorator-based registration
-                imported = False
-                for import_stmt in (
-                    "from ..tools.internal import retrieval, planning, reasoning, reflection",
-                    "from tools.internal import retrieval, planning, reasoning, reflection",
-                ):
-                    try:
-                        exec(import_stmt, globals(), locals())
-                        imported = True
-                        break
-                    except Exception:
-                        continue
-                if not imported:
-                    logger.warning(f"Failed to import capability tools for agent '{self.name}': capability modules not found")
+                try:
+                    from tools.internal import retrieval, planning, reasoning, reflection
+                    
+                    # The import will trigger the decorators and register tools in global registry
+                    # Now get them from the registry
+                    capability_tools = global_tool_registry.get_capability_tools()
+                except ImportError as e:
+                    logger.warning(f"Failed to import capability tools for agent '{self.name}': {e}")
                     return
-                # The import triggers decorators to register tools in the global registry
-                capability_tools = global_tool_registry.get_capability_tools()
             
             # Register all available capability tools with this agent
             for capability_name, tool in capability_tools.items():
@@ -696,8 +688,7 @@ class Agent(Executable):
         # Get the planning tool directly and call it
         tool = self.tool_manager.get_tool("planning")
         if tool is None:
-            logger.warning("Planning tool not found; skipping planning phase")
-            return
+            raise ValueError("Planning tool not found")
         
         arguments = {
             "query": query,
@@ -707,6 +698,7 @@ class Agent(Executable):
         
         # Pass UI overrides into tool context for LLM config
         llm_config_override = build_llm_overrides_simple(model=model_override, temperature=temperature_override)
+        
         async for event in tool.run(
             input=json.dumps(arguments, default=json_serialize_fallback),
             call_id=call_id or build_call_id("planning"),
@@ -782,8 +774,7 @@ class Agent(Executable):
         # Get the reasoning tool directly and call it
         tool = self.tool_manager.get_tool("reasoning")
         if tool is None:
-            logger.warning("Reasoning tool not found; skipping reasoning phase")
-            return
+            raise ValueError("Reasoning tool not found")
         
         arguments = {
             "query": query,
@@ -793,6 +784,7 @@ class Agent(Executable):
         
         # Pass UI overrides into tool context for LLM config
         llm_config_override = build_llm_overrides_simple(model=model_override, temperature=temperature_override)
+        
         async for event in tool.run(
             input=json.dumps(arguments, default=json_serialize_fallback),
             call_id=call_id or build_call_id("reasoning"),
@@ -828,8 +820,7 @@ class Agent(Executable):
         # Get the reflection tool directly and call it
         tool = self.tool_manager.get_tool("reflection")
         if tool is None:
-            logger.warning("Reflection tool not found; skipping reflection phase")
-            return
+            raise ValueError("Reflection tool not found")
         
         arguments = {
             "response": response,
@@ -840,6 +831,7 @@ class Agent(Executable):
         
         # Pass UI overrides into tool context for LLM config
         llm_config_override = build_llm_overrides_simple(model=model_override, temperature=temperature_override)
+        
         async for event in tool.run(
             input=json.dumps(arguments, default=json_serialize_fallback),
             call_id=call_id or build_call_id("reflection"),
@@ -1018,14 +1010,14 @@ class Agent(Executable):
         
         # Handle the stream generator - let errors bubble up naturally
         async for chunk in stream_generator:  # type: ignore
-            if not getattr(chunk, 'choices', None):
+            if not chunk.choices:
                 continue
             
             choice = chunk.choices[0]
-            delta = getattr(choice, 'delta', None) or getattr(choice, 'message', None) or type('D', (), {})()
+            delta = choice.delta
             
             # Handle content streaming
-            if getattr(delta, 'content', None):
+            if delta.content:
                 content_buffer += delta.content
                 yield Event.delta(
                     call_id=context.call_id,
@@ -1036,11 +1028,11 @@ class Agent(Executable):
                 )
             
             # Handle tool calls streaming
-            if getattr(delta, 'tool_calls', None):
+            if delta.tool_calls:
                 self._process_tool_call_deltas(delta.tool_calls, tool_calls_buffer)
             
             # Handle completion
-            if getattr(choice, 'finish_reason', None):
+            if choice.finish_reason:
                 break
         
         # Return the final response
@@ -1245,14 +1237,6 @@ class Agent(Executable):
                                     final_result = event.content.get('result', '')
                                     if final_result:
                                         tool_result = str(final_result)
-                                elif event.type == EventType.APPROVAL_DENIED:
-                                    tool_had_error = True
-                                    tool_result = f"The user denied the request to execute the {tool_name} tool."
-                                    break
-                                elif event.type == EventType.APPROVAL_TIMEOUT:
-                                    tool_had_error = True
-                                    tool_result = f"Execution of the {tool_name} tool was not approved in time."
-                                    break
                                 elif event.type == EventType.ERROR:
                                     tool_had_error = True
                                     tool_result = f"Tool {tool_name} failed with error (see event stream)"

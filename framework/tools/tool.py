@@ -22,7 +22,6 @@ from ..models.enums import ExecutionType, RetryStrategy
 from ..logging.enhanced_logger import get_logger
 from ..utils.schema_utils import create_enhanced_pydantic_model_from_signature
 from ..llm.retry_manager import RetryManager
-from ..services.service_registry import ServiceRegistry
 
 logger = get_logger()
 
@@ -48,15 +47,7 @@ class SecureExecutor:
     
     def _initialize(self) -> None:
         """Initialize WASM executor with RestrictedPython fallback."""
-        import os
-        # Allow disabling WASM via env; default to disabled to improve stability
-        disable_wasm = os.getenv("AGENTFLOW_DISABLE_WASM", "true").lower() == "true"
-        if disable_wasm:
-            self._use_wasm = False
-            self._executor = None
-            logger.info("WASM executor disabled (AGENTFLOW_DISABLE_WASM=true); using RestrictedPython")
-            return
-        # Try WASM first when not disabled
+        # Try WASM first
         try:
             from wasm_exec import WasmExecutor
             self._executor = WasmExecutor()
@@ -69,7 +60,7 @@ class SecureExecutor:
             logger.debug(f"WASM executor failed: {e}, using RestrictedPython")
 
     
-    def execute_securely(self, code: str, function_name: str, args: tuple, kwargs: dict, injected_globals: Optional[Dict[str, Any]] = None) -> SecureExecutionResult:
+    def execute_securely(self, code: str, function_name: str, args: tuple, kwargs: dict) -> SecureExecutionResult:
         """Execute function call securely in sandbox."""
         if not self._use_wasm and not self._has_restricted_python():
             # No sandboxing available - execute directly (fallback)
@@ -94,7 +85,7 @@ class SecureExecutor:
                 )
             else:
                 # Execute with RestrictedPython
-                return self._execute_with_restricted_python(execution_code, start_time, injected_globals or {})
+                return self._execute_with_restricted_python(execution_code, start_time)
                 
         except Exception as e:
             execution_time = time.time() - start_time
@@ -127,17 +118,14 @@ class SecureExecutor:
         args_json = args_json.replace("'", "\\'")
         kwargs_json = kwargs_json.replace("'", "\\'")
         
-        # Create execution code using triple quotes to avoid quoting issues
-        execution_code = f"""\
-{code}
-
-# Execute function securely
-import json
-args = json.loads('{args_json}')
-kwargs = json.loads('{kwargs_json}')
-result = {function_name}(*args, **kwargs)
-print(json.dumps(result) if result is not None else 'null')
-"""
+        # Create execution code without triple quotes
+        execution_code = code + "\n\n"
+        execution_code += "# Execute function securely\n"
+        execution_code += "import json\n"
+        execution_code += f"args = json.loads('{args_json}')\n"
+        execution_code += f"kwargs = json.loads('{kwargs_json}')\n"
+        execution_code += f"result = {function_name}(*args, **kwargs)\n"
+        execution_code += "print(json.dumps(result) if result is not None else 'null')\n"
         
         return execution_code
     
@@ -158,11 +146,12 @@ print(json.dumps(result) if result is not None else 'null')
         except json.JSONDecodeError:
             return result_str.strip() if result_str else None
     
-    def _execute_with_restricted_python(self, code: str, start_time: float, injected_globals: Dict[str, Any]) -> SecureExecutionResult:
+    def _execute_with_restricted_python(self, code: str, start_time: float) -> SecureExecutionResult:
         """Execute code using RestrictedPython."""
         from RestrictedPython import compile_restricted
         from RestrictedPython.Guards import safe_builtins
-        from RestrictedPython.PrintCollector import PrintCollector
+        import io
+        import sys
         
         # Compile with restrictions
         compiled_code = compile_restricted(code, '<string>', 'exec')
@@ -173,119 +162,20 @@ print(json.dumps(result) if result is not None else 'null')
                 execution_time=time.time() - start_time
             )
         
-        # Create restricted environment with PrintCollector for print statements
-        def _write_(data):
-            # not used with PrintCollector; kept for compatibility
-            return data
-        # Allow a controlled import mechanism for a minimal safe subset used by tools
-        allowed_modules = {
-            'random': __import__('random'),
-            'math': __import__('math'),
-            'statistics': __import__('statistics'),
-            'json': __import__('json'),
-            'datetime': __import__('datetime'),
-            'time': __import__('time'),
-            'traceback': __import__('traceback'),
-        }
-        # Optionally allow common data libs when present (used by sandboxed analysis tools)
-        for optional_module in ('pandas', 'numpy', 'duckdb', 'os', 'requests', 're', 'json', 'glob', 'math', 'typing', 'scipy', 'scikit-learn', 'nltk', 'statsmodels', 'openpyxl', 'xlrd'):
-            try:
-                allowed_modules[optional_module] = __import__(optional_module)
-            except Exception:
-                pass
-        # Allow internal data-loading modules for shared DuckDB connection
-        try:
-            import importlib
-            allowed_modules['tools'] = importlib.import_module('tools')
-            allowed_modules['tools.data'] = importlib.import_module('tools.data')
-            allowed_modules['tools.data.load_data'] = importlib.import_module('tools.data.load_data')
-        except Exception:
-            pass
-        def __import_restricted__(name, globals=None, locals=None, fromlist=(), level=0):
-            import importlib as _importlib
-            # Exact allow
-            if name in allowed_modules:
-                return allowed_modules[name]
-            # Allow submodules of explicitly allowed top-level modules
-            for base in list(allowed_modules.keys()):
-                try:
-                    if name == base or name.startswith(base + '.'):
-                        return _importlib.import_module(name)
-                except Exception:
-                    continue
-            raise ImportError(f"Import of module '{name}' is not allowed")
-
-        restricted_builtins = dict(safe_builtins)
-        restricted_builtins['__import__'] = __import_restricted__
-        # Add common harmless builtins
-        try:
-            restricted_builtins['list'] = list
-            restricted_builtins['dict'] = dict
-            restricted_builtins['len'] = len
-            restricted_builtins['range'] = range
-            restricted_builtins['min'] = min
-            restricted_builtins['max'] = max
-            restricted_builtins['sum'] = sum
-            restricted_builtins['enumerate'] = enumerate
-            restricted_builtins['zip'] = zip
-            restricted_builtins['hasattr'] = hasattr
-        except Exception:
-            pass
-
+        # Create restricted environment
         restricted_globals = {
-            '__builtins__': restricted_builtins,
+            '__builtins__': safe_builtins,
             '__name__': '__main__',
-            '_print_': PrintCollector,
-            '_write_': _write_,
-            # RestrictedPython runtime expects _apply_ for function calls
-            '_apply_': (lambda f, *a, **kw: f(*a, **kw)),
-            # Guards for attribute and item access & iteration
-            '_getattr_': (lambda obj, name: getattr(obj, name)),
-            '_getitem_': (lambda obj, key: obj[key]),
-            '_getiter_': (lambda it: iter(it)),
         }
-        # Inject allowed globals (e.g., llm proxy)
-        try:
-            for k, v in (injected_globals or {}).items():
-                # Only allow simple, known-safe names
-                if isinstance(k, str) and k.isidentifier():
-                    restricted_globals[k] = v
-        except Exception:
-            pass
-
+        
+        # Capture output
+        old_stdout = sys.stdout
+        captured_output = io.StringIO()
+        sys.stdout = captured_output
+        
         try:
             exec(compiled_code, restricted_globals)
-            # Retrieve printed output from PrintCollector (robust across versions)
-            output = ''
-            # Preferred: RestrictedPython exposes concatenated prints as 'printed'
-            printed_buffer = restricted_globals.get('printed')
-            if isinstance(printed_buffer, str):
-                output = printed_buffer
-            elif isinstance(printed_buffer, (list, tuple)):
-                try:
-                    output = "".join(str(part) for part in printed_buffer)
-                except Exception:
-                    output = "".join(printed_buffer)
-            else:
-                # Fallback: Try both legacy and canonical collector names
-                output_collector = restricted_globals.get('_print') or restricted_globals.get('_print_')
-                if output_collector is not None:
-                    try:
-                        # Some implementations make the collector callable and return the buffer
-                        if callable(output_collector):
-                            output = output_collector()
-                        # Others expose an explicit method
-                        elif hasattr(output_collector, 'get_output'):
-                            output = output_collector.get_output()  # type: ignore[attr-defined]
-                        elif hasattr(output_collector, 'output'):
-                            output = getattr(output_collector, 'output')  # type: ignore[attr-defined]
-                        elif hasattr(output_collector, 'read'):
-                            output = output_collector.read()  # type: ignore[attr-defined]
-                        else:
-                            output = str(output_collector)
-                    except Exception:
-                        output = str(output_collector)
-
+            output = captured_output.getvalue()
             execution_time = time.time() - start_time
             
             # Parse result from output
@@ -306,7 +196,7 @@ print(json.dumps(result) if result is not None else 'null')
                 execution_time=execution_time
             )
         finally:
-            pass
+            sys.stdout = old_stdout
     
     def _execute_direct(self, code: str, function_name: str, args: tuple, kwargs: dict) -> SecureExecutionResult:
         """Direct execution fallback when no sandboxing is available."""
@@ -370,7 +260,6 @@ class Tool(Executable):
         function_code: Optional[str] = None,
         tags: Optional[List[str]] = None,
         group: Optional[str] = None,
-        icon: Optional[str] = None,
         icon_color: Optional[str] = None,
         animation_type: Optional[str] = None,
         examples: Optional[List[Dict[str, Any]]] = None,
@@ -387,9 +276,6 @@ class Tool(Executable):
         max_retry_time: Optional[float] = None,
         # Approval configuration
         approval_config: Optional['ApprovalConfig'] = None,
-        # Optional runtime configuration
-        llm_usage: Optional[Dict[str, Any]] = None,
-        credentials: Optional[Dict[str, Any]] = None,
         **kwargs
     ):
         """
@@ -419,7 +305,6 @@ class Tool(Executable):
         super().__init__(
             name=name,
             description=description,
-            icon=icon,
             **kwargs
         )
         
@@ -431,14 +316,10 @@ class Tool(Executable):
         self.function_code = function_code
         self.tags = tags or []
         self.group = group
-        self.icon = icon or getattr(self.__class__, '_default_icon', None)
         self.icon_color = icon_color
         self.animation_type = animation_type
         self.examples = examples or []
         self.param_descriptions = param_descriptions or {}
-        # Optional runtime configuration
-        self.llm_usage = llm_usage
-        self.credentials = credentials
         
         # Security configuration
         self.secure_execution = secure_execution
@@ -475,7 +356,7 @@ class Tool(Executable):
         if provided_schema is not None:
             self.args_schema = provided_schema
         else:
-            # Generate enhanced schema from function signature
+            # Generate schema from a single source of truth
             self.args_schema = self._generate_enhanced_schema()
         
         # Infer content type from return type annotation
@@ -504,48 +385,23 @@ class Tool(Executable):
         except Exception as e:
             logger.warning(f"Failed to generate schema for tool '{self.name}': {e}")
             # Fallback to basic schema generation
-            return self._generate_basic_schema()
+            return None
     
     def _generate_basic_schema(self) -> Optional[Type]:
         """
-        Fallback basic schema generation if enhanced schema fails.
+        Deprecated: Use clean_validation.create_model_from_signature instead to maintain a single source of truth.
         """
         if not self.func:
             return None
-            
         try:
-            sig = inspect.signature(self.func)
-            type_hints = get_type_hints(self.func)
-            
-            fields = {}
-            
-            for param_name, param in sig.parameters.items():
-                # Skip self, cls, *args, and **kwargs parameters
-                if param_name in ('self', 'cls'):
-                    continue
-                if param.kind in (param.VAR_POSITIONAL, param.VAR_KEYWORD):
-                    continue
-                
-                # Get type annotation
-                param_type = type_hints.get(param_name, Any)
-                
-                # Handle default values
-                if param.default == param.empty:
-                    field_info = Field(description=self.param_descriptions.get(param_name, ""))
-                else:
-                    field_info = Field(
-                        default=param.default,
-                        description=self.param_descriptions.get(param_name, "")
-                    )
-                
-                fields[param_name] = (param_type, field_info)
-            
-            # Create the model
-            model_name = f"{self.func.__name__}Schema"
-            return create_model(model_name, **fields)
-        
+            from .clean_validation import create_model_from_signature
+            return create_model_from_signature(
+                func=self.func,
+                func_name=self.func.__name__,
+                param_descriptions=self.param_descriptions
+            )
         except Exception as e:
-            logger.error(f"Failed to generate even basic schema for tool '{self.name}': {e}")
+            logger.error(f"Failed to generate schema via clean_validation for tool '{self.name}': {e}")
             return None
     
     def _setup_retry_config(self) -> Dict[str, Any]:
@@ -890,31 +746,11 @@ class Tool(Executable):
             # Type assertion - we've already checked these are not None above
             assert self._secure_executor is not None
             assert self.function_code is not None
-            # Prepare LLM proxy if tool declares llm_usage
-            injected_globals = {}
-            try:
-                if self.llm_usage and isinstance(self.llm_usage, dict) and self.llm_usage.get('enabled'):
-                    # Lightweight inline proxy that signals the caller to route via backend llm_service
-                    class _LLMProxy:
-                        def __init__(self, usage: dict):
-                            self._usage = usage
-                        def chat(self, messages, model=None, temperature=None, response_format=None):
-                            # This function is a placeholder within RestrictedPython; it cannot actually
-                            # reach network. It raises a clear error guiding users on how to call LLM.
-                            raise RuntimeError(
-                                "LLM usage is configured for this tool. Use server-side LLM bridging: "
-                                "return {'__llm_call__': True, 'messages': messages, 'model': model, "
-                                "'temperature': temperature, 'response_format': response_format}"
-                            )
-                    injected_globals['llm'] = _LLMProxy(self.llm_usage)
-            except Exception:
-                pass
             return self._secure_executor.execute_securely(
-                self.function_code,
-                function_name,
-                args,
-                kwargs,
-                injected_globals
+                self.function_code, 
+                function_name, 
+                args, 
+                kwargs
             )
         
         # Execute in thread pool with proper cleanup
@@ -930,11 +766,7 @@ class Tool(Executable):
                 raise RuntimeError(f"Secure execution failed: {result.error}")
             
             logger.debug(f"Tool '{self.name}' executed securely in {result.execution_time:.3f}s")
-            resolved = result.result
-            # Handle LLM directive returned from sandbox
-            if isinstance(resolved, dict) and resolved.get('__llm_call__'):
-                resolved = await self._perform_llm_call_from_directive(resolved)
-            return resolved
+            return result.result
             
         except asyncio.TimeoutError:
             # Cancel the executor task to prevent thread leaks
@@ -966,66 +798,6 @@ class Tool(Executable):
                 return self.func()
             else:
                 return self.func(**validated_args)
-
-    async def _perform_llm_call_from_directive(self, directive: Dict[str, Any]) -> Any:
-        """Bridge an LLM call requested by sandboxed tool code via llm proxy directive."""
-        try:
-            llm_service = ServiceRegistry.get('llm_service')
-        except Exception as e:
-            raise RuntimeError(f"LLM service unavailable: {e}")
-
-        messages = directive.get('messages') or []
-        # Prefer directive params, then tool's configured llm_usage, then defaults
-        model = directive.get('model') or (self.llm_usage or {}).get('model') or 'openai/gpt-4o'
-        temperature = directive.get('temperature')
-        if temperature is None:
-            temperature = (self.llm_usage or {}).get('temperature', 0.3)
-        response_format = directive.get('response_format') or (self.llm_usage or {}).get('response_format')
-        tools = directive.get('tools')
-        tool_choice = directive.get('tool_choice')
-        system_prompt = directive.get('system_prompt') or (self.llm_usage or {}).get('system_prompt')
-
-        chat_messages = []
-        if system_prompt:
-            chat_messages.append({"role": "system", "content": system_prompt})
-        # Ensure messages is a list of dicts
-        if isinstance(messages, list):
-            chat_messages.extend(messages)
-
-        try:
-            response = await llm_service.create_chat_completion(
-                messages=chat_messages,
-                model=model,
-                temperature=temperature,
-                response_format=response_format,
-                tools=tools,
-                tool_choice=tool_choice,
-                stream=False
-            )
-        except Exception as e:
-            raise RuntimeError(f"LLM call failed: {e}")
-
-        # Extract content robustly
-        content = None
-        try:
-            if hasattr(response, 'choices'):
-                choice0 = response.choices[0]
-                if hasattr(choice0, 'message') and hasattr(choice0.message, 'content'):
-                    content = choice0.message.content
-                elif hasattr(choice0, 'delta') and hasattr(choice0.delta, 'content'):
-                    content = choice0.delta.content
-            elif isinstance(response, dict):
-                choices = response.get('choices') or []
-                if choices:
-                    msg = choices[0].get('message') or {}
-                    content = msg.get('content')
-        except Exception:
-            content = None
-        if content is None and isinstance(response, str):
-            content = response
-
-        # Fallback to raw response
-        return content if content is not None else response
     
     def _extract_function_name(self, code: str) -> str:
         """Extract function name from code."""
@@ -1068,16 +840,8 @@ class Tool(Executable):
             bypass_interactive_check=getattr(context, 'bypass_interactive_check', False)
         )
         
-        # Respect global approval mode: do NOT bypass when enforcing
-        try:
-            from ..services.approval_manager import get_approval_manager as _get_mgr
-            _mgr = _get_mgr()
-            enforcing = getattr(_mgr, "approval_mode", "enforce") == "enforce"
-        except Exception:
-            enforcing = True
-        
-        # Check if approval should be bypassed only when not enforcing
-        if not enforcing and approval_context.should_bypass_approval():
+        # Check if approval should be bypassed
+        if approval_context.should_bypass_approval():
             logger.info(f"Bypassing approval for tool {self.name} due to context settings")
             return
         
@@ -1221,48 +985,62 @@ class Tool(Executable):
                     force_bypass=getattr(context, 'force_bypass', False),
                     bypass_interactive_check=getattr(context, 'bypass_interactive_check', False)
                 )
-                approval_request = ApprovalRequest(
-                    tool_id=self.id,
-                    tool_name=self.name,
-                    arguments=validated_args,
-                    context={
-                        "conversation_id": context.conversation_id,
-                        "user_id": getattr(context, 'user_id', None),
-                        "agent_name": getattr(context, 'agent_name', None),
-                        "call_id": context.call_id,
-                        "environment": getattr(context, 'environment', None)
-                    },
-                    timeout=timeout,
-                    conversation_id=context.conversation_id,
-                    call_id=context.call_id
-                )
-                import asyncio as _asyncio
-                mgr.pending_approvals[approval_request.id] = approval_request
-                mgr.approval_futures[approval_request.id] = _asyncio.Future()
-                mgr.timeout_tasks[approval_request.id] = _asyncio.create_task(mgr._handle_timeout(approval_request.id, timeout))
-                request_id = approval_request.id
-                yield Event(
-                    type=EventType.APPROVAL_REQUIRED,
-                    call_id=context.call_id,
-                    parent_call_id=context.parent_call_id,
-                    root_call_id=context.root_call_id,
-                    content={
-                        "id": approval_request.id,
-                        "tool_id": getattr(self, 'id', None),
-                        "tool_name": self.name,
-                        "arguments": validated_args,
-                        "timeout": timeout,
-                        "conversation_id": context.conversation_id,
-                        "call_id": context.call_id,
-                    },
-                    metadata=EventMetadata(
-                        icon=self.icon or getattr(self, '_default_icon', None),
-                        display_name=f"{self.name}",
-                        description="Waiting for approval…",
-                        content_type="approval"
+                
+                # Respect global approval mode: do NOT bypass when enforcing
+                try:
+                    from ..services.approval_manager import get_approval_manager as _get_mgr
+                    _mgr = _get_mgr()
+                    enforcing = getattr(_mgr, "approval_mode", "enforce") == "enforce"
+                except Exception:
+                    enforcing = True
+                
+                # Check if approval should be bypassed only when not enforcing
+                if not enforcing and approval_context.should_bypass_approval():
+                    logger.info(f"Bypassing approval for tool {self.name} due to context settings")
+                else:
+                    approval_request = ApprovalRequest(
+                        tool_id=self.id,
+                        tool_name=self.name,
+                        arguments=validated_args,
+                        context={
+                            "conversation_id": context.conversation_id,
+                            "user_id": getattr(context, 'user_id', None),
+                            "agent_name": getattr(context, 'agent_name', None),
+                            "call_id": context.call_id,
+                            "environment": getattr(context, 'environment', None)
+                        },
+                        timeout=timeout,
+                        conversation_id=context.conversation_id,
+                        call_id=context.call_id
                     )
-                )
+                    import asyncio as _asyncio
+                    mgr.pending_approvals[approval_request.id] = approval_request
+                    mgr.approval_futures[approval_request.id] = _asyncio.Future()
+                    mgr.timeout_tasks[approval_request.id] = _asyncio.create_task(mgr._handle_timeout(approval_request.id, timeout))
+                    request_id = approval_request.id
+                    yield Event(
+                        type=EventType.APPROVAL_REQUIRED,
+                        call_id=context.call_id,
+                        parent_call_id=context.parent_call_id,
+                        root_call_id=context.root_call_id,
+                        content={
+                            "id": approval_request.id,
+                            "tool_id": getattr(self, 'id', None),
+                            "tool_name": self.name,
+                            "arguments": validated_args,
+                            "timeout": timeout,
+                            "conversation_id": context.conversation_id,
+                            "call_id": context.call_id,
+                        },
+                        metadata=EventMetadata(
+                            icon=self.icon or getattr(self, '_default_icon', None),
+                            display_name=f"{self.name}",
+                            description="Waiting for approval…",
+                            content_type="approval"
+                        )
+                    )
             except Exception:
+                # Fallback to legacy approval event
                 try:
                     yield Event(
                         type=EventType.APPROVAL_REQUIRED,
@@ -1270,7 +1048,6 @@ class Tool(Executable):
                         parent_call_id=context.parent_call_id,
                         root_call_id=context.root_call_id,
                         content={
-                            "id": context.call_id,
                             "tool_id": getattr(self, 'id', None),
                             "tool_name": self.name,
                             "arguments": validated_args,
@@ -1292,11 +1069,10 @@ class Tool(Executable):
             try:
                 if request_id:
                     # Await the existing future to avoid creating a duplicate request
-                    response = await mgr.wait_for_response(request_id)
-                    if response.status == "approved" or response.status == "bypassed":
-                        logger.info(f"Approval {response.status} for tool '{self.name}' (request {request_id})")
+                    response = await mgr.approval_futures[request_id]
+                    if response.status == "approved":
+                        logger.info(f"Tool {self.name} execution approved by {response.approver}")
                     elif response.status == "denied":
-                        # Emit explicit denial event and gracefully skip execution
                         try:
                             yield Event(
                                 type=EventType.APPROVAL_DENIED,
@@ -1304,11 +1080,9 @@ class Tool(Executable):
                                 parent_call_id=context.parent_call_id,
                                 root_call_id=context.root_call_id,
                                 content={
-                                    "id": request_id,
-                                    "tool_id": getattr(self, 'id', None),
                                     "tool_name": self.name,
-                                    "status": "denied",
-                                    "approver": response.approver,
+                                    "reason": getattr(response, 'reason', 'Approval denied'),
+                                    "approver": getattr(response, 'approver', 'Unknown')
                                 },
                                 metadata=EventMetadata(
                                     icon=self.icon or getattr(self, '_default_icon', None),
@@ -1319,7 +1093,9 @@ class Tool(Executable):
                             )
                         except Exception:
                             pass
-                        # Stop tool execution after denial (no error)
+                        error_msg = f"Tool {self.name} execution denied by {response.approver}"
+                        logger.warning(error_msg)
+                        raise RuntimeError(error_msg)
                         return
                     else:
                         # Treat timeout and any unexpected status as failure
@@ -1342,10 +1118,8 @@ class Tool(Executable):
                     parent_call_id=context.parent_call_id,
                     root_call_id=context.root_call_id,
                     content={
-                        "id": context.call_id,
-                        "tool_id": getattr(self, 'id', None),
                         "tool_name": self.name,
-                        "status": "approved"
+                        "approver": getattr(response, 'approver', 'System') if 'response' in locals() else 'System'
                     },
                     metadata=EventMetadata(
                         icon=self.icon or getattr(self, '_default_icon', None),
