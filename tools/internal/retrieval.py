@@ -32,6 +32,18 @@ async def search_knowledge_bases(
     # New options
     dynamic_threshold_percentile: Optional[float] = None,  # 0-100; when set, derive threshold per query
     mmr_lambda: float = 0.5,  # Diversification strength for MMR
+    # passthroughs accepted by vector backends/endpoints
+    filters_sql: Optional[str] = None,
+    alpha: Optional[float] = None,
+    rrf_k: Optional[float] = None,
+    freshness_boost: Optional[float] = None,
+    freshness_half_life_days: Optional[float] = None,
+    title_alpha: Optional[float] = None,
+    query_title_embedding: Optional[List[float]] = None,
+    field_alphas: Optional[Dict[str, float]] = None,
+    query_field_embeddings: Optional[Dict[str, List[float]]] = None,
+    rerank: Optional[bool] = None,
+    reranker_model: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Shared search function for knowledge bases.
@@ -127,7 +139,19 @@ async def search_knowledge_bases(
                     enable_hyde=enable_hyde,
                     enable_surrounding_chunks=enable_surrounding_chunks,
                     neighboring_chunks_count=neighboring_chunks_count,
-                    metadata_filters=metadata_filters
+                    metadata_filters=metadata_filters,
+                    # passthrough tuning knobs
+                    filters_sql=filters_sql,
+                    alpha=alpha,
+                    rrf_k=rrf_k,
+                    freshness_boost=freshness_boost,
+                    freshness_half_life_days=freshness_half_life_days,
+                    title_alpha=title_alpha,
+                    query_title_embedding=query_title_embedding,
+                    field_alphas=field_alphas,
+                    query_field_embeddings=query_field_embeddings,
+                    rerank=rerank,
+                    reranker_model=reranker_model,
                 )
                 return kb.name, results
             except Exception as e:
@@ -392,6 +416,77 @@ async def search_knowledge_bases(
         }
 
 
+async def describe_kb_metadata(kb_ids: List[str]) -> "pd.DataFrame":
+    """
+    Summarize metadata fields for the specified knowledge bases.
+
+    Returns a pandas DataFrame with columns:
+    - kb_id, kb_name, field, types, coverage_pct, example
+    """
+    try:
+        import pandas as pd  # Local import to keep tool light if pandas unused
+    except Exception as e:
+        raise RuntimeError(f"pandas is required for describe_kb_metadata: {e}")
+
+    rows: List[Dict[str, Any]] = []
+
+    for kb_id in kb_ids or []:
+        kb = KnowledgeBase.get(kb_id)
+        if kb is None:
+            continue
+
+        # Collect documents from vector DB (supports FAISS test path)
+        docs: List[Any] = []
+        try:
+            if hasattr(kb, "vector_db") and hasattr(kb.vector_db, "doc_map"):
+                docs = list(getattr(kb.vector_db, "doc_map", {}).values())
+        except Exception:
+            docs = []
+
+        total = max(len(docs), 1)  # avoid div-by-zero for empty KBs
+
+        # Aggregate field stats
+        field_presence: Dict[str, int] = {}
+        field_types: Dict[str, set] = {}
+        field_example: Dict[str, Any] = {}
+
+        for d in docs:
+            md_obj = getattr(d, "metadata", {})
+            if hasattr(md_obj, "model_dump"):
+                md = md_obj.model_dump()
+            elif isinstance(md_obj, dict):
+                md = md_obj
+            else:
+                md = {}
+
+            # If DocumentMetadata nests custom fields under 'custom', merge shallowly
+            if isinstance(md.get("custom"), dict):
+                md = {**md, **md.get("custom", {})}
+
+            for k, v in md.items():
+                if v is None:
+                    continue
+                field_presence[k] = field_presence.get(k, 0) + 1
+                field_types.setdefault(k, set()).add(type(v).__name__)
+                if k not in field_example:
+                    field_example[k] = v
+
+        for field_name, present_count in field_presence.items():
+            rows.append({
+                "kb_id": kb.id,
+                "kb_name": kb.name,
+                "field": field_name,
+                "types": ",".join(sorted(field_types.get(field_name, set()))),
+                "coverage_pct": round((present_count / total) * 100.0, 2),
+                "example": field_example.get(field_name)
+            })
+
+    # Ensure DataFrame has expected columns even if empty
+    df = pd.DataFrame(rows, columns=[
+        "kb_id", "kb_name", "field", "types", "coverage_pct", "example"
+    ])
+    return df
+
 @tool(
     agent="MasterAgent",
     tags=["retrieval", "capability"],
@@ -486,7 +581,8 @@ Returns:
         kb_filter=None,  # Search all KBs
         agent_name=agent_name,
         dynamic_threshold_percentile=kwargs.get('dynamic_threshold_percentile'),
-        mmr_lambda=kwargs.get('mmr_lambda', 0.5)
+        mmr_lambda=kwargs.get('mmr_lambda', 0.5),
+        rerank=kwargs.get('rerank')
     )
     
     # Convert to Pydantic model for structured content type

@@ -6,6 +6,7 @@ functionality for function wrapping, schema generation, OpenAI integration, and 
 """
 
 import json
+import os
 import inspect
 import asyncio
 import time
@@ -47,6 +48,14 @@ class SecureExecutor:
     
     def _initialize(self) -> None:
         """Initialize WASM executor with RestrictedPython fallback."""
+        # Respect environment flag to disable WASM
+        try:
+            if str(os.getenv("AGENTFLOW_DISABLE_WASM", "false")).lower() in ("1", "true", "yes"): 
+                logger.debug("WASM executor disabled via AGENTFLOW_DISABLE_WASM; using RestrictedPython")
+                return
+        except Exception:
+            # If anything goes wrong reading env, proceed to try WASM
+            pass
         # Try WASM first
         try:
             from wasm_exec import WasmExecutor
@@ -150,6 +159,13 @@ class SecureExecutor:
         """Execute code using RestrictedPython."""
         from RestrictedPython import compile_restricted
         from RestrictedPython.Guards import safe_builtins
+        from RestrictedPython.PrintCollector import PrintCollector
+        from RestrictedPython.Eval import default_guarded_getitem
+        from RestrictedPython.Guards import (
+            guarded_iter_unpack_sequence,
+            guarded_unpack_sequence,
+            safer_getattr,
+        )
         import io
         import sys
         
@@ -171,19 +187,32 @@ class SecureExecutor:
         from datetime import datetime, timedelta
         
         # Create safe builtins with import enabled
-        from RestrictedPython.Guards import safe_globals
         safe_builtins_with_import = safe_builtins.copy()
         safe_builtins_with_import['__import__'] = __import__
+        safe_builtins_with_import['hasattr'] = hasattr
+        # Common safe builtins used in analysis code
+        safe_builtins_with_import['len'] = len
+        safe_builtins_with_import['range'] = range
+        safe_builtins_with_import['list'] = list
+        safe_builtins_with_import['dict'] = dict
+        safe_builtins_with_import['int'] = int
+        safe_builtins_with_import['float'] = float
+        safe_builtins_with_import['str'] = str
+        safe_builtins_with_import['bool'] = bool
         safe_builtins_with_import['_apply_'] = lambda f, *args, **kwargs: f(*args, **kwargs)
-        
-        # Create a proper print collector that captures to our StringIO
-        def print_collector(*args, **kwargs):
-            print(*args, **kwargs)
         
         restricted_globals = {
             '__builtins__': safe_builtins_with_import,
             '__name__': '__main__',
-            '_print_': print_collector,  # Custom print that goes to captured output
+            # Use RestrictedPython's PrintCollector
+            '_print_': PrintCollector,
+            # Essential guards
+            '_getattr_': safer_getattr,
+            '_getitem_': default_guarded_getitem,
+            '_getiter_': iter,
+            '_unpack_sequence_': guarded_unpack_sequence,
+            '_iter_unpack_sequence_': guarded_iter_unpack_sequence,
+            '_write_': lambda x: x,
             # Pre-import safe modules
             'pandas': pd,
             'pd': pd,
@@ -203,20 +232,28 @@ class SecureExecutor:
         
         try:
             exec(compiled_code, restricted_globals)
-            output = captured_output.getvalue()
+            # Collect output from PrintCollector
+            try:
+                output = captured_output.getvalue() or restricted_globals.get('_print', lambda: '')()
+            except Exception:
+                output = captured_output.getvalue()
             execution_time = time.time() - start_time
             
             # Try to get the result from the execution context
-            result = None
-            if 'execute_analysis' in restricted_globals:
+            result = restricted_globals.get('result', None)
+            if result is None and 'execute_analysis' in restricted_globals:
                 try:
                     result = restricted_globals['execute_analysis']()
                 except Exception:
                     pass
             
-            # If no result from function, parse from output
-            if result is None:
-                result = self._parse_result(output)
+            # Ensure output ends with a JSON of result so upstream can parse
+            try:
+                import json as _json
+                json_tail = _json.dumps(result) if result is not None else 'null'
+                output = (output + ("\n" if output and not output.endswith("\n") else "")) + json_tail
+            except Exception:
+                pass
             
             return SecureExecutionResult(
                 success=True,
