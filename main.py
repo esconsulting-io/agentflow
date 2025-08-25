@@ -115,6 +115,14 @@ except ImportError:
 # Get the enhanced logger
 logger = get_logger()
 
+# Enable LiteLLM debug logging to capture provider-level issues (e.g., X.ai Grok streaming)
+try:
+    import litellm  # type: ignore
+    litellm._turn_on_debug()
+    logger.info("LiteLLM debug enabled")
+except Exception as _litellm_debug_err:
+    logger.warning(f"Could not enable LiteLLM debug: {_litellm_debug_err}")
+
 # =============================================================================
 # PYDANTIC MODELS
 # =============================================================================

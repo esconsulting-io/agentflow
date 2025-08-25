@@ -11,6 +11,7 @@ import os
 from typing import Optional, Dict, Any, List
 
 import litellm
+from types import SimpleNamespace
 
 from framework.models.core_models import LLMParams
 from framework.logging.enhanced_logger import get_logger
@@ -222,7 +223,11 @@ class LiteLLMService:
                     and ("XaiException" in err_text or "'id'" in err_text or "Timed out waiting for first token" in err_text)
                 ):
                     fast_msg = "X.ai service is temporarily unavailable. Please retry."
-                    yield {"choices": [{"delta": {"content": fast_msg}}]}
+                    # Emit object-shaped chunk to match Agent.chat() expectations
+                    delta = SimpleNamespace(content=fast_msg)
+                    choice = SimpleNamespace(delta=delta, finish_reason=None)
+                    chunk = SimpleNamespace(choices=[choice])
+                    yield chunk
                     return
             except Exception:
                 pass
@@ -293,7 +298,10 @@ class LiteLLMService:
 
             # 3) If we have recovered content, yield a synthesized chunk and return
             if recovered_content is not None:
-                yield {"choices": [{"delta": {"content": recovered_content}}]}
+                delta = SimpleNamespace(content=recovered_content)
+                choice = SimpleNamespace(delta=delta, finish_reason=None)
+                chunk = SimpleNamespace(choices=[choice])
+                yield chunk
                 return
 
             # 4) As a last resort, emit a minimal error chunk instead of raising
@@ -343,19 +351,46 @@ class LiteLLMService:
             response_format=response_format,
         )
         
+        # Provider detection
+        is_xai = isinstance(target_model, str) and (target_model.startswith("xai/") or ("grok" in target_model.lower()))
+
+        # Normalize messages for provider compatibility (ensure roles are strings, drop unsupported fields)
+        normalized_messages: List[Dict[str, Any]] = []
+        for msg in messages:
+            try:
+                role = msg.get("role")
+                # Convert Enum roles to plain strings
+                if hasattr(role, "value"):
+                    role = role.value  # type: ignore
+                # Shallow copy & set normalized role
+                nm = dict(msg)
+                nm["role"] = role
+                # Universally avoid 'name' on non-user roles for provider compatibility
+                if role != "user" and "name" in nm:
+                    nm.pop("name", None)
+                normalized_messages.append(nm)
+            except Exception:
+                # Fallback to original if anything odd
+                normalized_messages.append(msg)
+
         # Convert to LiteLLM parameters
         litellm_params = {
             "model": target_model,
-            "messages": messages,
+            "messages": normalized_messages,
             "temperature": temperature,
             "stream": stream,
         }
         
         # Add optional parameters
         if tools:
-            litellm_params["tools"] = tools
-            if tool_choice and tool_choice != "auto":
-                litellm_params["tool_choice"] = tool_choice
+            if is_xai:
+                # For X.ai: include tools but omit tool_choice entirely
+                litellm_params["tools"] = tools
+            else:
+                litellm_params["tools"] = tools
+                if tool_choice and tool_choice != "auto":
+                    litellm_params["tool_choice"] = tool_choice
+        # If no tools, do not send tool_choice at all for any provider
         
         if response_format:
             litellm_params["response_format"] = response_format
