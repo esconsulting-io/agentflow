@@ -116,6 +116,9 @@ async def _create_litellm_service():
     
     ServiceRegistry.register('llm_service', llm_service)
     logger.info(f"LiteLLM service registered with model: {default_model}")
+    # Ensure sandbox uses RestrictedPython by default for stability (align with OpenAI path)
+    import os as _os
+    _os.environ.setdefault("AGENTFLOW_DISABLE_WASM", "true")
 
 
 def _validate_litellm_api_keys(default_model: str, fallback_models: list):

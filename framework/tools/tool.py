@@ -6,6 +6,7 @@ functionality for function wrapping, schema generation, OpenAI integration, and 
 """
 
 import json
+import os
 import inspect
 import asyncio
 import time
@@ -47,6 +48,14 @@ class SecureExecutor:
     
     def _initialize(self) -> None:
         """Initialize WASM executor with RestrictedPython fallback."""
+        # Respect environment flag to disable WASM
+        try:
+            if str(os.getenv("AGENTFLOW_DISABLE_WASM", "false")).lower() in ("1", "true", "yes"): 
+                logger.debug("WASM executor disabled via AGENTFLOW_DISABLE_WASM; using RestrictedPython")
+                return
+        except Exception:
+            # If anything goes wrong reading env, proceed to try WASM
+            pass
         # Try WASM first
         try:
             from wasm_exec import WasmExecutor
@@ -231,8 +240,8 @@ class SecureExecutor:
             execution_time = time.time() - start_time
             
             # Try to get the result from the execution context
-            result = None
-            if 'execute_analysis' in restricted_globals:
+            result = restricted_globals.get('result', None)
+            if result is None and 'execute_analysis' in restricted_globals:
                 try:
                     result = restricted_globals['execute_analysis']()
                 except Exception:

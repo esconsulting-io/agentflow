@@ -316,6 +316,12 @@ class LiteLLMService:
         tools: Optional[list[dict]] = None,
         tool_choice: str = "auto",
         response_format: Optional[Dict[str, str]] = None,
+        max_tokens: Optional[int] = None,
+        top_p: Optional[float] = None,
+        frequency_penalty: Optional[float] = None,
+        presence_penalty: Optional[float] = None,
+        stop: Optional[List[str]] = None,
+        seed: Optional[int] = None,
         context: Optional[Any] = None,
     ) -> Any:
         """
@@ -353,6 +359,20 @@ class LiteLLMService:
         
         if response_format:
             litellm_params["response_format"] = response_format
+
+        # Generation controls (only include if provided)
+        if max_tokens is not None:
+            litellm_params["max_tokens"] = max_tokens
+        if top_p is not None:
+            litellm_params["top_p"] = top_p
+        if frequency_penalty is not None:
+            litellm_params["frequency_penalty"] = frequency_penalty
+        if presence_penalty is not None:
+            litellm_params["presence_penalty"] = presence_penalty
+        if stop is not None:
+            litellm_params["stop"] = stop
+        if seed is not None:
+            litellm_params["seed"] = seed
         
         operation_type = "stream" if stream else "completion"
         logger.debug(f"Creating {operation_type} with LiteLLM model '{target_model}' and temperature {temperature}")
