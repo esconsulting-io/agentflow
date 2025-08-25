@@ -453,6 +453,25 @@ async def get_subagent_prompt_blocks(agent_id: str, subagent_id: str):
         logger.error(f"Error getting prompt blocks for sub-agent {subagent_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
+@router.get("/{agent_id}/subagents/{subagent_id}/prompts/blocks/{block_id}")
+async def get_subagent_prompt_block_details(agent_id: str, subagent_id: str, block_id: str):
+    """Get detailed information about a specific prompt block for a sub-agent."""
+    try:
+        agent = get_agent_by_id(agent_id)
+        sub_agent = agent.get_sub_agent_by_identifier(subagent_id)
+        if not sub_agent:
+            raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
+
+        details = get_block_details(block_id, sub_agent.name)
+        if not details:
+            raise HTTPException(status_code=404, detail=f"Block '{block_id}' not found for sub-agent '{sub_agent.name}'")
+        return details
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error getting block details for sub-agent {subagent_id}, block {block_id}: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
 @router.get("/{agent_id}/subagents/{subagent_id}/prompts/config", response_model=PromptConfigurationResponse)
 async def get_subagent_prompt_configuration(agent_id: str, subagent_id: str):
     """Get current prompt configuration for a sub-agent."""

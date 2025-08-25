@@ -1151,6 +1151,7 @@ class Agent(Executable):
                         async def execute_sub_agent_tool_with_retry():
                             tool_result = ""
                             tool_had_error = False
+                            subagent_end_metrics = None
                             
                             # Parse arguments for the sub-agent wrapper function
                             import json
@@ -1161,6 +1162,20 @@ class Agent(Executable):
                                 raise ValueError(f"Sub-agent tool {tool_name} has no callable function")
                             
                             # Call the wrapper function directly (bypasses tool.run() START/END events)
+                            # Synthesize a START for the sub-agent tool wrapper so UI has a container
+                            try:
+                                await event_queue.put(Event.start(
+                                    call_id=tool_call_id,
+                                    name=tool_name,
+                                    role=ExecutionType.SUB_AGENT,
+                                    input=args,
+                                    parent_call_id=context.call_id,
+                                    root_call_id=context.root_call_id,
+                                    metadata=context.metadata
+                                ))
+                            except Exception:
+                                pass
+
                             async for event in tool.func(
                                 **args,
                                 parent_call_id=context.call_id,
@@ -1179,6 +1194,8 @@ class Agent(Executable):
                                         final_result = event.content.get('result', '')
                                         if final_result:
                                             tool_result = str(final_result)
+                                        # Capture the sub-agent END metrics content for wrapper synthesis
+                                        subagent_end_metrics = event.content
                                     elif event.type == EventType.ERROR:
                                         tool_had_error = True
                                         tool_result = f"Sub-agent tool {tool_name} failed with error (see event stream)"
@@ -1194,6 +1211,32 @@ class Agent(Executable):
                                     if event and str(event).strip():
                                         tool_result = str(event)
                             
+                            # Synthesize a wrapper END with metrics for the sub-agent node sidebar
+                            try:
+                                if subagent_end_metrics and isinstance(subagent_end_metrics, dict):
+                                    from ..models.executable import ExecutionMetrics
+                                    metrics = ExecutionMetrics(
+                                        total_tokens=subagent_end_metrics.get("total_tokens"),
+                                        input_tokens=subagent_end_metrics.get("input_tokens"),
+                                        output_tokens=subagent_end_metrics.get("output_tokens"),
+                                        total_cost=subagent_end_metrics.get("total_cost"),
+                                        llm_calls=subagent_end_metrics.get("llm_calls"),
+                                        models_used=subagent_end_metrics.get("models_used"),
+                                        context_window_size=subagent_end_metrics.get("context_window_size"),
+                                        context_usage_percentage=subagent_end_metrics.get("context_usage_percentage"),
+                                        custom_metrics=subagent_end_metrics.get("custom_metrics") or {}
+                                    )
+                                    await event_queue.put(Event.end(
+                                        call_id=tool_call_id,
+                                        result=tool_result,
+                                        metrics=metrics,
+                                        parent_call_id=context.call_id,
+                                        root_call_id=context.root_call_id,
+                                        metadata=context.metadata
+                                    ))
+                            except Exception:
+                                pass
+
                             return tool_result, tool_had_error
                         
                         # Execute with retry and timeout
@@ -1293,6 +1336,7 @@ class Agent(Executable):
                     async def execute_sub_agent_with_retry():
                         sub_agent_result = ""
                         sub_agent_had_error = False
+                        subagent_end_metrics = None
                         async for event in sub_agent.run(
                             input=tool_call["function"]["arguments"],  # Pass full JSON like tools for consistent start events
                             call_id=tool_call_id,  # Use OpenAI's call ID directly
@@ -1320,6 +1364,7 @@ class Agent(Executable):
                                 final_result = event.content.get('result', '')
                                 if final_result and isinstance(final_result, str):
                                     sub_agent_result = final_result
+                                subagent_end_metrics = event.content
                             elif event.type == EventType.ERROR:
                                 sub_agent_had_error = True
                                 sub_agent_result = f"Sub-agent {tool_name} failed with error (see event stream)"
@@ -1331,6 +1376,32 @@ class Agent(Executable):
                                     "error_type": event.content.get("error_type", "SubAgentError") if isinstance(event.content, dict) else "SubAgentError"
                                 })
                         
+                        # Ensure a final END with metrics exists for the wrapper/node
+                        try:
+                            if subagent_end_metrics and isinstance(subagent_end_metrics, dict):
+                                from ..models.executable import ExecutionMetrics
+                                metrics = ExecutionMetrics(
+                                    total_tokens=subagent_end_metrics.get("total_tokens"),
+                                    input_tokens=subagent_end_metrics.get("input_tokens"),
+                                    output_tokens=subagent_end_metrics.get("output_tokens"),
+                                    total_cost=subagent_end_metrics.get("total_cost"),
+                                    llm_calls=subagent_end_metrics.get("llm_calls"),
+                                    models_used=subagent_end_metrics.get("models_used"),
+                                    context_window_size=subagent_end_metrics.get("context_window_size"),
+                                    context_usage_percentage=subagent_end_metrics.get("context_usage_percentage"),
+                                    custom_metrics=subagent_end_metrics.get("custom_metrics") or {}
+                                )
+                                await event_queue.put(Event.end(
+                                    call_id=tool_call_id,
+                                    result=sub_agent_result,
+                                    metrics=metrics,
+                                    parent_call_id=context.call_id,
+                                    root_call_id=context.root_call_id,
+                                    metadata=context.metadata
+                                ))
+                        except Exception:
+                            pass
+
                         return sub_agent_result, sub_agent_had_error
                     
                     # Execute with retry and timeout
@@ -1614,6 +1685,9 @@ class Agent(Executable):
             # Stream LLM response and collect final result
             content_buffer = ""
             tool_calls = []
+            # Capture prompt builder metadata for sidebar (blocks + estimated tokens)
+            blocks_used = None
+            estimated_tokens = None
             
             async for event in self.chat(
                 messages=context.conversation_history.copy(),
@@ -1627,6 +1701,41 @@ class Agent(Executable):
                         # This is the final response from chat - extract data but don't yield
                         content_buffer = event.content.get("final_response", "")
                         tool_calls = event.content.get("tool_calls", [])
+                        # Try to enrich context with prompt builder details for sidebar
+                        try:
+                            from framework.prompts.api import build_prompt_preview
+                            # Retrieve configured blocks, if any, else fall back to defaults
+                            from app.endpoints.prompts import _saved_configurations
+                            agent_config_key = self.identifier
+                            selected_blocks = None
+                            include_datetime = True
+                            include_tools = True
+                            if agent_config_key in _saved_configurations:
+                                cfg = _saved_configurations[agent_config_key]
+                                selected_blocks = cfg.get("selected_blocks")
+                                include_datetime = cfg.get("include_datetime", True)
+                                include_tools = cfg.get("include_tools", True)
+                            if not selected_blocks:
+                                # Use registry defaults when none saved
+                                from framework.prompts.api import get_agent_defaults
+                                defaults = get_agent_defaults(self.name)
+                                d = defaults.get("defaults", {})
+                                selected_blocks = (d.get("core", []) + d.get("capabilities", []) + d.get("execution", []) + d.get("context", []))
+                            preview = build_prompt_preview(
+                                agent_name=self.name,
+                                selected_blocks=selected_blocks,
+                                include_datetime=include_datetime,
+                                include_tools=include_tools,
+                                agent_instance=self
+                            )
+                            blocks_used = preview.get("blocks_used")
+                            estimated_tokens = preview.get("estimated_tokens") or preview.get("metadata", {}).get("total_tokens")
+                            if blocks_used:
+                                context.add_custom_metric("prompt_blocks_used", blocks_used)
+                            if estimated_tokens is not None:
+                                context.add_custom_metric("prompt_tokens_estimated", estimated_tokens)
+                        except Exception:
+                            pass
                         break
                     elif isinstance(event.content, str):
                         # Regular streaming content - pass through and accumulate

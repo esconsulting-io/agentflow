@@ -294,15 +294,22 @@ def get_block_details(block_id: str, agent_name: str = "default") -> Optional[Di
     except Exception:
         rendered_content = block.content or "Could not render content"
     
+    # Normalize enum fields to plain strings for frontend compatibility
+    category_str = getattr(block.category, 'value', str(block.category)) if block.category is not None else None
+    type_str = getattr(block.block_type, 'value', str(block.block_type)) if block.block_type is not None else None
+
+    # Ensure content is a string (never None) to avoid frontend loaders stalling
+    content_str = rendered_content if isinstance(rendered_content, str) else (block.content or "")
+
     return {
         "id": block.id,
         "name": block.name,
-        "category": block.category,
-        "type": block.block_type,
+        "category": category_str,
+        "type": type_str,
         "description": block.description,
-        "content": rendered_content,
+        "content": content_str,
         "tags": block.tags,
         "priority": block.priority,
         "enabled": block.enabled,
         "dependencies": block.dependencies
-    } 
+    }
