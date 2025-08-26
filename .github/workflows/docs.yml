@@ -41,7 +41,7 @@ jobs:
         python scripts/generate_docs.py
     
     - name: Create documentation artifact
-      uses: actions/upload-artifact@v3
+      uses: actions/upload-artifact@v4
       with:
         name: api-documentation
         path: agentflow/docs/generated/
