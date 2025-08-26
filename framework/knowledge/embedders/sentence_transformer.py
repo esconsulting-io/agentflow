@@ -1,5 +1,5 @@
 import asyncio
-from typing import List
+from typing import List, Optional
 try:
     from sentence_transformers import SentenceTransformer  # type: ignore
 except Exception:
@@ -21,11 +21,17 @@ class SentenceTransformerEmbedder(BaseEmbedder):
             # If torch is not available or these functions are unsupported, silently continue.
             pass
         self.model_name = model_name  # Store model name for ChromaDB compatibility
-        # Initialize model with graceful fallback when dependency is stubbed/missing
-        self.model = None
+        self.model = None  # Lazy init in initialize()
+
+    async def initialize(self) -> None:
+        """Load the backing model if not already loaded.
+        Safe to call multiple times.
+        """
+        if self.model is not None:
+            return
         try:
             if SentenceTransformer is not None:
-                self.model = SentenceTransformer(model_name)  # type: ignore[call-arg]
+                self.model = SentenceTransformer(self.model_name)  # type: ignore[call-arg]
         except Exception:
             self.model = None
         if self.model is None:
@@ -67,6 +73,7 @@ class SentenceTransformerEmbedder(BaseEmbedder):
         """
         Embeds a list of documents using the Sentence Transformers model.
         """
+        await self.initialize()
         embeddings = await self._run_in_executor(
             lambda: self.model.encode(
                 documents,
@@ -80,6 +87,7 @@ class SentenceTransformerEmbedder(BaseEmbedder):
         """
         Embeds a single query using the Sentence Transformers model.
         """
+        await self.initialize()
         embedding = await self._run_in_executor(
             lambda: self.model.encode(
                 query,
@@ -119,3 +127,13 @@ class SentenceTransformerEmbedder(BaseEmbedder):
                     except Exception:
                         return [0.0] * 384
         return _Wrapper(self)
+
+    def get_embedding_dimension(self) -> Optional[int]:
+        try:
+            if hasattr(self.model, 'get_sentence_embedding_dimension'):
+                return int(self.model.get_sentence_embedding_dimension())  # type: ignore
+            # Fallback model exposes dim
+            dim = getattr(self.model, 'dim', None)
+            return int(dim) if dim else None
+        except Exception:
+            return None

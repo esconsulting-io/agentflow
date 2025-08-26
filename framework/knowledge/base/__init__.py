@@ -66,6 +66,11 @@ class BaseKnowledgeSource(ABC):
         pass
 
 class BaseEmbedder(ABC):
+    async def initialize(self) -> None:
+        """Optional async initialization hook for heavy models.
+        Default is a no-op for embedders that initialize lazily.
+        """
+        return None
     @abstractmethod
     async def embed_documents(self, documents: List[str]) -> List[List[float]]:
         pass
@@ -75,6 +80,9 @@ class BaseEmbedder(ABC):
         pass
 
     def get_chroma_embedding_function(self) -> Optional[Any]:
+        return None
+    def get_embedding_dimension(self) -> Optional[int]:
+        """Return embedding dimensionality if known, else None."""
         return None
 
 class BaseVectorDB(ABC):
