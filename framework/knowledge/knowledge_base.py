@@ -502,6 +502,11 @@ class KnowledgeBase:
             return
         
         try:
+            # Ensure embedder is initialized before any search/build
+            try:
+                await self.embedder.initialize()  # type: ignore[attr-defined]
+            except Exception:
+                pass
             # If no sources are provided, skip build/load but still initialize orchestrator
             if self.source_paths:
                 await self.build_or_load()
@@ -536,6 +541,11 @@ class KnowledgeBase:
                 final_docs = await self._apply_contextual_processing(docs_to_embed)
                 
                 contents = [doc.content for doc in final_docs]
+                # Ensure embedder is ready
+                try:
+                    await self.embedder.initialize()  # type: ignore[attr-defined]
+                except Exception:
+                    pass
                 embeddings = await self.embedder.embed_documents(contents)
                 title_embeddings = None
                 additional_field_embeddings: Dict[str, List[List[float]]] = {}

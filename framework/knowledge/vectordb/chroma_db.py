@@ -332,7 +332,11 @@ class ChromaVectorDB(BaseVectorDB, HybridSearchMixin):
             alpha=kwargs.get('alpha'),
             rrf_k=kwargs.get('rrf_k'),
             freshness_boost=kwargs.get('freshness_boost'),
-            freshness_half_life_days=kwargs.get('freshness_half_life_days')
+            freshness_half_life_days=kwargs.get('freshness_half_life_days'),
+            title_alpha=kwargs.get('title_alpha'),
+            query_title_embedding=kwargs.get('query_title_embedding'),
+            field_alphas=kwargs.get('field_alphas'),
+            query_field_embeddings=kwargs.get('query_field_embeddings')
         )
 
     async def save(self, path: str):
