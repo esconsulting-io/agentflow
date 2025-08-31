@@ -142,9 +142,61 @@ DELETE /knowledge-bases/{kb_id}                           # Delete knowledge bas
 POST   /knowledge-bases/{kb_id}/search                    # Search knowledge base
 GET    /knowledge-bases/{kb_id}/content                   # Browse KB content
 GET    /knowledge-bases/{kb_id}/summary                   # Get KB summary
+POST   /knowledge-bases/{kb_id}/update-files              # Update files (multipart form: append|replace|remove)
+POST   /knowledge-bases/{kb_id}/update-files-json         # Update files (JSON: remove only)
 GET    /agent/{agent_id}/kb                               # List agent knowledge bases
 POST   /agent/{agent_id}/kb/{kb_id}/search               # Search agent KB
 ```
+#### Incremental File Updates
+
+Form-data variant (existing):
+```
+POST /knowledge-bases/{kb_id}/update-files
+Content-Type: multipart/form-data
+action: append | replace | remove
+files: File[] (for append/replace)
+remove_filenames: string (JSON array string, single string, or comma-separated)
+```
+
+JSON variant (new; remove only):
+```
+POST /knowledge-bases/{kb_id}/update-files-json
+Content-Type: application/json
+{
+  "action": "remove",
+  "remove_filenames": ["doc1.pdf", "doc2.txt"]
+}
+```
+
+Append/Replace via JSON (paths must be under uploads/knowledge_bases):
+```
+POST /knowledge-bases/{kb_id}/update-files-json
+Content-Type: application/json
+{
+  "action": "append",   // or "replace"
+  "file_paths": ["my_kb/newfile.txt", "my_kb/folder/other.pdf"]
+}
+```
+
+Append/Replace via multipart (file upload):
+```
+POST /knowledge-bases/{kb_id}/update-files
+Content-Type: multipart/form-data
+action: append | replace
+files: File[]
+```
+
+Successful response shape (both variants):
+```json
+{
+  "message": "KB 'name' remove completed",
+  "action": "remove",
+  "files": 0,
+  "chunks": 0,
+  "status": "completed"
+}
+```
+
 
 #### Knowledge Base Search API
 

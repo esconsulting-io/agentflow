@@ -146,6 +146,8 @@ def create_sse_response(
                             "context_usage_percentage": event.content.get("context_usage_percentage") if isinstance(event.content, dict) else None,
                             # Primary per-request metrics for UI
                             "primary_total_tokens": event.content.get("custom_metrics", {}).get("primary_total_tokens") if isinstance(event.content, dict) else None,
+                            # Include additional data (e.g., reflection metadata)
+                            **(event.metadata.additional_data if event.metadata and hasattr(event.metadata, 'additional_data') else {}),
                             "primary_model": event.content.get("custom_metrics", {}).get("primary_model") if isinstance(event.content, dict) else None,
                             "primary_context_window_size": event.content.get("custom_metrics", {}).get("primary_context_window_size") if isinstance(event.content, dict) else None,
                             "primary_context_usage_percentage": event.content.get("custom_metrics", {}).get("primary_context_usage_percentage") if isinstance(event.content, dict) else None,

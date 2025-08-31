@@ -76,13 +76,13 @@ from .embedders.sentence_transformer import SentenceTransformerEmbedder
 from .embedders.openai_embedder import OpenAIEmbedder
 
 # Import Query Processors
-from .query_processors import ModularQueryPipeline, MultiQueryProcessor
+from .query_processors import QueryPipeline, MultiQueryProcessor
 
 # Import Query Rewriters
 # from .query_rewriters.llm_rewriter import LLMQueryRewriter
 
 # Import Contextual Processor
-from .processors import ContextualProcessor, ContextualConfig
+from .processors import ContxtProcessor, ContextualConfig
 
 from ..logging.enhanced_logger import get_logger
 
@@ -133,11 +133,11 @@ class KnowledgeBase:
         reranker_model: str = "sentence-transformers/all-MiniLM-L6-v2",
         reranker_top_n: int = 10,
         # Query processing features
-        enable_query_processors: bool = False,
+        enable_query_processors: Optional[bool] = None,
         query_processor_config: Optional[Dict[str, Any]] = None,
         # Contextual retrieval features
-        enable_contextual_retrieval: bool = False,
-        contextual_model: str = "anthropic/claude-3-haiku-20240307",
+        enable_contextual_retrieval: Optional[bool] = None,
+        contextual_model: str = "openai/gpt-5-mini",
         contextual_batch_size: int = 10,
         # Metadata and enrichment
         default_metadata: Optional[Dict[str, Any]] = None,
@@ -147,6 +147,11 @@ class KnowledgeBase:
         icon_variant: str = "outline",
         icon_color: str = "blue",
         animation_type: str = "none",
+        # ML Processing configuration
+        enable_ml_processing: bool = False,
+        enable_layout_detection: bool = True,
+        enable_table_extraction: bool = True,
+        ml_confidence_threshold: float = 0.6,
         **kwargs
     ):
         """
@@ -212,6 +217,32 @@ class KnowledgeBase:
         self.retrieval_preset: Optional[str] = kwargs.get("retrieval_preset")
         self.default_title_alpha: Optional[float] = kwargs.get("default_title_alpha")
         self.default_field_alphas: Dict[str, float] = kwargs.get("default_field_alphas", {})
+
+        # Sensible defaults for multi-vector weighting
+        try:
+            mv_fields = set(self.multi_vector_fields or [])
+            # Default a small title weight if title/section_title present and not explicitly provided
+            if self.default_title_alpha is None and ("title" in mv_fields or "section_title" in mv_fields):
+                self.default_title_alpha = 0.1
+            # Default small weights for summary/description if present and not set
+            field_defaults: Dict[str, float] = {}
+            for candidate, w in [("summary", 0.05), ("description", 0.05)]:
+                if candidate in mv_fields and candidate not in self.default_field_alphas:
+                    field_defaults[candidate] = w
+            if field_defaults:
+                merged = {**field_defaults, **self.default_field_alphas}
+                # Normalize cap: keep total extra weight <= 0.3 (so body keeps majority)
+                total_extra = float(self.default_title_alpha or 0.0) + sum(merged.values())
+                cap = 0.3
+                if total_extra > cap and total_extra > 0:
+                    scale = cap / total_extra
+                    if self.default_title_alpha:
+                        self.default_title_alpha = float(self.default_title_alpha) * scale
+                    merged = {k: float(v) * scale for k, v in merged.items()}
+                self.default_field_alphas = merged
+        except Exception:
+            # Fail-safe: leave as-is on any error
+            pass
         
         # Advanced features (initialization time)
         self.enable_reranking = enable_reranking
@@ -219,18 +250,24 @@ class KnowledgeBase:
         self.reranker_model = reranker_model
         self.reranker_top_n = reranker_top_n
         
-        # Query processing features
-        self.enable_query_processors = enable_query_processors
+        # Query processing features - sensible default ON
+        self.enable_query_processors = True if enable_query_processors is None else enable_query_processors
         self.query_processor_config = query_processor_config or {}
         
-        # Contextual retrieval features
-        self.enable_contextual_retrieval = enable_contextual_retrieval
+        # Contextual retrieval features - sensible default ON
+        self.enable_contextual_retrieval = True if enable_contextual_retrieval is None else enable_contextual_retrieval
         self.contextual_model = contextual_model
         self.contextual_batch_size = contextual_batch_size
         # Metadata and enrichment
         self.default_metadata = default_metadata or {}
         self.per_file_metadata = per_file_metadata or {}
         self.enable_llm_enrichment = enable_llm_enrichment
+        
+        # ML processing configuration - store as instance attributes
+        self.enable_ml_processing = enable_ml_processing
+        self.enable_layout_detection = enable_layout_detection
+        self.enable_table_extraction = enable_table_extraction
+        self.ml_confidence_threshold = ml_confidence_threshold
         
         # Runtime state
         self._source = None
@@ -243,9 +280,8 @@ class KnowledgeBase:
         self._search_orchestrator = None
         self._initialized = False
         
-        # Cache configuration
+        # Cache configuration (path derived dynamically from current config)
         self.cache_dir = os.path.join("uploads", ".cache", "knowledge")
-        self.cache_path = os.path.join(self.cache_dir, self._get_config_hash())
         
         # Store source info for API compatibility
         self.source_info = {
@@ -295,6 +331,10 @@ class KnowledgeBase:
             hash_content += ":rewrite_enabled"
         return hashlib.md5(hash_content.encode()).hexdigest()
     
+    def _get_cache_path(self) -> str:
+        """Return the cache path for the current configuration."""
+        return os.path.join(self.cache_dir, self._get_config_hash())
+
     def _is_cache_valid(self) -> bool:
         """Checks if the cached index is up-to-date in a backend-agnostic way.
 
@@ -303,7 +343,8 @@ class KnowledgeBase:
         lightweight presence check only.
         """
         try:
-            return bool(self.vector_db.index_exists(self.cache_path))
+            cache_path = self._get_cache_path()
+            return bool(self.vector_db.index_exists(cache_path))
         except Exception:
             return False
     
@@ -359,14 +400,25 @@ class KnowledgeBase:
         except Exception:
             pass
         
-        # Create source with enhanced chunking
+        # Get ML processing parameters (with fallbacks for backward compatibility)
+        enable_ml_processing = getattr(self, 'enable_ml_processing', False)
+        enable_layout_detection = getattr(self, 'enable_layout_detection', True) 
+        enable_table_extraction = getattr(self, 'enable_table_extraction', True)
+        ml_confidence_threshold = getattr(self, 'ml_confidence_threshold', 0.6)
+        
+        # Create source with enhanced chunking and ML processing
         if self.source_type == "file":
             return FileKnowledgeSource(
                 paths=self.source_paths,
                 chunking_config=chunking_config,
                 enable_llm_enrichment=self.enable_llm_enrichment,
                 extra_metadata=self.default_metadata,
-                per_file_metadata=self.per_file_metadata
+                per_file_metadata=self.per_file_metadata,
+                # ML processing parameters
+                enable_ml_processing=enable_ml_processing,
+                enable_layout_detection=enable_layout_detection,
+                enable_table_extraction=enable_table_extraction,
+                ml_confidence_threshold=ml_confidence_threshold,
             )
         elif self.source_type == "pdf":
             return PdfKnowledgeSource(
@@ -374,7 +426,12 @@ class KnowledgeBase:
                 chunking_config=chunking_config,
                 enable_llm_enrichment=self.enable_llm_enrichment,
                 extra_metadata=self.default_metadata,
-                per_file_metadata=self.per_file_metadata
+                per_file_metadata=self.per_file_metadata,
+                # ML processing parameters
+                enable_ml_processing=enable_ml_processing,
+                enable_layout_detection=enable_layout_detection,
+                enable_table_extraction=enable_table_extraction,
+                ml_confidence_threshold=ml_confidence_threshold,
             )
         elif self.source_type == "docx":
             return DocxKnowledgeSource(
@@ -382,7 +439,42 @@ class KnowledgeBase:
                 chunking_config=chunking_config,
                 enable_llm_enrichment=self.enable_llm_enrichment,
                 extra_metadata=self.default_metadata,
-                per_file_metadata=self.per_file_metadata
+                per_file_metadata=self.per_file_metadata,
+                # ML processing parameters  
+                enable_ml_processing=enable_ml_processing,
+                enable_layout_detection=enable_layout_detection,
+                enable_table_extraction=enable_table_extraction,
+                ml_confidence_threshold=ml_confidence_threshold,
+            )
+        elif self.source_type == "powerpoint" or self.source_type == "pptx":
+            # NEW: PowerPoint support
+            from framework.knowledge.sources.pptx import PowerPointKnowledgeSource
+            return PowerPointKnowledgeSource(
+                paths=self.source_paths,
+                chunking_config=chunking_config,
+                enable_llm_enrichment=self.enable_llm_enrichment,
+                extra_metadata=self.default_metadata,
+                per_file_metadata=self.per_file_metadata,
+                # ML processing parameters
+                enable_ml_processing=enable_ml_processing,
+                enable_layout_detection=enable_layout_detection,
+                enable_table_extraction=enable_table_extraction,
+                ml_confidence_threshold=ml_confidence_threshold,
+            )
+        elif self.source_type == "excel" or self.source_type == "xlsx":
+            # NEW: Excel support
+            from framework.knowledge.sources.xlsx import ExcelKnowledgeSource
+            return ExcelKnowledgeSource(
+                paths=self.source_paths,
+                chunking_config=chunking_config,
+                enable_llm_enrichment=self.enable_llm_enrichment,
+                extra_metadata=self.default_metadata,
+                per_file_metadata=self.per_file_metadata,
+                # ML processing parameters
+                enable_ml_processing=enable_ml_processing,
+                enable_layout_detection=enable_layout_detection,
+                enable_table_extraction=enable_table_extraction,
+                ml_confidence_threshold=ml_confidence_threshold,
             )
         elif self.source_type == "url":
             return UrlKnowledgeSource(
@@ -390,7 +482,12 @@ class KnowledgeBase:
                 chunking_config=chunking_config,
                 enable_llm_enrichment=self.enable_llm_enrichment,
                 extra_metadata=self.default_metadata,
-                per_file_metadata=self.per_file_metadata
+                per_file_metadata=self.per_file_metadata,
+                # ML processing parameters
+                enable_ml_processing=enable_ml_processing,
+                enable_layout_detection=enable_layout_detection,
+                enable_table_extraction=enable_table_extraction,
+                ml_confidence_threshold=ml_confidence_threshold,
             )
         else:
             # Fallback to file source with legacy parameters for backward compatibility
@@ -444,8 +541,8 @@ class KnowledgeBase:
         """Get the query processing pipeline, creating if needed."""
         if self._query_pipeline is None and self.enable_query_processors:
             try:
-                # Create the modular query pipeline
-                self._query_pipeline = ModularQueryPipeline()
+                # Create the query pipeline
+                self._query_pipeline = QueryPipeline()
                 
                 # Add default processors based on configuration
                 config = self.query_processor_config
@@ -482,8 +579,8 @@ class KnowledgeBase:
                     batch_size=self.contextual_batch_size,
                     enable_prompt_caching=True
                 )
-                self._contextual_processor = ContextualProcessor(config)
-                logger.info(f"Initialized contextual processor with model: {self.contextual_model}")
+                self._contextual_processor = ContxtProcessor(config)
+                logger.info(f"Initialized contextual retrieval with model: {self.contextual_model}")
             except Exception as e:
                 logger.warning(f"Failed to initialize contextual processor: {e}")
         return self._contextual_processor
@@ -524,13 +621,25 @@ class KnowledgeBase:
         """
         Loads the vector DB from cache if valid, otherwise builds it from source.
         """
+        # Handle empty-source gracefully: initialize empty index and return
+        if not self.source_paths:
+            self._source = None
+            self._vector_db = self._create_vector_db()
+            logger.info(f"Knowledge base '{self.name}' has no source documents; initialized empty index.")
+            return
+
+        cache_path = self._get_cache_path()
         if self._is_cache_valid():
             logger.info(f"Loading knowledge base '{self.name}' from cache.")
-            await self.vector_db.load(self.cache_path)
+            await self.vector_db.load(cache_path)
         else:
             logger.info(f"Building knowledge base '{self.name}' from source...")
             docs_to_embed: List[BaseDocument] = []
             
+            # Ensure a fresh source and fresh vector DB on rebuild
+            self._source = self._create_source()
+            self._vector_db = self._create_vector_db()
+
             # Load documents from source
             source_loader = self.source.load()
             async for doc in source_loader:  # type: ignore
@@ -571,8 +680,34 @@ class KnowledgeBase:
                             continue
 
                 await self.vector_db.add_documents(final_docs, embeddings, title_embeddings=title_embeddings, additional_field_embeddings=additional_field_embeddings or None)
-                await self.vector_db.save(self.cache_path)
+                await self.vector_db.save(cache_path)
                 logger.info(f"Knowledge base '{self.name}' built and cached successfully.")
+            else:
+                # No documents: ensure empty index state and mark as ready
+                self._vector_db = self._create_vector_db()
+                logger.info(f"Knowledge base '{self.name}' has no source documents; initialized empty index.")
+
+    # --- Incremental update helpers ---
+    async def append_files(self, new_paths: List[str]) -> None:
+        if not new_paths:
+            return
+        self.source_paths.extend([p for p in new_paths if p not in self.source_paths])
+        # Force fresh source to pick up new files
+        self._source = self._create_source()
+        await self.build_or_load()
+
+    async def replace_files(self, replacement_paths: List[str]) -> None:
+        self.source_paths = list(replacement_paths or [])
+        self._source = self._create_source()
+        await self.build_or_load()
+
+    async def remove_files(self, remove_paths: List[str]) -> None:
+        if not remove_paths:
+            return
+        remove_set = set(remove_paths)
+        self.source_paths = [p for p in self.source_paths if p not in remove_set]
+        self._source = self._create_source() if self.source_paths else None
+        await self.build_or_load()
 
     async def _apply_contextual_processing(self, documents: List[BaseDocument]) -> List[BaseDocument]:
         """
@@ -1030,7 +1165,9 @@ class KnowledgeBase:
                 "initialized": self._initialized,
                 "last_updated": self.source_info.get("last_updated"),
                 "index_size_mb": 0.0,
-                "avg_chunk_size": 0
+                "avg_chunk_size": 0,
+                "created_at": None,
+                "updated_at": None
             }
             
             # Get document count from vector database if available
@@ -1074,6 +1211,37 @@ class KnowledgeBase:
             else:
                 stats["status"] = "not_initialized"
             
+            # Populate created_at/updated_at from filesystem when possible
+            try:
+                from pathlib import Path as _Path
+                kb_dir = _Path("uploads/knowledge_bases") / self.name
+                cache_dir = _Path(self.cache_dir)
+                candidates = []
+                if kb_dir.exists():
+                    candidates.append(kb_dir)
+                if cache_dir.exists():
+                    candidates.append(cache_dir)
+                created_ts = None
+                updated_ts = None
+                import datetime as _dt
+                for p in candidates:
+                    try:
+                        stat = p.stat()
+                        ctime = getattr(stat, 'st_ctime', None)
+                        mtime = getattr(stat, 'st_mtime', None)
+                        if ctime:
+                            dt = _dt.datetime.fromtimestamp(ctime, _dt.timezone.utc).isoformat()
+                            created_ts = created_ts or dt
+                        if mtime:
+                            dtm = _dt.datetime.fromtimestamp(mtime, _dt.timezone.utc).isoformat()
+                            updated_ts = updated_ts or dtm
+                    except Exception:
+                        continue
+                stats["created_at"] = created_ts or stats.get("last_updated")
+                stats["updated_at"] = updated_ts or stats.get("last_updated")
+            except Exception:
+                pass
+
             return stats
             
         except Exception as e:

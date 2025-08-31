@@ -1,0 +1,11 @@
+Product ID,Product Name,Category,Price,Stock Quantity,Supplier,Last Updated,Rating,Description
+WIDG-001,Ultra Widget Pro,Electronics,$299.99,45,TechCorp Inc,2024-01-15,4.8,"High-performance widget with advanced features"
+WIDG-002,Standard Widget,Electronics,$99.99,120,TechCorp Inc,2024-01-10,4.2,"Reliable everyday widget for general use"  
+HOME-001,Smart Home Hub,Home & Garden,$199.99,75,HomeTech LLC,2024-01-12,4.6,"Central control system for smart home devices"
+HOME-002,Garden Sensor Kit,Home & Garden,$79.99,200,GreenTech Co,2024-01-08,4.4,"Weather and soil monitoring for gardens"
+OFFC-001,Productivity Suite,Office Supplies,$149.99,60,WorkFlow Inc,2024-01-14,4.7,"Complete office productivity software package"
+OFFC-002,Ergonomic Desk Pad,Office Supplies,$29.99,300,ComfortCorp,2024-01-05,4.1,"Premium desk pad with wrist support"
+ELEC-001,Wireless Charger,Electronics,$49.99,150,PowerTech,2024-01-11,4.5,"Fast wireless charging for multiple devices"
+ELEC-002,Bluetooth Speaker,Electronics,$79.99,90,AudioMax,2024-01-13,4.3,"Portable speaker with premium sound quality"
+AUTO-001,Car Phone Mount,Automotive,$24.99,180,AutoGear,2024-01-09,4.0,"Secure smartphone mount for vehicles"
+AUTO-002,Dash Cam Pro,Automotive,$129.99,55,SafeDrive,2024-01-16,4.9,"High-definition dash camera with GPS"

@@ -242,6 +242,104 @@ def test_retrieval_filters_with_metadata_and_sql_on_faiss():
     assert del_resp.status_code in (200, 404)
 
 
+def test_manifest_persistence_after_remove(monkeypatch):
+    kb_name = _kb_name("kb_manifest")
+    files = {
+        'files': ('persist.txt', b'Persist test doc', 'text/plain')
+    }
+    data = {
+        'name': kb_name,
+        'description': 'persist test',
+        'vector_db_type': 'faiss',
+    }
+    create = client.post(
+        "/knowledge-bases",
+        files={'files': files['files']},
+        data=data,
+    )
+    assert create.status_code == 201, create.text
+
+    # Remove via JSON endpoint and ensure counts go to zero
+    rm = client.post(f"/knowledge-bases/{kb_name}/update-files-json", json={
+        'action': 'remove',
+        'remove_filenames': ['persist.txt'],
+    })
+    assert rm.status_code == 200, rm.text
+
+    after = client.get(f"/knowledge-bases/{kb_name}")
+    assert after.status_code == 200
+    meta = after.json()
+    assert meta.get('file_count') == 0
+    assert meta.get('chunk_count') == 0
+
+    # Simulate app restart by re-importing main app lifespan
+    # Here we call GET /knowledge-bases to force any lazy loading; if the manifest persisted,
+    # the KB should still exist with zero files
+    lst = client.get("/knowledge-bases")
+    assert lst.status_code == 200
+    kbs = lst.json()
+    names = {k.get('name') for k in kbs}
+    assert kb_name in names
+
+    # Cleanup
+    del_resp = client.delete(f"/knowledge-bases/{kb_name}")
+    assert del_resp.status_code in (200, 404)
+
+
+def test_json_append_and_replace_flow(tmp_path):
+    kb_name = _kb_name("kb_json_flow")
+    # Seed with one file via create
+    files = {
+        'files': ('seed.txt', b'Seed file', 'text/plain')
+    }
+    data = {
+        'name': kb_name,
+        'description': 'json flow',
+        'vector_db_type': 'faiss',
+    }
+    create = client.post(
+        "/knowledge-bases",
+        files={'files': files['files']},
+        data=data,
+    )
+    assert create.status_code == 201, create.text
+
+    # Create two files under uploads/knowledge_bases/{kb_name}
+    import os
+    from pathlib import Path
+    kb_dir = Path("uploads/knowledge_bases") / kb_name
+    kb_dir.mkdir(parents=True, exist_ok=True)
+    f1 = kb_dir / "append1.txt"
+    f1.write_text("Append one")
+    f2 = kb_dir / "append2.txt"
+    f2.write_text("Append two")
+
+    # Append using JSON
+    app_res = client.post(f"/knowledge-bases/{kb_name}/update-files-json", json={
+        'action': 'append',
+        'file_paths': [str(f1), str(f2)],
+    })
+    assert app_res.status_code == 200, app_res.text
+    meta = client.get(f"/knowledge-bases/{kb_name}").json()
+    assert meta.get('file_count') >= 3  # seed + 2 appended
+
+    # Create replacement file
+    f3 = kb_dir / "replace.txt"
+    f3.write_text("Replace content")
+
+    rep_res = client.post(f"/knowledge-bases/{kb_name}/update-files-json", json={
+        'action': 'replace',
+        'file_paths': [str(f3)],
+    })
+    assert rep_res.status_code == 200, rep_res.text
+    meta2 = client.get(f"/knowledge-bases/{kb_name}").json()
+    assert meta2.get('file_count') == 1
+
+    # Cleanup
+    del_resp = client.delete(f"/knowledge-bases/{kb_name}")
+    assert del_resp.status_code in (200, 404)
+
+
 @pytest.mark.skipif(not os.getenv('PG_DSN'), reason="PG_DSN not configured for pgvector tests")
 def test_retrieval_filters_on_pgvector_when_available():
     kb_name = _kb_name("kb_pgvector")

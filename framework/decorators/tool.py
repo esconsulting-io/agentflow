@@ -579,10 +579,13 @@ def _process_approval_config(require_approval: bool, tool_name: str) -> Optional
     # Import here to avoid circular imports
     from ..models.approval_models import ApprovalConfig
     
-    # Simple boolean configuration
+    # Create approval config with sensible defaults
     return ApprovalConfig(
         enabled=True,
-        timeout=300  # 5 minutes default
+        timeout_seconds=300,  # 5 minutes default
+        auto_approve_after_success=0,  # No auto-approval by default
+        escalate_on_timeout=False,
+        require_reason_on_denial=True
     )
 
 

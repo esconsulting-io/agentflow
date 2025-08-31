@@ -16,7 +16,7 @@ from framework.knowledge.search_models import (
 )
 from framework.knowledge.exceptions import SearchError, log_and_handle_error
 from framework.logging.enhanced_logger import get_logger
-from framework.knowledge.search_config import get_search_preset, SearchQuality, get_expanded_top_k
+from framework.knowledge.search_config import get_search_preset, SearchQuality, get_expanded_top_k, get_fusion_config
 
 logger = get_logger()
 
@@ -319,6 +319,20 @@ class SearchExecutor:
             except Exception as e:
                 logger.warning(f"DuckDB prefilter failed; falling back to standard path: {e}")
 
+        # Apply hybrid presets and multi-vector defaults when explicit params are absent
+        add = dict(request.additional_params or {})
+        if search_type.value == "hybrid":
+            # Only set when missing
+            if 'alpha' not in add:
+                add['alpha'] = get_fusion_config().default_alpha if hasattr(get_fusion_config(), 'default_alpha') else 0.5
+            if 'rrf_k' not in add:
+                add['rrf_k'] = get_fusion_config().default_rrf_k if hasattr(get_fusion_config(), 'default_rrf_k') else 60
+        # Multi-vector weights defaults from KB when not provided
+        if 'title_alpha' not in add and getattr(self.kb, 'default_title_alpha', None) is not None:
+            add['title_alpha'] = self.kb.default_title_alpha
+        if 'field_alphas' not in add and getattr(self.kb, 'default_field_alphas', None):
+            add['field_alphas'] = self.kb.default_field_alphas
+
         return await self.kb.vector_db.search(
             query_embedding=query_embedding,
             top_k=top_k,
@@ -328,14 +342,14 @@ class SearchExecutor:
             context_window=request.neighboring_chunks_count if request.enable_surrounding_chunks else 0,
             metadata_filters=enhanced_filters,
             filters_sql=filters_sql,
-            alpha=request.additional_params.get('alpha'),
-            rrf_k=request.additional_params.get('rrf_k'),
-            freshness_boost=request.additional_params.get('freshness_boost'),
-            freshness_half_life_days=request.additional_params.get('freshness_half_life_days'),
-            title_alpha=request.additional_params.get('title_alpha'),
-            query_title_embedding=request.additional_params.get('query_title_embedding'),
-            field_alphas=request.additional_params.get('field_alphas'),
-            query_field_embeddings=request.additional_params.get('query_field_embeddings')
+            alpha=add.get('alpha'),
+            rrf_k=add.get('rrf_k'),
+            freshness_boost=add.get('freshness_boost'),
+            freshness_half_life_days=add.get('freshness_half_life_days'),
+            title_alpha=add.get('title_alpha'),
+            query_title_embedding=add.get('query_title_embedding'),
+            field_alphas=add.get('field_alphas'),
+            query_field_embeddings=add.get('query_field_embeddings')
         )
 
 
@@ -387,8 +401,18 @@ class ResultProcessor:
                         self.kb._reranker = SentenceTransformerReranker(model_name=model_name)
                     except Exception as e:
                         logger.warning(f"Failed to initialize reranker dynamically: {e}")
-
-                documents = await self._apply_reranking(documents, processed_query.processed_query)
+                # Apply reranking with timeout guard
+                try:
+                    from framework.utils.timeout_utils import run_with_timeout
+                    async def rerank_wrapper():
+                        return await self._apply_reranking(documents, processed_query.processed_query)
+                    documents = await run_with_timeout(
+                        rerank_wrapper, 
+                        timeout=30, 
+                        timeout_type='knowledge_reranking'
+                    )
+                except Exception as e:
+                    logger.warning(f"Reranking timed out or failed; proceeding without rerank: {e}")
         except Exception as e:
             logger.warning(f"Reranking step failed: {e}")
         

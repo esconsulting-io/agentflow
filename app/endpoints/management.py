@@ -1008,12 +1008,12 @@ async def get_subagent_config(agent_id: str, subagent_id: str) -> SubAgentConfig
 
 class MCPExportOptions(BaseModel):
     include_tools: bool = True
-    selected_tool_names: list[str] | None = None
+    selected_tool_names: Optional[List[str]] = None
     include_kbs: bool = False
-    selected_kb_ids: list[str] | None = None
-    kb_backend: str | None = None  # 'faiss' | 'pgvector' | None
-    include_services: list[str] = []  # e.g., ['salesforce']
-    include_env_values: dict[str, str] | None = None  # optional, may contain API keys
+    selected_kb_ids: Optional[List[str]] = None
+    kb_backend: Optional[str] = None  # 'faiss' | 'pgvector' | None
+    include_services: List[str] = []  # e.g., ['salesforce']
+    include_env_values: Optional[Dict[str, str]] = None  # optional, may contain API keys
     runtime_mode: str = "standalone"  # 'standalone' (vendored) | 'package'
 
 

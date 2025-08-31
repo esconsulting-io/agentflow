@@ -1,6 +1,6 @@
-from .contextual_processor import ContextualProcessor, ContextualConfig
+from .contextual_processor import ContxtProcessor, ContextualConfig
 
 __all__ = [
-    "ContextualProcessor",
+    "ContxtProcessor",
     "ContextualConfig",
 ]

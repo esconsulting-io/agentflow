@@ -293,6 +293,22 @@ class HybridSearchMixin(MetadataFilterMixin):
 
             # Generic per-field FAISS indices blending
             if field_alphas:
+                # Guardrail: normalize alphas so total contribution <= 1 when combined with title_alpha
+                try:
+                    local_field_alphas = dict(field_alphas or {})
+                    ta = float(title_alpha) if title_alpha is not None else 0.0
+                    total = sum(float(v) for v in local_field_alphas.values()) + max(0.0, ta)
+                    if total > 1.0 and total > 0.0:
+                        scale = (1.0 - max(0.0, ta)) / max(1e-6, (total - max(0.0, ta)))
+                        logger.debug(f"Normalizing field alphas: total={total:.3f}, scale={scale:.3f}")
+                        for k in list(local_field_alphas.keys()):
+                            try:
+                                local_field_alphas[k] = max(0.0, float(local_field_alphas[k]) * scale)
+                            except Exception:
+                                local_field_alphas[k] = 0.0
+                    field_alphas = local_field_alphas
+                except Exception:
+                    pass
                 # FAISS per-field indices path
                 if hasattr(self, 'field_indices') and isinstance(self.field_indices, dict):
                     try:
@@ -315,10 +331,11 @@ class HybridSearchMixin(MetadataFilterMixin):
                                     doc = self.doc_map.get(int(fid)) if hasattr(self, 'doc_map') else None
                                     if doc is not None:
                                         field_scores[doc.id] = max(field_scores.get(doc.id, 0.0), distance_to_similarity(dist))
-                            # Apply blending for this field
+                            # Apply blending for this field with normalization guard
+                            af = max(0.0, min(1.0, float(alpha_field)))
                             for i, (doc, s) in enumerate(semantic_results):
                                 fs = field_scores.get(doc.id, 0.0)
-                                semantic_results[i] = (doc, (1.0 - alpha_field) * s + alpha_field * fs)
+                                semantic_results[i] = (doc, (1.0 - af) * s + af * fs)
                     except Exception:
                         pass
                 # PGVector per-field columns path via helper method
@@ -333,14 +350,35 @@ class HybridSearchMixin(MetadataFilterMixin):
                                 q_emb = query_embedding
                             # get_field_scores returns dict id->similarity
                             field_scores = await self.get_field_scores(field, q_emb, top_k * 2, metadata_filters, filters_sql)
+                            af = max(0.0, min(1.0, float(alpha_field)))
                             for i, (doc, s) in enumerate(semantic_results):
                                 fs = field_scores.get(doc.id, 0.0)
-                                semantic_results[i] = (doc, (1.0 - alpha_field) * s + alpha_field * fs)
+                                semantic_results[i] = (doc, (1.0 - af) * s + af * fs)
                     except Exception:
                         pass
             
             # Fuse results with runtime knobs
             results = self.fusion_strategy.fuse(semantic_results, keyword_results, alpha=alpha, rrf_k=rrf_k)
+            # Ensure metadata reflects source contributions
+            try:
+                enriched = []
+                sem_ids = {self._get_doc_id(d) for d, _ in semantic_results} if hasattr(self, '_get_doc_id') else {getattr(d, 'id', None) for d, _ in semantic_results}
+                kw_ids = {self._get_doc_id(d) for d, _ in keyword_results} if hasattr(self, '_get_doc_id') else {getattr(d, 'id', None) for d, _ in keyword_results}
+                for doc, score in results:
+                    srcs = []
+                    did = getattr(doc, 'id', None)
+                    if did in sem_ids:
+                        srcs.append('semantic')
+                    if did in kw_ids:
+                        srcs.append('keyword')
+                    md = getattr(doc, 'metadata', {}) or {}
+                    if hasattr(doc, 'metadata'):
+                        doc.metadata = md.model_copy() if hasattr(md, 'model_copy') else dict(md)
+                    doc.metadata.update({ 'source': 'both' if len(srcs) > 1 else (srcs[0] if srcs else md.get('source', 'unknown')) })
+                    enriched.append((doc, score))
+                results = enriched
+            except Exception:
+                pass
         
         # Apply context window expansion if requested
         if context_window > 0:

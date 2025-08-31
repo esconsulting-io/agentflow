@@ -7,7 +7,7 @@ from .base import BaseQueryProcessor, QueryProcessorResult, QueryProcessorError
 logger = get_logger()
 
 
-class ModularQueryPipeline:
+class QueryPipeline:
     """
     Pipeline for running multiple query processors in a modular, configurable way.
     
@@ -18,7 +18,7 @@ class ModularQueryPipeline:
     - Combine results from multiple processors
     
     Example:
-        pipeline = ModularQueryPipeline()
+        pipeline = QueryPipeline()
         pipeline.add_processor(MultiQueryProcessor())
         pipeline.add_processor(DecompositionProcessor())
         
@@ -36,7 +36,7 @@ class ModularQueryPipeline:
         self.max_parallel_processors = max_parallel_processors
         self._processor_names: Set[str] = set()
         
-        logger.info(f"Initialized ModularQueryPipeline with max_parallel={max_parallel_processors}")
+        logger.info(f"Initialized QueryPipeline with max_parallel={max_parallel_processors}")
     
     def add_processor(self, processor: BaseQueryProcessor) -> None:
         """
@@ -257,4 +257,4 @@ class ModularQueryPipeline:
     def __repr__(self) -> str:
         enabled_count = len(self.get_enabled_processors())
         total_count = len(self.processors)
-        return f"ModularQueryPipeline({enabled_count}/{total_count} enabled processors)"
+        return f"QueryPipeline({enabled_count}/{total_count} enabled processors)"

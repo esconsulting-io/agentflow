@@ -1808,6 +1808,13 @@ class Agent(Executable):
                         continue  # Another turn
                 
                 # Response is adequate or max reflection attempts reached
+                # Add reflection metadata to final response for frontend display
+                if reflection_result:
+                    if not hasattr(context.metadata, 'additional_data'):
+                        context.metadata.additional_data = {}
+                    context.metadata.additional_data['reflection_adequate'] = reflection_result.get("adequate", True)
+                    if not reflection_result.get("adequate", True):
+                        context.metadata.additional_data['reflection_reason'] = reflection_result.get("critique", "")
                 break
                 
             else:

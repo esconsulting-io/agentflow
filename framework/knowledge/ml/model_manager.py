@@ -51,6 +51,20 @@ class ModelManager:
     
     def is_available(self):
         """Check if ML models are available for use."""
+        # For lightweight approach, check if unstructured/pdfplumber are available
+        try:
+            import unstructured
+            return True
+        except ImportError:
+            pass
+        
+        try:
+            import pdfplumber
+            return True
+        except ImportError:
+            pass
+        
+        # Fallback to ONNX models if available
         return self.models_available and any(
             os.path.exists(os.path.join(self.model_dir, f"{model}.onnx"))
             for model in ["layout", "tsr"]
@@ -62,9 +76,24 @@ class ModelManager:
             "ml_available": self.models_available,
             "model_dir": self.model_dir,
             "available_models": [],
-            "cuda_available": self._cuda_is_available()
+            "cuda_available": self._cuda_is_available(),
+            "lightweight_libraries": {}
         }
         
+        # Check lightweight libraries
+        try:
+            import unstructured
+            info["lightweight_libraries"]["unstructured"] = True
+        except ImportError:
+            info["lightweight_libraries"]["unstructured"] = False
+        
+        try:
+            import pdfplumber
+            info["lightweight_libraries"]["pdfplumber"] = True
+        except ImportError:
+            info["lightweight_libraries"]["pdfplumber"] = False
+        
+        # Check ONNX models
         if os.path.exists(self.model_dir):
             for file in os.listdir(self.model_dir):
                 if file.endswith('.onnx'):

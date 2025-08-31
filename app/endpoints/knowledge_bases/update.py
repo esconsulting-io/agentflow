@@ -1,5 +1,5 @@
-from typing import Any, Dict, List
-from fastapi import HTTPException, Path  # type: ignore
+from typing import Any, Dict, List, Optional
+from fastapi import HTTPException, Path, UploadFile, File, Form, Body  # type: ignore
 
 from framework.knowledge.knowledge_base import KnowledgeBase
 from . import router, logger
@@ -43,9 +43,35 @@ async def update_knowledge_base(request: Dict[str, Any], id: str = Path(...)):
         if (th := request.get("similarity_threshold")) is not None:
             kb.similarity_threshold = th
             updated_fields.append("similarity_threshold")
+        if (cs := request.get("chunk_size")) is not None:
+            try:
+                kb.chunk_size = int(cs)
+                updated_fields.append("chunk_size")
+            except Exception:
+                pass
+        if (co := request.get("chunk_overlap")) is not None:
+            try:
+                kb.chunk_overlap = int(co)
+                updated_fields.append("chunk_overlap")
+            except Exception:
+                pass
 
         from datetime import datetime, timezone
         kb.source_info["last_updated"] = datetime.now(timezone.utc).isoformat()
+        try:
+            from framework.knowledge.registry_persistence import save_kb_manifest_entry
+            save_kb_manifest_entry(kb.name, {
+                "description": kb.description,
+                "group": kb.group,
+                "tags": kb.tags,
+                "vector_db_type": kb.vector_db_type,
+                "search_type": kb.search_type.value if hasattr(kb.search_type, 'value') else kb.search_type,
+                "chunk_size": kb.chunk_size,
+                "chunk_overlap": kb.chunk_overlap,
+                "files": kb.source_paths,
+            })
+        except Exception:
+            pass
 
         result = {
             "message": f"Knowledge base '{id}' updated successfully",
@@ -62,3 +88,182 @@ async def update_knowledge_base(request: Dict[str, Any], id: str = Path(...)):
         raise HTTPException(status_code=500, detail=f"Error updating knowledge base: {str(e)}")
 
 
+@router.post("/{id}/update-files")
+async def update_kb_files(
+    id: str = Path(...),
+    action: str = Form(...),  # append | replace | remove
+    files: Optional[List[UploadFile]] = File(None),
+    remove_filenames: Optional[str] = Form(None),  # JSON array of basenames
+):
+    try:
+        kb = KnowledgeBase.get(id)
+        if not kb:
+            raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
+
+        # Materialize uploads if provided
+        new_paths: List[str] = []
+        if files:
+            from framework.utils.file_utils import save_uploaded_files
+            saved = await save_uploaded_files(files, kb.name)
+            new_paths.extend(saved)
+
+        if action == "append":
+            await kb.append_files(new_paths)
+        elif action == "replace":
+            await kb.replace_files(new_paths)
+        elif action == "remove":
+            targets: List[str] = []
+            names: List[str] = []
+            if remove_filenames:
+                try:
+                    import json
+                    parsed = json.loads(remove_filenames)
+                    if isinstance(parsed, list):
+                        names = [str(n) for n in parsed]
+                    elif isinstance(parsed, str):
+                        names = [parsed]
+                except Exception:
+                    # Fallback: comma-separated
+                    names = [s.strip() for s in remove_filenames.split(',') if s.strip()]
+            # Map basenames to full paths in current kb
+            from pathlib import Path as _Path
+            existing = { _Path(p).name: p for p in kb.source_paths }
+            for n in names:
+                if n in existing:
+                    targets.append(existing[n])
+            if not targets:
+                raise HTTPException(status_code=400, detail="No matching files to remove for provided basenames.")
+            await kb.remove_files(targets)
+        else:
+            raise HTTPException(status_code=400, detail="Invalid action. Use append, replace, or remove.")
+
+        from datetime import datetime, timezone
+        kb.source_info["last_updated"] = datetime.now(timezone.utc).isoformat()
+        try:
+            from framework.knowledge.registry_persistence import save_kb_manifest_entry
+            save_kb_manifest_entry(kb.name, {
+                "description": kb.description,
+                "group": kb.group,
+                "tags": kb.tags,
+                "vector_db_type": kb.vector_db_type,
+                "search_type": kb.search_type.value if hasattr(kb.search_type, 'value') else kb.search_type,
+                "chunk_size": kb.chunk_size,
+                "chunk_overlap": kb.chunk_overlap,
+                "files": kb.source_paths,
+            })
+        except Exception:
+            pass
+        stats = kb.get_stats()
+        return {
+            "message": f"KB '{kb.name}' {action} completed",
+            "action": action,
+            "files": len(kb.source_paths),
+            "chunks": stats.get("total_chunks", 0),
+            "status": "completed",
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error updating files for KB '{id}': {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Error updating KB files: {str(e)}")
+
+
+@router.post("/{id}/update-files-json")
+async def update_kb_files_json(
+    request: Dict[str, Any] = Body(...),
+    id: str = Path(...),
+):
+    """JSON body variant for file updates.
+
+    Supported bodies:
+    - Remove:
+      { "action": "remove", "remove_filenames": ["file1.pdf", "file2.txt"] }
+    - Append:
+      { "action": "append", "file_paths": ["/abs/or/relative/path"] }
+    - Replace:
+      { "action": "replace", "file_paths": ["/abs/or/relative/path"] }
+    """
+    try:
+        kb = KnowledgeBase.get(id)
+        if not kb:
+            raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
+
+        action = str(request.get("action", "")).strip().lower()
+
+        if action == "remove":
+            names: List[str] = []
+            raw = request.get("remove_filenames")
+            if isinstance(raw, list):
+                names = [str(n) for n in raw]
+            elif isinstance(raw, str):
+                parts = [s.strip() for s in raw.split(',') if s.strip()]
+                names = parts if parts else [raw]
+
+            from pathlib import Path as _Path
+            existing = { _Path(p).name: p for p in kb.source_paths }
+            targets: List[str] = []
+            for n in names:
+                if n in existing:
+                    targets.append(existing[n])
+            if not targets:
+                raise HTTPException(status_code=400, detail="No matching files to remove for provided basenames.")
+            await kb.remove_files(targets)
+
+        elif action in ("append", "replace"):
+            paths_raw = request.get("file_paths")
+            if not isinstance(paths_raw, list) or not paths_raw:
+                raise HTTPException(status_code=400, detail="file_paths must be a non-empty array for append/replace.")
+
+            # Sanitize and validate paths; allow only paths under uploads/knowledge_bases or absolute within that tree
+            from pathlib import Path as _Path
+            sanitized: List[str] = []
+            kb_root = _Path("uploads/knowledge_bases")
+            for p in paths_raw:
+                sp = _Path(str(p)).expanduser()
+                if not sp.is_absolute():
+                    sp = kb_root / sp
+                try:
+                    sp = sp.resolve(strict=False)
+                except Exception:
+                    pass
+                if kb_root not in sp.parents and sp != kb_root:
+                    raise HTTPException(status_code=400, detail=f"Path not allowed: {sp}")
+                sanitized.append(str(sp))
+
+            if action == "append":
+                await kb.append_files(sanitized)
+            else:
+                await kb.replace_files(sanitized)
+        else:
+            raise HTTPException(status_code=400, detail="Invalid action. Use append, replace, or remove.")
+
+        from datetime import datetime, timezone
+        kb.source_info["last_updated"] = datetime.now(timezone.utc).isoformat()
+        try:
+            from framework.knowledge.registry_persistence import save_kb_manifest_entry
+            save_kb_manifest_entry(kb.name, {
+                "description": kb.description,
+                "group": kb.group,
+                "tags": kb.tags,
+                "vector_db_type": kb.vector_db_type,
+                "search_type": kb.search_type.value if hasattr(kb.search_type, 'value') else kb.search_type,
+                "chunk_size": kb.chunk_size,
+                "chunk_overlap": kb.chunk_overlap,
+                "files": kb.source_paths,
+            })
+        except Exception:
+            pass
+
+        stats = kb.get_stats()
+        return {
+            "message": f"KB '{kb.name}' {action} completed",
+            "action": action,
+            "files": len(kb.source_paths),
+            "chunks": stats.get("total_chunks", 0),
+            "status": "completed",
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error updating files (JSON) for KB '{id}': {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Error updating KB files: {str(e)}")

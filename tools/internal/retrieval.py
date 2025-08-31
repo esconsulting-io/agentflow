@@ -203,8 +203,28 @@ async def search_knowledge_bases(
                 kb_names_searched.append(kb_name)
         all_documents = fused_documents
         
-        # Early return if nothing
+        # Early return if nothing, include per-KB debug diagnostics
         if not all_documents:
+            kb_debug = []
+            try:
+                for kb in available_kbs:
+                    vdb = getattr(kb, 'vector_db', None)
+                    bm25 = bool(getattr(vdb, 'bm25_index', None)) if vdb else False
+                    bm25_docs = len(getattr(vdb, 'doc_content_map', {}) or {}) if vdb else 0
+                    faiss_total = 0
+                    try:
+                        idx = getattr(vdb, 'index', None)
+                        faiss_total = int(getattr(idx, 'ntotal', 0)) if idx is not None else 0
+                    except Exception:
+                        faiss_total = 0
+                    kb_debug.append({
+                        "kb_name": kb.name,
+                        "bm25_initialized": bm25,
+                        "bm25_docs": bm25_docs,
+                        "faiss_ntotal": faiss_total
+                    })
+            except Exception:
+                kb_debug = []
             return {
                 "results": [],
                 "total_results": 0,
@@ -227,7 +247,8 @@ async def search_knowledge_bases(
                         "neighboring_chunks_count": neighboring_chunks_count if enable_surrounding_chunks else 0
                     },
                     "processing_time_ms": round((time.time() - start_time) * 1000, 2),
-                    "knowledge_bases_searched": kb_names_searched
+                    "knowledge_bases_searched": kb_names_searched,
+                    "kb_debug": kb_debug
                 }
             }
         

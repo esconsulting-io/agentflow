@@ -886,83 +886,62 @@ class Tool(Executable):
     
     async def _handle_approval_requirement(self, validated_args: Dict[str, Any], context: ExecutionContext) -> None:
         """
-        Handle human approval requirement for tool execution.
+        Handle human approval requirement for tool execution using enhanced approval system.
         
         This method creates an approval request and waits for human response.
-        It supports bypass mechanisms for non-interactive environments.
+        Uses the new centralized bypass manager and enhanced error handling.
         
         Args:
             validated_args: Validated tool arguments
             context: Execution context
             
         Raises:
-            RuntimeError: If approval is denied or times out
+            ApprovalTimeoutError: If approval request times out
+            ApprovalDeniedError: If approval is denied
+            ApprovalError: For other approval-related errors
         """
         from ..services.approval_manager import get_approval_manager
-        from ..models.approval_models import ApprovalRequest, ApprovalContext
-        from ..models.executable import EventType
-        
-        # Create approval context
-        approval_context = ApprovalContext(
-            conversation_id=context.conversation_id,
-            user_id=getattr(context, 'user_id', None),
-            agent_name=getattr(context, 'agent_name', None),
-            session_id=getattr(context, 'session_id', None),
-            environment=getattr(context, 'environment', None),
-            risk_level=self._assess_risk_level(validated_args),
-            force_bypass=getattr(context, 'force_bypass', False),
-            bypass_interactive_check=getattr(context, 'bypass_interactive_check', False)
+        from ..models.approval_models import (
+            ApprovalRequest, RiskLevel, ApprovalTimeoutError, ApprovalDeniedError
         )
         
-        # Check if approval should be bypassed
-        if approval_context.should_bypass_approval():
-            logger.info(f"Bypassing approval for tool {self.name} due to context settings")
-            return
-        
-        # Create approval request
+        # Create enhanced approval request
         approval_request = ApprovalRequest(
             tool_id=self.id,
             tool_name=self.name,
             arguments=validated_args,
-            context={
-                "conversation_id": context.conversation_id,
-                "user_id": getattr(context, 'user_id', None),
-                "agent_name": getattr(context, 'agent_name', None),
-                "call_id": context.call_id,
-                "environment": getattr(context, 'environment', None)
-            },
-            timeout=self.approval_config.timeout,
+            description=self.description,
+            risk_level=self._assess_risk_level(validated_args),
             conversation_id=context.conversation_id,
-            call_id=context.call_id
+            user_id=getattr(context, 'user_id', None),
+            agent_name=getattr(context, 'agent_name', None),
+            call_id=context.call_id,
+            session_id=getattr(context, 'session_id', None),
+            timeout_seconds=self.approval_config.timeout_seconds,
+            allowed_approvers=self.approval_config.allowed_approvers,
+            require_reason=self.approval_config.require_reason_on_denial
         )
         
-        # Get approval manager
+        # Get approval manager and request approval
         approval_manager = get_approval_manager()
         
-        # Request approval and wait for response
         logger.info(f"Requesting approval for tool {self.name} with arguments: {validated_args}")
         
-        response = await approval_manager.request_approval(approval_request, approval_context)
-        
-        # Handle the response
-        if response.status == "approved":
-            logger.info(f"Tool {self.name} execution approved by {response.approver}")
-        elif response.status == "bypassed":
-            logger.info(f"Tool {self.name} execution bypassed")
-        elif response.status == "denied":
-            error_msg = f"Tool {self.name} execution denied by {response.approver}"
-            logger.warning(error_msg)
-            raise RuntimeError(error_msg)
-        elif response.status == "timeout":
-            error_msg = f"Tool {self.name} approval request timed out after {self.approval_config.timeout} seconds"
-            logger.warning(error_msg)
-            raise RuntimeError(error_msg)
-        else:
-            error_msg = f"Tool {self.name} received unexpected approval response: {response.status}"
-            logger.error(error_msg)
-            raise RuntimeError(error_msg)
+        try:
+            response = await approval_manager.request_approval(approval_request, self.approval_config)
+            
+            # Handle successful approval or bypass
+            if response.auto_approved:
+                logger.info(f"Tool {self.name} auto-approved based on success history")
+            else:
+                logger.info(f"Tool {self.name} execution approved by {response.approver}")
+                
+        except (ApprovalTimeoutError, ApprovalDeniedError) as e:
+            # Re-raise specific approval errors as-is (they have better error messages)
+            logger.warning(f"Approval failed for tool {self.name}: {e}")
+            raise RuntimeError(str(e)) from e
     
-    def _assess_risk_level(self, validated_args: Dict[str, Any]) -> str:
+    def _assess_risk_level(self, validated_args: Dict[str, Any]) -> 'RiskLevel':
         """
         Assess the risk level of tool execution based on arguments.
         
@@ -973,24 +952,32 @@ class Tool(Executable):
             validated_args: Tool arguments
             
         Returns:
-            Risk level: "low", "medium", or "high"
+            Risk level as RiskLevel enum
         """
-        # Basic risk assessment
-        high_risk_keywords = ["delete", "remove", "drop", "destroy", "kill", "terminate"]
-        medium_risk_keywords = ["update", "modify", "change", "alter", "send", "post", "put"]
+        from ..models.approval_models import RiskLevel
         
-        # Check tool name and arguments for risk keywords
-        tool_text = f"{self.name} {self.description} {json.dumps(validated_args)}".lower()
+        # Enhanced risk assessment
+        high_risk_keywords = [
+            "delete", "remove", "drop", "destroy", "kill", "terminate", "truncate",
+            "admin", "root", "sudo", "production", "deploy", "execute", "exec"
+        ]
+        medium_risk_keywords = [
+            "update", "modify", "change", "alter", "send", "post", "put", 
+            "write", "save", "upload", "download", "api", "request", "file"
+        ]
+        
+        # Check tool name, description, and arguments for risk keywords
+        tool_text = f"{self.name} {self.description or ''} {json.dumps(validated_args)}".lower()
         
         for keyword in high_risk_keywords:
             if keyword in tool_text:
-                return "high"
+                return RiskLevel.HIGH
         
         for keyword in medium_risk_keywords:
             if keyword in tool_text:
-                return "medium"
+                return RiskLevel.MEDIUM
         
-        return "low"
+        return RiskLevel.LOW
     
     def requires_approval(self) -> bool:
         """Check if this tool requires approval."""

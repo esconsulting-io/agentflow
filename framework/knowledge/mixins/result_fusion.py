@@ -178,6 +178,7 @@ class WeightedScoreFusion(ResultFusionStrategy):
         fusion_config = get_fusion_config("weighted_fusion")
         self.semantic_weight = semantic_weight or fusion_config.semantic_weight
         self.keyword_weight = keyword_weight or fusion_config.keyword_weight
+        self.keyword_weight = keyword_weight or fusion_config.keyword_weight
     
     def fuse(self, 
              semantic_results: List[Tuple[Document, float]], 
@@ -193,9 +194,12 @@ class WeightedScoreFusion(ResultFusionStrategy):
         Returns:
             Fused results sorted by weighted score
         """
-        # Normalize scores to 0-1 range
-        semantic_scores = self._normalize_scores([score for _, score in semantic_results])
-        keyword_scores = self._normalize_scores([score for _, score in keyword_results])
+        # Inputs should already be 0..1 normalized by upstream steps:
+        # - Semantic: distance_to_similarity/SQL normalization
+        # - Keyword: normalize_bm25_score
+        # We only clamp to [0,1] to guard against edge cases.
+        semantic_scores = self._clamp_scores([score for _, score in semantic_results])
+        keyword_scores = self._clamp_scores([score for _, score in keyword_results])
         
         # Create document maps
         semantic_doc_map = {self._get_doc_id(doc): (doc, norm_score) 
@@ -216,7 +220,7 @@ class WeightedScoreFusion(ResultFusionStrategy):
             
             # Calculate weighted score
             final_score = (self.semantic_weight * semantic_score + 
-                          self.keyword_weight * keyword_score)
+                           self.keyword_weight * keyword_score)
             
             # Enhance metadata
             if hasattr(doc, 'metadata'):
@@ -237,18 +241,20 @@ class WeightedScoreFusion(ResultFusionStrategy):
         
         return fused_results
     
-    def _normalize_scores(self, scores: List[float]) -> List[float]:
-        """Normalize scores to 0-1 range."""
-        if not scores:
-            return []
-        
-        min_score = min(scores)
-        max_score = max(scores)
-        
-        if max_score == min_score:
-            return [1.0] * len(scores)
-        
-        return [(score - min_score) / (max_score - min_score) for score in scores]
+    def _clamp_scores(self, scores: List[float]) -> List[float]:
+        """Clamp scores to 0..1, assuming upstream normalization already applied."""
+        clamped: List[float] = []
+        for s in scores:
+            try:
+                v = float(s)
+            except Exception:
+                v = 0.0
+            if v < 0.0:
+                v = 0.0
+            elif v > 1.0:
+                v = 1.0
+            clamped.append(v)
+        return clamped
     
     def _get_doc_id(self, doc: Document) -> str:
         """Extract document ID for deduplication."""

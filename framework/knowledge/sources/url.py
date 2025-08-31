@@ -23,6 +23,11 @@ class UrlKnowledgeSource(BaseKnowledgeSource):
         enable_llm_enrichment: bool = False,
         extra_metadata: Optional[dict] = None,
         per_file_metadata: Optional[dict] = None,
+        # NEW: ML processing parameters
+        enable_ml_processing: bool = False,
+        enable_layout_detection: bool = True,
+        enable_table_extraction: bool = False,  # URLs typically don't need table extraction
+        ml_confidence_threshold: float = 0.6,
     ):
         self.urls = urls
         self.enable_llm_enrichment = enable_llm_enrichment

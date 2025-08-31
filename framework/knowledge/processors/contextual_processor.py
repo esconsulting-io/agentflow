@@ -24,13 +24,13 @@ class ContextualConfig:
     """Configuration for contextual processing."""
     model: str = "anthropic/claude-3-haiku-20240307"  # Cost-effective model
     enable_prompt_caching: bool = True
-    max_context_tokens: int = 100
+    max_context_tokens: int = 8000
     max_retries: int = 3
     batch_size: int = 10
     temperature: float = 0.0
 
 
-class ContextualProcessor:
+class ContxtProcessor:
     """
     Processor that adds contextual information to document chunks using LLM.
     
@@ -66,7 +66,7 @@ Please give a short succinct context to situate this chunk within the overall do
         self._llm_service: Optional[LLMService] = None
         self._document_cache: Dict[str, str] = {}  # Simple in-memory cache
         
-        logger.info(f"ContextualProcessor initialized with model: {self.config.model}")
+        logger.info(f"ContxtProcessor initialized with model: {self.config.model}")
 
     @property
     def llm_service(self) -> LLMService:
@@ -161,13 +161,29 @@ Please give a short succinct context to situate this chunk within the overall do
         """Generate contextual information for a single chunk."""
         try:
             # Create the prompt for context generation
+            # If content is too long for the target model, summarize first
+            max_tokens = self.config.max_context_tokens
+            doc_text = document_content
+            if isinstance(doc_text, str) and len(doc_text) > max_tokens * 4:
+                try:
+                    summary_prompt = "Summarize the following document succinctly (<=" + str(max_tokens) + " tokens):\n\n" + document_content
+                    summary_resp = await self.llm_service.create_chat_completion(
+                        messages=[{"role":"user","content":summary_prompt}],
+                        model=self.config.model,
+                        temperature=0.2,
+                        stream=False
+                    )
+                    if hasattr(summary_resp, 'choices') and summary_resp.choices:
+                        doc_text = summary_resp.choices[0].message.content.strip()
+                except Exception as _sum_err:
+                    logger.warning(f"Context summarization fallback failed: {_sum_err}")
             messages = [
                 {
                     "role": "user",
                     "content": [
                         {
                             "type": "text",
-                            "text": self.DOCUMENT_CONTEXT_PROMPT.format(doc_content=document_content)
+                            "text": self.DOCUMENT_CONTEXT_PROMPT.format(doc_content=doc_text)
                         },
                         {
                             "type": "text", 
@@ -198,16 +214,21 @@ Please give a short succinct context to situate this chunk within the overall do
                     contextualized_content = f"{context}\n\n{chunk.content}"
                     
                     # Create new document with contextual information
+                    # Handle pydantic v2 DocumentMetadata immutability by copying safely
+                    try:
+                        base_md = chunk.metadata.model_dump() if hasattr(chunk.metadata, 'model_dump') else dict(chunk.metadata)
+                    except Exception:
+                        base_md = dict(getattr(chunk, 'metadata', {}) or {})
+                    base_md.update({
+                        "original_content": chunk.content,
+                        "context": context,
+                        "is_contextualized": True,
+                        "processing_model": self.config.model
+                    })
                     contextualized_chunk = Document(
                         id=chunk.id,
                         content=contextualized_content,
-                        metadata={
-                            **chunk.metadata,
-                            "original_content": chunk.content,
-                            "context": context,
-                            "is_contextualized": True,
-                            "processing_model": self.config.model
-                        }
+                        metadata=base_md
                     )
                     
                     return contextualized_chunk
@@ -220,9 +241,13 @@ Please give a short succinct context to situate this chunk within the overall do
 
         except Exception as e:
             logger.error(f"Failed to generate context for chunk: {str(e)}")
-            # Return original chunk with metadata indicating failure
-            chunk.metadata["contextualization_failed"] = True
-            return chunk
+            # Return original chunk with metadata indicating failure (without mutating in-place)
+            try:
+                md = chunk.metadata.model_dump() if hasattr(chunk.metadata, 'model_dump') else dict(chunk.metadata)
+            except Exception:
+                md = dict(getattr(chunk, 'metadata', {}) or {})
+            md["contextualization_failed"] = True
+            return Document(id=chunk.id, content=chunk.content, metadata=md)
 
     async def process_single_chunk(
         self,

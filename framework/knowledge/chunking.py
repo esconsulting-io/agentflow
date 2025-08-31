@@ -643,16 +643,25 @@ class JsonChunker(BaseChunker):
 class MarkdownChunker(BaseChunker):
     """Chunker for Markdown documents."""
     def chunk_text(self, text: str, metadata: Optional[Dict[str, Any]] = None) -> List[EnhancedDocument]:
-        splitter = MarkdownHeaderTextSplitter(headers_to_split_on=[("#", "Header 1"), ("##", "Header 2")])
+        splitter = MarkdownHeaderTextSplitter(headers_to_split_on=[("#", "Header 1"), ("##", "Header 2"), ("###", "Header 3")])
         chunks = splitter.split_text(text)
         
         enhanced_docs = []
         for i, chunk in enumerate(chunks):
             quality_metrics = self._calculate_quality_metrics(chunk.page_content)
+            # Preserve section metadata (header hierarchy)
+            md = {'chunk_strategy': 'markdown', **chunk.metadata}
+            # Extract section_title from header metadata for multi-vector use
+            if 'Header 1' in chunk.metadata:
+                md['section_title'] = chunk.metadata['Header 1']
+            elif 'Header 2' in chunk.metadata:
+                md['section_title'] = chunk.metadata['Header 2']
+            elif 'Header 3' in chunk.metadata:
+                md['section_title'] = chunk.metadata['Header 3']
             enhanced_docs.append(EnhancedDocument(
                 id=f"{(metadata or {}).get('source_file', 'unknown')}_{i}",
                 content=chunk.page_content,
-                metadata={'chunk_strategy': 'markdown', **chunk.metadata},
+                metadata=md,
                 quality_metrics=quality_metrics
             ))
         return enhanced_docs
@@ -660,16 +669,25 @@ class MarkdownChunker(BaseChunker):
 class HtmlChunker(BaseChunker):
     """Chunker for HTML documents."""
     def chunk_text(self, text: str, metadata: Optional[Dict[str, Any]] = None) -> List[EnhancedDocument]:
-        splitter = HTMLHeaderTextSplitter(headers_to_split_on=[("h1", "Header 1"), ("h2", "Header 2")])
+        splitter = HTMLHeaderTextSplitter(headers_to_split_on=[("h1", "Header 1"), ("h2", "Header 2"), ("h3", "Header 3")])
         chunks = splitter.split_text(text)
         
         enhanced_docs = []
         for i, chunk in enumerate(chunks):
             quality_metrics = self._calculate_quality_metrics(chunk.page_content)
+            # Preserve section metadata
+            md = {'chunk_strategy': 'html', **chunk.metadata}
+            # Extract section_title from header metadata for multi-vector use
+            if 'Header 1' in chunk.metadata:
+                md['section_title'] = chunk.metadata['Header 1']
+            elif 'Header 2' in chunk.metadata:
+                md['section_title'] = chunk.metadata['Header 2']
+            elif 'Header 3' in chunk.metadata:
+                md['section_title'] = chunk.metadata['Header 3']
             enhanced_docs.append(EnhancedDocument(
                 id=f"{(metadata or {}).get('source_file', 'unknown')}_{i}",
                 content=chunk.page_content,
-                metadata={'chunk_strategy': 'html', **chunk.metadata},
+                metadata=md,
                 quality_metrics=quality_metrics
             ))
         return enhanced_docs

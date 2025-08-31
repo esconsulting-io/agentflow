@@ -28,9 +28,9 @@ class FastCoreTestRunner:
             ('test_file_attachments.py', 'File Attachments', 'medium'),
             ('test_cancellation_core.py', 'Cancellation Core', 'slow'),
             ('test_vision_functionality.py', 'Vision Functionality', 'slow'),
-            ('test_knowledge_base_fundamentals.py', 'Knowledge Base Fundamentals', 'slow'),
+            ('knowledge_base_fundamentals_test.py', 'Knowledge Base Fundamentals', 'slow'),
             ('test_search_features.py', 'Search Features', 'slow'),
-            ('test_multi_kb_search.py', 'Multi-KB Search', 'slow'),
+            ('test_multi_kb_retrieval.py', 'Multi-KB Retrieval', 'slow'),
             ('test_multi_kb_retrieval.py', 'Multi-KB Retrieval', 'slow'),
         ]
         

@@ -115,11 +115,12 @@ except ImportError:
 # Get the enhanced logger
 logger = get_logger()
 
-# Enable LiteLLM debug logging to capture provider-level issues (e.g., X.ai Grok streaming)
+# Enable LiteLLM debug logging only when explicitly requested
 try:
-    import litellm  # type: ignore
-    litellm._turn_on_debug()
-    logger.info("LiteLLM debug enabled")
+    if os.getenv("LITELLM_DEBUG", "0") == "1":
+        import litellm  # type: ignore
+        litellm._turn_on_debug()
+        logger.info("LiteLLM debug enabled")
 except Exception as _litellm_debug_err:
     logger.warning(f"Could not enable LiteLLM debug: {_litellm_debug_err}")
 
@@ -357,7 +358,49 @@ async def lifespan(app: FastAPI):
             logger.info(f"Knowledge base loading completed: {kb_success_count} loaded successfully")
             
     else:
-        logger.info("⚠️  No knowledge bases configured - knowledge search capabilities will be disabled")
+        logger.info("⚠️  No knowledge bases configured. Attempting auto-discovery from uploads/knowledge_bases and manifest...")
+        # Auto-discover previously uploaded KBs and register them
+        try:
+            from pathlib import Path as _Path
+            from framework.knowledge.registry_persistence import load_kb_manifest
+            kb_root = _Path("uploads/knowledge_bases")
+            manifest = load_kb_manifest()
+            if kb_root.exists():
+                discovered = 0
+                for kb_dir in kb_root.iterdir():
+                    try:
+                        if not kb_dir.is_dir():
+                            continue
+                        kb_name = kb_dir.name
+                        # Collect files
+                        source_paths = []
+                        for p in kb_dir.rglob('*'):
+                            if p.is_file():
+                                source_paths.append(str(p))
+                        if not source_paths and kb_name in manifest:
+                            source_paths = manifest[kb_name].get("files", [])
+                        if not source_paths:
+                            continue
+                        kb = KnowledgeBase(
+                            name=kb_name,
+                            description=(manifest.get(kb_name, {}).get("description") or f"Auto-discovered KB '{kb_name}'"),
+                            source_paths=source_paths,
+                            search_type=manifest.get(kb_name, {}).get("search_type", "semantic"),
+                            vector_db_type=manifest.get(kb_name, {}).get("vector_db_type", "faiss"),
+                            chunk_size=int(manifest.get(kb_name, {}).get("chunk_size", 500)),
+                            chunk_overlap=int(manifest.get(kb_name, {}).get("chunk_overlap", 50)),
+                        )
+                        await KnowledgeBase.register(kb, auto_initialize=True)
+                        discovered += 1
+                        logger.info(f"Auto-registered KB '{kb_name}' with {len(source_paths)} files")
+                    except Exception as _kb_err:
+                        logger.warning(f"Failed to auto-register KB at '{kb_dir}': {_kb_err}")
+                if discovered == 0:
+                    logger.info("No KBs discovered on disk.")
+            else:
+                logger.info("No uploads/knowledge_bases directory found for auto-discovery.")
+        except Exception as _auto_err:
+            logger.warning(f"KB auto-discovery failed: {_auto_err}")
     
     logger.info("Application startup complete.")
     

@@ -233,14 +233,14 @@ async def example_cost_analysis():
     print("💰 Contextual Retrieval Cost Analysis")
     print("=" * 60)
     
-    from framework.knowledge.processors import ContextualProcessor, ContextualConfig
+    from framework.knowledge.processors import ContxtProcessor, ContextualConfig
     
     # Create processor for cost analysis
     config = ContextualConfig(
         model="anthropic/claude-3-haiku-20240307",
         enable_prompt_caching=True
     )
-    processor = ContextualProcessor(config)
+    processor = ContxtProcessor(config)
     
     # Estimate costs for different scenarios
     scenarios = [

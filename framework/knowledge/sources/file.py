@@ -3,6 +3,7 @@ import os
 import uuid
 import logging
 from typing import List, AsyncGenerator, Optional
+from pathlib import Path
 from framework.knowledge.base import BaseKnowledgeSource, Document
 from framework.knowledge.chunking import DocumentSplitter, ChunkingConfig, get_document_type_config
 from framework.knowledge.utils import get_document_type_from_extension
@@ -23,11 +24,37 @@ class FileKnowledgeSource(BaseKnowledgeSource):
         enable_llm_enrichment: bool = False,
         extra_metadata: Optional[dict] = None,
         per_file_metadata: Optional[dict] = None,
+        # NEW: ML processing parameters
+        enable_ml_processing: bool = False,
+        enable_layout_detection: bool = True,
+        enable_table_extraction: bool = True,
+        ml_confidence_threshold: float = 0.5,
     ):
         self.paths = paths
         self.enable_llm_enrichment = enable_llm_enrichment
         self.extra_metadata = extra_metadata or {}
         self.per_file_metadata = per_file_metadata or {}
+        
+        # ML processing configuration
+        self.enable_ml_processing = enable_ml_processing
+        self.enable_layout_detection = enable_layout_detection
+        self.enable_table_extraction = enable_table_extraction
+        self.ml_confidence_threshold = ml_confidence_threshold
+        
+        # Initialize ML processor if needed
+        self.ml_processor = None
+        if self.enable_ml_processing:
+            try:
+                from ..processors.universal_ml_processor import UniversalMLProcessor
+                self.ml_processor = UniversalMLProcessor()
+                if self.ml_processor.is_available():
+                    logger.info("✅ ML processing enabled for FileKnowledgeSource")
+                else:
+                    logger.warning("⚠️ ML processing requested but not available")
+                    self.enable_ml_processing = False
+            except ImportError as e:
+                logger.warning(f"⚠️ Could not initialize ML processor: {e}")
+                self.enable_ml_processing = False
         
         # Use provided config or create default
         if chunking_config:
@@ -85,6 +112,30 @@ class FileKnowledgeSource(BaseKnowledgeSource):
                 except Exception:
                     pass
 
+                # ENHANCED: Apply ML processing if enabled
+                ml_results = {}
+                if self.enable_ml_processing and self.ml_processor:
+                    try:
+                        ml_results = await self.ml_processor.process_document(
+                            file_path,
+                            enable_layout_detection=self.enable_layout_detection,
+                            enable_table_extraction=self.enable_table_extraction,
+                            confidence_threshold=self.ml_confidence_threshold
+                        )
+                        
+                        # Enhance content with ML results
+                        if ml_results.get('tables') or ml_results.get('layout_elements'):
+                            enhanced_content, ml_metadata = await self.ml_processor.enhance_document_content(
+                                content, file_path, ml_results
+                            )
+                            content = enhanced_content
+                            chunking_metadata.update(ml_metadata)
+                            logger.debug(f"ML processing enhanced {file_path}: "
+                                       f"{len(ml_results.get('tables', []))} tables, "
+                                       f"{len(ml_results.get('layout_elements', []))} elements")
+                    except Exception as e:
+                        logger.warning(f"ML processing failed for {file_path}: {e}")
+
                 # Split content into enhanced chunks with rich metadata
                 enhanced_chunks = await self.chunker.chunk_text_with_metadata(
                     content,
@@ -104,6 +155,10 @@ class FileKnowledgeSource(BaseKnowledgeSource):
                             "chunking_strategy": self.chunking_config.strategy.value,
                             "token_count": enhanced_doc.quality_metrics.token_count if enhanced_doc.quality_metrics else None,
                             "character_count": enhanced_doc.quality_metrics.character_count if enhanced_doc.quality_metrics else None,
+                            # ML processing results
+                            "ml_processing_applied": self.enable_ml_processing,
+                            "ml_tables_extracted": len(ml_results.get('tables', [])) if ml_results else 0,
+                            "ml_elements_extracted": len(ml_results.get('layout_elements', [])) if ml_results else 0,
                         }
                     )
                     

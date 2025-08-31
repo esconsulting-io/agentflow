@@ -40,9 +40,18 @@ logger = get_logger()
 MAX_FILE_SIZE = 100 * 1024 * 1024  # 100MB per file
 MAX_TOTAL_SIZE = 500 * 1024 * 1024  # 500MB total per KB
 SUPPORTED_FILE_TYPES = {
-    '.txt', '.md', '.pdf', '.docx', '.doc', 
-    '.html', '.htm', '.rtf', '.csv', '.json',
-    '.jpg', '.jpeg', '.png', '.webp'  # Image files with vision analysis support
+    # Text formats
+    '.txt', '.md', '.markdown', '.rtf',
+    # Office documents
+    '.pdf', '.docx', '.doc', '.pptx', '.ppt', '.xlsx', '.xls',
+    # Web content
+    '.html', '.htm', '.xml',
+    # Data formats  
+    '.csv', '.tsv', '.json',
+    # Other formats
+    '.epub', '.msg', '.eml',
+    # Image files with vision analysis support
+    '.jpg', '.jpeg', '.png', '.webp'
 }
 
 
@@ -234,11 +243,15 @@ def determine_source_type(file_paths: List[str]) -> str:
     """Determine the appropriate source type based on file extensions."""
     extensions = [Path(path).suffix.lower() for path in file_paths]
     
-    # Priority: PDF > DOCX > generic file
+    # Priority: PDF > Office documents > generic file
     if any(ext == '.pdf' for ext in extensions):
         return "pdf"
     elif any(ext in ['.docx', '.doc'] for ext in extensions):
         return "docx"
+    elif any(ext in ['.pptx', '.ppt'] for ext in extensions):
+        return "powerpoint"
+    elif any(ext in ['.xlsx', '.xls'] for ext in extensions):
+        return "excel"
     else:
         return "file"
 

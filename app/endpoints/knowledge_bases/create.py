@@ -41,6 +41,13 @@ async def create_knowledge_base(
     multi_vector_fields: Optional[str] = Form(None),
     default_title_alpha: Optional[float] = Form(None),
     default_field_alphas: Optional[str] = Form(None),
+    enable_reranking: bool = Form(False),
+    reranker_model: Optional[str] = Form(None),
+    # NEW: ML Processing Parameters
+    enable_ml_processing: bool = Form(False),
+    enable_layout_detection: bool = Form(True),
+    enable_table_extraction: bool = Form(True),
+    ml_confidence_threshold: float = Form(0.6),
 ):
     try:
         if KnowledgeBase.get(name):
@@ -139,6 +146,61 @@ async def create_knowledge_base(
         tags_list = [tag.strip() for tag in tags.split(",") if tag.strip()] if tags else []
         source_type = determine_source_type(saved_files)
 
+        # --- Adaptive defaults for chunking when client omitted explicit tuning ---
+        try:
+            # Only override if caller left defaults in place (aligns with UI heuristic behavior)
+            if chunking_strategy in (None, "",) and int(chunk_size or 0) == 500 and int(chunk_overlap or 0) == 50:
+                import os as _os
+                from pathlib import Path as _Path
+                ext_counts: Dict[str, int] = {}
+                total_size = 0
+                for p in saved_files:
+                    try:
+                        total_size += int(_os.path.getsize(p) or 0)
+                    except Exception:
+                        pass
+                    try:
+                        ext = _Path(p).suffix.lower().lstrip('.')
+                        if ext:
+                            ext_counts[ext] = ext_counts.get(ext, 0) + 1
+                    except Exception:
+                        pass
+
+                predominant_ext = ''
+                if ext_counts:
+                    predominant_ext = max(ext_counts.items(), key=lambda kv: kv[1])[0]
+
+                # Heuristic mapping (mirrors UI)
+                rec_strategy = 'recursive'
+                rec_size = 1000
+                rec_overlap = 200
+                if predominant_ext in ('md',):
+                    rec_strategy, rec_size, rec_overlap = 'markdown', 800, 100
+                elif predominant_ext in ('html', 'htm'):
+                    rec_strategy, rec_size, rec_overlap = 'html', 1200, 150
+                elif predominant_ext in ('json',):
+                    rec_strategy, rec_size, rec_overlap = 'json', 800, 50
+                elif predominant_ext in ('csv',):
+                    rec_strategy, rec_size, rec_overlap = 'character', 600, 50
+                elif predominant_ext in ('pdf', 'doc', 'docx', 'rtf'):
+                    rec_strategy, rec_size, rec_overlap = 'recursive', 1400, 175
+                else:
+                    rec_strategy, rec_size, rec_overlap = 'recursive', 1000, 200
+
+                size_mb = total_size / (1024 * 1024) if total_size else 0
+                if size_mb > 50:
+                    # Larger corpora: increase size to reduce chunk count moderately
+                    rec_size = min(2000, max(rec_size, 1500))
+                    rec_overlap = max(150, rec_overlap)
+
+                # Apply overrides
+                chunking_strategy = rec_strategy
+                chunk_size = int(rec_size)
+                chunk_overlap = int(rec_overlap)
+        except Exception:
+            # Best-effort; fall back to provided defaults on any error
+            pass
+
         default_metadata: Optional[Dict[str, Any]] = None
         per_file_meta: Optional[Dict[str, Dict[str, Any]]] = None
         fields_list: Optional[List[str]] = None
@@ -235,9 +297,30 @@ async def create_knowledge_base(
             multi_vector_fields=fields_list or ["title", "section_title", "summary", "description"],
             default_title_alpha=default_title_alpha,
             default_field_alphas=default_field_alphas_map or {},
+            enable_reranking=enable_reranking,
+            reranker_model=reranker_model or "sentence-transformers/all-MiniLM-L6-v2",
+            # NEW: ML Processing Parameters
+            enable_ml_processing=enable_ml_processing,
+            enable_layout_detection=enable_layout_detection,
+            enable_table_extraction=enable_table_extraction,
+            ml_confidence_threshold=ml_confidence_threshold,
         )
 
         await KnowledgeBase.register(kb, auto_initialize=True)
+        try:
+            from framework.knowledge.registry_persistence import save_kb_manifest_entry
+            save_kb_manifest_entry(name, {
+                "description": description,
+                "group": group,
+                "tags": tags_list,
+                "vector_db_type": vector_db_type or "faiss",
+                "search_type": search_type,
+                "chunk_size": chunk_size,
+                "chunk_overlap": chunk_overlap,
+                "files": saved_files,
+            })
+        except Exception as _persist_err:
+            logger.warning(f"Failed to persist KB manifest for '{name}': {_persist_err}")
         logger.info(f"Created knowledge base '{name}' with {len(saved_files)} files")
         return {
             "message": f"Knowledge base '{name}' created successfully",

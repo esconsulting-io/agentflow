@@ -434,6 +434,8 @@ async def collect_events_to_json(event_generator):
                             "icon": event.metadata.icon if event.metadata else None,
                             "display_name": event.metadata.display_name if event.metadata else None,
                             "description": event.metadata.description if event.metadata else None,
+                            # Include additional data (e.g., reflection metadata)
+                            **(event.metadata.additional_data if hasattr(event.metadata, 'additional_data') else {}),
                         } if event.metadata else None
                     })
                 else:

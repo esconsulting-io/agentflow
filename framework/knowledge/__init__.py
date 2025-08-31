@@ -8,11 +8,11 @@ from .query_processors import (
     QueryProcessorResult, 
     QueryProcessorConfig,
     MultiQueryProcessor,
-    ModularQueryPipeline
+    QueryPipeline
 )
 
 # Export contextual processors
-from .processors import ContextualProcessor, ContextualConfig
+from .processors import ContxtProcessor, ContextualConfig
 
 # Export embedders
 from .embedders import SentenceTransformerEmbedder, OpenAIEmbedder
@@ -44,10 +44,10 @@ __all__ = [
     "QueryProcessorResult",
     "QueryProcessorConfig", 
     "MultiQueryProcessor",
-    "ModularQueryPipeline",
+    "QueryPipeline",
     
     # Contextual processors
-    "ContextualProcessor",
+    "ContxtProcessor",
     "ContextualConfig",
     
     # Embedders

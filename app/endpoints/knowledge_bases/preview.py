@@ -72,8 +72,12 @@ def _source_type_from_ext(path: str) -> str:
     ext = _Path(path).suffix.lower()
     if ext == '.pdf':
         return 'pdf'
-    if ext in ('.docx', '.doc'):
+    elif ext in ('.docx', '.doc'):
         return 'docx'
+    elif ext in ('.pptx', '.ppt'):
+        return 'powerpoint'
+    elif ext in ('.xlsx', '.xls'):
+        return 'excel'
     return 'file'
 
 
@@ -163,7 +167,7 @@ async def preview_knowledge_base(
                 except Exception:
                     pass
 
-            # Choose source class
+            # Choose source class based on file type
             if source_type == 'pdf':
                 from framework.knowledge.sources.pdf import PdfKnowledgeSource
                 src = PdfKnowledgeSource(
@@ -176,6 +180,24 @@ async def preview_knowledge_base(
             elif source_type == 'docx':
                 from framework.knowledge.sources.docx import DocxKnowledgeSource
                 src = DocxKnowledgeSource(
+                    paths=[file_path],
+                    chunking_config=chunking_config,
+                    enable_llm_enrichment=enable_llm_enrichment,
+                    extra_metadata=default_metadata,
+                    per_file_metadata=per_file_meta,
+                )
+            elif source_type == 'powerpoint':
+                from framework.knowledge.sources.pptx import PowerPointKnowledgeSource
+                src = PowerPointKnowledgeSource(
+                    paths=[file_path],
+                    chunking_config=chunking_config,
+                    enable_llm_enrichment=enable_llm_enrichment,
+                    extra_metadata=default_metadata,
+                    per_file_metadata=per_file_meta,
+                )
+            elif source_type == 'excel':
+                from framework.knowledge.sources.xlsx import ExcelKnowledgeSource
+                src = ExcelKnowledgeSource(
                     paths=[file_path],
                     chunking_config=chunking_config,
                     enable_llm_enrichment=enable_llm_enrichment,

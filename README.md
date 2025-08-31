@@ -9,7 +9,7 @@ A powerful, production-ready AI agent framework that integrates OpenAI's GPT mod
 - **🔄 Automatic Agent Discovery**: Sub-agents auto-register using decorators without manual configuration
 - **⚡ Real-time Streaming**: Advanced chunk streaming via Server-Sent Events (SSE)
 - **⛔ Execution Cancellation**: Cancel any running agent execution with cooperative cancellation system
-- **📊 Knowledge Base Integration**: Built-in knowledge base system with semantic search
+- **📊 Knowledge Base Integration**: Built-in knowledge base system with semantic search and AI-powered document processing
 - **🧠 Enhanced Memory Management**: Smart conversation memory with token-based limits, summarization, and context preservation
 - **🎨 Modern UI**: Clean Vue.js frontend with real-time timeline visualization
 - **🔧 Production-Grade Architecture**: Clean separation of concerns with comprehensive error handling and zero-duplicate tool instances
@@ -434,16 +434,19 @@ my_agent.register_tool(my_custom_tool)
 
 ## 📊 **Knowledge Base Integration**
 
-AgentFlow includes a powerful knowledge base system for semantic search and retrieval:
+AgentFlow includes a powerful knowledge base system with semantic search, retrieval, and **AI-powered document processing**:
 
 ```python
 from framework.knowledge.knowledge_base import KnowledgeBase
 
-# Create knowledge base
+# Create knowledge base with AI processing
 kb = KnowledgeBase(
-    kb_id="my_knowledge_base",
-    name="My Knowledge Base",
-    description="Custom knowledge base for specialized information"
+    name="My Knowledge Base", 
+    description="Custom knowledge base with AI processing",
+    source_paths=["documents/report.pdf", "data/analysis.xlsx"],
+    enable_ml_processing=True,        # Enable AI extraction
+    enable_table_extraction=True,     # Extract tables from documents
+    enable_layout_detection=True      # Extract headers and structure  
 )
 
 # Add documents

@@ -52,3 +52,29 @@ pytesseract>=0.3.10  # OCR engine Python wrapper
 transformers>=4.30.0  # For local DETR model (if not using cloud service)
 pillow>=9.0.0  # Image processing
 PyMuPDF>=1.23.0  # Enhanced PDF processing (already installed as fitz)
+
+# =============================================================================
+# LIGHTWEIGHT ML DOCUMENT PROCESSING
+# =============================================================================
+# These libraries enable AI-powered extraction of tables, headers, sections, 
+# and layout from documents WITHOUT downloading heavy ML models or requiring GPU
+
+# Core Document Processing
+unstructured>=0.10.0  # Universal document element extraction (PDF, Office, HTML, text)
+unstructured[pdf]>=0.10.0  # PDF parsing support for unstructured
+pdfplumber>=0.9.0  # Superior PDF table extraction and structure analysis
+
+# Office Document Support
+python-pptx>=0.6.21  # PowerPoint (.pptx, .ppt) slide and table extraction
+openpyxl>=3.0.10  # Modern Excel (.xlsx) file processing via pandas
+xlrd>=2.0.1  # Legacy Excel (.xls) file support for older spreadsheets
+
+# Additional Format Support (automatically supported by unstructured)
+# - Word documents (.docx, .doc): Layout + table extraction
+# - HTML/XML (.html, .htm, .xml): Web page structure extraction  
+# - Text formats (.txt, .md, .rtf): Layout and section detection
+# - Data formats (.csv, .tsv, .json): Structured data processing
+# - Other formats (.epub, .msg, .eml): Content extraction
+
+# Note: All libraries are lightweight, CPU-only, and work immediately after installation
+# No model downloads, GPU setup, or complex configuration required
