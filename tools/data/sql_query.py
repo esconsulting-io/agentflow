@@ -130,7 +130,7 @@ async def save_query_result(
 
 @tool(
     name="sql_query",
-    icon="🔍",
+    icon="command_line",
     description="Execute SQL queries on loaded DuckDB tables. Returns summary + file UUID to minimize tokens. Use read_file(uuid) to get full results if needed.",
     tags=["data", "sql", "duckdb", "query"],
     group="data_analysis"
