@@ -312,6 +312,17 @@ class TestToolCapabilityRegistration:
         # Check if retrieval tools are available
         tools = agent.list_tools()
         assert len(tools) >= 0
+        
+        # Verify specific retrieval tools are registered
+        tool_objects = agent.get_tools()
+        tool_names = [t.name for t in tool_objects if hasattr(t, 'name')]
+        
+        # Should include at least the main retrieval tool
+        assert "retrieval" in tool_names, f"'retrieval' tool should be registered. Available tools: {tool_names}"
+        
+        # Check if list_knowledge_bases is available (may not be auto-registered in all test environments)
+        retrieval_tools_count = sum(1 for name in tool_names if 'retrieval' in name.lower() or 'knowledge' in name.lower())
+        assert retrieval_tools_count >= 1, f"Should have at least one retrieval-related tool. Available tools: {tool_names}"
     
     def test_multiple_capabilities_tool_registration(self, full_test_environment):
         """Test that multiple capabilities register appropriate tools."""

@@ -519,6 +519,7 @@ async def retrieval(
     query: str,
     conversation_history: Optional[List[Dict[str, Any]]] = None,
     agent_name: Optional[str] = None,
+    knowledge_bases: Optional[List[str]] = None,  # Optional list of KB IDs to search (None = search all)
     top_k: int = 5,
     search_type: str = "hybrid",  # Default to hybrid for best results
     similarity_threshold: Optional[float] = None,
@@ -533,8 +534,8 @@ async def retrieval(
     """
     Search knowledge bases for relevant information using advanced search capabilities.
     
-    This tool searches across all configured knowledge bases and returns 
-    results in the KnowledgeBaseSearchResponse format for consistency 
+    This tool can search across all configured knowledge bases or specific ones,
+    returning results in the KnowledgeBaseSearchResponse format for consistency 
     with the Knowledge Base API. Supports all advanced search features.
     
     Args:
@@ -548,8 +549,12 @@ async def retrieval(
             Name of the calling agent for context.
             Not currently used but available for future enhancements.
             Defaults to None.
+        knowledge_bases (Optional[List[str]], optional):
+            List of knowledge base IDs to search. If None, searches all
+            available knowledge bases. Use list_knowledge_bases tool to 
+            discover available KBs and their IDs. Defaults to None.
         top_k (int, optional): 
-            Maximum number of results to return across all knowledge bases.
+            Maximum number of results to return across selected knowledge bases.
             Results are ranked by relevance score. Defaults to 5.
         search_type (str, optional):
             Type of search to perform. Options: "semantic", "keyword", "hybrid".
@@ -563,10 +568,10 @@ async def retrieval(
             Defaults to True for enhanced retrieval quality.
         enable_query_expansion (bool, optional): 
             Expand query with related terms for broader search coverage.
-            Defaults to True for more comprehensive results.
+            Defaults to False for more focused results.
         enable_hyde (bool, optional): 
             Use HyDE (Hypothetical Document Embeddings) technique for better
-            semantic matching. Defaults to True for improved accuracy.
+            semantic matching. Defaults to False for standard search.
         enable_surrounding_chunks (bool, optional): 
             Include neighboring chunks around each match for more context.
             Defaults to False to keep results focused.
@@ -576,18 +581,18 @@ async def retrieval(
         metadata_filters (Optional[Dict[str, Any]], optional):
             Filters for document metadata to narrow search scope.
             Defaults to None for no filtering.
-            **kwargs: Framework-injected context parameters.
+        **kwargs: Framework-injected context parameters.
 
-Returns:
-    AsyncGenerator[RetrievalResult, None]: A generator yielding a single
-    RetrievalResult with structured knowledge base search results.
+    Returns:
+        AsyncGenerator[RetrievalResult, None]: A generator yielding a single
+        RetrievalResult with structured knowledge base search results.
 
     Raises:
         Exception: Any errors during search are caught and returned in the 
             result format with error details in the explanation field.
     """
     
-    # Use the shared search function for all knowledge bases
+    # Use the shared search function for specified or all knowledge bases
     result = await search_knowledge_bases(
         query=query,
         top_k=top_k,
@@ -599,7 +604,7 @@ Returns:
         enable_surrounding_chunks=enable_surrounding_chunks,
         neighboring_chunks_count=neighboring_chunks_count,
         metadata_filters=metadata_filters,
-        kb_filter=None,  # Search all KBs
+        kb_filter=knowledge_bases,  # Search specified KBs or all if None
         agent_name=agent_name,
         dynamic_threshold_percentile=kwargs.get('dynamic_threshold_percentile'),
         mmr_lambda=kwargs.get('mmr_lambda', 0.5),
@@ -607,4 +612,100 @@ Returns:
     )
     
     # Convert to Pydantic model for structured content type
-    yield RetrievalResult(**result) 
+    yield RetrievalResult(**result)
+
+
+@tool(
+    agent="MasterAgent", 
+    tags=["retrieval", "discovery"],
+    group="Agent Capabilities",
+    icon="list_bullet",
+    description="List available knowledge bases with metadata for targeted searching"
+)
+async def list_knowledge_bases(
+    **kwargs  # Framework-injected context
+) -> AsyncGenerator[Dict[str, Any], None]:
+    """
+    List all available knowledge bases with metadata for discovery and targeted searching.
+    
+    This tool returns comprehensive information about available knowledge bases
+    including IDs, names, descriptions, and statistics. Use this information to
+    identify relevant knowledge bases before calling the retrieval tool with
+    specific knowledge_bases parameter.
+    
+    Args:
+        **kwargs: Framework-injected context parameters.
+    
+    Returns:
+        AsyncGenerator[Dict[str, Any], None]: A generator yielding a dictionary
+        containing the list of knowledge bases with their metadata.
+        
+    Raises:
+        Exception: Any errors during KB discovery are caught and returned
+            in the result format with error details.
+    """
+    try:
+        # Get all available knowledge bases
+        all_kbs = KnowledgeBase.list()
+        
+        kb_list = []
+        for kb in all_kbs:
+            try:
+                # Get basic KB info
+                kb_info = kb.to_dict()
+                
+                # Get statistics
+                kb_stats = kb.get_stats()
+                
+                # Build comprehensive metadata
+                kb_metadata = {
+                    "id": kb.id,
+                    "name": kb.name,
+                    "description": getattr(kb, 'description', ''),
+                    "file_count": len(getattr(kb, 'source_paths', [])),
+                    "chunk_count": kb_stats.get("total_chunks", 0),
+                    "created_at": kb_stats.get("created_at", ""),
+                    "updated_at": kb_stats.get("updated_at", ""),
+                    "search_type": kb.search_type.value if hasattr(kb.search_type, 'value') else str(kb.search_type),
+                    "enable_reranking": getattr(kb, 'enable_reranking', False),
+                    "enable_query_rewrite": getattr(kb, 'enable_query_rewriting', False),
+                }
+                
+                # Add optional fields if they exist
+                if hasattr(kb, 'group') and kb.group:
+                    kb_metadata["group"] = kb.group
+                if hasattr(kb, 'tags') and kb.tags:
+                    kb_metadata["tags"] = kb.tags
+                
+                kb_list.append(kb_metadata)
+                
+            except Exception as e:
+                logger.warning(f"Error getting metadata for KB '{kb.name}': {e}")
+                # Still include basic info if detailed stats fail
+                kb_list.append({
+                    "id": kb.id,
+                    "name": kb.name,
+                    "description": getattr(kb, 'description', ''),
+                    "error": f"Could not retrieve full metadata: {str(e)}"
+                })
+        
+        # Sort by name for consistent ordering
+        kb_list.sort(key=lambda x: x.get('name', ''))
+        
+        result = {
+            "knowledge_bases": kb_list,
+            "total_count": len(kb_list),
+            "timestamp": time.time()
+        }
+        
+        logger.info(f"Retrieved metadata for {len(kb_list)} knowledge bases")
+        yield result
+        
+    except Exception as e:
+        logger.error(f"Error listing knowledge bases: {e}", exc_info=True)
+        yield {
+            "knowledge_bases": [],
+            "total_count": 0,
+            "error": f"Failed to list knowledge bases: {str(e)}",
+            "timestamp": time.time()
+        } 

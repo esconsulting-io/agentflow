@@ -8,7 +8,7 @@ with the open-source Sycamore library.
 import os
 from typing import Optional, Literal
 from pydantic_settings import BaseSettings
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, ConfigDict
 
 
 class EnhancedPDFConfig(BaseSettings):
@@ -73,11 +73,12 @@ class EnhancedPDFConfig(BaseSettings):
             raise ValueError("max_file_size_mb must be positive")
         return v
 
-    class Config:
-        env_file = ".env"
-        env_file_encoding = "utf-8"
-        extra = "ignore"
-        env_prefix = "PDF_"
+    model_config = ConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        env_prefix="PDF_"
+    )
 
 
 # Global configuration instance
