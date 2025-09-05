@@ -184,13 +184,25 @@ class HybridSearchMixin(MetadataFilterMixin):
                         
                         # Add keyword search metadata
                         # Prefer Pydantic v2 model_copy when available
-                        doc.metadata = doc.metadata.model_copy() if hasattr(doc.metadata, "model_copy") else doc.metadata.copy()
-                        doc.metadata.update({
-                            'source': 'keyword',
-                            'search_source': 'keyword',
-                            'bm25_score': score,
-                            'bm25_normalized_score': normalized_score
-                        })
+                        md_copy = doc.metadata.model_copy() if hasattr(doc.metadata, "model_copy") else (doc.metadata.copy() if hasattr(doc.metadata, 'copy') else {})
+                        # Attach enrichment into custom for Pydantic models
+                        if hasattr(md_copy, 'custom'):
+                            custom = dict(getattr(md_copy, 'custom', {}) or {})
+                            custom.update({
+                                'source': 'keyword',
+                                'search_source': 'keyword',
+                                'bm25_score': score,
+                                'bm25_normalized_score': normalized_score
+                            })
+                            md_copy.custom = custom
+                        else:
+                            md_copy.update({
+                                'source': 'keyword',
+                                'search_source': 'keyword',
+                                'bm25_score': score,
+                                'bm25_normalized_score': normalized_score
+                            })
+                        doc.metadata = md_copy
                         
                         results.append((doc, normalized_score))
             
@@ -373,8 +385,17 @@ class HybridSearchMixin(MetadataFilterMixin):
                         srcs.append('keyword')
                     md = getattr(doc, 'metadata', {}) or {}
                     if hasattr(doc, 'metadata'):
-                        doc.metadata = md.model_copy() if hasattr(md, 'model_copy') else dict(md)
-                    doc.metadata.update({ 'source': 'both' if len(srcs) > 1 else (srcs[0] if srcs else md.get('source', 'unknown')) })
+                        md_copy = md.model_copy() if hasattr(md, 'model_copy') else dict(md)
+                    else:
+                        md_copy = {}
+                    source_val = 'both' if len(srcs) > 1 else (srcs[0] if srcs else (md.get('source') if hasattr(md, 'get') else 'unknown'))
+                    if hasattr(md_copy, 'custom'):
+                        custom = dict(getattr(md_copy, 'custom', {}) or {})
+                        custom.update({'source': source_val})
+                        md_copy.custom = custom
+                    else:
+                        md_copy.update({'source': source_val})
+                    doc.metadata = md_copy
                     enriched.append((doc, score))
                 results = enriched
             except Exception:
@@ -454,9 +475,15 @@ class HybridSearchMixin(MetadataFilterMixin):
                                 chunk_score = get_context_score(score, distance_from_match)
                             
                             # Mark context chunks in metadata
-                            chunk_metadata = chunk.metadata.model_copy() if hasattr(chunk.metadata, "model_copy") else chunk.metadata.copy()
-                            chunk_metadata['is_context_chunk'] = (i != primary_index)
-                            chunk_metadata['context_distance'] = abs(i - primary_index)
+                            chunk_metadata = chunk.metadata.model_copy() if hasattr(chunk.metadata, "model_copy") else (chunk.metadata.copy() if hasattr(chunk.metadata, 'copy') else {})
+                            if hasattr(chunk_metadata, 'custom'):
+                                custom = dict(getattr(chunk_metadata, 'custom', {}) or {})
+                                custom['is_context_chunk'] = (i != primary_index)
+                                custom['context_distance'] = abs(i - primary_index)
+                                chunk_metadata.custom = custom
+                            else:
+                                chunk_metadata['is_context_chunk'] = (i != primary_index)
+                                chunk_metadata['context_distance'] = abs(i - primary_index)
                             
                             context_doc = Document(
                                 id=chunk.id,

@@ -27,9 +27,9 @@ async def create_knowledge_base(
     icon: Optional[str] = Form(None),
     icon_color: Optional[str] = Form(None),
     animation_type: Optional[str] = Form(None),
-    search_type: str = Form("semantic"),
-    top_k: int = Form(5),
-    similarity_threshold: float = Form(0.7),
+    search_type: str = Form("hybrid"),      # Updated based on RAG evaluation results
+    top_k: int = Form(10),                # Increased for better recall
+    similarity_threshold: float = Form(0.3),  # Lowered for better coverage
     chunk_size: int = Form(500),
     chunk_overlap: int = Form(50),
     chunking_strategy: Optional[str] = Form(None),

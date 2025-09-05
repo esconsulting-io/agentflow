@@ -1,0 +1,12 @@
+{
+  "total_articles": 200,
+  "downloaded_articles": 197,
+  "failed_articles": 3,
+  "success_rate": 98.5,
+  "failed_article_list": [
+    "2014_Stanley_Cup_Finals",
+    "Williams_Grand_Prix_Engineering",
+    "Category:Summer_Olympics_in_London"
+  ],
+  "download_timestamp": "2025-09-02 13:53:03"
+}

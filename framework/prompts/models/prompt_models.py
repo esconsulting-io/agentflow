@@ -6,7 +6,7 @@ while maintaining type safety and validation.
 """
 
 from typing import Optional, List, Dict, Any
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ConfigDict
 
 
 class PromptContext(BaseModel):
@@ -25,8 +25,7 @@ class UserContext(PromptContext):
     use_case: Optional[str] = Field(None, description="Primary use case for the agent")
     preferences: Optional[Dict[str, Any]] = Field(None, description="User preferences")
     
-    class Config:
-        extra = "allow"
+    model_config = ConfigDict(extra="allow")
 
 
 class TeamContext(PromptContext):
@@ -38,8 +37,7 @@ class TeamContext(PromptContext):
     processes: Optional[List[str]] = Field(None, description="Team processes or workflows")
     tools_used: Optional[List[str]] = Field(None, description="Tools and systems the team uses")
     
-    class Config:
-        extra = "allow"
+    model_config = ConfigDict(extra="allow")
 
 
 class ProductContext(PromptContext):
@@ -50,8 +48,7 @@ class ProductContext(PromptContext):
     integrations: Optional[List[str]] = Field(None, description="Integrations in place")
     data_sources: Optional[List[str]] = Field(None, description="Connected data sources")
     
-    class Config:
-        extra = "allow"
+    model_config = ConfigDict(extra="allow")
 
 
 class CompanyContext(PromptContext):
@@ -63,8 +60,7 @@ class CompanyContext(PromptContext):
     platform_name: Optional[str] = Field(None, description="Platform the agent is integrated with")
     platform_description: Optional[str] = Field(None, description="Description of the platform")
     
-    class Config:
-        extra = "allow"
+    model_config = ConfigDict(extra="allow")
 
 
 class TaskContext(PromptContext):
@@ -75,5 +71,4 @@ class TaskContext(PromptContext):
     constraints: Optional[List[str]] = Field(None, description="Any constraints or limitations")
     expected_output: Optional[str] = Field(None, description="Expected output format or type")
     
-    class Config:
-        extra = "allow" 
+    model_config = ConfigDict(extra="allow") 

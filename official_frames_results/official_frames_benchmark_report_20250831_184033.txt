@@ -1,0 +1,112 @@
+================================================================================
+🏆 OFFICIAL FRAMES BENCHMARK RESULTS
+================================================================================
+
+📊 COMPARISON TO PUBLISHED BASELINES
+--------------------------------------------------
+Our System: 16.7%
+
+Published FRAMES Baselines (Gemini-Pro-1.5-0514):
+• Naive prompting: 40.8%
+• BM25 retrieval (4 docs): 47.4%
+• Oracle retrieval: 72.9%
+• Multi-step retrieval & reasoning: 66.0%
+
+🎯 PERFORMANCE LEVEL: ❌ NEEDS IMPROVEMENT - Below published baselines
+
+📈 RESEARCH IMPACT:
+• Your 16.7% accuracy can be directly compared to published research
+• Using official Wikipedia corpus ensures fair comparison
+• Results are reproducible and scientifically valid
+
+🔬 TECHNICAL DETAILS:
+• Knowledge Base: 45 Wikipedia articles
+• Questions Evaluated: 3
+• Success Rate: 3/3
+• Evaluation Model: GPT-4o-mini (cost-effective)
+
+================================================================================
+================================================================================
+FRAMES BENCHMARK EVALUATION REPORT
+================================================================================
+
+📊 OVERALL PERFORMANCE
+----------------------------------------
+Total Questions: 3
+Successful Evaluations: 3
+Overall Accuracy: 16.7%
+Mean Context Relevance: 0.0%
+Mean Context Sufficiency: 0.0%
+Mean Answer Correctness: 16.7%
+Mean Answer Faithfulness: 0.0%
+Hallucination Rate: 100.0%
+
+🏆 BASELINE COMPARISONS
+----------------------------------------
+❌ Naive Prompting:
+    Baseline: 40.8%
+    Our Score: 16.7%
+    Difference: -24.1% (-59.2% improvement)
+
+❌ Bm25 Retrieval 4Docs:
+    Baseline: 47.4%
+    Our Score: 16.7%
+    Difference: -30.7% (-64.8% improvement)
+
+❌ Oracle Retrieval:
+    Baseline: 72.9%
+    Our Score: 16.7%
+    Difference: -56.2% (-77.1% improvement)
+
+❌ Multi Step Retrieval:
+    Baseline: 66.0%
+    Our Score: 16.7%
+    Difference: -49.3% (-74.7% improvement)
+
+🧠 PERFORMANCE BY REASONING TYPE
+----------------------------------------
+Tabular reasoning:
+    Questions: 1
+    Accuracy: 50.0%
+    Context Relevance: 0.0%
+    Context Sufficiency: 0.0%
+
+Numerical reasoning:
+    Questions: 2
+    Accuracy: 25.0%
+    Context Relevance: 0.0%
+    Context Sufficiency: 0.0%
+
+Multiple constraints:
+    Questions: 3
+    Accuracy: 16.7%
+    Context Relevance: 0.0%
+    Context Sufficiency: 0.0%
+
+Temporal reasoning:
+    Questions: 1
+    Accuracy: 0.0%
+    Context Relevance: 0.0%
+    Context Sufficiency: 0.0%
+
+💡 RECOMMENDATIONS
+----------------------------------------
+🔍 Improve retrieval relevance:
+    - Optimize query rewriting and expansion
+    - Tune similarity thresholds
+    - Consider better embedding models
+
+📚 Improve knowledge coverage:
+    - Increase top_k for retrieval
+    - Add more comprehensive source documents
+    - Enable surrounding chunks for more context
+
+🚨 Reduce hallucination rate:
+    - Strengthen answer faithfulness constraints
+    - Improve context grounding
+    - Use more conservative generation parameters
+
+📈 Focus improvement on:
+    - Temporal reasoning: 0.0% accuracy (1 questions)
+    - Multiple constraints: 16.7% accuracy (3 questions)
+    - Numerical reasoning: 25.0% accuracy (2 questions)

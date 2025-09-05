@@ -130,15 +130,25 @@ class ReciprocalRankFusion(ResultFusionStrategy):
             
             # Enhance document metadata with fusion information
             if hasattr(doc, 'metadata'):
-                doc.metadata = doc.metadata.model_copy() if hasattr(doc.metadata, "model_copy") else doc.metadata.copy()
+                md = doc.metadata.model_copy() if hasattr(doc.metadata, "model_copy") else (doc.metadata.copy() if hasattr(doc.metadata, 'copy') else {})
             else:
-                doc.metadata = {}
-            
-            doc.metadata.update({
-                'rrf_score': rrf_score,
-                'fusion_sources': source_info[doc_id],
-                'found_in_both': len(source_info[doc_id]) > 1
-            })
+                md = {}
+            # Attach enrichment into custom map for pydantic metadata
+            if hasattr(md, 'custom'):
+                custom = dict(getattr(md, 'custom', {}) or {})
+                custom.update({
+                    'rrf_score': rrf_score,
+                    'fusion_sources': source_info[doc_id],
+                    'found_in_both': len(source_info[doc_id]) > 1
+                })
+                md.custom = custom
+            else:
+                md.update({
+                    'rrf_score': rrf_score,
+                    'fusion_sources': source_info[doc_id],
+                    'found_in_both': len(source_info[doc_id]) > 1
+                })
+            doc.metadata = md
             
             fused_results.append((doc, rrf_score))
         
@@ -224,15 +234,24 @@ class WeightedScoreFusion(ResultFusionStrategy):
             
             # Enhance metadata
             if hasattr(doc, 'metadata'):
-                doc.metadata = doc.metadata.model_copy() if hasattr(doc.metadata, "model_copy") else doc.metadata.copy()
+                md = doc.metadata.model_copy() if hasattr(doc.metadata, "model_copy") else (doc.metadata.copy() if hasattr(doc.metadata, 'copy') else {})
             else:
-                doc.metadata = {}
-            
-            doc.metadata.update({
-                'semantic_score': semantic_score,
-                'keyword_score': keyword_score,
-                'weighted_score': final_score
-            })
+                md = {}
+            if hasattr(md, 'custom'):
+                custom = dict(getattr(md, 'custom', {}) or {})
+                custom.update({
+                    'semantic_score': semantic_score,
+                    'keyword_score': keyword_score,
+                    'weighted_score': final_score
+                })
+                md.custom = custom
+            else:
+                md.update({
+                    'semantic_score': semantic_score,
+                    'keyword_score': keyword_score,
+                    'weighted_score': final_score
+                })
+            doc.metadata = md
             
             fused_results.append((doc, final_score))
         
@@ -311,11 +330,16 @@ class BordaCountFusion(ResultFusionStrategy):
             
             # Enhance metadata
             if hasattr(doc, 'metadata'):
-                doc.metadata = doc.metadata.model_copy() if hasattr(doc.metadata, "model_copy") else doc.metadata.copy()
+                md = doc.metadata.model_copy() if hasattr(doc.metadata, "model_copy") else (doc.metadata.copy() if hasattr(doc.metadata, 'copy') else {})
             else:
-                doc.metadata = {}
-            
-            doc.metadata['borda_score'] = borda_score
+                md = {}
+            if hasattr(md, 'custom'):
+                custom = dict(getattr(md, 'custom', {}) or {})
+                custom['borda_score'] = borda_score
+                md.custom = custom
+            else:
+                md['borda_score'] = borda_score
+            doc.metadata = md
             
             fused_results.append((doc, borda_score))
         

@@ -64,7 +64,9 @@ try:
         universal_attachments_router,
         prompts_router,
         tracked_data_points_router,
-        s3_management_router
+        s3_management_router,
+        rag_analytics_router,
+        rag_evaluation_dev_router
     )
     from app.endpoints.approval import router as approval_router
     from app.endpoints import llm_router
@@ -87,7 +89,9 @@ except ImportError:
             universal_attachments_router,
             prompts_router,
             tracked_data_points_router,
-            s3_management_router
+            s3_management_router,
+            rag_analytics_router,
+            rag_evaluation_dev_router
         )
         from app.endpoints.approval import router as approval_router
         from app.endpoints import llm_router
@@ -102,6 +106,7 @@ except ImportError:
         prompts_router = None
         tracked_data_points_router = None
         s3_management_router = None
+        rag_analytics_router = None
         approval_router = None
         llm_router = None
 
@@ -402,6 +407,14 @@ async def lifespan(app: FastAPI):
         except Exception as _auto_err:
             logger.warning(f"KB auto-discovery failed: {_auto_err}")
     
+    # Start single evaluation worker for RAG evaluation dev API
+    try:
+        from app.endpoints.rag_evaluation_dev import start_evaluation_worker
+        await start_evaluation_worker()
+        logger.info("Evaluation worker started (single in-process queue)")
+    except Exception as _w_err:
+        logger.warning(f"Failed to start evaluation worker: {_w_err}")
+
     logger.info("Application startup complete.")
     
     try:
@@ -417,6 +430,13 @@ async def lifespan(app: FastAPI):
             # Clean up agent registry resources
             await _cleanup_agents()
             
+            # Stop evaluation worker
+            try:
+                from app.endpoints.rag_evaluation_dev import stop_evaluation_worker
+                await stop_evaluation_worker()
+            except Exception as _sw_err:
+                logger.warning(f"Failed to stop evaluation worker: {_sw_err}")
+
             # Clean up service registry
             _cleanup_services()
             
@@ -620,6 +640,9 @@ if approval_router:
     app.include_router(approval_router)
 if 'llm_router' in globals() and llm_router:
     app.include_router(llm_router)
+if rag_analytics_router:
+    app.include_router(rag_analytics_router)
+    app.include_router(rag_evaluation_dev_router)
 
 # Set the agent registry reference for endpoints
 try:

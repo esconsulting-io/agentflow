@@ -120,17 +120,17 @@ class KnowledgeBase:
         chunk_size: int = 500,
         chunk_overlap: int = 50,
         chunking_strategy: Optional[str] = None,
-        # Search defaults
-        search_type: str = "semantic",
-        top_k: int = 5,
-        similarity_threshold: float = 0.3,
+        # Search defaults - Updated based on RAG evaluation results (September 2025)
+        search_type: str = "hybrid",        # Changed from "semantic" for better performance
+        top_k: int = 10,                    # Increased from 5 for better recall
+        similarity_threshold: float = 0.3,  # Kept at 0.3 (matches evaluation success)
         # Vector database configuration
         vector_db_type: str = "faiss",
         collection_name: Optional[str] = None,
         # Advanced features (initialization time)
         enable_reranking: bool = False,
         enable_query_rewriting: bool = False,
-        reranker_model: str = "sentence-transformers/all-MiniLM-L6-v2",
+        reranker_model: str = "ms-marco-TinyBERT-L-2-v2",
         reranker_top_n: int = 10,
         # Query processing features
         enable_query_processors: Optional[bool] = None,
@@ -247,7 +247,14 @@ class KnowledgeBase:
         # Advanced features (initialization time)
         self.enable_reranking = enable_reranking
         self.enable_query_rewriting = enable_query_rewriting
-        self.reranker_model = reranker_model
+        # Normalize reranker model to known-good identifiers for FlashRank
+        if isinstance(reranker_model, str) and reranker_model.startswith("sentence-transformers/"):
+            logger.warning(
+                f"Unsupported reranker model '{reranker_model}' detected; defaulting to 'ms-marco-TinyBERT-L-2-v2'"
+            )
+            self.reranker_model = "ms-marco-TinyBERT-L-2-v2"
+        else:
+            self.reranker_model = reranker_model
         self.reranker_top_n = reranker_top_n
         
         # Query processing features - sensible default ON
@@ -349,16 +356,31 @@ class KnowledgeBase:
             return False
     
     def _create_vector_db(self) -> BaseVectorDB:
-        """Factory method to create the appropriate vector DB."""
+        """Factory method to create the appropriate vector DB, namespaced by embedder signature.
+
+        Namespacing the collection by embedder ensures index/query embedding model consistency.
+        """
+        # Derive embedder signature
+        embedder_model = None
+        try:
+            embedder_model = getattr(self.embedder, 'model_name', None) or getattr(self.embedder, 'model', None)
+            if hasattr(embedder_model, 'model_name'):
+                embedder_model = getattr(embedder_model, 'model_name', None)
+        except Exception:
+            embedder_model = None
+        embedder_tag = str(embedder_model) if embedder_model else 'unknown-embedder'
+        collection_name = f"{self.collection_name}__{embedder_tag}"
+
         if self.vector_db_type == "faiss":
             return FaissVectorDB()
         elif self.vector_db_type == "chroma":
             # Store Chroma data alongside other KB caches under uploads
             path = os.path.join("uploads", ".cache", "knowledge", "chroma", self.name)
-            return ChromaVectorDB(path=path, collection_name=self.collection_name, embedder=self.embedder)
+            return ChromaVectorDB(path=path, collection_name=collection_name, embedder=self.embedder)
         elif self.vector_db_type == "pgvector":
-            # Provide kb_id to partition logically; embedding_dim left None (pgvector handles dynamic)
-            return PGVectorDB(kb_id=self.id, additional_vector_fields=self.multi_vector_fields)
+            # Provide kb_id namespaced by collection name and embedder signature for stable reuse across runs
+            kb_partition = f"{self.collection_name}__{embedder_tag}"
+            return PGVectorDB(kb_id=kb_partition, additional_vector_fields=self.multi_vector_fields)
         else:
             raise ValueError(f"Unsupported vector DB type: {self.vector_db_type}")
 
@@ -551,19 +573,29 @@ class KnowledgeBase:
                 if config.get('multi_query', {}).get('enabled', True):
                     multi_config = config.get('multi_query', {})
                     from .query_processors.base import QueryProcessorConfig
-                    processor_config = QueryProcessorConfig(
-                        enabled=True,
-                        parallel=True,
-                        priority=50,
-                        config=multi_config
-                    )
-                    multi_processor = MultiQueryProcessor(config=processor_config)
-                    self._query_pipeline.add_processor(multi_processor)
-                    logger.info("Added MultiQueryProcessor to pipeline")
+                    # Only add MultiQueryProcessor if LLM service is available
+                    from framework.services.service_registry import ServiceRegistry
+                    if not ServiceRegistry.has('llm_service'):
+                        logger.info("LLM service not available; skipping MultiQueryProcessor")
+                    else:
+                        processor_config = QueryProcessorConfig(
+                            enabled=True,
+                            parallel=True,
+                            priority=50,
+                            config=multi_config
+                        )
+                        multi_processor = MultiQueryProcessor(config=processor_config)
+                        self._query_pipeline.add_processor(multi_processor)
+                        logger.info("Added MultiQueryProcessor to pipeline")
                 
                 # Future: Add other processors here (decomposition, step-back, etc.)
                 
-                logger.info(f"Initialized query pipeline with {len(self._query_pipeline.processors)} processors")
+                if not self._query_pipeline.processors:
+                    # If no processors were added, avoid returning a pipeline to prevent warnings downstream
+                    logger.info("Query pipeline has no processors; disabling query processors for this KB instance")
+                    self._query_pipeline = None
+                else:
+                    logger.info(f"Initialized query pipeline with {len(self._query_pipeline.processors)} processors")
                 
             except Exception as e:
                 logger.warning(f"Failed to initialize query pipeline: {e}")

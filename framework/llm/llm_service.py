@@ -93,6 +93,8 @@ class OpenAICompletionService:
             raise TypeError("OpenAICompletionService requires an instance of openai.AsyncOpenAI")
         
         self.client = client
+        # Retry on connection/timeout, rate limits (429), and transient 5xx errors
+        from openai import RateLimitError, APIStatusError
         self.retry_decorator = retry(
             stop=stop_after_attempt(retry_attempts),
             wait=wait_exponential(
@@ -100,7 +102,7 @@ class OpenAICompletionService:
                 min=retry_min,
                 max=retry_max
             ),
-            retry=retry_if_exception_type((APIConnectionError, APITimeoutError)),
+            retry=retry_if_exception_type((APIConnectionError, APITimeoutError, RateLimitError, APIStatusError)),
             reraise=True,
         )
         
@@ -127,6 +129,7 @@ class OpenAICompletionService:
         tool_choice: str = "auto",
         response_format: Optional[Dict[str, str]] = None,
         max_tokens: Optional[int] = None,
+        max_completion_tokens: Optional[int] = None,
         top_p: Optional[float] = None,
         frequency_penalty: Optional[float] = None,
         presence_penalty: Optional[float] = None,
@@ -138,9 +141,23 @@ class OpenAICompletionService:
         # OpenAI SDK expects just the model name, not the LiteLLM format
         normalized_model = model.split("/", 1)[1] if "/" in model else model
 
-        # GPT-5 models only support default temperature=1
+        # GPT-5 models have special requirements
         if "gpt-5" in normalized_model:
-            temperature = 1.0
+            temperature = 1.0  # Required for GPT-5
+            # GPT-5 uses reasoning tokens internally, allocate much higher limits
+            if max_completion_tokens or max_tokens:
+                current_limit = max_completion_tokens or max_tokens
+                # GPT-5 needs very high limits for complex reasoning questions
+                if current_limit <= 200:
+                    max_completion_tokens = 2000  # High limit for complex questions
+                elif current_limit <= 500:
+                    max_completion_tokens = 3000  # Very high for evaluation tasks
+                else:
+                    max_completion_tokens = min(current_limit * 3, 8000)  # Scale up significantly
+                max_tokens = None  # Use max_completion_tokens for GPT-5
+            else:
+                # Default to very high limit for GPT-5
+                max_completion_tokens = 2000
         
         return LLMParams(
             model=normalized_model,
@@ -150,7 +167,7 @@ class OpenAICompletionService:
             tools=tools,
             tool_choice=tool_choice,
             response_format=response_format,
-            **({"max_tokens": max_tokens} if max_tokens is not None else {}),
+            **({"max_completion_tokens": max_completion_tokens or max_tokens} if max_completion_tokens or max_tokens else {}),
             **({"top_p": top_p} if top_p is not None else {}),
             **({"frequency_penalty": frequency_penalty} if frequency_penalty is not None else {}),
             **({"presence_penalty": presence_penalty} if presence_penalty is not None else {}),
@@ -325,7 +342,7 @@ class OpenAICompletionService:
             tools=tools,
             tool_choice=tool_choice,
             response_format=response_format,
-            max_tokens=max_tokens,
+            max_completion_tokens=max_tokens,
             top_p=top_p,
             frequency_penalty=frequency_penalty,
             presence_penalty=presence_penalty,

@@ -5,7 +5,7 @@ Defines all vision-specific types, enums, and configuration constants.
 """
 
 from typing import Dict, List, Optional, Any, Union, Literal
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ConfigDict
 from ..models.enums import VisionDetailLevel
 
 
@@ -37,8 +37,7 @@ class VisionConfig(BaseModel):
     max_image_size: int = MAX_IMAGE_SIZE
     supported_formats: set = Field(default_factory=lambda: SUPPORTED_IMAGE_FORMATS.copy())
     
-    class Config:
-        arbitrary_types_allowed = True
+    model_config = ConfigDict(arbitrary_types_allowed=True)
 
 
 # Type aliases for better readability

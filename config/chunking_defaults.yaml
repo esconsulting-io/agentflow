@@ -7,7 +7,7 @@ document_types:
     chunk_size: 800
     overlap_percentage: 0.2
     preserve_paragraph_boundaries: true
-    min_tokens_per_chunk: 75
+    min_tokens_per_chunk: 1
     length_function: "token"
     preserve_headers: true
     add_document_context: true
@@ -17,7 +17,7 @@ document_types:
     chunk_size: 1000
     overlap_percentage: 0.15
     preserve_headers: true
-    min_tokens_per_chunk: 50
+    min_tokens_per_chunk: 1
     length_function: "token"
     preserve_paragraph_boundaries: true
     add_document_context: true
@@ -29,7 +29,7 @@ document_types:
     preserve_headers: true
     preserve_code_blocks: true
     length_function: "token"
-    min_tokens_per_chunk: 40
+    min_tokens_per_chunk: 1
     add_document_context: true
     
   code:
@@ -37,7 +37,7 @@ document_types:
     chunk_size: 1500
     overlap_percentage: 0.05
     preserve_code_blocks: true
-    min_tokens_per_chunk: 25
+    min_tokens_per_chunk: 1
     length_function: "token"
     preserve_headers: true
     add_document_context: true
@@ -48,7 +48,7 @@ document_types:
     overlap_percentage: 0.15
     preserve_headers: true
     length_function: "token"
-    min_tokens_per_chunk: 50
+    min_tokens_per_chunk: 1
     preserve_paragraph_boundaries: true
     add_document_context: true
     
@@ -58,7 +58,7 @@ document_types:
     overlap_percentage: 0.15
     preserve_sentence_boundaries: true
     length_function: "token"
-    min_tokens_per_chunk: 50
+    min_tokens_per_chunk: 1
     preserve_paragraph_boundaries: true
     add_document_context: true
     
@@ -67,7 +67,7 @@ document_types:
     chunk_size: 800
     overlap_percentage: 0.1
     length_function: "character"
-    min_tokens_per_chunk: 30
+    min_tokens_per_chunk: 1
     add_document_context: true
 
 # Global defaults (applied if not specified in document type config)
@@ -78,7 +78,7 @@ global_defaults:
   max_tokens_per_chunk: 1500
   overlap_strategy: "percentage"
   chunk_overlap: 200
-  discard_short_chunks: true
+  discard_short_chunks: false
   merge_small_chunks: true
   semantic_similarity_threshold: 0.76
   semantic_buffer_size: 1

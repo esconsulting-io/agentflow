@@ -370,7 +370,9 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
             try:
                 bind_params: List[Any] = list(params)
                 # Bind vector and limit
-                bind_params.append(query_embedding)
+                # Pass vector as pgvector literal to avoid codec issues
+                vec_literal = "[" + ", ".join(str(float(x)) for x in query_embedding) + "]"
+                bind_params.append(vec_literal)
                 emb_pos = len(bind_params)
                 bind_params.append(top_k)
                 limit_pos = len(bind_params)
@@ -385,6 +387,25 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
             except Exception as e:
                 logger.warning(f"PG get_field_scores failed for field={field}: {e}")
         return results
+
+    async def document_count(self) -> int:
+        """Return number of documents for current kb_id."""
+        await self._bootstrap()
+        async with self._pool.acquire() as conn:
+            try:
+                if self.kb_id:
+                    row = await conn.fetchrow(
+                        f"SELECT COUNT(*) AS c FROM {self.table_name} WHERE kb_id = $1",
+                        self.kb_id,
+                    )
+                else:
+                    row = await conn.fetchrow(
+                        f"SELECT COUNT(*) AS c FROM {self.table_name}"
+                    )
+                return int(row["c"]) if row and row["c"] is not None else 0
+            except Exception as e:
+                logger.warning(f"PG document_count failed: {e}")
+                return 0
 
     async def _create_document_from_id(self, doc_id: str) -> Document:
         await self._bootstrap()
@@ -450,16 +471,38 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
         )
 
     async def save(self, path: str):
-        # No-op: PostgreSQL is persistent
-        return
+        """Create a local marker so higher layers can detect a built index.
+
+        PostgreSQL persistence is in-DB, but we write a tiny marker file under the
+        provided cache path so synchronous existence checks can succeed.
+        """
+        try:
+            import os as _os
+            from pathlib import Path as _Path
+            p = _Path(path)
+            p.mkdir(parents=True, exist_ok=True)
+            marker = p / "built.marker"
+            marker.write_text((self.kb_id or ""), encoding="utf-8")
+        except Exception:
+            # Best-effort only
+            pass
 
     async def load(self, path: str):
         # On load, ensure pool and rebuild BM25
         await self._bootstrap()
 
     def index_exists(self, path: str) -> bool:
-        # Consider DB always present once configured
-        return True
+        """Check for local marker indicating this kb_id has been built.
+
+        This avoids forcing a build when the marker is present, while not
+        incorrectly treating missing indexes as present.
+        """
+        try:
+            import os as _os
+            marker = _os.path.join(path or "", "built.marker")
+            return _os.path.exists(marker)
+        except Exception:
+            return False
 
     async def _rebuild_bm25_from_pg(self, conn: asyncpg.Connection):
         try:

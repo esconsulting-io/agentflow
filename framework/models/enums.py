@@ -56,6 +56,9 @@ class SupportedModel(str, Enum):
     OPENAI_GPT_4_5_PREVIEW = "openai/gpt-4.5-preview"
     
     # === XAI Grok Models ===
+    XAI_GROK_BETA = "xai/grok-beta"
+    XAI_GROK_2 = "xai/grok-2"
+    XAI_GROK_3 = "xai/grok-3"
     XAI_GROK_3_BETA = "xai/grok-3-beta"
     XAI_GROK_3_MINI_BETA = "xai/grok-3-mini-beta"
     XAI_GROK_4 = "xai/grok-4"
@@ -118,6 +121,9 @@ class SupportedModel(str, Enum):
             cls.OPENAI_GPT_5_NANO.value,
             
             # XAI Grok vision models
+            cls.XAI_GROK_BETA.value,
+            cls.XAI_GROK_2.value,
+            cls.XAI_GROK_3.value,
             cls.XAI_GROK_3_BETA.value,
             cls.XAI_GROK_3_MINI_BETA.value,
             cls.XAI_GROK_4.value,

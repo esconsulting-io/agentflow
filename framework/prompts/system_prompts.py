@@ -297,7 +297,7 @@ Here is relevant background knowledge to help provide context and guide our thin
 **Knowledge Sources** ({source_count} sources, {doc_count} documents):
 {formatted_documents}
 
-IMPORTANT: This knowledge has been automatically retrieved and is provided complete above. Do NOT use read_file, search_files, or any other tools to access this content - it is already fully available in this context. Prioritize these sources over any general knowledge since it likely reflects more up to date information.
+The above examples were automatically retrieved from knowledge bases based on the user's query. They represent the top {doc_count} most similar chunks. If you would like to retrieve more chunks, use your retrieval tool to search the relevant knowledge bases. Please prioritize these sources over any general knowledge since they likely reflect more correct and up-to-date information.
 </knowledge_base_context>
 """)
 
@@ -317,7 +317,7 @@ DEFAULT_COMBINED_CONTEXT_PROMPT = dedent("""\
 **User's Question**: {user_message}
 </user_query>
 
-IMPORTANT: All document content and knowledge base information is provided complete above. Do NOT use read_file, search_files, retrieval, or any other tools to access this content - everything you need is already fully available in this context. For images, use your vision capabilities to analyze them directly. Use both the background knowledge and uploaded documents to provide a comprehensive response. Prioritize the uploaded documents for specific details and the background knowledge for broader context.
+The background knowledge above was automatically retrieved from knowledge bases based on the user's query, representing the top {kb_doc_count} most similar chunks. The uploaded documents are the user's primary sources. If you need more knowledge base content, use your retrieval tool to search the relevant knowledge bases. For images, use your vision capabilities to analyze them directly. Use both the background knowledge and uploaded documents to provide a comprehensive response. Prioritize the uploaded documents for specific details and the background knowledge for broader context.
 </combined_context>
 """)
 

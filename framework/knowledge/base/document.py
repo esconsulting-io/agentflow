@@ -55,8 +55,7 @@ class LayoutElement(BaseModel):
     page_number: Optional[int] = Field(None, description="Page number where element appears")
     reading_order: Optional[int] = Field(None, description="Reading order within the page")
     
-    class Config:
-        arbitrary_types_allowed = True
+    model_config = ConfigDict(arbitrary_types_allowed=True)
         
     @field_validator('bbox')
     def validate_bbox(cls, v):
@@ -253,8 +252,7 @@ class Document(BaseModel):
         description="Importance score within the document"
     )
     
-    class Config:
-        arbitrary_types_allowed = True
+    model_config = ConfigDict(arbitrary_types_allowed=True)
         
     def get_text_elements(self) -> List[LayoutElement]:
         """Get all text-based layout elements."""

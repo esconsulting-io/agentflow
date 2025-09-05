@@ -8,7 +8,7 @@ other structured elements.
 
 from abc import ABC, abstractmethod
 from typing import List, Dict, Any, Optional, Union, Tuple
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ConfigDict
 from enum import Enum
 import logging
 
@@ -44,8 +44,7 @@ class ContentElement(BaseModel):
     page_number: Optional[int] = Field(None, description="Source page number")
     processing_notes: List[str] = Field(default_factory=list, description="Processing notes and warnings")
     
-    class Config:
-        arbitrary_types_allowed = True
+    model_config = ConfigDict(arbitrary_types_allowed=True)
 
 
 class ExtractionResult(BaseModel):

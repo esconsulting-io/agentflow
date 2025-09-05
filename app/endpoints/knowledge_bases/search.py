@@ -1,6 +1,6 @@
 from typing import Dict, Any, Optional, List, Literal
 from fastapi import HTTPException, Path, Body  # type: ignore
-from pydantic import BaseModel, Field, validator
+from pydantic import BaseModel, Field, field_validator
 
 from framework.knowledge.knowledge_base import KnowledgeBase
 from . import router, logger
@@ -127,14 +127,16 @@ class SearchRequestModel(BaseModel):
         description="Model to use for reranking results"
     )
     
-    @validator('query')
+    @field_validator('query')
+    @classmethod
     def validate_query(cls, v):
         """Ensure query is not just whitespace."""
         if not v or not v.strip():
             raise ValueError('Query cannot be empty or whitespace only')
         return v.strip()
     
-    @validator('field_alphas')
+    @field_validator('field_alphas')
+    @classmethod
     def validate_field_alphas(cls, v):
         """Validate field alpha values are between 0 and 1."""
         if v:

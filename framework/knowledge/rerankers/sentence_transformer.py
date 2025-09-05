@@ -22,7 +22,12 @@ class SentenceTransformerReranker(BaseReranker):
         logger.debug(f"Models will be cached in: {cache_dir}")
         
         # Initialize with cache directory to ensure models are downloaded properly
-        self.ranker = Ranker(model_name=model_name, max_length=max_length, cache_dir=cache_dir)
+        # FlashRank expects valid model identifiers; fall back to a known working default if needed
+        try:
+            self.ranker = Ranker(model_name=model_name, max_length=max_length, cache_dir=cache_dir)
+        except Exception as e:
+            logger.warning(f"Failed to initialize reranker with '{model_name}': {e}. Falling back to 'ms-marco-TinyBERT-L-2-v2'")
+            self.ranker = Ranker(model_name="ms-marco-TinyBERT-L-2-v2", max_length=max_length, cache_dir=cache_dir)
         
         print(f"FlashRank reranker initialized successfully!")
 

@@ -1,0 +1,7 @@
+Title: FGM-148 Javelin
+URL: https://en.wikipedia.org/wiki/FGM-148_Javelin
+Word Count: 192
+
+The FGM-148 Javelin, or Advanced Anti-Tank Weapon System-Medium (AAWS-M), is an American-made man-portable anti-tank system in service since 1996 and continuously upgraded. It replaced the M47 Dragon anti-tank missile in US service. Its fire-and-forget design features automatic infrared guidance, allowing the user to seek cover immediately after launch, in contrast to wire-guided systems like the system used by the Dragon, which require a user to guide the weapon throughout the engagement. The Javelin's high-explosive anti-tank (HEAT) warhead can defeat modern tanks by top-down attack, hitting them from above, where their armor is thinnest, and is useful against fortifications in a direct attack flight. The Javelin uses a tandem charge warhead to circumvent an enemy tank's explosive reactive armor (ERA), which would normally render HEAT warheads ineffective.
+As of 2019, according to claims by the manufacturer, the Javelin had been used in around five thousand successful engagements. By August 2021, fifty thousand missiles had been delivered to customers.
+The weapon made its combat debut in Iraq in 2003 and rose to prominence in the Russo-Ukrainian War, where it saw extensive usage by Ukrainian forces during the early stages of the 2022 Russian invasion.

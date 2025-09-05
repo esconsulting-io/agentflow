@@ -1776,10 +1776,10 @@ class Agent(Executable):
                 })
                 
                 # 4. POST-RESPONSE REFLECTION
+                reflection_result = None  # Initialize to None to prevent UnboundLocalError
                 if effective_capabilities['reflection'] and reflection_attempts < max_reflection_attempts:
                     reflection_attempts += 1
-                    reflection_result = None
-                    
+
                     # Use the API method with effective reflection setting
                     reflection_call_id = None
                     async for event in self.reflect(content_buffer, input, context.conversation_history[-10:], verbose=context.verbose, parent_call_id=context.call_id, root_call_id=context.root_call_id, conversation_id=context.conversation_id, message_id=context.message_id):

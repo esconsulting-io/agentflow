@@ -98,34 +98,29 @@ class SentenceTransformerEmbedder(BaseEmbedder):
         return embedding.tolist()
 
     def get_chroma_embedding_function(self):
-        try:
-            from chromadb.utils import embedding_functions
-            if hasattr(embedding_functions, 'SentenceTransformerEmbeddingFunction'):
-                return embedding_functions.SentenceTransformerEmbeddingFunction(
-                    model_name=self.model_name
-                )
-        except Exception:
-            pass
-        # Fallback: return a minimal callable wrapper compatible with Chroma
+        # Always return a wrapper that calls the same encode path to guarantee identical embeddings
         class _Wrapper:
             def __init__(self, encoder):
                 self._encoder = encoder
+            def name(self):
+                # Chroma uses this for conflict checks
+                try:
+                    return f"sentence-transformers::{self._encoder.model_name}"
+                except Exception:
+                    return "sentence-transformers::unknown"
             def __call__(self, texts):
-                # texts can be a list of strings
                 if isinstance(texts, list):
-                    # Sync path using underlying model directly
                     try:
                         return [list(map(float, self._encoder.model.encode(t, convert_to_numpy=False))) for t in texts]  # type: ignore
                     except Exception:
-                        # Last resort: simple zeros
-                        return [[0.0] * 384 for _ in texts]
+                        # Fallback if model not available
+                        return [[0.0] * (self._encoder.get_embedding_dimension() or 384) for _ in texts]
                 else:
-                    # Single text
                     try:
                         vec = self._encoder.model.encode(texts, convert_to_numpy=False)  # type: ignore
                         return list(map(float, vec))
                     except Exception:
-                        return [0.0] * 384
+                        return [0.0] * (self._encoder.get_embedding_dimension() or 384)
         return _Wrapper(self)
 
     def get_embedding_dimension(self) -> Optional[int]:

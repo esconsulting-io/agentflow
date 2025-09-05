@@ -6,7 +6,7 @@ like planning, thinking, reflection, and knowledge base integration.
 """
 
 from typing import Any, Dict, List, Optional, Literal
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ConfigDict
 
 from config.settings import (
     DEFAULT_AGENT_LLM_CONFIG, 
@@ -150,8 +150,7 @@ class AgentConfig(BaseAgentInfo):
     target_conversation_messages: int = 30  # Target number of messages after pruning
     preserve_recent_turns: int = 10  # Always preserve this many recent complete turns
 
-    class Config:
-        extra = "allow"
+    model_config = ConfigDict(extra="allow")
 
 
 class DeepResearchOutcome(BaseModel):

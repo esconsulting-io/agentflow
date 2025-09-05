@@ -1,0 +1,48 @@
+Title: List of nearest stars
+URL: https://en.wikipedia.org/wiki/List_of_nearest_stars
+Word Count: 1195
+
+This list covers all known stars, white dwarfs, brown dwarfs, and sub-brown dwarfs/rogue planets within 20 light-years (6.13 parsecs) of the Sun. So far, 131 such objects have been found. Only 22 are bright enough to be visible without a telescope, for which the star's visible light needs to reach or exceed the dimmest brightness visible to the naked eye from Earth, which is typically around 6.5 apparent magnitude.
+The known 131 objects are bound in 94 stellar systems. Of those, 103 are main sequence stars: 80 red dwarfs and 23 "typical" stars having greater mass. Additionally, astronomers have found 6 white dwarfs (stars that have exhausted all fusible hydrogen), 21 brown dwarfs, as well as 1 sub-brown dwarf, WISE 0855−0714 (possibly a rogue planet). The closest system is Alpha Centauri, with Proxima Centauri as the closest star in that system, at 4.2465 light-years from Earth. The brightest, most massive and most luminous object among those 131 is Sirius A, which is also the brightest star in Earth's night sky; its white dwarf companion Sirius B is the hottest object among them. The largest object within the 20 light-years is Procyon.
+The Solar System, and the other stars/dwarfs listed here, are currently moving within (or near) the Local Interstellar Cloud, roughly 30 light-years (9.2 pc) across. The Local Interstellar Cloud is, in turn, contained inside the Local Bubble, a cavity in the interstellar medium about 300 light-years (92.0 pc) across.  It contains Ursa Major and the Hyades star cluster, among others. The Local Bubble also contains the neighboring G-Cloud, which contains the stars Alpha Centauri and Altair. In the galactic context, the Local Bubble is a small part of the Orion Arm, which contains most stars that we can see without a telescope. The Orion Arm is one of the spiral arms of our Milky Way galaxy.
+
+
+== Astrometrics ==
+The easiest way to determine stellar distance to the Sun for objects at these distances is parallax, which measures how much stars appear to move against background objects over the course of Earth's orbit around the Sun. As a parsec (parallax-second) is defined by the distance of an object that would appear to move exactly one second of arc against background objects, stars less than 5 parsecs away will have measured parallaxes of over 0.2 arcseconds, or 200 milliarcseconds. Determining past and future positions relies on accurate astrometric measurements of their parallax and total proper motions (how far they move across the sky due to their actual velocity relative to the Sun), along with spectroscopically determined radial velocities (their speed directly towards or away from us, which combined with proper motion defines their true movement through the sky relative to the Sun). Both of these measurements are subject to increasing and significant errors over very long time spans, especially over the several thousand-year time spans it takes for stars to noticeably move relative to each other.
+Based on results from the Gaia telescope's second data release from April 2018, an estimated 694 stars will approach the Solar System to less than 5 parsecs in the next 15 million years. Of these, 26 have a good probability to come within 1.0 parsec (3.3 light-years) and another 7 within 0.5 parsecs (1.6 light-years). This number is likely much higher, due to the sheer number of stars needed to be surveyed; a star approaching the Solar System 10 million years ago, moving at a typical Sun-relative 20–200 kilometers per second, would be 600–6,000 light-years from the Sun at present day, with millions of stars closer to the Sun. The closest encounter to the Sun so far predicted is the low-mass orange dwarf star Gliese 710 / HIP 89825 with roughly 60% the mass of the Sun. It is currently predicted to pass 0.1696±0.0065 ly (10635±500 au) from the Sun in 1.290±0.04 million years from the present, close enough to significantly disturb the Solar System's Oort cloud.
+
+
+== List ==
+
+The classes of the stars and brown dwarfs are shown in the color of their spectral types (these colors are derived from conventional names for the spectral types and do not necessarily represent the star's observed color). Many brown dwarfs are not listed by visual magnitude but are listed by near-infrared J band apparent magnitude due to how dim (and often invisible) they are in visible color bands (U, B or V). Absolute magnitude (with electromagnetic wave, 'light' band denoted in subscript) is a measurement at a 10-parsec distance across imaginary empty space devoid of all its sparse dust and gas. Some of the parallaxes and resultant distances are rough measurements.
+
+
+== Distant future and past encounters ==
+
+Over long periods of time, the slow independent motion of stars change in both relative position and in their distance from the observer. This can cause other currently distant stars to fall within a stated range, which may be readily calculated and predicted using accurate astrometric measurements of parallax and total proper motions, along with spectroscopically determined radial velocities. Although extrapolations can be made into the past or future, they are subject to increasingly significant cumulative errors over very long periods. Inaccuracies of these measured parameters make determining the true minimum distances of any encountering stars or brown dwarfs fairly difficult.
+One of the first stars known to approach the Sun particularly close is Gliese 710. The star, whose mass is roughly half that of the Sun, is currently 62 light-years from the Solar System. It was first noticed in 1999 using data from the Hipparcos satellite, and was estimated to pass less than 1.3 light-years (0.40 pc) from the Sun in 1.4 million years. With the release of Gaia's observations of the star, it has since been refined to a much closer 0.178 light-years (0.055 pc), close enough to significantly disturb objects in the Oort cloud, which extends 1.2 light-years (0.37 pc) from the Sun.
+Gaia's third data release has provided updated values for many of the candidates in the table below.
+
+
+== See also ==
+
+
+=== Related lists ===
+
+
+== Notes ==
+
+
+== References ==
+
+
+== External links ==
+"The 100 nearest star systems", Research Consortium on Nearby Stars
+"NStars database". Northern Arizona University. Archived from the original on October 30, 2005. Retrieved October 24, 2005.
+Nemiroff, R.; Bonnell, J., eds. (18 March 2001). "Map of the 25 nearest star systems". Astronomy Picture of the Day. NASA. Retrieved 24 October 2005.
+"Notable Nearby Stars". SolStation. Retrieved 24 October 2005.
+"Cool stars in the solar Neighbourhood". D. Montes, UCM. Retrieved 14 November 2005.
+The dynamics of the closest stars
+Takeda, G.; E. B. Ford; A. Sills; F. A. Rasio; D. A. Fischer; J. A. Valenti (2006). "Structure and Evolution of Nearby Stars with Planets II. Physical Properties of ~ 1000 Cool Stars from the SPOCS Catalog". California & Carnegie Planet Search. Retrieved 13 October 2006.
+Nearest Stars 3D View
+Table 4 "The Census of Stars and Brown Dwarfs within 8 Parsecs of the Sun" in Bailer-Jones, C. A. L.; et al. (2012). "Further Defining Spectral Type "Y" and Exploring the Low-mass End of the Field Brown Dwarf Mass Function". The Astrophysical Journal. 753 (2): 156. arXiv:1205.2122. Bibcode:2012ApJ...753..156K. doi:10.1088/0004-637X/753/2/156. S2CID 119279752.

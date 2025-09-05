@@ -225,6 +225,21 @@ class Event:
     ) -> "Event":
         """Create a start event with execution context."""
         role_value = role.value if hasattr(role, "value") else str(role)
+        
+        # Ensure START events always have content_type="json" since they always contain a dict
+        if metadata is not None:
+            # Create a copy to avoid modifying the original metadata
+            start_metadata = EventMetadata(
+                icon=metadata.icon,
+                display_name=metadata.display_name,
+                description=metadata.description,
+                content_type="json",  # Always json for START events
+                icon_color=metadata.icon_color,
+                animation_type=metadata.animation_type
+            )
+        else:
+            start_metadata = EventMetadata(content_type="json")
+        
         return cls(
             type=EventType.START,
             call_id=call_id,
@@ -235,7 +250,7 @@ class Event:
                 "role": role_value,
                 "input": input
             },
-            metadata=metadata
+            metadata=start_metadata
         )
     
     @classmethod
@@ -272,6 +287,20 @@ class Event:
         
         if metrics:
             content.update(metrics.to_dict())
+        
+        # Ensure END events always have content_type="json" since they always contain a dict
+        if metadata is not None:
+            # Create a copy to avoid modifying the original metadata
+            end_metadata = EventMetadata(
+                icon=metadata.icon,
+                display_name=metadata.display_name,
+                description=metadata.description,
+                content_type="json",  # Always json for END events
+                icon_color=metadata.icon_color,
+                animation_type=metadata.animation_type
+            )
+        else:
+            end_metadata = EventMetadata(content_type="json")
             
         return cls(
             type=EventType.END,
@@ -279,7 +308,7 @@ class Event:
             parent_call_id=parent_call_id,
             root_call_id=root_call_id,
             content=content,
-            metadata=metadata
+            metadata=end_metadata
         )
     
     @classmethod
@@ -293,6 +322,21 @@ class Event:
         metadata: Optional[EventMetadata] = None
     ) -> "Event":
         """Create an error event."""
+        
+        # Ensure ERROR events always have content_type="json" since they always contain a dict
+        if metadata is not None:
+            # Create a copy to avoid modifying the original metadata
+            error_metadata = EventMetadata(
+                icon=metadata.icon,
+                display_name=metadata.display_name,
+                description=metadata.description,
+                content_type="json",  # Always json for ERROR events
+                icon_color=metadata.icon_color,
+                animation_type=metadata.animation_type
+            )
+        else:
+            error_metadata = EventMetadata(content_type="json")
+        
         return cls(
             type=EventType.ERROR,
             call_id=call_id,
@@ -302,7 +346,7 @@ class Event:
                 "error_message": error_message,
                 "error_type": error_type
             },
-            metadata=metadata
+            metadata=error_metadata
         )
 
 class Executable(ABC):
@@ -608,14 +652,6 @@ class Executable(ABC):
                     metrics = None
                 
                 # Always emit END event
-                # Update content type for results when possible
-                try:
-                    if isinstance(final_result, (dict, list)):
-                        context.metadata.content_type = "json"
-                    elif isinstance(final_result, str):
-                        context.metadata.content_type = "text"
-                except Exception:
-                    pass
 
                 yield Event.end(
                     call_id=call_id,

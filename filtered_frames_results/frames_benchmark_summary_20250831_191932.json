@@ -1,0 +1,90 @@
+{
+  "total_questions": 10,
+  "successful_evaluations": 10,
+  "overall_accuracy": 0.15,
+  "mean_context_relevance": 0.0,
+  "mean_context_sufficiency": 0.0,
+  "mean_answer_correctness": 0.15,
+  "mean_answer_faithfulness": 0.0,
+  "hallucination_rate": 1.0,
+  "performance_by_reasoning_type": {
+    "Tabular reasoning": {
+      "count": 2,
+      "accuracy": 0.25,
+      "context_relevance": 0.0,
+      "context_sufficiency": 0.0
+    },
+    "Numerical reasoning": {
+      "count": 7,
+      "accuracy": 0.14285714285714285,
+      "context_relevance": 0.0,
+      "context_sufficiency": 0.0
+    },
+    "Temporal reasoning": {
+      "count": 4,
+      "accuracy": 0.375,
+      "context_relevance": 0.0,
+      "context_sufficiency": 0.0
+    },
+    "Multiple constraints": {
+      "count": 6,
+      "accuracy": 0.25,
+      "context_relevance": 0.0,
+      "context_sufficiency": 0.0
+    },
+    "Post processing": {
+      "count": 2,
+      "accuracy": 0.5,
+      "context_relevance": 0.0,
+      "context_sufficiency": 0.0
+    }
+  },
+  "baseline_comparisons": {
+    "naive_prompting": {
+      "baseline_score": 40.8,
+      "our_score": 15.0,
+      "difference": -25.799999999999997,
+      "percentage_improvement": -63.23529411764706
+    },
+    "bm25_retrieval_4docs": {
+      "baseline_score": 47.4,
+      "our_score": 15.0,
+      "difference": -32.4,
+      "percentage_improvement": -68.35443037974683
+    },
+    "oracle_retrieval": {
+      "baseline_score": 72.9,
+      "our_score": 15.0,
+      "difference": -57.900000000000006,
+      "percentage_improvement": -79.42386831275721
+    },
+    "multi_step_retrieval": {
+      "baseline_score": 66.0,
+      "our_score": 15.0,
+      "difference": -51.0,
+      "percentage_improvement": -77.27272727272727
+    }
+  },
+  "evaluation_config": {
+    "benchmark_file": "frames_benchmark_filtered.tsv",
+    "search_config": {
+      "top_k": 8,
+      "search_type": "hybrid",
+      "similarity_threshold": 0.15,
+      "enable_query_rewrite": false,
+      "enable_query_expansion": false,
+      "enable_hyde": false,
+      "enable_surrounding_chunks": true,
+      "neighboring_chunks_count": 1,
+      "dynamic_threshold_percentile": 60.0,
+      "mmr_lambda": 0.7,
+      "rerank": true
+    },
+    "max_questions": 10,
+    "reasoning_type_filter": null,
+    "parallel_workers": 3,
+    "evaluation_model": "openai/gpt-4o-mini",
+    "evaluation_time": "2025-08-31T19:19:26.690561"
+  },
+  "total_duration": 16.95074746199999
+}

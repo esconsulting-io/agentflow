@@ -5,7 +5,7 @@ These models define the structure for prompt blocks, metadata, and builder confi
 """
 
 from typing import Optional, List, Dict, Any, Union, Callable
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ConfigDict
 from enum import Enum
 
 from .prompt_models import PromptContext
@@ -41,8 +41,7 @@ class PromptBlock(BaseModel):
     priority: int = Field(0, description="Priority for ordering (higher = earlier)")
     enabled: bool = Field(True, description="Whether this block is enabled")
     
-    class Config:
-        extra = "allow"
+    model_config = ConfigDict(extra="allow")
 
 
 class PromptBlockMetadata(BaseModel):
@@ -76,8 +75,7 @@ class PromptBuilderConfig(BaseModel):
     include_tools: bool = Field(True, description="Whether to include tool information")
     custom_instructions: Optional[str] = Field(None, description="Custom instructions to append")
     
-    class Config:
-        extra = "allow"
+    model_config = ConfigDict(extra="allow")
 
 
 class PromptAssemblyResult(BaseModel):

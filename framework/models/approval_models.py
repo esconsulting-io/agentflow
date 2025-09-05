@@ -10,7 +10,7 @@ import os
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Literal, Optional, Union, Set
 from enum import Enum
-from pydantic import BaseModel, Field, validator, root_validator
+from pydantic import BaseModel, Field, field_validator, model_validator, ConfigDict
 
 from .executable import EventType
 from framework.logging.enhanced_logger import get_logger
@@ -55,10 +55,10 @@ class ApprovalConfig(BaseModel):
     allowed_approvers: Optional[List[str]] = None
     require_reason_on_denial: bool = True
     
-    class Config:
-        frozen = True
+    model_config = ConfigDict(frozen=True)
         
-    @validator('timeout_seconds')
+    @field_validator('timeout_seconds')
+    @classmethod
     def validate_timeout(cls, v):
         """Ensure reasonable timeout values."""
         if v < 30:
@@ -102,16 +102,17 @@ class ApprovalRequest(BaseModel):
     bypass_source_internal: Optional[str] = Field(None, alias="bypass_source") 
     auto_bypass_internal: bool = Field(False, alias="auto_bypass")
     
-    class Config:
-        validate_by_name = True
+    model_config = ConfigDict(validate_by_name=True)
         
-    @root_validator(skip_on_failure=True)
+    @model_validator(mode='before')
+    @classmethod
     def set_expiration(cls, values):
         """Set expiration time based on timeout."""
-        if 'expires_at' not in values or values['expires_at'] is None:
-            timestamp = values.get('timestamp', datetime.utcnow())
-            timeout = values.get('timeout_seconds', 300)
-            values['expires_at'] = timestamp + timedelta(seconds=timeout)
+        if isinstance(values, dict):
+            if 'expires_at' not in values or values['expires_at'] is None:
+                timestamp = values.get('timestamp', datetime.utcnow())
+                timeout = values.get('timeout_seconds', 300)
+                values['expires_at'] = timestamp + timedelta(seconds=timeout)
         return values
         
     def is_expired(self) -> bool:
@@ -145,10 +146,11 @@ class ApprovalResponse(BaseModel):
     auto_approved: bool = False
     escalated: bool = False
     
-    @validator('reason')
-    def validate_reason_for_denial(cls, v, values):
+    @field_validator('reason')
+    @classmethod
+    def validate_reason_for_denial(cls, v, info):
         """Require reason for denied requests."""
-        if values.get('status') == ApprovalStatus.DENIED and not v:
+        if hasattr(info, 'data') and info.data and info.data.get('status') == ApprovalStatus.DENIED and not v:
             raise ValueError("Reason is required for denied approvals")
         return v
 

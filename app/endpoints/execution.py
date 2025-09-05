@@ -4,6 +4,7 @@ Agent Execution Endpoints.
 This module contains endpoints for executing agents, tools, and sub-agents
 """
 
+import asyncio
 import json
 from contextlib import contextmanager
 from typing import Dict, Any, List
@@ -71,7 +72,7 @@ def transform_kb_mentions_in_message(message: str, kb_metadata: List[Dict[str, A
     """
     Transform @ mentions in the message to provide better context to the agent.
     
-    Replaces '@kb_name' with '<kb_name knowledge base: UUID>' to give agents
+    Replaces '@[kb_name]' with '<kb_name knowledge base: UUID>' to give agents
     clear context about what was referenced, especially useful when multiple
     KBs are mentioned.
     
@@ -92,21 +93,31 @@ def transform_kb_mentions_in_message(message: str, kb_metadata: List[Dict[str, A
     # Create a mapping of KB names to their metadata for quick lookup
     kb_name_to_info = {kb['name']: kb for kb in kb_metadata}
     
-    # Find all @ mentions in the message (@ followed by word characters, underscores, hyphens)
-    mention_pattern = r'@([a-zA-Z0-9_-]+)'
-    mentions = re.findall(mention_pattern, message)
+    # Find all @ mentions in the message - match both @[name] and @name formats
+    mention_patterns = [
+        r'@\[([^\]]+)\]',  # @[name] format (from frontend mentions)
+        r'@([a-zA-Z0-9_-]+)'  # @name format (legacy/direct typing)
+    ]
     
-    for mentioned_name in mentions:
-        if mentioned_name in kb_name_to_info:
-            kb_info = kb_name_to_info[mentioned_name]
-            
-            # Replace @kb_name with <kb_name knowledge base: short_uuid>
-            old_mention = f"@{mentioned_name}"
-            short_uuid = kb_info['id'][:8] + "..."  # First 8 chars + ...
-            new_reference = f"<{mentioned_name} knowledge base: {short_uuid}>"
-            
-            enhanced_message = enhanced_message.replace(old_mention, new_reference)
-            logger.info(f"Transformed @ mention: '{old_mention}' -> '{new_reference}'")
+    for pattern in mention_patterns:
+        mentions = re.findall(pattern, enhanced_message)
+        
+        for mentioned_name in mentions:
+            if mentioned_name in kb_name_to_info:
+                kb_info = kb_name_to_info[mentioned_name]
+                
+                # Determine the original mention format
+                if pattern.startswith(r'@\['):
+                    old_mention = f"@[{mentioned_name}]"
+                else:
+                    old_mention = f"@{mentioned_name}"
+                
+                # Replace with contextual reference
+                short_uuid = kb_info['id'][:8] + "..."  # First 8 chars + ...
+                new_reference = f"<{mentioned_name} knowledge base: {short_uuid}>"
+                
+                enhanced_message = enhanced_message.replace(old_mention, new_reference)
+                logger.info(f"Transformed @ mention: '{old_mention}' -> '{new_reference}'")
     
     return enhanced_message
 
@@ -129,6 +140,7 @@ async def chat_with_agent(
         conversation_id, message_id = extract_client_ids(request)
         
         # Ensure conversation has a title (attempt generation if missing)
+        # Move title generation to background task to avoid blocking TTFT
         conversation_history = request.conversation_history or []
         if title_service.get_title(conversation_id) is None:
             # Use the very first user message in the conversation as seed text
@@ -137,15 +149,21 @@ async def chat_with_agent(
                 seed_message = conversation_history[0].get("content")
             if not seed_message:
                 seed_message = request.message
-            logger.debug(f"Generating title for conversation {conversation_id} with seed: {seed_message[:100]}...")
-            try:
-                title = await title_service.generate_title(seed_message, conversation_id)
-                if title:
-                    logger.info(f"Generated title for conversation {conversation_id}: {title}")
-                else:
-                    logger.warning(f"Title generation returned None for conversation {conversation_id}")
-            except Exception as e:
-                logger.error(f"Failed to generate conversation title for {conversation_id}: {e}", exc_info=True)
+            logger.debug(f"Starting background title generation for conversation {conversation_id} with seed: {seed_message[:100]}...")
+            
+            # Generate title in background to avoid blocking first token
+            async def generate_title_background():
+                try:
+                    title = await title_service.generate_title(seed_message, conversation_id)
+                    if title:
+                        logger.info(f"Generated title for conversation {conversation_id}: {title}")
+                    else:
+                        logger.warning(f"Title generation returned None for conversation {conversation_id}")
+                except Exception as e:
+                    logger.error(f"Failed to generate conversation title for {conversation_id}: {e}", exc_info=True)
+            
+            # Start background task without awaiting
+            asyncio.create_task(generate_title_background())
         
         # Handle file attachments - assemble context if attachments are provided
         enhanced_message = request.message
@@ -295,7 +313,9 @@ async def chat_with_agent(
         # NEW: Transform @ mentions in the message with KB context
         transformed_user_message = enhanced_message
         if request.knowledge_base_ids and kb_metadata_info:
+            logger.info(f"Original message with mentions: {enhanced_message}")
             transformed_user_message = transform_kb_mentions_in_message(transformed_user_message, kb_metadata_info)
+            logger.info(f"Transformed message: {transformed_user_message}")
         
         # REMOVED: tracked data points processing for simplified unified mention system
         # Tracked data point resolution has been removed to simplify the mention system
@@ -357,7 +377,7 @@ async def chat_with_agent(
 **User's Question**: {transformed_user_message}
 </user_query>
 
-IMPORTANT: All document content and knowledge base information is provided complete above. Do NOT use read_file, search_files, retrieval, or any other tools to access this content - everything you need is already fully available in this context. For images, use your vision capabilities to analyze them directly. Use both the background knowledge and uploaded documents to provide a comprehensive response. Prioritize the uploaded documents for specific details and the background knowledge for broader context.
+The background knowledge above was automatically retrieved from the {', '.join(kb_sources)} knowledge base(s) based on the user's query, representing the top {kb_results['total_results']} most similar chunks. The uploaded documents are the user's primary sources. If you need more knowledge base content, use your retrieval tool to search these knowledge bases by name. For images, use your vision capabilities to analyze them directly. Use both the background knowledge and uploaded documents to provide a comprehensive response. Prioritize the uploaded documents for specific details and the background knowledge for broader context.
 </combined_context>"""
             
         elif kb_results:
@@ -403,7 +423,7 @@ Here is relevant background knowledge to help provide context and guide our thin
 **Knowledge Sources** ({len(kb_sources)} sources, {kb_results['total_results']} documents):
 {formatted_documents}
 
-IMPORTANT: This knowledge has been automatically retrieved and is provided complete above. Do NOT use read_file, search_files, or any other tools to access this content - it is already fully available in this context. Prioritize these sources over any general knowledge since it likely reflects more up to date information.
+The above examples were automatically retrieved from the {', '.join(kb_sources)} knowledge base(s) based on the user's query. They represent the top {kb_results['total_results']} most similar chunks. If you would like to retrieve more chunks, use your retrieval tool to search these knowledge bases by name. Please prioritize these sources over any general knowledge since they likely reflect more correct and up-to-date information.
 </knowledge_base_context>"""
             
             # Prepend knowledge base context to the transformed user message

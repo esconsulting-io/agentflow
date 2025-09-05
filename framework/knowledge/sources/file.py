@@ -137,6 +137,14 @@ class FileKnowledgeSource(BaseKnowledgeSource):
                         logger.warning(f"ML processing failed for {file_path}: {e}")
 
                 # Split content into enhanced chunks with rich metadata
+                try:
+                    # Strip common boilerplate headers to avoid polluting embeddings
+                    lines = content.split("\n")
+                    if len(lines) >= 3 and lines[0].startswith("Title:") and lines[1].startswith("URL:") and lines[2].startswith("Word Count:"):
+                        content = "\n".join(lines[3:])
+                except Exception:
+                    pass
+                
                 enhanced_chunks = await self.chunker.chunk_text_with_metadata(
                     content,
                     file_path,

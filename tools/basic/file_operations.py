@@ -9,7 +9,7 @@ import logging
 
 from framework.decorators import tool
 from typing import Literal
-from framework.attachments import get_attachment_content
+from framework.attachments import get_attachment_content, search_attachment_files
 from framework.services import ServiceRegistry
 
 # Setup logger for this module
@@ -146,28 +146,34 @@ async def read_file(path: str, max_lines: int = 0) -> str:
 
 @tool(
     agent="MasterAgent",
-    name="list_files",
-    description="List files and directories. For uploaded attachments, use the UUID to list the containing directory. The UUID is shown in document headers like 'UUID: abc-123-def'.",
-    tags=["file", "filesystem", "list", "directory", "attachment"],
+    name="list_directory",
+    description="List files and directories in a filesystem path with detailed metadata (size, date, type). For uploaded attachments, use search_attachments instead.",
+    tags=["file", "filesystem", "list", "directory", "browse"],
     group="File Operations",
-    icon="document-text",
+    icon="folder-open",
 )
-async def list_files(directory: str, pattern: Literal["*", "*.txt", "*.csv", "*.json", "*.md", "*.pdf", "*.docx", "*.xlsx"] = "*") -> str:
-    """List files in a directory.
+async def list_directory(directory: str, pattern: Literal["*", "*.txt", "*.csv", "*.json", "*.md", "*.pdf", "*.docx", "*.xlsx"] = "*", show_details: bool = True) -> str:
+    """List files in a filesystem directory with detailed metadata.
     
     Args:
-        directory: Path to the directory to list OR UUID of an uploaded attachment (will list the directory containing that file)
-        pattern: File pattern to match (default: "*" for all files)
+        directory: Path to the directory to list
+        pattern: File pattern to match (default: "*" for all files)  
+        show_details: Include file size, date, and type information (default: True)
         
     Returns:
-        List of files and directories as formatted string
+        List of files and directories with metadata as formatted string
         
     Examples:
-        # Regular directory path
-        list_files("/home/user/documents")
+        # List current directory with details
+        list_directory(".")
         
-        # Uploaded attachment UUID (lists directory containing the file)
-        list_files("b2ecd2c6-3039-4110-bf52-b623a8bf8bd4")
+        # List specific directory 
+        list_directory("/home/user/documents")
+        
+        # Filter for specific file types
+        list_directory(".", "*.csv")
+        
+    Note: For uploaded attachments, use search_attachments instead.
     """
     try:
         # Check if directory parameter is a UUID (attachment ID)
@@ -210,9 +216,47 @@ async def list_files(directory: str, pattern: Literal["*", "*.txt", "*.csv", "*.
                 rel_path = os.path.relpath(file_path, directory)
 
                 if path_obj.is_dir():
-                    file_list.append(f"📁 {rel_path}/")
+                    if show_details:
+                        # Count files in directory
+                        try:
+                            dir_files = list(path_obj.iterdir())
+                            file_count = len([f for f in dir_files if f.is_file()])
+                            dir_count = len([f for f in dir_files if f.is_dir()])
+                            details = f" ({file_count} files, {dir_count} dirs)" if file_count > 0 or dir_count > 0 else ""
+                            file_list.append(f"📁 {rel_path}/{details}")
+                        except (PermissionError, OSError):
+                            file_list.append(f"📁 {rel_path}/")
+                    else:
+                        file_list.append(f"📁 {rel_path}/")
                 else:
-                    file_list.append(f"📄 {rel_path}")
+                    if show_details:
+                        try:
+                            stat = path_obj.stat()
+                            size = stat.st_size
+                            mtime = stat.st_mtime
+                            
+                            # Format file size
+                            if size < 1024:
+                                size_str = f"{size}B"
+                            elif size < 1024 * 1024:
+                                size_str = f"{size/1024:.1f}KB"
+                            elif size < 1024 * 1024 * 1024:
+                                size_str = f"{size/(1024*1024):.1f}MB"
+                            else:
+                                size_str = f"{size/(1024*1024*1024):.1f}GB"
+                            
+                            # Format date
+                            import datetime
+                            date_str = datetime.datetime.fromtimestamp(mtime).strftime("%Y-%m-%d %H:%M")
+                            
+                            # Get file extension
+                            ext = path_obj.suffix.lower()
+                            
+                            file_list.append(f"📄 {rel_path} ({size_str}, {ext}, {date_str})")
+                        except (PermissionError, OSError):
+                            file_list.append(f"📄 {rel_path}")
+                    else:
+                        file_list.append(f"📄 {rel_path}")
 
             return "\n".join(file_list)
 
@@ -268,6 +312,110 @@ async def write_file(
     except Exception as e:
         logger.error(f"Write file operation failed: {e}")
         return f"Error: {str(e)}"
+
+
+@tool(
+    agent="MasterAgent",
+    name="search_attachments", 
+    description="Search uploaded file attachments by name, type, or conversation. Shows rich metadata including file IDs, sizes, and summaries.",
+    tags=["file", "attachment", "search", "upload"],
+    group="File Operations",
+    icon="magnifying-glass",
+)
+async def search_attachments(
+    query: str = "", 
+    file_type: str = "", 
+    conversation_id: str = "", 
+    limit: int = 10
+) -> str:
+    """Search for uploaded file attachments matching the criteria.
+    
+    Args:
+        query: Search query for file names (optional)
+        file_type: Filter by file type (.pdf, .csv, .txt, .docx, etc.)
+        conversation_id: Filter by conversation ID
+        limit: Maximum number of results to return (default: 10)
+        
+    Returns:
+        List of matching attachments with metadata
+        
+    Examples:
+        # Find all uploaded files
+        search_attachments()
+        
+        # Search for files by name
+        search_attachments("sales")
+        
+        # Filter by file type
+        search_attachments(file_type=".csv")
+        
+        # Search in specific conversation
+        search_attachments(conversation_id="conv-123")
+    """
+    try:
+        # Extract agent_id from context if available (will be passed by framework)
+        # For now, we'll search across all agents
+        results = search_attachment_files(
+            query=query,
+            file_type=file_type,
+            conversation_id=conversation_id,
+            agent_id="",  # Empty means search all agents
+            limit=limit
+        )
+        
+        if not results:
+            if query or file_type or conversation_id:
+                return f"No attachments found matching your criteria. Search parameters: query='{query}', file_type='{file_type}', conversation_id='{conversation_id}'"
+            else:
+                return "No file attachments have been uploaded yet. Upload files first to see them here."
+        
+        # Format results with rich metadata
+        result_lines = [f"Found {len(results)} attachment(s):\n"]
+        
+        for i, file_info in enumerate(results, 1):
+            # Format file size
+            size = file_info['file_size']
+            if size < 1024:
+                size_str = f"{size}B"
+            elif size < 1024 * 1024:
+                size_str = f"{size/1024:.1f}KB"
+            elif size < 1024 * 1024 * 1024:
+                size_str = f"{size/(1024*1024):.1f}MB"
+            else:
+                size_str = f"{size/(1024*1024*1024):.1f}GB"
+            
+            # Format upload date
+            upload_date = file_info['uploaded_at'][:19].replace('T', ' ')
+            
+            result_lines.append(
+                f"{i}. **{file_info['original_name']}** ({file_info['file_type']})\n"
+                f"   📄 File ID: `{file_info['file_id']}`\n"
+                f"   📊 Size: {size_str} (~{file_info['estimated_tokens']:,} tokens)\n"
+                f"   📝 Summary: {file_info['summary']}\n"
+                f"   📅 Uploaded: {upload_date}\n"
+            )
+        
+        result_lines.append(f"\n💡 **Tip**: Use `read_file(\"<file_id>\")` to read any of these files.")
+        
+        return "\n".join(result_lines)
+        
+    except Exception as e:
+        logger.error(f"Error searching attachments: {e}")
+        return f"Error searching attachments: {str(e)}"
+
+
+# Legacy compatibility function
+@tool(
+    agent="MasterAgent",
+    name="list_files",
+    description="LEGACY: Use list_directory instead. Lists files and directories with basic formatting.",
+    tags=["file", "filesystem", "list", "legacy"],
+    group="File Operations", 
+    icon="document-text",
+)
+async def list_files(directory: str, pattern: Literal["*", "*.txt", "*.csv", "*.json", "*.md", "*.pdf", "*.docx", "*.xlsx"] = "*") -> str:
+    """Legacy wrapper for list_directory with basic output."""
+    return await list_directory(directory, pattern, show_details=False)
 
 
 async def _write_file(path: str, content: str) -> str:

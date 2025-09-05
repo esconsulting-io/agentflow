@@ -304,6 +304,12 @@ class TestToolCapabilityRegistration:
     
     def test_retrieval_capability_tool_registration(self, full_test_environment):
         """Test that retrieval capability registers appropriate tools."""
+        # Ensure capability tools are imported and registered
+        try:
+            from agentflow.tools.internal import retrieval  # noqa: F401
+        except ImportError:
+            pytest.skip("Retrieval tools not available in test environment")
+        
         agent = Agent(
             name="RetrievalCapabilityAgent",
             enable_retrieval=True

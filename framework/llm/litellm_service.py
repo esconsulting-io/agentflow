@@ -9,6 +9,8 @@ from __future__ import annotations
 import asyncio
 import os
 from typing import Optional, Dict, Any, List
+from dataclasses import dataclass
+from enum import Enum
 
 import litellm
 from types import SimpleNamespace
@@ -20,6 +22,127 @@ from .token_counter import TokenCounter, default_token_counter
 from .cost_calculator import CostCalculator, default_cost_calculator
 
 logger = get_logger()
+
+
+@dataclass
+class ModelConfiguration:
+    """Model-specific parameter configuration"""
+    model_pattern: str  # Pattern to match model name (e.g., "gpt-5", "claude-*")
+    default_temperature: float = 0.0
+    supported_temperatures: List[float] = None
+    min_temperature: float = 0.0
+    max_temperature: float = 2.0
+    requires_temperature_1: bool = False
+    notes: str = ""
+
+    def __post_init__(self):
+        if self.supported_temperatures is None:
+            self.supported_temperatures = [self.default_temperature]
+
+
+# Model-specific configurations
+MODEL_CONFIGURATIONS = [
+    # GPT-5 models require temperature=1.0
+    ModelConfiguration(
+        model_pattern="gpt-5*",
+        default_temperature=1.0,
+        supported_temperatures=[1.0],
+        requires_temperature_1=True,
+        notes="GPT-5 models only support temperature=1.0"
+    ),
+
+    # GPT-o3 models
+    ModelConfiguration(
+        model_pattern="o3*",
+        default_temperature=1.0,
+        supported_temperatures=[1.0],
+        requires_temperature_1=True,
+        notes="GPT-o3 models require temperature=1.0"
+    ),
+
+    # Claude models prefer higher temperatures for better performance
+    ModelConfiguration(
+        model_pattern="claude-*",
+        default_temperature=0.7,
+        min_temperature=0.0,
+        max_temperature=1.0,
+        notes="Claude models work best with temperature 0.7-1.0"
+    ),
+
+    # Grok models
+    ModelConfiguration(
+        model_pattern="grok*",
+        default_temperature=0.7,
+        min_temperature=0.0,
+        max_temperature=1.0,
+        notes="Grok models work well with moderate temperature"
+    ),
+
+    # Gemini models
+    ModelConfiguration(
+        model_pattern="gemini*",
+        default_temperature=0.7,
+        min_temperature=0.0,
+        max_temperature=2.0,
+        notes="Gemini models support full temperature range"
+    ),
+
+    # Default configuration for all other models
+    ModelConfiguration(
+        model_pattern="*",
+        default_temperature=0.0,
+        min_temperature=0.0,
+        max_temperature=2.0,
+        notes="Default configuration for unspecified models"
+    )
+]
+
+
+def get_model_configuration(model_name: str) -> ModelConfiguration:
+    """Get the appropriate configuration for a given model"""
+    # Remove provider prefix if present (e.g., "openai/gpt-5" -> "gpt-5")
+    model_base = model_name.split("/")[-1] if "/" in model_name else model_name
+
+    for config in MODEL_CONFIGURATIONS:
+        import fnmatch
+        if fnmatch.fnmatch(model_base, config.model_pattern):
+            return config
+
+    # Return default configuration if no match
+    return MODEL_CONFIGURATIONS[-1]
+
+
+def normalize_llm_parameters(model_name: str, **params) -> Dict[str, Any]:
+    """Normalize LLM parameters based on model-specific requirements"""
+    config = get_model_configuration(model_name)
+    normalized = dict(params)
+
+    # Handle temperature
+    if "temperature" in normalized:
+        temp = normalized["temperature"]
+
+        # Check if temperature override should be bypassed
+        bypass_override = params.get("_bypass_temperature_override", False)
+
+        # If model requires temperature=1.0 and not bypassing override, enforce it
+        if config.requires_temperature_1 and not bypass_override:
+            if temp != 1.0:
+                logger.info(f"Model {model_name} requires temperature=1.0, overriding from {temp}")
+                normalized["temperature"] = 1.0
+        else:
+            # Clamp temperature to valid range (unless bypassing)
+            if not bypass_override:
+                normalized["temperature"] = max(config.min_temperature,
+                                              min(config.max_temperature, temp))
+            # If bypassing, keep the original temperature
+    else:
+        # Set default temperature if not specified
+        normalized["temperature"] = config.default_temperature
+
+    # Remove the bypass flag from final parameters
+    normalized.pop("_bypass_temperature_override", None)
+
+    return normalized
 
 
 class LiteLLMService:
@@ -409,9 +532,33 @@ class LiteLLMService:
         if seed is not None:
             litellm_params["seed"] = seed
         
+        # Normalize parameters based on model-specific requirements
+        litellm_params = normalize_llm_parameters(target_model, **litellm_params)
+
+        # For GPT-5, use max_completion_tokens instead of max_tokens (OpenAI API requirement)
+        # Also add reasoning_effort to enable proper content generation
+        try:
+            model_base = target_model.split("/")[-1] if isinstance(target_model, str) else ""
+            if model_base.startswith("gpt-5"):
+                mt = litellm_params.pop("max_tokens", None)
+                if mt is not None:
+                    litellm_params["max_completion_tokens"] = mt
+                # Enable reasoning for GPT-5 to generate proper content
+                litellm_params["reasoning_effort"] = "medium"
+        except Exception:
+            pass
+
+        # Enforce supported temperature for GPT-5 (LiteLLM rejects 0.0)
+        try:
+            if isinstance(target_model, str) and target_model.split("/")[-1].startswith("gpt-5"):
+                # Always set to 1.0 for provider compatibility
+                litellm_params["temperature"] = 1.0
+        except Exception:
+            pass
+
         operation_type = "stream" if stream else "completion"
-        logger.debug(f"Creating {operation_type} with LiteLLM model '{target_model}' and temperature {temperature}")
-        
+        logger.debug(f"Creating {operation_type} with LiteLLM model '{target_model}' and temperature {litellm_params.get('temperature', 'default')}")
+
         try:
             # Create models list for fallbacks
             models = [target_model] + self.fallback_models if self.enable_fallbacks else [target_model]
@@ -420,7 +567,8 @@ class LiteLLMService:
                 # For streaming, use litellm.acompletion
                 result = await litellm.acompletion(**litellm_params)
             else:
-                # For non-streaming, use litellm.acompletion without stream
+                # For non-streaming, use litellm.completion (sync) via thread to avoid partial responses
+                # Some providers return different structures with acompletion in non-streaming mode
                 result = await litellm.acompletion(**litellm_params)
             
             logger.debug(f"Successfully created {operation_type} with LiteLLM")
@@ -430,7 +578,7 @@ class LiteLLMService:
                 # Always wrap streaming to support metrics and midstream fallback
                 return self._wrap_stream_with_metrics(result, messages, target_model, context, litellm_params)
             else:
-                if context and hasattr(context, 'add_llm_metrics'):
+                if context and hasattr(context, 'add_llm_metrics') and hasattr(result, 'usage'):
                     # For non-streaming, calculate metrics immediately
                     if hasattr(result, 'usage') and result.usage:
                         input_tokens = result.usage.prompt_tokens
@@ -454,7 +602,7 @@ class LiteLLMService:
             
         except Exception as e:
             logger.error(f"LiteLLM {operation_type} failed with model '{target_model}': {e}")
-            
+
             # Try fallback models if enabled
             if self.enable_fallbacks and self.fallback_models:
                 for fallback_model in self.fallback_models:

@@ -137,7 +137,7 @@ class S3Service:
             content_type, _ = mimetypes.guess_type(local_file_path)
             content_type = content_type or "application/octet-stream"
         
-        # Prepare metadata
+        # Prepare metadata (S3 only accepts ASCII metadata; sanitize values)
         upload_metadata = {
             "uploaded_at": datetime.now(timezone.utc).isoformat(),
             "original_path": local_file_path,
@@ -145,6 +145,19 @@ class S3Service:
         }
         if metadata:
             upload_metadata.update(metadata)
+        # Sanitize metadata to ASCII-only
+        def _to_ascii(value: str) -> str:
+            try:
+                value.encode('ascii')
+                return value
+            except Exception:
+                import unicodedata
+                return unicodedata.normalize('NFKD', value).encode('ascii', 'ignore').decode('ascii')
+        sanitized_metadata: Dict[str, str] = {}
+        for k, v in upload_metadata.items():
+            ak = _to_ascii(str(k))
+            av = _to_ascii(str(v))
+            sanitized_metadata[ak] = av
         
         try:
             # Upload file
@@ -156,7 +169,7 @@ class S3Service:
                         s3_key,
                         ExtraArgs={
                             'ContentType': content_type,
-                            'Metadata': upload_metadata
+                            'Metadata': sanitized_metadata
                         }
                     )
             

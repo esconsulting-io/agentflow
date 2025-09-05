@@ -171,19 +171,32 @@ class SearchResult:
     def to_document(self, kb_name: str, enable_surrounding_chunks: bool = False) -> Document:
         """Convert to final Document with enriched metadata."""
         # Pydantic v2: copy via model_copy to avoid deprecation
-        metadata = (
-            self.document.metadata.model_copy()
-            if hasattr(self.document.metadata, "model_copy")
-            else self.document.metadata.copy()
-        )
-        metadata.update({
-            'score': float(self.score),
-            'knowledge_base': kb_name,
-            'source_query': self.source_query,
-            'source_type': self.source_type,
-            'neighboring_chunks_applied': enable_surrounding_chunks,
-            **self.processing_metadata
-        })
+        # Create a shallow copy of the pydantic model then update fields via attribute assignment
+        base = self.document.metadata.model_copy() if hasattr(self.document.metadata, "model_copy") else self.document.metadata.copy()
+        # Ensure we don't mutate the original metadata by creating a new instance
+        from .base.document import DocumentMetadata as PydanticDocumentMetadata
+        if isinstance(base, PydanticDocumentMetadata):
+            metadata = base.model_copy()
+            metadata.custom = dict(getattr(metadata, 'custom', {}) or {})
+            metadata.custom.update({
+                'score': float(self.score),
+                'knowledge_base': kb_name,
+                'source_query': self.source_query,
+                'source_type': self.source_type,
+                'neighboring_chunks_applied': enable_surrounding_chunks,
+                **self.processing_metadata
+            })
+        else:
+            # Fallback for dict-like metadata
+            metadata = base.copy() if hasattr(base, 'copy') else dict(base or {})
+            metadata.update({
+                'score': float(self.score),
+                'knowledge_base': kb_name,
+                'source_query': self.source_query,
+                'source_type': self.source_type,
+                'neighboring_chunks_applied': enable_surrounding_chunks,
+                **self.processing_metadata
+            })
         
         return Document(
             id=self.document.id,

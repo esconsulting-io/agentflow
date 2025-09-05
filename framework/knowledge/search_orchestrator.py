@@ -403,13 +403,12 @@ class ResultProcessor:
                         logger.warning(f"Failed to initialize reranker dynamically: {e}")
                 # Apply reranking with timeout guard
                 try:
-                    from framework.utils.timeout_utils import run_with_timeout
-                    async def rerank_wrapper():
-                        return await self._apply_reranking(documents, processed_query.processed_query)
-                    documents = await run_with_timeout(
-                        rerank_wrapper, 
-                        timeout=30, 
-                        timeout_type='knowledge_reranking'
+                    # Properly await async reranking with asyncio timeout
+                    from framework.utils.timeout_utils import get_timeout
+                    import asyncio as _asyncio
+                    documents = await _asyncio.wait_for(
+                        self._apply_reranking(documents, processed_query.processed_query),
+                        timeout=get_timeout('knowledge_reranking')
                     )
                 except Exception as e:
                     logger.warning(f"Reranking timed out or failed; proceeding without rerank: {e}")

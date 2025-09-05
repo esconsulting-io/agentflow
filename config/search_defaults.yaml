@@ -18,7 +18,7 @@ search_quality_presets:
     description: "Good balance of precision and recall"
     
   permissive:
-    similarity_threshold: 0.3
+    similarity_threshold: 0.2  # Lowered based on FRAMES evaluation success
     top_k_expansion_factor: 2
     enable_reranking: true  
     context_window: 2
@@ -75,12 +75,13 @@ tokenization:
   default_case_conversion: true
 
 # Global search defaults (applied if not specified)
+# Updated based on RAG evaluation results (September 2025)
 global_search_defaults:
-  similarity_threshold: 0.5
-  top_k: 5
+  similarity_threshold: 0.3  # Lowered from 0.5 based on FRAMES evaluation success
+  top_k: 10                  # Increased from 5 for better recall
   context_window: 0
-  search_type: "semantic"
-  enable_query_expansion: false
+  search_type: "hybrid"      # Changed from "semantic" for better performance
+  enable_query_expansion: true  # Enabled based on evaluation success
   enable_hyde: false
   enable_surrounding_chunks: false
   # New global retrieval settings

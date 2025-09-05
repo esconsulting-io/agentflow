@@ -15,11 +15,11 @@ T = TypeVar('T')
 # Default timeouts (in seconds)
 DEFAULT_TIMEOUTS = {
     'salesforce_api': 30,
-    'knowledge_embedding': 60,
-    'knowledge_reranking': 60,
+    'knowledge_embedding': 600,
+    'knowledge_reranking': 120,
     'file_operations': 30,
-    'model_inference': 120,
-    'general': 30
+    'model_inference': 300,
+    'general': 60
 }
 
 async def run_with_timeout(

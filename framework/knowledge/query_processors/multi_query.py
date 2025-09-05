@@ -1,8 +1,9 @@
 import time
+import asyncio
 from typing import List, Optional
 from framework.llm.llm_service import LLMService
 from framework.services.service_registry import ServiceRegistry
-from framework.utils.timeout_utils import run_with_timeout
+from framework.utils.timeout_utils import run_with_timeout, get_timeout
 from framework.logging.enhanced_logger import get_logger
 from .base import BaseQueryProcessor, QueryProcessorResult, QueryProcessorConfig, QueryProcessorError
 
@@ -29,16 +30,19 @@ class MultiQueryProcessor(BaseQueryProcessor):
         ]
     """
     
-    # Default prompt template based on LangChain's proven approach
-    DEFAULT_PROMPT_TEMPLATE = """You are an AI language model assistant. Your task is to generate {num_queries} different versions of the given user question to retrieve relevant documents from a vector database.
+    # Default prompt template enforcing strict, newline-only outputs
+    DEFAULT_PROMPT_TEMPLATE = """You are a retrieval assistant. Generate {num_queries} diverse alternative queries for the user's question to improve recall.
 
-By generating multiple perspectives on the user question, your goal is to help overcome some of the limitations of distance-based similarity search. 
+Rules:
+- Return EXACTLY {num_queries} lines
+- Each line is ONE alternative query
+- NO numbering, NO bullets, NO explanations
+- Do NOT repeat the original wording verbatim
 
-Provide these alternative questions separated by newlines.
+Original question:
+{question}
 
-Original question: {question}
-
-Alternative questions:"""
+Output (newline-separated, exactly {num_queries} lines):"""
 
     def __init__(self, 
                  llm_service: Optional[LLMService] = None,
@@ -56,7 +60,7 @@ Alternative questions:"""
             parallel=True,  # Can run in parallel with other processors
             priority=50,    # Medium priority
             config={
-                "num_queries": 3,
+                "num_queries": 5,
                 "include_original": True,
                 "model": "gpt-4o-mini",
                 "temperature": 0.3,
@@ -126,14 +130,16 @@ Alternative questions:"""
             )
             
             # Generate query variants using LLM
-            completion = await run_with_timeout(
-                self.llm_service.create_chat_completion,
-                timeout_type='knowledge_embedding',
-                messages=[{"role": "user", "content": prompt}],
-                model=model,
-                temperature=temperature,
-                max_tokens=max_tokens,
-                stream=False
+            # Use asyncio.wait_for to properly await the async coroutine with timeout
+            completion = await asyncio.wait_for(
+                self.llm_service.create_chat_completion(
+                    messages=[{"role": "user", "content": prompt}],
+                    model=model,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    stream=False
+                ),
+                timeout=get_timeout('knowledge_embedding')
             )
             
             # Parse the response

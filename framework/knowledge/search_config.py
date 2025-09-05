@@ -239,13 +239,26 @@ def normalize_bm25_score(raw_score: float) -> float:
 
 
 def distance_to_similarity(distance: float) -> float:
-    """Convert L2 distance to similarity score."""
+    """Convert backend-specific distance to a normalized similarity in [0,1].
+
+    Notes:
+        - FAISS L2 distance: use 1 / (1 + sqrt(d))
+        - Chroma default (negative dot) or cosine distance in [0,2]:
+          if distance < 0, treat as negative dot => map via 1 / (1 + abs(distance))
+          if 0 <= distance <= 2, treat as cosine distance => map via 1 - (distance / 2)
+    """
     import math
-    base = get_scoring_constant("distance_to_similarity_base", 1.0)
-    offset = get_scoring_constant("distance_to_similarity_offset", 1.0)
-    # Guard against negative distances from fallback search implementations
-    d = max(0.0, float(distance))
-    return base / (offset + math.sqrt(d))
+    d = float(distance)
+    # Negative distances: common in inner-product variants (e.g., -dot)
+    if d < 0:
+        return 1.0 / (1.0 + abs(d))
+    # Small positive distances: attempt cosine distance mapping
+    if 0.0 <= d <= 2.0:
+        sim = 1.0 - (d / 2.0)
+        # Clamp
+        return max(0.0, min(1.0, sim))
+    # Fallback to L2 mapping
+    return 1.0 / (1.0 + math.sqrt(max(0.0, d)))
 
 
 def get_context_score(base_score: float, distance_from_match: int) -> float:
