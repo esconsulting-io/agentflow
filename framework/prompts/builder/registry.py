@@ -12,28 +12,28 @@ from ..models.builder_models import PromptBlockCategory
 # Maps agent names to their default prompt block configurations
 AGENT_DEFAULTS: Dict[str, Dict[str, List[str]]] = {
     "default": {
-        "core": ["role", "background", "communication", "instructions", "answer_format"],
+        "core": ["role", "communication", "instructions", "answer_format"],
         "capabilities": ["ui_formatting", "data_analysis", "tool_guidance", "error_handling"],
         "execution": [],
         "context": []
     },
     
     "MasterAgent": {
-        "core": ["role", "background", "communication", "instructions", "answer_format"],
+        "core": ["role", "communication", "instructions", "answer_format"],
         "capabilities": ["ui_formatting", "data_analysis", "tool_guidance", "error_handling"],
         "execution": ["planning", "reasoning", "reflection"],
         "context": ["datetime"]
     },
     
     "SalesforceAgent": {
-        "core": ["role", "background", "communication", "instructions"],
+        "core": ["role", "communication", "instructions"],
         "capabilities": ["salesforce_operations", "tool_guidance", "error_handling"],
         "execution": [],
         "context": ["datetime"]
     },
     
     "syncly_agent": {
-        "core": ["role", "background", "communication", "instructions", "answer_format"],
+        "core": ["role", "communication", "instructions", "answer_format"],
         "capabilities": ["ui_formatting", "data_analysis", "tool_guidance", "error_handling"],
         "execution": [],
         "context": ["datetime"]
@@ -44,7 +44,6 @@ AGENT_DEFAULTS: Dict[str, Dict[str, List[str]]] = {
 BLOCK_PRIORITIES: Dict[str, int] = {
     # Core blocks (highest priority)
     "role": 1000,
-    "background": 950,
     "communication": 900,
     "instructions": 850,
     "answer_format": 800,

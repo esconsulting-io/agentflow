@@ -713,92 +713,18 @@ def get_system_prompt(
     use_modular_system: bool = False,
 ) -> str:
     """
-    Get the system prompt for the agent.
-    
-    Args:
-        agent_name: Specific agent name (e.g., "MasterAgent").
-        tool_manager: The ToolManager instance for this agent.
-        examples: List of examples for the prompt.
-        custom_instructions: Custom instructions to add to the prompt.
-        additional_context: Additional custom context for the prompt.
-        include_date: Whether to include current date/time.
-        use_modular_system: Whether to use the new modular prompt system.
-
-    Returns:
-        str: The customized system prompt
+    Backward-compatible entrypoint that now always delegates to the modular prompt builder.
+    The use_modular_system flag is retained for compatibility but is ignored.
     """
-    # Use new modular system if requested
-    if use_modular_system:
-        return get_modular_system_prompt(
-            agent_name=agent_name,
-            tool_manager=tool_manager,
-            examples=examples,
-            custom_instructions=custom_instructions,
-            additional_context=additional_context,
-            include_date=include_date,
-            use_agent_defaults=True
-        )
-    prompt_lines = [DEFAULT_BASE_SYSTEM_PROMPT]
-
-    # Check for placeholders in base prompt and fill them
-    format_args_for_base = {}
-    
-    # Date/Time placeholders
-    if include_date:
-        datetime_info = get_current_time_info()
-        for key, value in datetime_info.items():
-            if f"{{{key}}}" in DEFAULT_BASE_SYSTEM_PROMPT:
-                format_args_for_base[key] = value
-
-    # Agent name placeholder
-    if "{agent_name}" in DEFAULT_BASE_SYSTEM_PROMPT:
-        format_args_for_base["agent_name"] = agent_name
-    
-    # Apply formatting if we have args
-    try:
-        if format_args_for_base:
-            prompt_lines[0] = prompt_lines[0].format(**format_args_for_base)
-    except KeyError as e:
-        logger.warning(
-            f"DEFAULT_BASE_SYSTEM_PROMPT for agent '{agent_name}' has a placeholder key "
-            f"that was not provided: {e}. Placeholder will remain. Available keys: {list(format_args_for_base.keys())}"
-        )
-
-    # Add custom instructions
-    if custom_instructions:
-        prompt_lines.append("\n--- SPECIFIC INSTRUCTIONS FOR THIS TASK ---\n" + custom_instructions)
-
-    # Add datetime information
-    if include_date:
-        datetime_info = get_current_time_info()
-        prompt_lines.append(format_datetime_section(datetime_info))
-
-    # Add additional context
-    if additional_context:
-        prompt_lines.append(format_context_section(additional_context))
-    
-    # Add tool information
-    tools_definitions_openai = []
-    if hasattr(tool_manager, 'list_tools') and callable(tool_manager.list_tools):
-        tools_definitions_openai = cast(List[Dict[str, Any]], tool_manager.list_tools(format="openai"))
-    
-    formatted_tools_block = format_tools_section(tools_definitions_openai, detailed=True)
-    if formatted_tools_block:
-        prompt_lines.append(formatted_tools_block)
-
-    # Add examples
-    if examples:
-        prompt_lines.append(format_examples(examples))
-    
-    # Final formatting
-    final_system_prompt_str = "\n".join(prompt_lines)
-
-    # Add standard guidance
-    standard_tool_guidance = "\n\nWhen using tools, explain what you are doing and why. Be direct and concise in your responses."
-    if standard_tool_guidance.strip() not in final_system_prompt_str:
-        final_system_prompt_str += standard_tool_guidance
-        
-    return final_system_prompt_str.strip()
+    return get_modular_system_prompt(
+        agent_name=agent_name,
+        tool_manager=tool_manager,
+        examples=examples,
+        custom_instructions=custom_instructions,
+        additional_context=additional_context,
+        include_date=include_date,
+        use_agent_defaults=True
+    )
 
 def format_file_attachments(
     file_contents: List[Dict[str, Any]],

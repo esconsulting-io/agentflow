@@ -187,7 +187,7 @@ class TestAPIFunctions:
     
     def test_build_prompt_preview(self):
         """Test building a prompt preview."""
-        selected_blocks = ["role", "background", "communication"]
+        selected_blocks = ["role", "communication"]
         
         preview = build_prompt_preview(
             agent_name="test_agent",
@@ -250,7 +250,7 @@ class TestModularSystemPrompt:
         assert len(prompt) > 0
         
         # Should contain XML tags for blocks
-        assert "<role>" in prompt or "<background>" in prompt
+        assert "<role>" in prompt
     
     def test_modular_vs_legacy_compatibility(self):
         """Test that modular system produces reasonable output compared to legacy."""

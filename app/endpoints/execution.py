@@ -583,33 +583,17 @@ async def run_tool_directly(
         event_generator = tool.run(
             input=json.dumps(request.arguments),
             conversation_id=conversation_id,
-            message_id=message_id
+            message_id=message_id,
+            stream=request.stream
         )
         
-        # Collect the result from the events, but handle approval flow explicitly
-        approval_payload = None
-        result = None
-        async for event in event_generator:
-            # Handle approval requirement by returning early with explicit payload
-            if getattr(event, 'type', None) == EventType.APPROVAL_REQUIRED:
-                approval_payload = {
-                    "approval_required": True,
-                    "approval": event.content,
-                }
-                break
-            if hasattr(event, 'content') and event.content is not None:
-                result = event.content
-                # do not break immediately; prefer approval handling if it arrives first
-                break
-        
-        if approval_payload is not None:
-            # 202 Accepted indicates further user action required
-            return approval_payload
-        
-        if result is None:
-            result = "Tool execution completed"
-        
-        return {"result": result}
+        # Stream or aggregate consistent event format
+        if request.stream:
+            return create_sse_response(event_generator)
+        else:
+            _collected = collect_events_to_json(event_generator)
+            events = await _collected if hasattr(_collected, "__await__") else _collected
+            return {"events": events}
     
     except HTTPException:
         raise
@@ -681,8 +665,13 @@ async def run_sub_agent_directly(
                 **kwargs
             )
         
-        # Return streaming response
-        return create_sse_response(event_generator)
+        # Return streaming or collected response based on user preference
+        if request.stream:
+            return create_sse_response(event_generator)
+        else:
+            _collected = collect_events_to_json(event_generator)
+            events = await _collected if hasattr(_collected, "__await__") else _collected
+            return {"events": events}
     except HTTPException:
         raise
     except Exception as e:

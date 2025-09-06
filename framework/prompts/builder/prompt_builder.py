@@ -21,11 +21,11 @@ from ..models.builder_models import (
 
 # Import all blocks from the main blocks module
 from ..blocks import (
-    ROLE, BACKGROUND, COMMUNICATION, 
+    ROLE, COMMUNICATION,
     INSTRUCTIONS, ANSWER_FORMAT, UI_FORMATTING,
-    SALESFORCE_OPERATIONS, DATA_ANALYSIS_WORKFLOW, 
+    SALESFORCE_OPERATIONS, DATA_ANALYSIS_WORKFLOW,
     TOOL_GUIDANCE, ERROR_HANDLING,
-    get_datetime_context, get_examples_context, get_custom_context, get_background
+    get_datetime_context, get_examples_context, get_custom_context
 )
 
 from ...logging.enhanced_logger import get_logger
@@ -98,7 +98,6 @@ class PromptBuilder:
         all_blocks = {
             # Core blocks
             "role": ("Role", PromptBlockCategory.CORE, ROLE),
-            "background": ("Background", PromptBlockCategory.CORE, BACKGROUND),
             "communication": ("Communication", PromptBlockCategory.CORE, COMMUNICATION),
             "instructions": ("Instructions", PromptBlockCategory.CORE, INSTRUCTIONS),
             "answer_format": ("Answer Format", PromptBlockCategory.CORE, ANSWER_FORMAT),
@@ -125,7 +124,6 @@ class PromptBuilder:
             "get_datetime_context": get_datetime_context,
             "get_examples_context": get_examples_context,
             "get_custom_context": get_custom_context,
-            "get_background": get_background,
         })
 
     def add_block(
@@ -630,12 +628,7 @@ class PromptBuilder:
                 "variability_description": "Content depends on additional context data provided",
                 "context_dependencies": ["additional_context", "user_data"]
             })
-        elif generator_name == "get_background":
-            analysis.update({
-                "sample_output": "Developed by Syncly, Inc. and integrated into the Syncly platform",
-                "variability_description": "Can be customized with different company and platform information",
-                "context_dependencies": ["company_info", "platform_info"]
-            })
+        
         else:
             # Generic analysis for unknown generators
             try:

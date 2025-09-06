@@ -387,7 +387,7 @@ class Agent(Executable):
             # If anything goes wrong with prompt builder config, fall back to default
             logger.debug(f"Failed to load prompt builder config for agent {self.name}: {e}")
         
-        # Use the sophisticated prompt builder (fallback)
+        # Always use modular prompt builder via compatibility entrypoint
         from framework.prompts.system_prompts import get_system_prompt
         
         return get_system_prompt(
@@ -395,7 +395,9 @@ class Agent(Executable):
             tool_manager=self.tool_manager,
             examples=self.config.examples,
             custom_instructions=self.config.custom_instructions,
-            additional_context=self.config.additional_context
+            additional_context=self.config.additional_context,
+            include_date=True,
+            use_modular_system=True
         )
     
     @property
@@ -1152,6 +1154,9 @@ class Agent(Executable):
                             tool_result = ""
                             tool_had_error = False
                             subagent_end_metrics = None
+                            # Track accumulated text content for JSON wrapping
+                            accumulated_content = ""
+                            first_delta_sent = False
                             
                             # Parse arguments for the sub-agent wrapper function
                             import json
@@ -1164,21 +1169,35 @@ class Agent(Executable):
                             # Call the wrapper function directly (bypasses tool.run() START/END events)
                             # Synthesize a START for the sub-agent tool wrapper so UI has a container
                             try:
-                                await event_queue.put(Event.start(
-                                    call_id=tool_call_id,
-                                    name=tool_name,
-                                    role=ExecutionType.SUB_AGENT,
-                                    input=args,
-                                    parent_call_id=context.call_id,
-                                    root_call_id=context.root_call_id,
-                                    metadata=context.metadata
-                                ))
+                                from ..models.executable import EventMetadata
+                                subagent_meta = EventMetadata(
+                                    icon="cloud",
+                                    display_name=tool_name,
+                                    description=f"Sub-agent: {tool_name}",
+                                    content_type="json",
+                                    icon_color=None,
+                                    animation_type=None
+                                )
+                                if context.verbose:
+                                    await event_queue.put(Event.start(
+                                        call_id=tool_call_id,
+                                        name=tool_name,
+                                        role=ExecutionType.SUB_AGENT,
+                                        input=args,
+                                        parent_call_id=context.call_id,
+                                        root_call_id=context.root_call_id,
+                                        metadata=subagent_meta
+                                    ))
                             except Exception:
                                 pass
 
+                            # Track sub-agent inner container and subtree for remapping
+                            subagent_inner_call_id = None
+                            subtree_call_ids = set()
+
                             async for event in tool.func(
                                 **args,
-                                parent_call_id=context.call_id,
+                                parent_call_id=tool_call_id,
                                 root_call_id=context.root_call_id,
                                 verbose=context.verbose,
                                 conversation_id=context.conversation_id,
@@ -1186,33 +1205,182 @@ class Agent(Executable):
                             ):
                                 # Handle events from the wrapper function
                                 if isinstance(event, Event):
-                                    # Put event in queue for streaming to client
-                                    await event_queue.put(event)
-                                    
-                                    # Collect final result from END event (respects Executable pattern)
+                                    # 0) Forward approval events even when verbose is False
+                                    if event.type in (
+                                        EventType.APPROVAL_REQUIRED,
+                                        EventType.APPROVAL_PENDING,
+                                        EventType.APPROVAL_APPROVED,
+                                        EventType.APPROVAL_DENIED,
+                                        EventType.APPROVAL_TIMEOUT,
+                                        EventType.APPROVAL_BYPASSED,
+                                        EventType.APPROVAL_ESCALATED,
+                                    ):
+                                        try:
+                                            # Determine re-parenting target
+                                            if context.verbose:
+                                                # Show under wrapper container
+                                                await event_queue.put(Event(
+                                                    type=event.type,
+                                                    call_id=tool_call_id,
+                                                    parent_call_id=context.call_id,
+                                                    root_call_id=context.root_call_id,
+                                                    content=event.content,
+                                                    metadata=event.metadata or context.metadata
+                                                ))
+                                            else:
+                                                # Hide tool container; show approval on parent agent container
+                                                await event_queue.put(Event(
+                                                    type=event.type,
+                                                    call_id=context.call_id,
+                                                    parent_call_id=context.parent_call_id,
+                                                    root_call_id=context.root_call_id,
+                                                    content=event.content,
+                                                    metadata=event.metadata or context.metadata
+                                                ))
+                                        except Exception:
+                                            pass
+                                        continue
+                                    # 1) Intercept START events
+                                    if event.type == EventType.START:
+                                        # Detect the inner sub-agent START by role and parent linkage to the wrapper
+                                        try:
+                                            inner_role = None
+                                            if isinstance(event.content, dict):
+                                                inner_role = event.content.get("role")
+                                            if (inner_role == "sub_agent") and (event.parent_call_id == tool_call_id):
+                                                subagent_inner_call_id = event.call_id
+                                                subtree_call_ids.add(event.call_id)
+                                                # Don't forward the inner sub-agent START, but capture its call_id
+                                                continue
+                                        except Exception:
+                                            pass
+                                        # Re-parent nested tool STARTs under the wrapper when they belong to the sub-agent subtree
+                                        if (event.parent_call_id and (event.parent_call_id == subagent_inner_call_id or event.parent_call_id in subtree_call_ids)):
+                                            subtree_call_ids.add(event.call_id)
+                                            if context.verbose:
+                                                await event_queue.put(Event.start(
+                                                    call_id=event.call_id,
+                                                    name=(event.content or {}).get("name", tool_name),
+                                                    role=(event.content or {}).get("role", ExecutionType.TOOL),
+                                                    input=(event.content or {}).get("input"),
+                                                    parent_call_id=tool_call_id,
+                                                    root_call_id=context.root_call_id,
+                                                    metadata=event.metadata or context.metadata
+                                                ))
+                                            continue
+                                        # Forward other STARTs as-is
+                                        if context.verbose:
+                                            await event_queue.put(event)
+                                        continue
+
+                                    # 2) Intercept DELTA events - accumulate sub-agent text but do not inject wrapper-level JSON deltas
+                                    if event.type == EventType.DELTA:
+                                        # Accumulate inner sub-agent text deltas and re-emit on wrapper for visibility
+                                        if event.call_id and (event.call_id == subagent_inner_call_id):
+                                            if isinstance(event.content, str):
+                                                accumulated_content += event.content
+                                            # Re-emit DELTAs on the wrapper call when verbose to show sub-agent thinking
+                                            if context.verbose:
+                                                try:
+                                                    from ..models.executable import EventMetadata
+                                                    wrapper_delta_meta = EventMetadata(
+                                                        icon="cloud",
+                                                        display_name=tool_name,
+                                                        description=f"Sub-agent: {tool_name}",
+                                                        content_type=("text" if isinstance(event.content, str) else "json"),
+                                                        icon_color=None,
+                                                        animation_type=None
+                                                    )
+                                                    await event_queue.put(Event.delta(
+                                                        call_id=tool_call_id,
+                                                        content=event.content,
+                                                        parent_call_id=context.call_id,
+                                                        root_call_id=context.root_call_id,
+                                                        metadata=wrapper_delta_meta
+                                                    ))
+                                                except Exception:
+                                                    pass
+                                            # Do not forward the inner sub-agent delta as-is
+                                            continue
+                                        # Forward other deltas (e.g., nested tool outputs)
+                                        if context.verbose:
+                                            await event_queue.put(event)
+                                        else:
+                                            # When verbose is False, surface structured JSON deltas on the parent container
+                                            if isinstance(event.content, (dict, list)):
+                                                try:
+                                                    await event_queue.put(Event.delta(
+                                                        call_id=context.call_id,
+                                                        content=event.content,
+                                                        parent_call_id=context.parent_call_id,
+                                                        root_call_id=context.root_call_id,
+                                                        metadata=event.metadata or context.metadata
+                                                    ))
+                                                except Exception:
+                                                    pass
+                                        continue
+
+                                    # 3) Intercept END events
                                     if event.type == EventType.END and isinstance(event.content, dict):
-                                        final_result = event.content.get('result', '')
-                                        if final_result:
-                                            tool_result = str(final_result)
-                                        # Capture the sub-agent END metrics content for wrapper synthesis
-                                        subagent_end_metrics = event.content
-                                    elif event.type == EventType.ERROR:
-                                        tool_had_error = True
-                                        tool_result = f"Sub-agent tool {tool_name} failed with error (see event stream)"
-                                        # Track error for parent agent
-                                        has_errors = True
-                                        error_details.append({
-                                            "tool_name": tool_name,
-                                            "error_message": event.content.get("error_message", "Unknown error") if isinstance(event.content, dict) else str(event.content),
-                                            "error_type": event.content.get("error_type", "SubAgentToolError") if isinstance(event.content, dict) else "SubAgentToolError"
-                                        })
+                                        # Inner sub-agent END: capture metrics and final result
+                                        if subagent_inner_call_id and event.call_id == subagent_inner_call_id:
+                                            final_result = event.content.get('result', '')
+                                            if final_result:
+                                                tool_result = final_result
+                                            subagent_end_metrics = event.content
+                                            continue
+                                        # Forward other ENDs as-is (only when verbose)
+                                        if context.verbose:
+                                            await event_queue.put(event)
+                                        continue
+
+                                    # 4) Intercept ERROR events
+                                    if event.type == EventType.ERROR:
+                                        # Error from inner sub-agent → attach to wrapper
+                                        if subagent_inner_call_id and event.call_id == subagent_inner_call_id:
+                                            tool_had_error = True
+                                            tool_result = f"Sub-agent tool {tool_name} failed with error (see event stream)"
+                                            has_errors = True
+                                            error_details.append({
+                                                "tool_name": tool_name,
+                                                "error_message": event.content.get("error_message", "Unknown error") if isinstance(event.content, dict) else str(event.content),
+                                                "error_type": event.content.get("error_type", "SubAgentToolError") if isinstance(event.content, dict) else "SubAgentToolError"
+                                            })
+                                            if context.verbose:
+                                                await event_queue.put(Event.error(
+                                                    call_id=tool_call_id,
+                                                    error_message=event.content.get("error_message", "Unknown error") if isinstance(event.content, dict) else str(event.content),
+                                                    error_type=event.content.get("error_type", "SubAgentToolError") if isinstance(event.content, dict) else "SubAgentToolError",
+                                                    parent_call_id=context.call_id,
+                                                    root_call_id=context.root_call_id,
+                                                    metadata=context.metadata
+                                                ))
+                                            continue
+                                        # Nested errors: re-parent under wrapper
+                                        if (event.call_id in subtree_call_ids) or (event.parent_call_id in subtree_call_ids):
+                                            if context.verbose:
+                                                await event_queue.put(Event.error(
+                                                    call_id=event.call_id,
+                                                    error_message=event.content.get("error_message", "Unknown error") if isinstance(event.content, dict) else str(event.content),
+                                                    error_type=event.content.get("error_type", "ToolError") if isinstance(event.content, dict) else "ToolError",
+                                                    parent_call_id=tool_call_id,
+                                                    root_call_id=context.root_call_id,
+                                                    metadata=event.metadata or context.metadata
+                                                ))
+                                            continue
+                                        # Forward other errors as-is
+                                        if context.verbose:
+                                            await event_queue.put(event)
+                                        continue
+
                                 else:
                                     # Handle raw result from wrapper (final yield)
                                     if event and str(event).strip():
                                         tool_result = str(event)
                             
-                            # Synthesize a wrapper END with metrics for the sub-agent node sidebar
+                            # Synthesize a wrapper END for the sub-agent wrapper (always when verbose), use metrics if available
                             try:
+                                metrics = None
                                 if subagent_end_metrics and isinstance(subagent_end_metrics, dict):
                                     from ..models.executable import ExecutionMetrics
                                     metrics = ExecutionMetrics(
@@ -1226,13 +1394,23 @@ class Agent(Executable):
                                         context_usage_percentage=subagent_end_metrics.get("context_usage_percentage"),
                                         custom_metrics=subagent_end_metrics.get("custom_metrics") or {}
                                     )
+                                from ..models.executable import EventMetadata
+                                wrapper_end_meta = EventMetadata(
+                                    icon="cloud",
+                                    display_name=tool_name,
+                                    description=f"Sub-agent: {tool_name}",
+                                    content_type="json",
+                                    icon_color=None,
+                                    animation_type=None
+                                )
+                                if context.verbose:
                                     await event_queue.put(Event.end(
                                         call_id=tool_call_id,
-                                        result=tool_result,
+                                        result=accumulated_content or tool_result,
                                         metrics=metrics,
                                         parent_call_id=context.call_id,
                                         root_call_id=context.root_call_id,
-                                        metadata=context.metadata
+                                        metadata=wrapper_end_meta
                                     ))
                             except Exception:
                                 pass
@@ -1355,15 +1533,29 @@ class Agent(Executable):
                             await event_queue.put(event)
                             
                             # Collect the final response content for conversation history
+                            # Handle both string and structured (JSON) content in delta events
                             if (event.type == EventType.DELTA and 
-                                isinstance(event.content, str) and
-                                event.content.strip()):
-                                sub_agent_result += event.content
+                                event.content is not None):
+                                # For structured data (dict/list), store as the final result
+                                if isinstance(event.content, (dict, list)):
+                                    sub_agent_result = event.content
+                                # For string content, concatenate for text responses
+                                elif isinstance(event.content, str) and event.content.strip():
+                                    # Only concatenate if we don't already have structured data
+                                    if not isinstance(sub_agent_result, (dict, list)):
+                                        if isinstance(sub_agent_result, str):
+                                            sub_agent_result += event.content
+                                        else:
+                                            sub_agent_result = event.content
                             elif event.type == EventType.END and isinstance(event.content, dict):
                                 # Get the final result from the END event
                                 final_result = event.content.get('result', '')
-                                if final_result and isinstance(final_result, str):
-                                    sub_agent_result = final_result
+                                if final_result:
+                                    # Preserve structured data or use string result
+                                    if isinstance(final_result, (dict, list)):
+                                        sub_agent_result = final_result
+                                    elif isinstance(final_result, str) and not isinstance(sub_agent_result, (dict, list)):
+                                        sub_agent_result = final_result
                                 subagent_end_metrics = event.content
                             elif event.type == EventType.ERROR:
                                 sub_agent_had_error = True

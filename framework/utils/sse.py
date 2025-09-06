@@ -119,6 +119,17 @@ def create_sse_response(
         StreamingResponse configured for SSE
     """
     
+    def _normalize_content_type(content_type: str, content: Any) -> str:
+        """Normalize content_type to standard values."""
+        if content_type and content_type.lower() in ["dict", "list"]:
+            return "json"
+        if content_type:
+            return content_type.lower()
+        # Fallback detection
+        if isinstance(content, (dict, list)):
+            return "json"
+        return "text"
+
     async def sse_event_stream():
         """Convert events to proper SSE format."""
         last_heartbeat = time.time()
@@ -138,7 +149,7 @@ def create_sse_response(
                             "icon": event.metadata.icon if event.metadata else None,
                             "display_name": event.metadata.display_name if event.metadata else None,
                             "description": event.metadata.description if event.metadata else None,
-                            "content_type": event.metadata.content_type if event.metadata else None,
+                            "content_type": _normalize_content_type(event.metadata.content_type if event.metadata else None, event.content),
                             "icon_color": event.metadata.icon_color if event.metadata else None,
                             "animation_type": event.metadata.animation_type if event.metadata else None,
                             # Context window usage information (extracted from content for END events)
