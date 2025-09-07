@@ -80,9 +80,6 @@ def clean_test_environment():
     This fixture runs automatically for every test and ensures complete
     isolation by cleaning up any services or registries.
     """
-    # Clean up before test
-    TestServiceFactory.cleanup_test_environment()
-    
     yield
     
     # Clean up after test

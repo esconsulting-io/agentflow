@@ -13,6 +13,7 @@ Tests for universal attachment endpoints that don't require agent-specific valid
 This validates the new universal attachment system works correctly.
 """
 
+import pytest
 import requests
 import tempfile
 import io
@@ -24,6 +25,9 @@ from typing import Dict, Any, List, Optional
 # Test configuration
 BASE_URL = "http://localhost:8000"
 TIMEOUT = 30
+
+# Requires live server
+pytestmark = pytest.mark.integration
 
 
 def test_universal_endpoints_available():

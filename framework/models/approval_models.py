@@ -330,3 +330,19 @@ class ApprovalResponseEvent(BaseModel):
     reason: Optional[str] = None
     response_time: float
     auto_approved: bool = False
+
+
+class ApprovalContext(BaseModel):
+    """Lightweight context used when evaluating approval in tool execution."""
+    conversation_id: Optional[str] = None
+    user_id: Optional[str] = None
+    agent_name: Optional[str] = None
+    session_id: Optional[str] = None
+    environment: Optional[str] = None
+    risk_level: RiskLevel = RiskLevel.MEDIUM
+    force_bypass: bool = False
+    bypass_interactive_check: bool = False
+
+    def should_bypass_approval(self) -> bool:
+        """Conservative default: never bypass unless explicitly forced."""
+        return bool(self.force_bypass)

@@ -1029,168 +1029,111 @@ class Tool(Executable):
         
         # Handle approval requirement if configured
         if self.approval_config and self.approval_config.enabled:
-            # Pre-register approval for pending list and emit event with real id
             request_id = None
-            try:
-                from ..services.approval_manager import get_approval_manager
-                from ..models.approval_models import ApprovalRequest, ApprovalContext
-                mgr = get_approval_manager()
-                timeout = getattr(self.approval_config, 'timeout', 300)
-                approval_context = ApprovalContext(
-                    conversation_id=context.conversation_id,
-                    user_id=getattr(context, 'user_id', None),
-                    agent_name=getattr(context, 'agent_name', None),
-                    session_id=getattr(context, 'session_id', None),
-                    environment=getattr(context, 'environment', None),
-                    risk_level=self._assess_risk_level(validated_args),
-                    force_bypass=getattr(context, 'force_bypass', False),
-                    bypass_interactive_check=getattr(context, 'bypass_interactive_check', False)
+            from ..services.approval_manager import get_approval_manager
+            from ..models.approval_models import ApprovalRequest, ApprovalStatus
+            import asyncio as _asyncio
+            mgr = get_approval_manager()
+            timeout = int(getattr(self.approval_config, 'timeout_seconds', 300))
+
+            # Create and register the approval request with the manager (streaming-friendly)
+            approval_request = ApprovalRequest(
+                tool_id=self.id,
+                tool_name=self.name,
+                arguments=validated_args,
+                description=self.description,
+                risk_level=self._assess_risk_level(validated_args),
+                conversation_id=context.conversation_id,
+                user_id=getattr(context, 'user_id', None),
+                agent_name=getattr(context, 'agent_name', None),
+                call_id=context.call_id,
+                session_id=getattr(context, 'session_id', None),
+                timeout_seconds=timeout,
+                allowed_approvers=getattr(self.approval_config, 'allowed_approvers', None),
+                require_reason=getattr(self.approval_config, 'require_reason_on_denial', True)
+            )
+
+            mgr.pending_requests[approval_request.id] = approval_request
+            future = _asyncio.Future()
+            mgr.response_futures[approval_request.id] = future
+            mgr.timeout_tasks[approval_request.id] = _asyncio.create_task(
+                mgr._handle_request_timeout(approval_request.id, timeout)
+            )
+            request_id = approval_request.id
+
+            # Emit approval_required with the actual request id
+            yield Event(
+                type=EventType.APPROVAL_REQUIRED,
+                call_id=context.call_id,
+                parent_call_id=context.parent_call_id,
+                root_call_id=context.root_call_id,
+                content={
+                    "id": approval_request.id,
+                    "tool_id": getattr(self, 'id', None),
+                    "tool_name": self.name,
+                    "arguments": validated_args,
+                    "timeout": timeout,
+                    "conversation_id": context.conversation_id,
+                    "call_id": context.call_id,
+                },
+                metadata=EventMetadata(
+                    icon=self.icon or getattr(self, '_default_icon', None),
+                    display_name=f"{self.name}",
+                    description="Waiting for approval…",
+                    content_type="approval"
                 )
-                
-                # Respect global approval mode: do NOT bypass when enforcing
+            )
+
+            # Await decision
+            response = await future
+            if response.status == ApprovalStatus.DENIED:
                 try:
-                    from ..services.approval_manager import get_approval_manager as _get_mgr
-                    _mgr = _get_mgr()
-                    enforcing = getattr(_mgr, "approval_mode", "enforce") == "enforce"
-                except Exception:
-                    enforcing = True
-                
-                # Check if approval should be bypassed only when not enforcing
-                if not enforcing and approval_context.should_bypass_approval():
-                    logger.info(f"Bypassing approval for tool {self.name} due to context settings")
-                else:
-                    approval_request = ApprovalRequest(
-                        tool_id=self.id,
-                        tool_name=self.name,
-                        arguments=validated_args,
-                        context={
-                            "conversation_id": context.conversation_id,
-                            "user_id": getattr(context, 'user_id', None),
-                            "agent_name": getattr(context, 'agent_name', None),
-                            "call_id": context.call_id,
-                            "environment": getattr(context, 'environment', None)
-                        },
-                        timeout=timeout,
-                        conversation_id=context.conversation_id,
-                        call_id=context.call_id
-                    )
-                    import asyncio as _asyncio
-                    mgr.pending_approvals[approval_request.id] = approval_request
-                    mgr.approval_futures[approval_request.id] = _asyncio.Future()
-                    mgr.timeout_tasks[approval_request.id] = _asyncio.create_task(mgr._handle_timeout(approval_request.id, timeout))
-                    request_id = approval_request.id
                     yield Event(
-                        type=EventType.APPROVAL_REQUIRED,
+                        type=EventType.APPROVAL_DENIED,
                         call_id=context.call_id,
                         parent_call_id=context.parent_call_id,
                         root_call_id=context.root_call_id,
                         content={
                             "id": approval_request.id,
-                            "tool_id": getattr(self, 'id', None),
                             "tool_name": self.name,
-                            "arguments": validated_args,
-                            "timeout": timeout,
-                            "conversation_id": context.conversation_id,
-                            "call_id": context.call_id,
+                            "reason": getattr(response, 'reason', 'Approval denied'),
+                            "approver": getattr(response, 'approver', 'Unknown')
                         },
                         metadata=EventMetadata(
                             icon=self.icon or getattr(self, '_default_icon', None),
                             display_name=f"{self.name}",
-                            description="Waiting for approval…",
-                            content_type="approval"
-                        )
-                    )
-            except Exception:
-                # Fallback to legacy approval event
-                try:
-                    yield Event(
-                        type=EventType.APPROVAL_REQUIRED,
-                        call_id=context.call_id,
-                        parent_call_id=context.parent_call_id,
-                        root_call_id=context.root_call_id,
-                        content={
-                            "tool_id": getattr(self, 'id', None),
-                            "tool_name": self.name,
-                            "arguments": validated_args,
-                            "timeout": getattr(self.approval_config, 'timeout', 300),
-                            "conversation_id": context.conversation_id,
-                            "call_id": context.call_id,
-                        },
-                        metadata=EventMetadata(
-                            icon=self.icon or getattr(self, '_default_icon', None),
-                            display_name=f"{self.name}",
-                            description="Waiting for approval…",
+                            description="Approval denied",
                             content_type="approval"
                         )
                     )
                 except Exception:
                     pass
-
-            # Wait for approval decision using the same request id so the UI's response resolves this wait
-            try:
-                if request_id:
-                    # Await the existing future to avoid creating a duplicate request
-                    response = await mgr.approval_futures[request_id]
-                    if response.status == "approved":
-                        logger.info(f"Tool {self.name} execution approved by {response.approver}")
-                    elif response.status == "denied":
-                        try:
-                            yield Event(
-                                type=EventType.APPROVAL_DENIED,
-                                call_id=context.call_id,
-                                parent_call_id=context.parent_call_id,
-                                root_call_id=context.root_call_id,
-                                content={
-                                    "tool_name": self.name,
-                                    "reason": getattr(response, 'reason', 'Approval denied'),
-                                    "approver": getattr(response, 'approver', 'Unknown')
-                                },
-                                metadata=EventMetadata(
-                                    icon=self.icon or getattr(self, '_default_icon', None),
-                                    display_name=f"{self.name}",
-                                    description="Approval denied",
-                                    content_type="approval"
-                                )
-                            )
-                        except Exception:
-                            pass
-                        error_msg = f"Tool {self.name} execution denied by {response.approver}"
-                        logger.warning(error_msg)
-                        raise RuntimeError(error_msg)
-                        return
-                    else:
-                        # Treat timeout and any unexpected status as failure
-                        error_msg = f"Tool {self.name} approval request {response.status}"
-                        logger.warning(error_msg)
-                        raise RuntimeError(error_msg)
-                else:
-                    # Fallback to legacy path
-                    await self._handle_approval_requirement(validated_args, context)
-            except Exception:
-                # Re-raise to propagate denial/timeout
-                raise
-
-            # Emit approval result event
-            try:
-                # If we reach here, approval was granted or bypassed
-                yield Event(
-                    type=EventType.APPROVAL_APPROVED,
-                    call_id=context.call_id,
-                    parent_call_id=context.parent_call_id,
-                    root_call_id=context.root_call_id,
-                    content={
-                        "tool_name": self.name,
-                        "approver": getattr(response, 'approver', 'System') if 'response' in locals() else 'System'
-                    },
-                    metadata=EventMetadata(
-                        icon=self.icon or getattr(self, '_default_icon', None),
-                        display_name=f"{self.name}",
-                        description="Approval granted",
-                        content_type="approval"
+                raise RuntimeError(f"Tool {self.name} execution denied by {getattr(response, 'approver', 'Unknown')}")
+            elif response.status == ApprovalStatus.TIMEOUT:
+                raise RuntimeError("Approval request timed out")
+            else:
+                # Approved / bypassed
+                try:
+                    yield Event(
+                        type=EventType.APPROVAL_APPROVED,
+                        call_id=context.call_id,
+                        parent_call_id=context.parent_call_id,
+                        root_call_id=context.root_call_id,
+                        content={
+                            "id": approval_request.id,
+                            "tool_name": self.name,
+                            "approver": getattr(response, 'approver', 'System'),
+                            "auto_approved": getattr(response, 'auto_approved', False)
+                        },
+                        metadata=EventMetadata(
+                            icon=self.icon or getattr(self, '_default_icon', None),
+                            display_name=f"{self.name}",
+                            description="Approval granted",
+                            content_type="approval"
+                        )
                     )
-                )
-            except Exception:
-                pass
+                except Exception:
+                    pass
         
         # Execute function with retry logic and security
         try:

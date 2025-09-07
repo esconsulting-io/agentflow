@@ -167,7 +167,23 @@ class MockLLMService:
         last_message = None
         for msg in reversed(messages):
             if msg.get("role") == "user":
-                last_message = msg.get("content", "")
+                content_val = msg.get("content", "")
+                # Normalize content to string for robust matching
+                if isinstance(content_val, list):
+                    # OpenAI-style parts list; join text parts
+                    parts = []
+                    for part in content_val:
+                        if isinstance(part, dict):
+                            text = part.get("text") or part.get("content") or ""
+                            if isinstance(text, str):
+                                parts.append(text)
+                        elif isinstance(part, str):
+                            parts.append(part)
+                    content_val = " ".join(parts)
+                elif isinstance(content_val, dict):
+                    # Attempt common keys
+                    content_val = content_val.get("text") or content_val.get("content") or ""
+                last_message = content_val if isinstance(content_val, str) else str(content_val)
                 break
         
         if not last_message:

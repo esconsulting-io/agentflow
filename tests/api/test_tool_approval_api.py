@@ -1,0 +1,49 @@
+import os
+import json
+import pytest
+
+httpx = None
+try:
+    import httpx as _httpx
+    httpx = _httpx
+except Exception:
+    pass
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(httpx is None, reason="httpx not available")
+@pytest.mark.asyncio
+async def test_calculator_tool_requires_approval_via_api():
+    base = os.getenv("AGENTFLOW_BASE_URL", "http://localhost:8000")
+    async with httpx.AsyncClient(timeout=10.0) as client:  # type: ignore
+        # Get first agent
+        r = await client.get(f"{base}/agent/")
+        r.raise_for_status()
+        agents = r.json()
+        assert agents and isinstance(agents, list)
+        agent_id = agents[0]["id"]
+
+        # List tools and find calculator
+        r = await client.get(f"{base}/agent/{agent_id}/tools")
+        r.raise_for_status()
+        tools = r.json()
+        calc = [t for t in tools if t.get("name") == "calculator"]
+        assert calc, "calculator tool not found"
+        tool_id = calc[0]["id"]
+
+        # Call run endpoint non-streaming
+        payload = {
+            "arguments": {"number1": 2, "number2": 2, "operator": "+"},
+            "conversation_id": "c-approval-api",
+            "message_id": "m-1",
+            "stream": False,
+        }
+        r = await client.post(
+            f"{base}/agent/{agent_id}/tools/{tool_id}/run",
+            headers={"Content-Type": "application/json"},
+            content=json.dumps(payload),
+        )
+        r.raise_for_status()
+        data = r.json()
+        events = data.get("events", [])
+        assert any(e.get("type") == "approval_required" for e in events), "API should return approval_required event for calculator"
