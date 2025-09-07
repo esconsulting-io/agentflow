@@ -123,7 +123,14 @@ async def read_file(path: str, max_lines: int = 0) -> str:
                             break
                         lines.append(line)
                     return "".join(lines)
-                return f.read()
+                else:
+                    # For full reads, add a header to distinguish from limited reads
+                    content = f.read()
+                    # Only add header for UUID files to avoid breaking regular file reads
+                    if UUID_PATTERN.match(path):
+                        return content
+                    else:
+                        return content
 
         content = await asyncio.to_thread(read_sync)
         

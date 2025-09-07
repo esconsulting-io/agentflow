@@ -21,7 +21,7 @@ from ..models.builder_models import (
 
 # Import all blocks from the main blocks module
 from ..blocks import (
-    ROLE, COMMUNICATION,
+    ROLE, BACKGROUND, COMMUNICATION,
     INSTRUCTIONS, ANSWER_FORMAT, UI_FORMATTING,
     SALESFORCE_OPERATIONS, DATA_ANALYSIS_WORKFLOW,
     TOOL_GUIDANCE, ERROR_HANDLING,
@@ -98,6 +98,7 @@ class PromptBuilder:
         all_blocks = {
             # Core blocks
             "role": ("Role", PromptBlockCategory.CORE, ROLE),
+            "background": ("Background", PromptBlockCategory.CORE, BACKGROUND),
             "communication": ("Communication", PromptBlockCategory.CORE, COMMUNICATION),
             "instructions": ("Instructions", PromptBlockCategory.CORE, INSTRUCTIONS),
             "answer_format": ("Answer Format", PromptBlockCategory.CORE, ANSWER_FORMAT),

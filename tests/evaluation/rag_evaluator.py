@@ -210,47 +210,43 @@ class RAGEvaluator:
             )
 
             # Extract content from response (support dict or object)
-        except Exception as e:
-            # LLM call failed - disable LLM evaluation for this run
-            self.enable_llm_evaluation = False
-            return ""
-
-        try:
-            # Object style (OpenAI SDK / LiteLLM with namespace)
-            if hasattr(response, 'choices') and response.choices:
-                choice0 = response.choices[0]
-                msg = getattr(choice0, 'message', None) or (choice0.get('message') if isinstance(choice0, dict) else None)
-                content = getattr(msg, 'content', None) if msg is not None else None
-                if content is None and isinstance(msg, dict):
-                    content = msg.get('content')
-                # Some providers surface non-stream output under delta on object-like choices
-                if (content is None or (isinstance(content, str) and not content.strip())) and hasattr(choice0, 'delta'):
-                    delta = getattr(choice0, 'delta')
-                    if delta is not None and hasattr(delta, 'content') and getattr(delta, 'content'):
-                        content = getattr(delta, 'content')
-                if isinstance(content, str) and content.strip():
-                    return content.strip()
-            # Dict style (common with LiteLLM)
-            if isinstance(response, dict):
-                choices = response.get('choices') or []
-                if choices:
-                    first = choices[0] if isinstance(choices[0], dict) else {}
-                    msg = first.get('message') if isinstance(first, dict) else None
-                    content = (msg or {}).get('content') if isinstance(msg, dict) else None
-                    # Some providers return non-stream content under delta for dict-style responses
-                    if (content is None or (isinstance(content, str) and not content.strip())) and isinstance(first, dict):
-                        delta = first.get('delta')
-                        if isinstance(delta, dict):
-                            content = delta.get('content')
-                    # Fallback to text-style content if present
-                    if (content is None or (isinstance(content, str) and not content.strip())) and isinstance(first, dict):
-                        text_content = first.get('text')
-                        if isinstance(text_content, str):
-                            content = text_content
+            try:
+                # Object style (OpenAI SDK / LiteLLM with namespace)
+                if hasattr(response, 'choices') and response.choices:
+                    choice0 = response.choices[0]
+                    msg = getattr(choice0, 'message', None) or (choice0.get('message') if isinstance(choice0, dict) else None)
+                    content = getattr(msg, 'content', None) if msg is not None else None
+                    if content is None and isinstance(msg, dict):
+                        content = msg.get('content')
+                    # Some providers surface non-stream output under delta on object-like choices
+                    if (content is None or (isinstance(content, str) and not content.strip())) and hasattr(choice0, 'delta'):
+                        delta = getattr(choice0, 'delta')
+                        if delta is not None and hasattr(delta, 'content') and getattr(delta, 'content'):
+                            content = getattr(delta, 'content')
                     if isinstance(content, str) and content.strip():
                         return content.strip()
-        except Exception:
-            pass
+                # Dict style (common with LiteLLM)
+                if isinstance(response, dict):
+                    choices = response.get('choices') or []
+                    if choices:
+                        first = choices[0] if isinstance(choices[0], dict) else {}
+                        msg = first.get('message') if isinstance(first, dict) else None
+                        content = (msg or {}).get('content') if isinstance(msg, dict) else None
+                        # Some providers return non-stream content under delta for dict-style responses
+                        if (content is None or (isinstance(content, str) and not content.strip())) and isinstance(first, dict):
+                            delta = first.get('delta')
+                            if isinstance(delta, dict):
+                                content = delta.get('content')
+                        # Fallback to text-style content if present
+                        if (content is None or (isinstance(content, str) and not content.strip())) and isinstance(first, dict):
+                            text_content = first.get('text')
+                            if isinstance(text_content, str):
+                                content = text_content
+                        if isinstance(content, str) and content.strip():
+                            return content.strip()
+            except Exception:
+                pass
+                
             # No fallbacks in evaluation mode to preserve pipeline integrity
             logger.warning("LLM returned empty content; returning empty string (no fallback)")
             return ""
@@ -770,12 +766,15 @@ Answer:"""
                 max_tokens=200,
                 temperature=0.0
             )
-            # Simple parsing for the simplified prompt
-            answer_text = raw_answer.strip()
-            if "cannot find" in answer_text.lower() or "insufficient" in answer_text.lower():
-                predicted_answer = "Insufficient information."
+            # Simple parsing for the simplified prompt - handle None response
+            if raw_answer is None:
+                predicted_answer = "No response generated."
             else:
-                predicted_answer = answer_text
+                answer_text = raw_answer.strip()
+                if "cannot find" in answer_text.lower() or "insufficient" in answer_text.lower():
+                    predicted_answer = "Insufficient information."
+                else:
+                    predicted_answer = answer_text
             
             # Step 3: Evaluate all metrics
             context_relevance = await self.evaluate_context_relevance(question, retrieved_contexts)

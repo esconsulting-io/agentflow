@@ -318,6 +318,8 @@ class EnhancedMockLLMService:
         tool_choice: str = "auto",
         response_format: Optional[Dict[str, str]] = None,
         context: Optional[Any] = None,
+        max_tokens: Optional[int] = None,
+        **kwargs
     ):
         """Create a mock completion response with realistic behavior."""
         # Record the call
@@ -389,6 +391,8 @@ class EnhancedMockLLMService:
         tool_choice: str = "auto",
         response_format: Optional[Dict[str, str]] = None,
         context: Optional[Any] = None,
+        max_tokens: Optional[int] = None,
+        **kwargs
     ):
         """Create a mock streaming response with realistic behavior."""
         # Record the call

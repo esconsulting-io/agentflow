@@ -11,6 +11,7 @@ import tempfile
 import pandas as pd
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
+from types import SimpleNamespace
 import json
 
 from tests.evaluation.rag_evaluator import RAGEvaluator, EvaluationResult, BenchmarkResults
@@ -24,7 +25,17 @@ class TestRAGEvaluator:
     async def evaluator(self):
         """Create a test evaluator instance"""
         mock_llm = AsyncMock()
-        mock_llm.generate_response = AsyncMock(return_value="85")
+        mock_llm.create_chat_completion = AsyncMock()
+        
+        # Mock response structure that matches real LLM service
+        mock_response = SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content="85")
+                )
+            ]
+        )
+        mock_llm.create_chat_completion.return_value = mock_response
         
         return RAGEvaluator(
             llm_service=mock_llm,

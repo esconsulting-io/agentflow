@@ -168,6 +168,7 @@ class TestFileOperationsUnderStress:
             
             # Test reading with line limit
             limited_result = await read_file(temp_path, max_lines=10)
+            # Compare by character count since the file has no newlines
             assert len(limited_result) < len(result), "Limited read should be shorter"
             
         finally:

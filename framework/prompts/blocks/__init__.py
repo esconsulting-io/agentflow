@@ -20,6 +20,7 @@ from .context import *
 __all__ = [
     # Core blocks
     "ROLE",
+    "BACKGROUND",
     "COMMUNICATION",
     "INSTRUCTIONS",
     "ANSWER_FORMAT",

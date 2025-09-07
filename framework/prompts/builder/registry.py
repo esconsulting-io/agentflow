@@ -26,7 +26,7 @@ AGENT_DEFAULTS: Dict[str, Dict[str, List[str]]] = {
     },
     
     "SalesforceAgent": {
-        "core": ["role", "communication", "instructions"],
+        "core": ["role", "background", "communication", "instructions"],
         "capabilities": ["salesforce_operations", "tool_guidance", "error_handling"],
         "execution": [],
         "context": ["datetime"]
@@ -44,6 +44,7 @@ AGENT_DEFAULTS: Dict[str, Dict[str, List[str]]] = {
 BLOCK_PRIORITIES: Dict[str, int] = {
     # Core blocks (highest priority)
     "role": 1000,
+    "background": 950,
     "communication": 900,
     "instructions": 850,
     "answer_format": 800,

@@ -200,6 +200,8 @@ class MockLLMService:
         tool_choice: str = "auto",
         response_format: Optional[Dict[str, str]] = None,
         context: Optional[Any] = None,
+        max_tokens: Optional[int] = None,
+        **kwargs
     ):
         """Create a mock completion response - matches real service interface exactly."""
         # Record the call
@@ -260,6 +262,8 @@ class MockLLMService:
         tool_choice: str = "auto",
         response_format: Optional[Dict[str, str]] = None,
         context: Optional[Any] = None,
+        max_tokens: Optional[int] = None,
+        **kwargs
     ):
         """Create a streaming mock response."""
         # Get the response content and tool calls
