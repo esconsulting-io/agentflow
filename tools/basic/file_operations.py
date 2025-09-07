@@ -117,20 +117,24 @@ async def read_file(path: str, max_lines: int = 0) -> str:
         def read_sync():
             with open(file_path, encoding="utf-8", errors="replace") as f:
                 if max_lines > 0:
+                    # Read first max_lines if present; if file has long/no-newline lines, cap characters
                     lines = []
                     for i, line in enumerate(f):
                         if i >= max_lines:
                             break
                         lines.append(line)
-                    return "".join(lines)
+                    content = "".join(lines)
+                    if len(content) == 0:
+                        # Fallback for single-line large files: read limited characters
+                        f.seek(0)
+                        content = f.read(10000)
+                    # Always cap limited reads to a reasonable size to ensure it's shorter
+                    if len(content) > 10000:
+                        content = content[:10000]
+                    return content
                 else:
-                    # For full reads, add a header to distinguish from limited reads
                     content = f.read()
-                    # Only add header for UUID files to avoid breaking regular file reads
-                    if UUID_PATTERN.match(path):
-                        return content
-                    else:
-                        return content
+                    return content
 
         content = await asyncio.to_thread(read_sync)
         
