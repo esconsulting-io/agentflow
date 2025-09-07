@@ -1,8 +1,7 @@
 # Export functions from system_prompts for backward compatibility
 from .system_prompts import (
     # Base system prompt
-    get_system_prompt,
-    get_modular_system_prompt,
+    create_system_prompt,
     DEFAULT_BASE_SYSTEM_PROMPT,
     
     # Capability execution prompts  
@@ -42,8 +41,10 @@ from .system_prompts import (
 # Modular prompt system
 from .builder import (
     PromptBuilder,
-    AgentRegistry,
-    get_agent_defaults
+)
+from .builder.registry import (
+    get_agent_default_blocks,
+    list_all_agents,
 )
 
 from .models import (
@@ -64,7 +65,6 @@ from .models import (
 # API functions for frontend
 from .api import (
     list_prompt_blocks,
-    get_agent_defaults as api_get_agent_defaults,
     build_prompt_preview,
     validate_prompt_configuration,
     export_prompt_configuration,
@@ -74,9 +74,8 @@ from .api import (
 
 # Complete list of exports
 __all__ = [
-    # Base system prompt
-    "get_system_prompt",
-    "get_modular_system_prompt",
+    # System prompt creation
+    "create_system_prompt",
     "DEFAULT_BASE_SYSTEM_PROMPT",
     
     # Capability execution prompts
@@ -114,8 +113,8 @@ __all__ = [
     
     # Modular prompt system
     "PromptBuilder",
-    "AgentRegistry", 
-    "get_agent_defaults",
+    "get_agent_default_blocks",
+    "list_all_agents",
     
     # Models
     "PromptBlock",
@@ -136,7 +135,6 @@ __all__ = [
     
     # API functions
     "list_prompt_blocks",
-    "api_get_agent_defaults",
     "build_prompt_preview",
     "validate_prompt_configuration",
     "export_prompt_configuration",

@@ -656,43 +656,124 @@ Conversation history:
 # MAIN SYSTEM PROMPT CONSTRUCTION FUNCTION
 # ============================================================================
 
-def get_modular_system_prompt(
-    agent_name: str,
-    tool_manager: Any, 
+def create_system_prompt(
+    tool_manager: Any,
+    *,
+    selected_blocks: List[str],
     examples: Optional[List[Dict[str, Any]]] = None,
     custom_instructions: Optional[str] = None,
-    additional_context: Optional[Dict[str, Any]] = None, 
+    additional_context: Optional[Dict[str, Any]] = None,
+    custom_blocks: Optional[Dict[str, str]] = None,
     include_date: bool = True,
-    use_agent_defaults: bool = True
+    include_tools: bool = True,
 ) -> str:
     """
-    Get the system prompt using the new modular system.
+    Build a system prompt from selected blocks.
     
     Args:
-        agent_name: Specific agent name (e.g., "MasterAgent").
         tool_manager: The ToolManager instance for this agent.
+        selected_blocks: List of block IDs to include, in order.
         examples: List of examples for the prompt.
         custom_instructions: Custom instructions to add to the prompt.
         additional_context: Additional custom context for the prompt.
+        custom_blocks: Dict of {block_id: content} for custom block definitions.
         include_date: Whether to include current date/time.
-        use_agent_defaults: Whether to use agent-specific defaults from registry.
+        include_tools: Whether to include tool information.
 
     Returns:
         str: The customized system prompt
     """
     from .builder.prompt_builder import PromptBuilder
-    from .builder.registry import AgentRegistry
     
-    # Create builder (automatically loads agent-specific defaults)
-    builder = PromptBuilder(agent_name)
+    # Create builder with no defaults
+    builder = PromptBuilder("custom")
     
     # Configure builder options
     builder.set_datetime(include_date)
-    builder.set_tools(True)
+    builder.set_tools(include_tools)
     
     if custom_instructions:
         builder.set_custom_instructions(custom_instructions)
     
+    # Add custom blocks if provided
+    if custom_blocks:
+        from .models.builder_models import PromptBlockCategory
+        for block_id, content in custom_blocks.items():
+            builder.add_block(
+                block_id=block_id,
+                name=block_id.replace('_', ' ').title(),
+                category=PromptBlockCategory.CORE,
+                content=content
+            )
+
+    # Ensure all selected blocks exist by adding known blocks dynamically
+    try:
+        from .models.builder_models import PromptBlockCategory
+        # Static content blocks available from blocks module
+        from .blocks import (
+            ROLE, BACKGROUND, COMMUNICATION, INSTRUCTIONS, ANSWER_FORMAT,
+            UI_FORMATTING, SALESFORCE_OPERATIONS, DATA_ANALYSIS_WORKFLOW,
+            TOOL_GUIDANCE, ERROR_HANDLING,
+        )
+        static_block_map = {
+            "role": ROLE,
+            "background": BACKGROUND,
+            "communication": COMMUNICATION,
+            "instructions": INSTRUCTIONS,
+            "answer_format": ANSWER_FORMAT,
+            "ui_formatting": UI_FORMATTING,
+            "salesforce_operations": SALESFORCE_OPERATIONS,
+            "data_analysis": DATA_ANALYSIS_WORKFLOW,
+            "tool_guidance": TOOL_GUIDANCE,
+            "error_handling": ERROR_HANDLING,
+        }
+        # Dynamic generator-backed blocks
+        dynamic_block_map = {
+            "salesforce_mappings": "get_salesforce_mappings_context",
+            "salesforce_user_summary": "get_salesforce_user_summary_context",
+            "salesforce_fiscal_quarters": "get_salesforce_fiscal_quarters_context",
+            "salesforce_rep_hierarchy": "get_salesforce_rep_hierarchy_context",
+            "datetime": "get_datetime_context",
+        }
+
+        for block_id in selected_blocks:
+            if block_id in builder.blocks:
+                continue
+            if block_id in static_block_map:
+                builder.add_block(
+                    block_id=block_id,
+                    name=block_id.replace('_', ' ').title(),
+                    category=PromptBlockCategory.CORE,
+                    content=static_block_map[block_id]
+                )
+            elif block_id in dynamic_block_map:
+                builder.add_block(
+                    block_id=block_id,
+                    name=block_id.replace('_', ' ').title(),
+                    category=PromptBlockCategory.CONTEXT,
+                    generator=dynamic_block_map[block_id]
+                )
+            else:
+                # Fallback: create empty static block to preserve ordering
+                builder.add_block(
+                    block_id=block_id,
+                    name=block_id.replace('_', ' ').title(),
+                    category=PromptBlockCategory.CORE,
+                    content=""
+                )
+    except Exception:
+        pass
+    
+    # Enable only selected blocks and set their order
+    try:
+        # Disable all blocks first
+        for block_id in list(builder.blocks.keys()):
+            builder.blocks[block_id].enabled = block_id in selected_blocks
+        # Use selected_blocks order
+        builder.set_block_order(selected_blocks)
+    except Exception:
+        pass
+
     # Build the prompt
     result = builder.build(
         tool_manager=tool_manager,
@@ -703,28 +784,7 @@ def get_modular_system_prompt(
     return result.prompt
 
 
-def get_system_prompt(
-    agent_name: str,
-    tool_manager: Any, 
-    examples: Optional[List[Dict[str, Any]]] = None,
-    custom_instructions: Optional[str] = None,
-    additional_context: Optional[Dict[str, Any]] = None, 
-    include_date: bool = True,
-    use_modular_system: bool = False,
-) -> str:
-    """
-    Backward-compatible entrypoint that now always delegates to the modular prompt builder.
-    The use_modular_system flag is retained for compatibility but is ignored.
-    """
-    return get_modular_system_prompt(
-        agent_name=agent_name,
-        tool_manager=tool_manager,
-        examples=examples,
-        custom_instructions=custom_instructions,
-        additional_context=additional_context,
-        include_date=include_date,
-        use_agent_defaults=True
-    )
+# Legacy function removed - use create_system_prompt directly
 
 def format_file_attachments(
     file_contents: List[Dict[str, Any]],

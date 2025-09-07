@@ -25,7 +25,9 @@ from ..blocks import (
     INSTRUCTIONS, ANSWER_FORMAT, UI_FORMATTING,
     SALESFORCE_OPERATIONS, DATA_ANALYSIS_WORKFLOW,
     TOOL_GUIDANCE, ERROR_HANDLING,
-    get_datetime_context, get_examples_context, get_custom_context
+    get_datetime_context, get_examples_context, get_custom_context,
+    get_salesforce_mappings_context, get_salesforce_user_summary_context,
+    get_salesforce_fiscal_quarters_context, get_salesforce_rep_hierarchy_context
 )
 
 from ...logging.enhanced_logger import get_logger
@@ -89,10 +91,10 @@ class PromptBuilder:
 
     def _load_default_blocks(self) -> None:
         """Load default blocks for the agent."""
-        from .registry import AgentRegistry
+        from .registry import get_agent_default_blocks
         
         # Get agent-specific defaults from registry
-        defaults = AgentRegistry.get_defaults(self.agent_name)
+        default_blocks = get_agent_default_blocks(self.agent_name)
         
         # Define all available blocks with their content
         all_blocks = {
@@ -109,15 +111,34 @@ class PromptBuilder:
             "data_analysis": ("Data Analysis", PromptBlockCategory.CAPABILITIES, DATA_ANALYSIS_WORKFLOW),
             "tool_guidance": ("Tool Guidance", PromptBlockCategory.CAPABILITIES, TOOL_GUIDANCE),
             "error_handling": ("Error Handling", PromptBlockCategory.CAPABILITIES, ERROR_HANDLING),
+            
+            # Context blocks (dynamic)
+            "salesforce_mappings": ("Salesforce Mappings", PromptBlockCategory.CONTEXT, None),
+            "salesforce_user_summary": ("Salesforce User Summary", PromptBlockCategory.CONTEXT, None),
+            "salesforce_fiscal_quarters": ("Salesforce Fiscal Quarters", PromptBlockCategory.CONTEXT, None),
+            "salesforce_rep_hierarchy": ("Salesforce Rep Hierarchy", PromptBlockCategory.CONTEXT, None),
         }
         
-        # Add only the blocks specified in agent defaults
-        for category, block_ids in defaults.items():
-            for block_id in block_ids:
-                if block_id in all_blocks:
-                    name, category_enum, content = all_blocks[block_id]
-                    priority = AgentRegistry.get_block_priority(block_id)
-                    self.add_block(block_id, name, category_enum, content=content, priority=priority)
+        # Add blocks in order, validate they exist
+        for block_id in default_blocks:
+            if block_id in all_blocks:
+                name, category_enum, content = all_blocks[block_id]
+                if content is None:
+                    # Dynamic generator-backed block
+                    generator_name = None
+                    if block_id == "salesforce_mappings":
+                        generator_name = "get_salesforce_mappings_context"
+                    elif block_id == "salesforce_user_summary":
+                        generator_name = "get_salesforce_user_summary_context"
+                    elif block_id == "salesforce_fiscal_quarters":
+                        generator_name = "get_salesforce_fiscal_quarters_context"
+                    elif block_id == "salesforce_rep_hierarchy":
+                        generator_name = "get_salesforce_rep_hierarchy_context"
+                    self.add_block(block_id, name, category_enum, generator=generator_name, priority=0)
+                else:
+                    self.add_block(block_id, name, category_enum, content=content, priority=0)
+            else:
+                logger.warning(f"Unknown block '{block_id}' in defaults for agent '{self.agent_name}'")
 
     def _register_builtin_generators(self) -> None:
         """Register built-in block generators."""
@@ -125,6 +146,10 @@ class PromptBuilder:
             "get_datetime_context": get_datetime_context,
             "get_examples_context": get_examples_context,
             "get_custom_context": get_custom_context,
+            "get_salesforce_mappings_context": get_salesforce_mappings_context,
+            "get_salesforce_user_summary_context": get_salesforce_user_summary_context,
+            "get_salesforce_fiscal_quarters_context": get_salesforce_fiscal_quarters_context,
+            "get_salesforce_rep_hierarchy_context": get_salesforce_rep_hierarchy_context,
         })
 
     def add_block(
@@ -295,8 +320,23 @@ class PromptBuilder:
                     
             all_blocks = ordered_blocks
         else:
-            # Use default priority sorting (higher priority first)
-            all_blocks.sort(key=lambda x: x.priority, reverse=True)
+            # Keep default order from agent defaults (no priority sorting needed)
+            pass
+        
+        # Merge builder context and additional context for generators (make available before rendering)
+        merged_context = {}
+        if self.context_data:
+            for name, context in self.context_data.items():
+                if hasattr(context, 'dict'):
+                    merged_context[name] = context.model_dump() if hasattr(context, 'model_dump') else context.dict()
+                else:
+                    merged_context[name] = context
+        if additional_context and isinstance(additional_context, dict):
+            merged_context.update(additional_context)
+        
+        # Make merged context available to all generators
+        original_context = self.context_data.copy()
+        self.context_data.update(merged_context)
         
         # Process each block
         for block in all_blocks:
@@ -317,12 +357,7 @@ class PromptBuilder:
                 logger.warning(f"Failed to render block '{block.id}': {e}")
                 continue
 
-        # Add datetime context if enabled
-        if self.include_datetime:
-            datetime_content = get_datetime_context()
-            if datetime_content:
-                prompt_parts.append(datetime_content)
-                blocks_used.append("datetime_context")
+        # Skip built-in datetime - handled via 'datetime' block in selected_blocks
 
         # Add examples if provided
         if examples:
@@ -330,28 +365,6 @@ class PromptBuilder:
             if examples_content:
                 prompt_parts.append(examples_content)
                 blocks_used.append("examples_context")
-
-        # Add builder context data if available
-        if self.context_data:
-            # Convert PromptContext objects to dictionaries
-            context_dict = {}
-            for name, context in self.context_data.items():
-                if hasattr(context, 'dict'):
-                    context_dict[name] = context.model_dump() if hasattr(context, 'model_dump') else context.dict()
-                else:
-                    context_dict[name] = context
-            
-            context_content = get_custom_context(context_dict)
-            if context_content:
-                prompt_parts.append(context_content)
-                blocks_used.append("custom_context")
-        
-        # Add additional context if provided
-        if additional_context:
-            context_content = get_custom_context(additional_context)
-            if context_content:
-                prompt_parts.append(context_content)
-                blocks_used.append("additional_context")
 
         # Add custom instructions if provided
         if self.custom_instructions:
@@ -374,6 +387,9 @@ class PromptBuilder:
             except Exception as e:
                 logger.warning(f"Failed to add tool information: {e}")
 
+        # Restore original context
+        self.context_data = original_context
+        
         # Assemble final prompt with proper spacing between sections
         final_prompt = "\n\n".join(prompt_parts).strip()
         
@@ -387,7 +403,7 @@ class PromptBuilder:
             metadata={
                 "agent_name": self.agent_name,
                 "total_blocks": len(enabled_blocks),
-                "context_data_count": len(self.context_data),
+                "context_data_count": len(merged_context),
                 "dynamic_sections": self._get_dynamic_sections_info(blocks_used, tool_manager),
                 "static_sections": self._get_static_sections_info(blocks_used),
                 "build_timestamp": datetime.now().isoformat()

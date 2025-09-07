@@ -154,7 +154,7 @@ MEETINGS_AGENT_EXAMPLES: List[Dict[str, Any]] = [
         "A specialized AI assistant for querying and analyzing meeting data. "
         "Call this agent when you need to search meetings, analyze meeting patterns, "
         "find meetings by attendees or purpose, check ratings and feedback, "
-        "or track follow-up tasks and action items."
+        "or track follow-up tasks, agendas, and action items."
     ),
     icon="calendar",
     master_agents=[MASTER_AGENT_NAME],

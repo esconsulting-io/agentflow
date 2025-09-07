@@ -17,14 +17,14 @@ def get_custom_context(additional_context: Dict[str, Any]) -> str:
     if not additional_context:
         return ""
 
-    context_section = "\n<custom_context>\n"
+    context_section = "\n<additional_context>\n"
     for key, value in additional_context.items():
         formatted_value = _format_value_for_context(value, indent_level=1)
         if "\n" in formatted_value:  # Check if it's a multi-line formatted value
             context_section += f"  {key}:{formatted_value}\n"
         else:
             context_section += f"  {key}: {formatted_value}\n"
-    context_section += "</custom_context>"
+    context_section += "</additional_context>"
     
     return context_section
 

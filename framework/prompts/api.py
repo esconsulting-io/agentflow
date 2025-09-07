@@ -7,7 +7,7 @@ to support the frontend's drag-and-drop prompt building interface.
 
 from typing import List, Dict, Any, Optional
 from .builder.prompt_builder import PromptBuilder
-from .builder.registry import AgentRegistry
+from .builder.registry import get_agent_default_blocks
 from .models.builder_models import PromptBlockMetadata, PromptAssemblyResult
 
 
@@ -36,14 +36,14 @@ def get_agent_defaults(agent_name: str) -> Dict[str, Any]:
     Returns:
         Dictionary with agent defaults and metadata
     """
-    defaults = AgentRegistry.get_defaults(agent_name)
-    all_block_ids = AgentRegistry.get_all_block_ids(agent_name)
+    all_block_ids = get_agent_default_blocks(agent_name)
+    
+    from .builder.registry import list_all_agents
     
     return {
         "agent_name": agent_name,
-        "defaults": defaults,
         "all_blocks": all_block_ids,
-        "available_agents": AgentRegistry.list_agents()
+        "available_agents": list_all_agents()
     }
 
 
@@ -189,7 +189,8 @@ def validate_prompt_configuration(
     warnings = []
     
     # Check if agent exists
-    if agent_name not in AgentRegistry.list_agents():
+    from .builder.registry import list_all_agents
+    if agent_name not in list_all_agents():
         warnings.append(f"Agent '{agent_name}' not in registry, using default configuration")
     
     # Check block dependencies (simplified validation)

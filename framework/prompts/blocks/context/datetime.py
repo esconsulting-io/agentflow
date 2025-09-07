@@ -22,7 +22,7 @@ def get_datetime_context() -> str:
         "iso_datetime": now.isoformat(),
     }
     
-    section = "\n<datetime_context>\n"
+    section = "<datetime_context>\n"
     for key, value in datetime_info.items():
         section += f"  {key.replace('_', ' ').capitalize()}: {value}\n"
     section += "</datetime_context>"
