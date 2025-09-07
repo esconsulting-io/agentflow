@@ -1,6 +1,6 @@
 import json
 import pytest
-from httpx import AsyncClient
+from httpx import AsyncClient, ASGITransport
 
 from main import app, agent_registry
 from framework.agents.agent import Agent
@@ -30,7 +30,8 @@ async def test_subagent_run_aggregated_events():
     master.register_sub_agent(sub)
     agent_id = agent_registry.register(master)
 
-    async with AsyncClient(app=app, base_url="http://test") as ac:
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
         payload = {
             "message": "hi",
             "conversation_id": "c1",
@@ -59,7 +60,8 @@ async def test_tool_run_aggregated_events_returns_events_key():
     master.register_tool(t)
     agent_id = agent_registry.register(master)
 
-    async with AsyncClient(app=app, base_url="http://test") as ac:
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
         payload = {
             "arguments": {"x": 7},
             "conversation_id": "c2",

@@ -31,7 +31,7 @@ class SearchRequestModel(BaseModel):
     )
     
     similarity_threshold: Optional[float] = Field(
-        default=None,
+        default=0.1,
         ge=0.0,
         le=1.0,
         description="Minimum similarity score for results (0.0-1.0, applies to semantic search)"

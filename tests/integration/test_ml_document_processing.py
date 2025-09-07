@@ -223,9 +223,9 @@ Gadget A,Electronics,$299.99,25,4.9
                     sample_documents['excel_path']
                 ],
                 source_type="file",
-                enable_ml_processing=False,  # Disable to avoid unstructured issues in test
-                enable_layout_detection=False,
-                enable_table_extraction=False,
+                enable_ml_processing=True,
+                enable_layout_detection=True,
+                enable_table_extraction=True,
                 ml_confidence_threshold=0.6,
                 chunk_size=500,
                 chunk_overlap=100

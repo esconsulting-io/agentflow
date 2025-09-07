@@ -1,7 +1,7 @@
 
-            Title: Apollo 11
+            Title: Paris
             
-            This is a sample Wikipedia article about Apollo 11. In a production implementation,
+            This is a sample Wikipedia article about Paris. In a production implementation,
             this would contain the full Wikipedia article content fetched from the Wikipedia API.
             
             The article would include comprehensive information about the topic, including:
@@ -11,5 +11,5 @@
             - Related topics and cross-references
             - Citations and references
             
-            URL: https://en.wikipedia.org/wiki/Apollo_11
+            URL: https://en.wikipedia.org/wiki/Paris
             

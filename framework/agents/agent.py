@@ -579,15 +579,19 @@ class Agent(Executable):
     
     def get_sub_agent_by_identifier(self, identifier: str) -> Optional['Agent']:
         """
-        Get a sub-agent by ID only.
+        Get a sub-agent by name or ID.
         
         Args:
-            identifier: Sub-agent ID (UUID)
+            identifier: Sub-agent name or ID (UUID)
             
         Returns:
             Sub-agent instance if found, None otherwise
         """
-        # Look up by ID only
+        # Primary: lookup by name (sub-agents are stored by name)
+        if identifier in self._sub_agents:
+            return self._sub_agents.get(identifier)
+        
+        # Fallback: lookup by ID across registered sub-agents
         for sub_agent in self._sub_agents.values():
             if hasattr(sub_agent, 'id') and getattr(sub_agent, 'id', None) == identifier:
                 return sub_agent

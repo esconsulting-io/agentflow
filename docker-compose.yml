@@ -21,10 +21,13 @@ services:
       - MASTER_AGENT_NAME=${MASTER_AGENT_NAME:-MasterAgent}
       - HOST=0.0.0.0
       - PORT=8000
+      - DUCKDB_PATH=/app/uploads/.cache/duckdb/agent_analysis.duckdb
     volumes:
       # Persistent storage for uploads and knowledge bases
       - agentflow_uploads:/app/uploads
       - agentflow_logs:/app/logs
+      # Persist DuckDB file-backed database
+      - agentflow_duckdb:/app/uploads/.cache/duckdb
       # Optional: Mount config for environment-specific settings
       - ./config/.env.docker:/app/.env:ro
     networks:
@@ -141,6 +144,8 @@ volumes:
   agentflow_uploads:
     driver: local
   agentflow_logs:
+    driver: local
+  agentflow_duckdb:
     driver: local
   redis_data:
     driver: local

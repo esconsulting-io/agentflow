@@ -104,6 +104,7 @@ COPY --chown=agentflow:agentflow . .
 
 # Create necessary directories
 RUN mkdir -p /app/uploads/knowledge_bases \
+    && mkdir -p /app/uploads/.cache/duckdb \
     && mkdir -p /app/logs \
     && chown -R agentflow:agentflow /app
 
@@ -121,7 +122,8 @@ HEALTHCHECK --interval=30s --timeout=30s --start-period=5s --retries=3 \
 ENV LOG_LEVEL=INFO \
     PYTHONPATH=/app \
     HOST=0.0.0.0 \
-    PORT=8000
+    PORT=8000 \
+    DUCKDB_PATH=/app/uploads/.cache/duckdb/agent_analysis.duckdb
 
 # Run the application
 CMD ["python", "-m", "uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]

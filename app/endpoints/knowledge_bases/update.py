@@ -125,12 +125,24 @@ async def update_kb_files(
                 except Exception:
                     # Fallback: comma-separated
                     names = [s.strip() for s in remove_filenames.split(',') if s.strip()]
-            # Map basenames to full paths in current kb
+            # Map basenames (with and without random prefix) to full paths in current kb
             from pathlib import Path as _Path
-            existing = { _Path(p).name: p for p in kb.source_paths }
+            def _strip_random_prefix(filename: str) -> str:
+                # If filename starts with 8-hex chars + '_' then strip that prefix
+                import re
+                m = re.match(r"^[0-9a-fA-F]{8}_(.+)$", filename)
+                return m.group(1) if m else filename
+
+            existing = {}
+            for p in kb.source_paths:
+                fname = _Path(p).name
+                existing[fname] = p
+                existing[_strip_random_prefix(fname)] = p
+
             for n in names:
-                if n in existing:
-                    targets.append(existing[n])
+                key = n
+                if key in existing:
+                    targets.append(existing[key])
             if not targets:
                 raise HTTPException(status_code=400, detail="No matching files to remove for provided basenames.")
             await kb.remove_files(targets)
@@ -200,7 +212,17 @@ async def update_kb_files_json(
                 names = parts if parts else [raw]
 
             from pathlib import Path as _Path
-            existing = { _Path(p).name: p for p in kb.source_paths }
+            # Support matching either the stored filename (with random prefix) or the original basename
+            def _strip_random_prefix(filename: str) -> str:
+                import re
+                m = re.match(r"^[0-9a-fA-F]{8}_(.+)$", filename)
+                return m.group(1) if m else filename
+
+            existing = {}
+            for p in kb.source_paths:
+                fname = _Path(p).name
+                existing[fname] = p
+                existing[_strip_random_prefix(fname)] = p
             targets: List[str] = []
             for n in names:
                 if n in existing:
@@ -214,20 +236,25 @@ async def update_kb_files_json(
             if not isinstance(paths_raw, list) or not paths_raw:
                 raise HTTPException(status_code=400, detail="file_paths must be a non-empty array for append/replace.")
 
-            # Sanitize and validate paths; allow only paths under uploads/knowledge_bases or absolute within that tree
+            # Sanitize and validate paths; allow only paths under uploads/knowledge_bases
             from pathlib import Path as _Path
             sanitized: List[str] = []
-            kb_root = _Path("uploads/knowledge_bases")
+            kb_root = (_Path("uploads/knowledge_bases").resolve(strict=False))
             for p in paths_raw:
                 sp = _Path(str(p)).expanduser()
                 if not sp.is_absolute():
-                    sp = kb_root / sp
-                try:
+                    sp = (_Path.cwd() / sp).resolve(strict=False)
+                else:
                     sp = sp.resolve(strict=False)
-                except Exception:
-                    pass
-                if kb_root not in sp.parents and sp != kb_root:
-                    raise HTTPException(status_code=400, detail=f"Path not allowed: {sp}")
+                # Ensure the resolved path is within kb_root
+                try:
+                    # Python 3.11: use is_relative_to for clarity
+                    if not sp.is_relative_to(kb_root):
+                        raise HTTPException(status_code=400, detail=f"Path not allowed: {sp}")
+                except AttributeError:
+                    # Fallback for older Python: manual check
+                    if kb_root not in sp.parents and sp != kb_root:
+                        raise HTTPException(status_code=400, detail=f"Path not allowed: {sp}")
                 sanitized.append(str(sp))
 
             if action == "append":

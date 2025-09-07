@@ -26,17 +26,27 @@ _duckdb_connection = None
 _connection_lock = threading.Lock()
 
 def get_duckdb_connection():
-    """Get or create global DuckDB connection in a thread-safe manner."""
+    """Get or create global DuckDB connection in a thread-safe manner.
+
+    Use a file-backed database so multiple sandboxes/process contexts share the same state.
+    Path can be overridden via DUCKDB_PATH environment variable.
+    """
     global _duckdb_connection
-    
+
+    # Determine persistent DB path
+    db_path = os.getenv("DUCKDB_PATH") or os.path.join("uploads", ".cache", "duckdb", "agent_analysis.duckdb")
+    try:
+        Path(os.path.dirname(db_path)).mkdir(parents=True, exist_ok=True)
+    except Exception:
+        pass
+
     # Double-checked locking pattern for thread safety
     if _duckdb_connection is None:
         with _connection_lock:
-            # Check again after acquiring lock to prevent race condition
             if _duckdb_connection is None:
-                _duckdb_connection = duckdb.connect(':memory:')
-                logger.info("Created new DuckDB in-memory connection")
-    
+                _duckdb_connection = duckdb.connect(db_path)
+                logger.info(f"Created new DuckDB connection at {db_path}")
+
     return _duckdb_connection
 
 

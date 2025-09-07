@@ -35,12 +35,18 @@ def test_zero_downtime_rebuild_under_search_load():
     )
     assert resp.status_code == 201, resp.text
 
+    # Resolve KB ID from listing to avoid relying on name-based lookup
+    lst = client.get("/knowledge-bases")
+    assert lst.status_code == 200
+    kbs = lst.json()
+    kb_id = next(k["id"] for k in kbs if k.get("name") == kb_name)
+
     search_errors: List[str] = []
     stop = threading.Event()
 
     def search_loop():
         while not stop.is_set():
-            s = client.post(f"/knowledge-bases/{kb_name}/search", json={
+            s = client.post(f"/knowledge-bases/{kb_id}/search", json={
                 'query': 'seed document',
                 'search_type': 'hybrid',
                 'top_k': 5,
@@ -65,11 +71,11 @@ def test_zero_downtime_rebuild_under_search_load():
         f1 = kb_dir / "zdt_append.txt"
         f1.write_text("Zero downtime append file\n" * 50)
         append_body['file_paths'] = [str(f1)]
-        a = client.post(f"/knowledge-bases/{kb_name}/update-files-json", json=append_body)
+        a = client.post(f"/knowledge-bases/{kb_id}/update-files-json", json=append_body)
         assert a.status_code == 200, a.text
 
         # Now remove the seed file by basename
-        r = client.post(f"/knowledge-bases/{kb_name}/update-files-json", json={
+        r = client.post(f"/knowledge-bases/{kb_id}/update-files-json", json={
             'action': 'remove',
             'remove_filenames': ['seed.txt'],
         })
@@ -82,7 +88,7 @@ def test_zero_downtime_rebuild_under_search_load():
     assert not any('HTTP 5' in e for e in search_errors)
 
     # Cleanup
-    del_resp = client.delete(f"/knowledge-bases/{kb_name}")
+    del_resp = client.delete(f"/knowledge-bases/{kb_id}")
     assert del_resp.status_code in (200, 404)
 
 
