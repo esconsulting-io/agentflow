@@ -1106,7 +1106,11 @@ class Agent(Executable):
                                  context: ExecutionContext,
                                  content: str = "",
                                  model_override: Optional[str] = None,
-                                 temperature_override: Optional[float] = None) -> AsyncIterator[Event]:
+                                 temperature_override: Optional[float] = None,
+                                 enable_retrieval: Optional[bool] = None,
+                                 enable_planning: Optional[bool] = None,
+                                 enable_reasoning: Optional[bool] = None,
+                                 enable_reflection: Optional[bool] = None) -> AsyncIterator[Event]:
         """
         Execute tool calls concurrently and stream events to client.
         
@@ -1531,7 +1535,12 @@ class Agent(Executable):
                             conversation_history=context.conversation_history,
                             # Pass LLM overrides from parent agent
                             model_override=model_override,
-                            temperature_override=temperature_override
+                            temperature_override=temperature_override,
+                            # Pass capability overrides to sub-agent
+                            enable_retrieval=enable_retrieval,
+                            enable_planning=enable_planning,
+                            enable_reasoning=enable_reasoning,
+                            enable_reflection=enable_reflection
                         ):
                             # Put event in queue for streaming to client
                             await event_queue.put(event)
@@ -1948,7 +1957,7 @@ class Agent(Executable):
             # Decide what to do based on LLM response
             if tool_calls:
                 # LLM wants to use tools - execute them with unified handling
-                async for tool_event in self._execute_tool_calls(tool_calls, context, content_buffer, model_override, temperature_override):
+                async for tool_event in self._execute_tool_calls(tool_calls, context, content_buffer, model_override, temperature_override, enable_retrieval, enable_planning, enable_reasoning, enable_reflection):
                     yield tool_event
                 
                 # 3. POST-TOOL REASONING (only for non-capability tools)
