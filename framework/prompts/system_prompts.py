@@ -784,7 +784,89 @@ def create_system_prompt(
     return result.prompt
 
 
-# Legacy function removed - use create_system_prompt directly
+# Legacy compatibility wrappers expected by tests and agents
+
+def get_system_prompt(
+    *,
+    agent_name: str,
+    tool_manager: Any,
+    examples: Optional[List[Dict[str, Any]]] = None,
+    custom_instructions: Optional[str] = None,
+    additional_context: Optional[Dict[str, Any]] = None,
+    include_date: bool = True,
+    include_tools: bool = True,
+    use_modular_system: bool = True,
+    custom_blocks: Optional[Dict[str, str]] = None,
+    **kwargs,
+) -> str:
+    """Compatibility wrapper used throughout the codebase/tests.
+
+    Routes to create_system_prompt using the agent's default block set.
+    The use_modular_system flag is retained for API stability; both paths
+    currently use the modular builder with appropriate blocks.
+    """
+    try:
+        from .builder.registry import get_agent_default_blocks
+        selected_blocks = get_agent_default_blocks(agent_name)
+        # If legacy path is requested, prefer a minimal subset when available
+        if not use_modular_system:
+            # Ensure core guidance blocks are present in a predictable order
+            legacy_core = [
+                "role",
+                "communication",
+                "instructions",
+                "answer_format",
+            ]
+            # Preserve any additional defaults while prioritizing core
+            remaining = [b for b in selected_blocks if b not in legacy_core]
+            selected_blocks = legacy_core + remaining
+    except Exception:
+        # Fallback to a sane minimal set
+        selected_blocks = [
+            "role",
+            "communication",
+            "instructions",
+            "answer_format",
+        ]
+
+    return create_system_prompt(
+        tool_manager,
+        selected_blocks=selected_blocks,
+        examples=examples,
+        custom_instructions=custom_instructions,
+        additional_context=additional_context,
+        custom_blocks=custom_blocks,
+        include_date=include_date,
+        include_tools=include_tools,
+    )
+
+
+def get_modular_system_prompt(
+    *,
+    agent_name: str,
+    tool_manager: Any,
+    include_date: bool = True,
+    include_tools: bool = True,
+    examples: Optional[List[Dict[str, Any]]] = None,
+    custom_instructions: Optional[str] = None,
+    additional_context: Optional[Dict[str, Any]] = None,
+    custom_blocks: Optional[Dict[str, str]] = None,
+    use_agent_defaults: Optional[bool] = None,
+    **kwargs,
+) -> str:
+    """Explicit modular path wrapper retained for backward compatibility."""
+    return get_system_prompt(
+        agent_name=agent_name,
+        tool_manager=tool_manager,
+        examples=examples,
+        custom_instructions=custom_instructions,
+        additional_context=additional_context,
+        include_date=include_date,
+        include_tools=include_tools,
+        use_modular_system=True,
+        custom_blocks=custom_blocks,
+        **kwargs,
+    )
 
 def format_file_attachments(
     file_contents: List[Dict[str, Any]],

@@ -276,18 +276,24 @@ class BypassManager:
         
     def _is_script_environment(self) -> bool:
         """Detect if running as a standalone script."""
-        # Check if we have a main module
-        if __name__ == '__main__':
-            return True
+        # Strict detection to avoid misclassifying API/servers as scripts
+        try:
+            # Explicit main-module run
+            if __name__ == '__main__':
+                return True
             
-        # Check if launched via python script
-        if sys.argv and sys.argv[0].endswith('.py'):
-            return True
+            # Invoked via a .py entrypoint
+            if sys.argv and sys.argv[0].endswith('.py'):
+                return True
             
-        # Check for common script indicators
-        if not hasattr(sys, 'ps1'):  # Not interactive Python shell
-            return True
-            
+            # Common server launchers should NOT be treated as scripts
+            argv0 = (sys.argv[0] if sys.argv else '').lower()
+            if any(x in argv0 for x in ('uvicorn', 'gunicorn', 'uvicorn.workers', 'hypercorn')):
+                return False
+        except Exception:
+            pass
+        
+        # Default: not a script (treat as API/UI unless explicitly detected)
         return False
         
     def get_environment_info(self) -> Dict[str, Any]:

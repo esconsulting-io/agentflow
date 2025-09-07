@@ -23,9 +23,9 @@ logger = get_logger()
 class TestVerboseIntegration:
     """Integration tests for verbose flag behavior with real execution."""
     
-    @pytest.fixture(autouse=True)
+    @pytest.fixture
     def setup_test_environment(self):
-        """Set up clean test environment before each test."""
+        """Set up clean test environment before each test (explicit, not autouse)."""
         TestServiceFactory.setup_test_environment()
     
     def create_test_tool(self) -> Tool:

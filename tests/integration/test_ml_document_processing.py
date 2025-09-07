@@ -24,9 +24,9 @@ from framework.knowledge.sources.xlsx import ExcelKnowledgeSource
 class TestMLDocumentProcessingIntegration:
     """End-to-end tests for ML document processing integration."""
     
-    @pytest.fixture(autouse=True)
+    @pytest.fixture
     def setup_logging(self):
-        """Set up logging for tests."""
+        """Set up logging for tests (explicit, not autouse)."""
         import logging
         logging.basicConfig(level=logging.INFO)
     

@@ -22,9 +22,9 @@ from framework.utils.file_utils import determine_source_type, SUPPORTED_FILE_TYP
 class TestAIKnowledgeBaseCreation:
     """Test AI-powered knowledge base creation and configuration."""
     
-    @pytest.fixture(autouse=True)
+    @pytest.fixture
     def setup_logging(self):
-        """Set up logging for tests."""
+        """Set up logging for tests (explicit, not autouse)."""
         import logging
         logging.basicConfig(level=logging.INFO)
     

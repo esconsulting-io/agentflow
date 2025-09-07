@@ -57,3 +57,10 @@ asyncio_mode = "auto"
 testpaths = ["tests"]
 python_files = ["test_*.py", "*_test.py"]
 addopts = "-v --tb=short"
+markers = [
+    "integration: marks tests as integration (select with -m integration)",
+    "slow: marks tests as slow (select with -m slow)",
+    "smoke: marks tests as smoke (quick checks)",
+    "sub_agents: marks sub-agent streaming tests",
+    "streaming: marks streaming-related tests",
+]

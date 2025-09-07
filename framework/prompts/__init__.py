@@ -3,6 +3,9 @@ from .system_prompts import (
     # Base system prompt
     create_system_prompt,
     DEFAULT_BASE_SYSTEM_PROMPT,
+    # Compatibility wrappers
+    get_system_prompt,
+    get_modular_system_prompt,
     
     # Capability execution prompts  
     DEFAULT_PLANNING_PROMPT,
@@ -76,6 +79,8 @@ from .api import (
 __all__ = [
     # System prompt creation
     "create_system_prompt",
+    "get_system_prompt",
+    "get_modular_system_prompt",
     "DEFAULT_BASE_SYSTEM_PROMPT",
     
     # Capability execution prompts

@@ -23,6 +23,7 @@ def _pg_available() -> bool:
 
 
 @pytest.mark.asyncio
+@pytest.mark.integration
 @pytest.mark.skipif(not _pg_available(), reason="PG not configured; set PG_DSN or PG_* env vars to enable")
 async def test_pgvector_json_dsl_and_filters_sql(tmp_path):
     # Create a KB configured for pgvector

@@ -11,6 +11,7 @@ Simple tests for file attachment API endpoints focusing on:
 This is a minimal test suite to validate the API endpoints work correctly.
 """
 
+import pytest
 import requests
 import tempfile
 import io
@@ -19,6 +20,9 @@ import json
 # Test configuration
 BASE_URL = "http://localhost:8000"
 TIMEOUT = 30
+
+# Requires a live server; classify as integration
+pytestmark = pytest.mark.integration
 
 
 def test_attachment_endpoints_available():

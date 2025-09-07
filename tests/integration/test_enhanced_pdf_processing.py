@@ -336,9 +336,9 @@ class TestRealWorldScenarios:
 
 
 # Cleanup fixtures
-@pytest.fixture(autouse=True)
+@pytest.fixture
 def cleanup_temp_files():
-    """Cleanup temporary files after tests."""
+    """Cleanup temporary files after tests (explicit, not autouse)."""
     yield
     # Cleanup any remaining temp files
     import glob
