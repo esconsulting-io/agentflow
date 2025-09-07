@@ -32,6 +32,13 @@ AGENT_DEFAULTS: Dict[str, Dict[str, List[str]]] = {
         "context": ["datetime"]
     },
     
+    "MeetingsAgent": {
+        "core": ["role", "background", "communication", "instructions"],
+        "capabilities": ["tool_guidance", "error_handling"],
+        "execution": [],
+        "context": ["datetime"]
+    },
+    
     "syncly_agent": {
         "core": ["role", "communication", "instructions", "answer_format"],
         "capabilities": ["ui_formatting", "data_analysis", "tool_guidance", "error_handling"],

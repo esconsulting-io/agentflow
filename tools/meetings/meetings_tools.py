@@ -1,0 +1,1175 @@
+from __future__ import annotations
+
+import json
+from typing import Any, Dict, List, Optional
+
+from pydantic import BaseModel, Field
+
+from framework.decorators import tool
+from framework.base_client import depends_on_client
+from framework.logging.enhanced_logger import get_logger
+from config.error_handling import ToolError
+
+from tools.graphql.client_singleton import get_graphql_client
+
+
+logger = get_logger()
+
+
+# ---------- Pydantic models for tool inputs ----------
+
+
+class MeetingAttendeeInput(BaseModel):
+    uuid: Optional[str] = None
+    name: Optional[str] = None
+    email: Optional[str] = None
+    hasAttended: Optional[bool] = None
+    responseStatus: Optional[str] = None
+    isInternal: Optional[bool] = None
+
+
+class MeetingRecordInput(BaseModel):
+    id: str
+    name: Optional[str] = None
+    type: Optional[str] = None
+
+
+class NewMeetingInput(BaseModel):
+    name: str = Field(..., description="Meeting name")
+    description: Optional[str] = None
+    meetingGoal: Optional[str] = None
+    meetingLink: Optional[str] = None
+    timezone: str = Field(default="America/New_York", description="Timezone for the meeting")
+    startDateTime: str = Field(..., description="ISO datetime for meeting start")
+    endDateTime: str = Field(..., description="ISO datetime for meeting end")
+    isRecurring: bool = Field(default=False, description="Whether this is a recurring meeting")
+    recurringSettings: Optional[Dict[str, Any]] = None
+    purposeUuid: Optional[str] = None
+    stage: Optional[str] = None
+    source: str = Field(default="syncly", description="Source identifier")
+    sourceRecord: Optional[Dict[str, Any]] = None
+    sourceRecordId: Optional[str] = None
+
+
+class UpdateMeetingInput(BaseModel):
+    name: Optional[str] = None
+    description: Optional[str] = None
+    meetingGoal: Optional[str] = None
+    meetingLink: Optional[str] = None
+    timezone: Optional[str] = None
+    startDateTime: Optional[str] = None
+    endDateTime: Optional[str] = None
+    isRecurring: Optional[bool] = None
+    recurringSettings: Optional[Dict[str, Any]] = None
+    purposeUuid: Optional[str] = None
+    stage: Optional[str] = None
+    sourceRecord: Optional[Dict[str, Any]] = None
+    sourceRecordId: Optional[str] = None
+
+
+class MeetingsQueryInput(BaseModel):
+    name: Optional[str] = None
+    purposeUuid: Optional[str] = None
+    purposeUuids: Optional[List[str]] = None
+    rating: Optional[int] = None
+    fullDay: Optional[bool] = None
+    externalOnly: Optional[bool] = None
+    internalOnly: Optional[bool] = None
+    isAttendee: Optional[bool] = None
+    isAccepted: Optional[bool] = None
+    startDateTime: Optional[str] = None
+    endDateTime: Optional[str] = None
+    inverse: Optional[bool] = None
+    attendeeEmail: Optional[str] = None
+    recordId: Optional[str] = None
+    recordIds: Optional[List[str]] = None
+    repIds: Optional[List[str]] = None
+    offset: int = Field(default=0, ge=0)
+    responseStatus: Optional[str] = None
+
+
+class CalendarSearchInput(BaseModel):
+    startDateTime: str = Field(..., description="ISO datetime for search start")
+    endDateTime: str = Field(..., description="ISO datetime for search end")
+    purposeUuids: Optional[List[str]] = None
+    fullDay: bool = Field(default=False)
+    externalOnly: bool = Field(default=False)
+    internalOnly: bool = Field(default=False)
+    isAttendee: Optional[bool] = None
+    isAccepted: Optional[bool] = None
+    isLinked: bool = Field(default=True)
+    repIds: Optional[List[str]] = None
+
+
+# ---------- GraphQL documents ----------
+
+
+MEETING_QUERY = """
+query Meeting($uuid: ID!) {
+  meeting(uuid: $uuid) {
+    uuid
+    name
+    description
+    nextSteps
+    meetingGoal
+    meetingLink
+    timezone
+    startDateTime
+    endDateTime
+    isRecurring
+    recurringSettings
+    purpose {
+      uuid
+      name
+      color
+      __typename
+    }
+    stage
+    closestRecord {
+      id
+      name
+      type
+      __typename
+    }
+    attendees {
+      uuid
+      name
+      email
+      hasAttended
+      responseStatus
+      isInternal
+      __typename
+    }
+    note {
+      uuid
+      content
+      __typename
+    }
+    agenda {
+      uuid
+      name
+      completedAt
+      order
+      __typename
+    }
+    followUpTasks {
+      uuid
+      name
+      completedAt
+      order
+      __typename
+    }
+    dueTasks {
+      uuid
+      name
+      completedAt
+      order
+      __typename
+    }
+    meetingSummary {
+      uuid
+      content
+      createdAt
+      __typename
+    }
+    assets {
+      uuid
+      name
+      type
+      url
+      __typename
+    }
+    rating {
+      uuid
+      rating
+      updatedBy {
+        userId
+        email
+        firstName
+        lastName
+        __typename
+      }
+      __typename
+    }
+    source
+    sourceRecord
+    sourceRecordId
+    updatedBy {
+      userId
+      email
+      firstName
+      lastName
+      __typename
+    }
+    createdBy {
+      userId
+      email
+      firstName
+      lastName
+      __typename
+    }
+    createdAt
+    updatedAt
+    __typename
+  }
+}
+"""
+
+
+MEETINGS_QUERY = """
+query Meetings($query: MeetingsQueryInput) {
+  meetings(query: $query) {
+    uuid
+    name
+    description
+    nextSteps
+    meetingGoal
+    timezone
+    startDateTime
+    endDateTime
+    isRecurring
+    purpose {
+      uuid
+      name
+      color
+      __typename
+    }
+    stage
+    closestRecord {
+      id
+      name
+      type
+      __typename
+    }
+    attendees {
+      uuid
+      name
+      email
+      hasAttended
+      responseStatus
+      isInternal
+      __typename
+    }
+    rating {
+      uuid
+      rating
+      updatedBy {
+        userId
+        email
+        firstName
+        lastName
+        __typename
+      }
+      __typename
+    }
+    source
+    createdBy {
+      userId
+      email
+      firstName
+      lastName
+      __typename
+    }
+    createdAt
+    updatedAt
+    __typename
+  }
+}
+"""
+
+
+CALENDAR_SEARCH_QUERY = """
+query CalendarSearch($query: CalendarSearchInput!) {
+  calendarSearch(query: $query) {
+    uuid
+    name
+    description
+    meetingGoal
+    timezone
+    startDateTime
+    endDateTime
+    isRecurring
+    purpose {
+      uuid
+      name
+      color
+      __typename
+    }
+    stage
+    closestRecord {
+      id
+      name
+      type
+      __typename
+    }
+    attendees {
+      uuid
+      name
+      email
+      hasAttended
+      responseStatus
+      isInternal
+      __typename
+    }
+    rating {
+      uuid
+      rating
+      __typename
+    }
+    source
+    createdBy {
+      userId
+      email
+      firstName
+      lastName
+      __typename
+    }
+    createdAt
+    __typename
+  }
+}
+"""
+
+
+MEETINGS_PAGINATION_QUERY = """
+query MeetingsPagination($query: PaginatedMeetingsInput) {
+  paginatedMeetings(query: $query) {
+    data {
+      uuid
+      name
+      description
+      nextSteps
+      meetingGoal
+      timezone
+      startDateTime
+      endDateTime
+      isRecurring
+      purpose {
+        uuid
+        name
+        color
+        __typename
+      }
+      stage
+      closestRecord {
+        id
+        name
+        type
+        __typename
+      }
+      attendees {
+        uuid
+        name
+        email
+        hasAttended
+        responseStatus
+        isInternal
+        __typename
+      }
+      dueTasksSummary {
+        total
+        completed
+        pending
+        overdue
+        __typename
+      }
+      rating {
+        uuid
+        rating
+        updatedBy {
+          userId
+          email
+          firstName
+          lastName
+          __typename
+        }
+        __typename
+      }
+      source
+      createdBy {
+        userId
+        email
+        firstName
+        lastName
+        __typename
+      }
+      createdAt
+      updatedAt
+      __typename
+    }
+    pagination {
+      offset
+      limit
+      total
+      __typename
+    }
+    __typename
+  }
+}
+"""
+
+
+MEETINGS_CADENCE_QUERY = """
+query MeetingsCadence($input: MeetingsCadenceInput!) {
+  meetingsCadence(input: $input) {
+    uuid
+    name
+    description
+    timezone
+    startDateTime
+    endDateTime
+    isRecurring
+    purpose {
+      uuid
+      name
+      color
+      __typename
+    }
+    stage
+    closestRecord {
+      id
+      name
+      type
+      __typename
+    }
+    attendees {
+      uuid
+      name
+      email
+      hasAttended
+      responseStatus
+      isInternal
+      __typename
+    }
+    rating {
+      uuid
+      rating
+      __typename
+    }
+    createdBy {
+      userId
+      email
+      firstName
+      lastName
+      __typename
+    }
+    createdAt
+    __typename
+  }
+}
+"""
+
+
+NEW_MEETING_MUTATION = """
+mutation NewMeeting($input: NewMeetingInput!) {
+  newMeeting(input: $input) {
+    meeting {
+      uuid
+      name
+      description
+      meetingGoal
+      timezone
+      startDateTime
+      endDateTime
+      isRecurring
+      purpose {
+        uuid
+        name
+        color
+        __typename
+      }
+      stage
+      source
+      sourceRecord
+      sourceRecordId
+      createdBy {
+        userId
+        email
+        firstName
+        lastName
+        __typename
+      }
+      createdAt
+      __typename
+    }
+    __typename
+  }
+}
+"""
+
+
+UPDATE_MEETING_MUTATION = """
+mutation UpdateMeeting($uuid: ID!, $input: UpdateMeetingInput!) {
+  updateMeeting(uuid: $uuid, input: $input) {
+    meeting {
+      uuid
+      name
+      description
+      meetingGoal
+      meetingLink
+      timezone
+      startDateTime
+      endDateTime
+      isRecurring
+      purpose {
+        uuid
+        name
+        color
+        __typename
+      }
+      stage
+      sourceRecord
+      sourceRecordId
+      updatedBy {
+        userId
+        email
+        firstName
+        lastName
+        __typename
+      }
+      updatedAt
+      __typename
+    }
+    __typename
+  }
+}
+"""
+
+
+EDIT_MEETING_NEXT_STEPS_MUTATION = """
+mutation EditMeetingNextSteps($input: EditMeetingNextStepsInput!) {
+  editMeetingNextSteps(input: $input) {
+    meeting {
+      uuid
+      name
+      nextSteps
+      updatedBy {
+        userId
+        email
+        firstName
+        lastName
+        __typename
+      }
+      updatedAt
+      __typename
+    }
+    __typename
+  }
+}
+"""
+
+
+LINK_MEETING_TO_RECORD_MUTATION = """
+mutation LinkMeetingToRecord($input: LinkMeetingToRecordInput!) {
+  linkMeetingToRecord(input: $input) {
+    meeting {
+      uuid
+      name
+      closestRecord {
+        id
+        name
+        type
+        __typename
+      }
+      updatedBy {
+        userId
+        email
+        firstName
+        lastName
+        __typename
+      }
+      updatedAt
+      __typename
+    }
+    __typename
+  }
+}
+"""
+
+
+UNLINK_MEETING_TO_RECORD_MUTATION = """
+mutation UnlinkMeetingToRecord($input: UnlinkMeetingToRecordInput!) {
+  unlinkMeetingToRecord(input: $input) {
+    meeting {
+      uuid
+      name
+      closestRecord
+      updatedBy {
+        userId
+        email
+        firstName
+        lastName
+        __typename
+      }
+      updatedAt
+      __typename
+    }
+    __typename
+  }
+}
+"""
+
+
+LINK_MEETING_TO_CLOSEST_RECORD_MUTATION = """
+mutation LinkMeetingToClosestRecord($input: LinkMeetingToClosestRecordInput!) {
+  linkMeetingToClosestRecord(input: $input) {
+    meeting {
+      uuid
+      name
+      closestRecord {
+        id
+        name
+        type
+        __typename
+      }
+      updatedBy {
+        userId
+        email
+        firstName
+        lastName
+        __typename
+      }
+      updatedAt
+      __typename
+    }
+    __typename
+  }
+}
+"""
+
+
+EDIT_MEETING_PURPOSE_MUTATION = """
+mutation EditMeetingPurpose($input: EditMeetingPurposeInput!) {
+  editMeetingPurpose(input: $input) {
+    meeting {
+      uuid
+      name
+      purpose {
+        uuid
+        name
+        color
+        __typename
+      }
+      updatedBy {
+        userId
+        email
+        firstName
+        lastName
+        __typename
+      }
+      updatedAt
+      __typename
+    }
+    __typename
+  }
+}
+"""
+
+
+DELETE_MEETING_MUTATION = """
+mutation DeleteMeeting($uuid: ID!) {
+  deleteMeeting(uuid: $uuid) {
+    success
+    __typename
+  }
+}
+"""
+
+
+# ---------- Tools ----------
+
+
+@depends_on_client("graphql")
+@tool(
+    agent="MeetingsAgent",
+    name="get_meeting",
+    description="Get a specific meeting by UUID with full details including attendees, agenda, and follow-up tasks.",
+    tags=["meetings", "read", "graphql"],
+    group="Meetings",
+    icon="document_text",
+)
+async def get_meeting(uuid: str) -> dict[str, Any]:
+    """Get a meeting by UUID with complete details."""
+    client = await get_graphql_client()
+    if client is None:
+        raise ToolError("GraphQL client not available", tool_name="get_meeting")
+    data = await client.execute("Meeting", MEETING_QUERY, {"uuid": uuid}, profile="default")
+    return data
+
+
+@depends_on_client("graphql")
+@tool(
+    agent="MeetingsAgent",
+    name="meetings",
+    description="Query meetings with flexible filtering options including dates, attendees, purposes, and ratings.",
+    tags=["meetings", "search", "filter", "graphql"],
+    group="Meetings",
+    icon="magnifying_glass",
+)
+async def meetings(
+    name: Optional[str] = None,
+    purposeUuid: Optional[str] = None,
+    purposeUuids: Optional[List[str]] = None,
+    rating: Optional[int] = None,
+    fullDay: Optional[bool] = None,
+    externalOnly: Optional[bool] = None,
+    internalOnly: Optional[bool] = None,
+    isAttendee: Optional[bool] = None,
+    isAccepted: Optional[bool] = None,
+    startDateTime: Optional[str] = None,
+    endDateTime: Optional[str] = None,
+    inverse: Optional[bool] = None,
+    attendeeEmail: Optional[str] = None,
+    recordId: Optional[str] = None,
+    recordIds: Optional[List[str]] = None,
+    repIds: Optional[List[str]] = None,
+    offset: int = 0,
+    responseStatus: Optional[str] = None,
+) -> dict[str, Any]:
+    """Query meetings with various filtering options."""
+    client = await get_graphql_client()
+
+    # Build query payload
+    query_payload = {"offset": offset}
+    if name is not None:
+        query_payload["name"] = name
+    if purposeUuid is not None:
+        query_payload["purposeUuid"] = purposeUuid
+    if purposeUuids is not None:
+        query_payload["purposeUuids"] = purposeUuids
+    if rating is not None:
+        query_payload["rating"] = rating
+    if fullDay is not None:
+        query_payload["fullDay"] = fullDay
+    if externalOnly is not None:
+        query_payload["externalOnly"] = externalOnly
+    if internalOnly is not None:
+        query_payload["internalOnly"] = internalOnly
+    if isAttendee is not None:
+        query_payload["isAttendee"] = isAttendee
+    if isAccepted is not None:
+        query_payload["isAccepted"] = isAccepted
+    if startDateTime is not None:
+        query_payload["startDateTime"] = startDateTime
+    if endDateTime is not None:
+        query_payload["endDateTime"] = endDateTime
+    if inverse is not None:
+        query_payload["inverse"] = inverse
+    if attendeeEmail is not None:
+        query_payload["attendeeEmail"] = attendeeEmail
+    if recordId is not None:
+        query_payload["recordId"] = recordId
+    if recordIds is not None:
+        query_payload["recordIds"] = recordIds
+    if repIds is not None:
+        query_payload["repIds"] = repIds
+    if responseStatus is not None:
+        query_payload["responseStatus"] = responseStatus
+
+    if client is None:
+        raise ToolError("GraphQL client not available", tool_name="meetings")
+    data = await client.execute("Meetings", MEETINGS_QUERY, {"query": query_payload}, profile="default")
+    return data
+
+
+@depends_on_client("graphql")
+@tool(
+    agent="MeetingsAgent",
+    name="calendar_search",
+    description="Search meetings within a specific date range, ideal for finding upcoming or past meetings.",
+    tags=["meetings", "calendar", "date", "graphql"],
+    group="Meetings",
+    icon="calendar_days",
+)
+async def calendar_search(
+    startDateTime: str,
+    endDateTime: str,
+    purposeUuids: Optional[List[str]] = None,
+    fullDay: bool = False,
+    externalOnly: bool = False,
+    internalOnly: bool = False,
+    isAttendee: Optional[bool] = None,
+    isAccepted: Optional[bool] = None,
+    isLinked: bool = True,
+    repIds: Optional[List[str]] = None,
+) -> dict[str, Any]:
+    """Search meetings within a calendar date range."""
+    client = await get_graphql_client()
+
+    # Build query payload
+    query_payload = {
+        "startDateTime": startDateTime,
+        "endDateTime": endDateTime,
+        "fullDay": fullDay,
+        "externalOnly": externalOnly,
+        "internalOnly": internalOnly,
+        "isLinked": isLinked,
+    }
+    if purposeUuids is not None:
+        query_payload["purposeUuids"] = purposeUuids
+    if isAttendee is not None:
+        query_payload["isAttendee"] = isAttendee
+    if isAccepted is not None:
+        query_payload["isAccepted"] = isAccepted
+    if repIds is not None:
+        query_payload["repIds"] = repIds
+
+    if client is None:
+        raise ToolError("GraphQL client not available", tool_name="calendar_search")
+    data = await client.execute("CalendarSearch", CALENDAR_SEARCH_QUERY, {"query": query_payload}, profile="default")
+    return data
+
+
+@depends_on_client("graphql")
+@tool(
+    agent="MeetingsAgent",
+    name="paginated_meetings",
+    description="Get meetings with pagination support for large result sets.",
+    tags=["meetings", "pagination", "graphql"],
+    group="Meetings",
+    icon="queue_list",
+)
+async def paginated_meetings(
+    startDateTime: Optional[str] = None,
+    recordId: Optional[str] = None,
+    endDateTime: Optional[str] = None,
+    purposeUuids: Optional[List[str]] = None,
+    fullDay: Optional[bool] = None,
+    externalOnly: bool = False,
+    internalOnly: bool = False,
+    isAttendee: Optional[bool] = None,
+    isAccepted: Optional[bool] = None,
+    repIds: Optional[List[str]] = None,
+    attendeeEmail: Optional[str] = None,
+    inverse: Optional[bool] = None,
+    responseStatus: Optional[str] = None,
+    offset: int = 0,
+) -> dict[str, Any]:
+    """Get paginated meetings with filtering options."""
+    client = await get_graphql_client()
+
+    # Build query payload
+    query_payload = {
+        "externalOnly": externalOnly,
+        "internalOnly": internalOnly,
+        "offset": offset,
+    }
+    if startDateTime is not None:
+        query_payload["startDateTime"] = startDateTime
+    if recordId is not None:
+        query_payload["recordId"] = recordId
+    if endDateTime is not None:
+        query_payload["endDateTime"] = endDateTime
+    if purposeUuids is not None:
+        query_payload["purposeUuids"] = purposeUuids
+    if fullDay is not None:
+        query_payload["fullDay"] = fullDay
+    if isAttendee is not None:
+        query_payload["isAttendee"] = isAttendee
+    if isAccepted is not None:
+        query_payload["isAccepted"] = isAccepted
+    if repIds is not None:
+        query_payload["repIds"] = repIds
+    if attendeeEmail is not None:
+        query_payload["attendeeEmail"] = attendeeEmail
+    if inverse is not None:
+        query_payload["inverse"] = inverse
+    if responseStatus is not None:
+        query_payload["responseStatus"] = responseStatus
+
+    if client is None:
+        raise ToolError("GraphQL client not available", tool_name="paginated_meetings")
+    data = await client.execute("MeetingsPagination", MEETINGS_PAGINATION_QUERY, {"query": query_payload}, profile="default")
+    return data
+
+
+@depends_on_client("graphql")
+@tool(
+    agent="MeetingsAgent",
+    name="meetings_cadence",
+    description="Get meetings cadence for a specific record to analyze meeting frequency patterns.",
+    tags=["meetings", "cadence", "analytics", "graphql"],
+    group="Meetings",
+    icon="chart_bar",
+)
+async def meetings_cadence(recordId: str, purposeUuid: str) -> dict[str, Any]:
+    """Get meetings cadence for a record and purpose combination."""
+    client = await get_graphql_client()
+    if client is None:
+        raise ToolError("GraphQL client not available", tool_name="meetings_cadence")
+
+    input_payload = {"recordId": recordId, "purposeUuid": purposeUuid}
+    data = await client.execute("MeetingsCadence", MEETINGS_CADENCE_QUERY, {"input": input_payload}, profile="default")
+    return data
+
+
+@depends_on_client("graphql")
+@tool(
+    agent="MeetingsAgent",
+    name="create_meeting",
+    description="Create a new meeting with all necessary details.",
+    tags=["meetings", "create", "graphql"],
+    group="Meetings",
+    icon="plus",
+)
+async def create_meeting(
+    name: str,
+    startDateTime: str,
+    endDateTime: str,
+    description: Optional[str] = None,
+    meetingGoal: Optional[str] = None,
+    meetingLink: Optional[str] = None,
+    timezone: str = "America/New_York",
+    isRecurring: bool = False,
+    recurringSettings: Optional[Dict[str, Any]] = None,
+    purposeUuid: Optional[str] = None,
+    stage: Optional[str] = None,
+    source: str = "syncly",
+    sourceRecord: Optional[Dict[str, Any]] = None,
+    sourceRecordId: Optional[str] = None,
+) -> dict[str, Any]:
+    """Create a new meeting."""
+    client = await get_graphql_client()
+
+    # Build input payload
+    input_payload = {
+        "name": name,
+        "timezone": timezone,
+        "startDateTime": startDateTime,
+        "endDateTime": endDateTime,
+        "isRecurring": isRecurring,
+        "source": source,
+    }
+    if description is not None:
+        input_payload["description"] = description
+    if meetingGoal is not None:
+        input_payload["meetingGoal"] = meetingGoal
+    if meetingLink is not None:
+        input_payload["meetingLink"] = meetingLink
+    if recurringSettings is not None:
+        input_payload["recurringSettings"] = recurringSettings
+    if purposeUuid is not None:
+        input_payload["purposeUuid"] = purposeUuid
+    if stage is not None:
+        input_payload["stage"] = stage
+    if sourceRecord is not None:
+        input_payload["sourceRecord"] = sourceRecord
+    if sourceRecordId is not None:
+        input_payload["sourceRecordId"] = sourceRecordId
+
+    if client is None:
+        raise ToolError("GraphQL client not available", tool_name="create_meeting")
+    data = await client.execute("NewMeeting", NEW_MEETING_MUTATION, {"input": input_payload}, profile="default")
+    return data
+
+
+@depends_on_client("graphql")
+@tool(
+    agent="MeetingsAgent",
+    name="update_meeting",
+    description="Update an existing meeting by UUID.",
+    tags=["meetings", "update", "graphql"],
+    group="Meetings",
+    icon="wrench_screwdriver",
+)
+async def update_meeting(
+    uuid: str,
+    name: Optional[str] = None,
+    description: Optional[str] = None,
+    meetingGoal: Optional[str] = None,
+    meetingLink: Optional[str] = None,
+    timezone: Optional[str] = None,
+    startDateTime: Optional[str] = None,
+    endDateTime: Optional[str] = None,
+    isRecurring: Optional[bool] = None,
+    recurringSettings: Optional[Dict[str, Any]] = None,
+    purposeUuid: Optional[str] = None,
+    stage: Optional[str] = None,
+    sourceRecord: Optional[Dict[str, Any]] = None,
+    sourceRecordId: Optional[str] = None,
+) -> dict[str, Any]:
+    """Update an existing meeting."""
+    client = await get_graphql_client()
+
+    # Build input payload
+    input_payload = {}
+    if name is not None:
+        input_payload["name"] = name
+    if description is not None:
+        input_payload["description"] = description
+    if meetingGoal is not None:
+        input_payload["meetingGoal"] = meetingGoal
+    if meetingLink is not None:
+        input_payload["meetingLink"] = meetingLink
+    if timezone is not None:
+        input_payload["timezone"] = timezone
+    if startDateTime is not None:
+        input_payload["startDateTime"] = startDateTime
+    if endDateTime is not None:
+        input_payload["endDateTime"] = endDateTime
+    if isRecurring is not None:
+        input_payload["isRecurring"] = isRecurring
+    if recurringSettings is not None:
+        input_payload["recurringSettings"] = recurringSettings
+    if purposeUuid is not None:
+        input_payload["purposeUuid"] = purposeUuid
+    if stage is not None:
+        input_payload["stage"] = stage
+    if sourceRecord is not None:
+        input_payload["sourceRecord"] = sourceRecord
+    if sourceRecordId is not None:
+        input_payload["sourceRecordId"] = sourceRecordId
+
+    if not input_payload:
+        raise ToolError(
+            message="No fields provided to update",
+            tool_name="update_meeting",
+            details={"uuid": uuid},
+            is_retryable=False,
+            error_type="VALIDATION_ERROR",
+        )
+
+    if client is None:
+        raise ToolError("GraphQL client not available", tool_name="update_meeting")
+    data = await client.execute("UpdateMeeting", UPDATE_MEETING_MUTATION, {"uuid": uuid, "input": input_payload}, profile="default")
+    return data
+
+
+@depends_on_client("graphql")
+@tool(
+    agent="MeetingsAgent",
+    name="edit_meeting_next_steps",
+    description="Update the next steps for a meeting.",
+    tags=["meetings", "next_steps", "follow_up", "graphql"],
+    group="Meetings",
+    icon="clipboard_document_list",
+)
+async def edit_meeting_next_steps(uuid: str, nextSteps: str) -> dict[str, Any]:
+    """Edit the next steps for a meeting."""
+    client = await get_graphql_client()
+    if client is None:
+        raise ToolError("GraphQL client not available", tool_name="edit_meeting_next_steps")
+
+    input_payload = {"uuid": uuid, "nextSteps": nextSteps}
+    data = await client.execute("EditMeetingNextSteps", EDIT_MEETING_NEXT_STEPS_MUTATION, {"input": input_payload}, profile="default")
+    return data
+
+
+@depends_on_client("graphql")
+@tool(
+    agent="MeetingsAgent",
+    name="link_meeting_to_record",
+    description="Link a meeting to a CRM record (Account, Opportunity, Lead, etc.).",
+    tags=["meetings", "link", "crm", "graphql"],
+    group="Meetings",
+    icon="link",
+)
+async def link_meeting_to_record(
+    uuid: str,
+    recordType: str,
+    recordUuid: str,
+    accountUuid: Optional[str] = None,
+    opportunityUuid: Optional[str] = None,
+    leadUuid: Optional[str] = None,
+    meetingUuid: Optional[str] = None,
+) -> dict[str, Any]:
+    """Link a meeting to a CRM record."""
+    client = await get_graphql_client()
+
+    # Build input payload
+    input_payload = {
+        "uuid": uuid,
+        "recordType": recordType,
+        "recordUuid": recordUuid,
+    }
+    if accountUuid is not None:
+        input_payload["accountUuid"] = accountUuid
+    if opportunityUuid is not None:
+        input_payload["opportunityUuid"] = opportunityUuid
+    if leadUuid is not None:
+        input_payload["leadUuid"] = leadUuid
+    if meetingUuid is not None:
+        input_payload["meetingUuid"] = meetingUuid
+
+    if client is None:
+        raise ToolError("GraphQL client not available", tool_name="link_meeting_to_record")
+    data = await client.execute("LinkMeetingToRecord", LINK_MEETING_TO_RECORD_MUTATION, {"input": input_payload}, profile="default")
+    return data
+
+
+@depends_on_client("graphql")
+@tool(
+    agent="MeetingsAgent",
+    name="unlink_meeting_to_record",
+    description="Unlink a meeting from its associated CRM record.",
+    tags=["meetings", "unlink", "crm", "graphql"],
+    group="Meetings",
+    icon="link_slash",
+)
+async def unlink_meeting_to_record(uuid: str) -> dict[str, Any]:
+    """Unlink a meeting from its associated record."""
+    client = await get_graphql_client()
+    if client is None:
+        raise ToolError("GraphQL client not available", tool_name="unlink_meeting_to_record")
+
+    input_payload = {"uuid": uuid}
+    data = await client.execute("UnlinkMeetingToRecord", UNLINK_MEETING_TO_RECORD_MUTATION, {"input": input_payload}, profile="default")
+    return data
+
+
+@depends_on_client("graphql")
+@tool(
+    agent="MeetingsAgent",
+    name="link_meeting_to_closest_record",
+    description="Automatically link a meeting to the closest matching CRM record.",
+    tags=["meetings", "auto_link", "crm", "graphql"],
+    group="Meetings",
+    icon="magnifying_glass_circle",
+)
+async def link_meeting_to_closest_record(uuid: str) -> dict[str, Any]:
+    """Link a meeting to its closest matching record."""
+    client = await get_graphql_client()
+    if client is None:
+        raise ToolError("GraphQL client not available", tool_name="link_meeting_to_closest_record")
+
+    input_payload = {"uuid": uuid}
+    data = await client.execute("LinkMeetingToClosestRecord", LINK_MEETING_TO_CLOSEST_RECORD_MUTATION, {"input": input_payload}, profile="default")
+    return data
+
+
+@depends_on_client("graphql")
+@tool(
+    agent="MeetingsAgent",
+    name="edit_meeting_purpose",
+    description="Update the purpose/category of a meeting.",
+    tags=["meetings", "purpose", "category", "graphql"],
+    group="Meetings",
+    icon="tag",
+)
+async def edit_meeting_purpose(uuid: str, purposeUuid: str) -> dict[str, Any]:
+    """Edit the purpose of a meeting."""
+    client = await get_graphql_client()
+    if client is None:
+        raise ToolError("GraphQL client not available", tool_name="edit_meeting_purpose")
+
+    input_payload = {"uuid": uuid, "purposeUuid": purposeUuid}
+    data = await client.execute("EditMeetingPurpose", EDIT_MEETING_PURPOSE_MUTATION, {"input": input_payload}, profile="default")
+    return data
+
+
+@depends_on_client("graphql")
+@tool(
+    agent="MeetingsAgent",
+    name="delete_meeting",
+    description="Delete a meeting by UUID.",
+    tags=["meetings", "delete", "graphql"],
+    group="Meetings",
+    icon="trash",
+)
+async def delete_meeting(uuid: str) -> dict[str, Any]:
+    """Delete a meeting by UUID."""
+    client = await get_graphql_client()
+    if client is None:
+        raise ToolError("GraphQL client not available", tool_name="delete_meeting")
+    data = await client.execute("DeleteMeeting", DELETE_MEETING_MUTATION, {"uuid": uuid}, profile="default")
+    return data

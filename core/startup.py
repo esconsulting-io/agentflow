@@ -270,6 +270,7 @@ def process_deferred_registrations(services: Dict[str, Any], agent_registry, ski
     load_modules("tools.data")
     load_modules("tools.research")
     load_modules("tools.snowflake")
+    load_modules("tools.meetings")
 
     # === GLOBAL TOOL REGISTRATION ===
     logger.info("Processing global tool registrations...")

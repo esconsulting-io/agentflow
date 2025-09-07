@@ -1178,8 +1178,16 @@ class Agent(Executable):
                             # Synthesize a START for the sub-agent tool wrapper so UI has a container
                             try:
                                 from ..models.executable import EventMetadata
+                                
+                                # Get the sub-agent's configured icon
+                                sub_agent_icon = "cloud"  # Default fallback
+                                if hasattr(tool, '_agent_config') and tool._agent_config.get('icon'):
+                                    sub_agent_icon = tool._agent_config['icon']
+                                elif hasattr(tool, 'icon') and tool.icon:
+                                    sub_agent_icon = tool.icon
+                                
                                 subagent_meta = EventMetadata(
-                                    icon="cloud",
+                                    icon=sub_agent_icon,
                                     display_name=tool_name,
                                     description=f"Sub-agent: {tool_name}",
                                     content_type="json",
