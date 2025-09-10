@@ -15,6 +15,7 @@ from framework.decorators import tool
 from framework.tools.tool import SecureExecutor
 from framework.logging.enhanced_logger import get_logger
 from .load_data import get_duckdb_connection
+from config.settings import MASTER_AGENT_NAME
 
 logger = get_logger()
 
@@ -27,7 +28,7 @@ ALLOWED_IMPORTS = [
 
 
 @tool(
-    agent="MasterAgent",
+    agent=MASTER_AGENT_NAME,
     name="python_analysis",
     description="Execute Python code for data analysis in a secure sandbox. Access loaded DuckDB tables as pandas DataFrames.",
     tags=["data", "python", "analysis", "sandbox"],
@@ -163,13 +164,11 @@ def python_analysis(
         )
         
         if not result.success:
-            # Ensure exception type is surfaced for tests (e.g., KeyError)
-            err_text = str(result.error)
             return {
                 "status": "error",
-                "message": f"Python execution failed: {err_text}",
+                "message": f"Python execution failed: {result.error}",
                 "output": result.output,
-                "result": {"error": err_text},
+                "result": None,
                 "execution_time": result.execution_time
             }
         
@@ -188,10 +187,9 @@ def python_analysis(
         if isinstance(final_result, dict) and final_result.get("error"):
             return {
                 "status": "error",
-                # Ensure exception class name appears when available
                 "message": f"Analysis execution failed: {final_result.get('error')}",
                 "output": "\n".join([l for l in output_lines[:-1]]),
-                "result": final_result,
+                "result": None,
                 "execution_time": result.execution_time,
                 "table_used": table_name,
             }
@@ -221,7 +219,7 @@ def python_analysis(
         logger.error(f"Error in python_analysis: {e}")
         return {
             "status": "error",
-            "message": f"Analysis execution failed: {type(e).__name__}: {str(e)}",
+            "message": f"Analysis execution failed: {str(e)}",
             "output": "",
             "result": None,
             "execution_time": 0
@@ -294,13 +292,12 @@ def execute_analysis():
         
     except Exception as e:
         import traceback
-        error_msg = str(e)
-        try:
-            # Include KeyError explicitly for tests if applicable
-            if isinstance(e, KeyError) and "KeyError" not in error_msg:
-                error_msg = "KeyError: " + error_msg
-        except Exception:
-            pass
+        # Use simple string representation to avoid RestrictedPython restrictions
+        error_str = str(e)
+        if "KeyError" in traceback.format_exc():
+            error_msg = f"KeyError: {{error_str}}"
+        else:
+            error_msg = f"Error: {{error_str}}"
         stack_trace = traceback.format_exc()
         print(f"Error during analysis: {{error_msg}}")
         print(f"Stack trace: {{stack_trace}}")
@@ -316,7 +313,7 @@ print(json.dumps(result))
 
 
 @tool(
-    agent="MasterAgent",
+    agent=MASTER_AGENT_NAME,
     name="python_stats",
     description="Generate comprehensive statistical analysis of a dataset using Python.",
     tags=["data", "statistics", "python", "analysis"],
