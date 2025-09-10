@@ -1,6 +1,8 @@
 from typing import Any, Dict, List, Optional
+import time
 
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from framework.logging.enhanced_logger import get_logger
@@ -93,6 +95,7 @@ def _extract_finish_reason(obj: Any) -> Optional[str]:
 
 @router.post("/chat")
 async def llm_chat(request: LLMChatRequest):
+    handler_start = time.perf_counter()
     try:
         llm_service = ServiceRegistry.get('llm_service')
     except Exception as e:
@@ -107,6 +110,7 @@ async def llm_chat(request: LLMChatRequest):
     # Non-streaming path
     if not request.stream:
         try:
+            llm_start = time.perf_counter()
             result = await llm_service.create_chat_completion(
                 messages=messages,
                 model=model,
@@ -122,6 +126,7 @@ async def llm_chat(request: LLMChatRequest):
                 stop=request.stop,
                 seed=request.seed,
             )
+            llm_ms = (time.perf_counter() - llm_start) * 1000.0
 
             # Extract content robustly
             content: Optional[str] = None
@@ -153,13 +158,19 @@ async def llm_chat(request: LLMChatRequest):
             except Exception:
                 usage = None
 
-            return LLMChatResponse(content=content, model=model, usage=usage)
+            total_ms = (time.perf_counter() - handler_start) * 1000.0
+            payload = LLMChatResponse(content=content, model=model, usage=usage).model_dump()
+            return JSONResponse(content=payload, headers={
+                "X-LLM-Duration-ms": f"{llm_ms:.1f}",
+                "X-Handler-Total-ms": f"{total_ms:.1f}",
+            })
         except Exception as e:
             logger.error(f"LLM non-stream call failed: {e}")
             raise HTTPException(status_code=500, detail=str(e))
 
     # Streaming path
     try:
+        prep_ms = (time.perf_counter() - handler_start) * 1000.0
         stream_iter = await llm_service.create_chat_completion(
             messages=messages,
             model=model,
@@ -177,8 +188,17 @@ async def llm_chat(request: LLMChatRequest):
         )
 
         async def normalized_stream():
+            llm_start = time.perf_counter()
+            first_logged = False
             try:
                 async for chunk in stream_iter:
+                    if not first_logged:
+                        try:
+                            ttft_ms = (time.perf_counter() - llm_start) * 1000.0
+                            logger.info(f"[Latency] /llm/chat TTFT_ms={ttft_ms:.1f} model={model}")
+                        except Exception:
+                            pass
+                        first_logged = True
                     data = {
                         "model": model,
                         "delta": _extract_chunk_content(chunk),
@@ -188,8 +208,19 @@ async def llm_chat(request: LLMChatRequest):
             except Exception as e:
                 # Surface a simple error payload; SSE utility will wrap it
                 yield {"error": str(e)}
+            finally:
+                try:
+                    total_ms = (time.perf_counter() - llm_start) * 1000.0
+                    logger.info(f"[Latency] /llm/chat StreamTotal_ms={total_ms:.1f} model={model}")
+                except Exception:
+                    pass
 
-        return create_sse_response(normalized_stream())
+        resp = create_sse_response(normalized_stream())
+        try:
+            resp.headers["X-Handler-Prep-ms"] = f"{prep_ms:.1f}"
+        except Exception:
+            pass
+        return resp
     except Exception as e:
         logger.error(f"LLM stream failed: {e}")
         raise HTTPException(status_code=500, detail=str(e))

@@ -6,6 +6,7 @@ This module contains endpoints for executing agents, tools, and sub-agents
 
 import asyncio
 import json
+import time
 from contextlib import contextmanager
 from typing import Dict, Any, List
 
@@ -134,36 +135,20 @@ async def chat_with_agent(
 ):
     """Execute an agent with the given message. Stream/verbose behavior controlled by request parameters."""
     try:
+        handler_start = time.perf_counter()
         agent = get_agent_by_id(agent_id)
         
         # Extract client IDs
         conversation_id, message_id = extract_client_ids(request)
         
-        # Ensure conversation has a title (attempt generation if missing)
-        # Move title generation to background task to avoid blocking TTFT
+        # Prepare conversation title seed but defer generation until after response completes
         conversation_history = request.conversation_history or []
+        seed_message = None
         if title_service.get_title(conversation_id) is None:
-            # Use the very first user message in the conversation as seed text
-            seed_message = None
             if conversation_history:
                 seed_message = conversation_history[0].get("content")
             if not seed_message:
                 seed_message = request.message
-            logger.debug(f"Starting background title generation for conversation {conversation_id} with seed: {seed_message[:100]}...")
-            
-            # Generate title in background to avoid blocking first token
-            async def generate_title_background():
-                try:
-                    title = await title_service.generate_title(seed_message, conversation_id)
-                    if title:
-                        logger.info(f"Generated title for conversation {conversation_id}: {title}")
-                    else:
-                        logger.warning(f"Title generation returned None for conversation {conversation_id}")
-                except Exception as e:
-                    logger.error(f"Failed to generate conversation title for {conversation_id}: {e}", exc_info=True)
-            
-            # Start background task without awaiting
-            asyncio.create_task(generate_title_background())
         
         # Handle file attachments - assemble context if attachments are provided
         enhanced_message = request.message
@@ -529,11 +514,45 @@ The above examples were automatically retrieved from the {', '.join(kb_sources)}
             
             # Return streaming or collected response based on user preference
             if request.stream:
-                return create_sse_response(event_generator)
+                # Log handler prep time before starting SSE
+                try:
+                    prep_ms = (time.perf_counter() - handler_start) * 1000.0
+                    logger.info(f"[Latency] /agent/{agent_id}/chat HandlerPrepBeforeSSE_ms={prep_ms:.1f} conv={conversation_id}")
+                except Exception:
+                    pass
+
+                async def _timed_event_generator():
+                    llm_start = time.perf_counter()
+                    first_logged = False
+                    try:
+                        async for event in event_generator:
+                            if not first_logged:
+                                try:
+                                    ttft_ms = (time.perf_counter() - llm_start) * 1000.0
+                                    logger.info(f"[Latency] /agent/{agent_id}/chat TTFT_ms={ttft_ms:.1f} conv={conversation_id}")
+                                except Exception:
+                                    pass
+                                first_logged = True
+                            yield event
+                    finally:
+                        try:
+                            total_ms = (time.perf_counter() - llm_start) * 1000.0
+                            logger.info(f"[Latency] /agent/{agent_id}/chat StreamTotal_ms={total_ms:.1f} conv={conversation_id}")
+                        except Exception:
+                            pass
+
+                resp = create_sse_response(_timed_event_generator())
+                try:
+                    prep_ms = (time.perf_counter() - handler_start) * 1000.0
+                    resp.headers["X-Handler-Prep-ms"] = f"{prep_ms:.1f}"
+                except Exception:
+                    pass
+                return resp
             else:
                 # Support both async and sync collectors. If the collector is sync (e.g., a test stub),
                 # prime the async generator so side-effects (e.g., FakeAgent.last_input) occur.
                 import inspect as _inspect
+                ns_start = time.perf_counter()
                 try:
                     if not _inspect.iscoroutinefunction(collect_events_to_json):
                         try:
@@ -548,6 +567,11 @@ The above examples were automatically retrieved from the {', '.join(kb_sources)}
                     pass
                 _collected = collect_events_to_json(event_generator)
                 events = await _collected if hasattr(_collected, "__await__") else _collected
+                try:
+                    total_ms = (time.perf_counter() - ns_start) * 1000.0
+                    logger.info(f"[Latency] /agent/{agent_id}/chat NonStreamTotal_ms={total_ms:.1f} conv={conversation_id}")
+                except Exception:
+                    pass
                 return {"events": events}
     
     except HTTPException:
@@ -742,3 +766,39 @@ async def update_conversation_title(
     except Exception as e:
         logger.error(f"Error updating conversation title: {e}")
         raise HTTPException(status_code=500, detail=str(e)) 
+
+@router.post("/conversations/{conversation_id}/title/generate")
+async def generate_conversation_title(
+    conversation_id: str = Path(..., description="The conversation ID"),
+    body: Dict[str, Any] = None
+):
+    """Generate (or regenerate) a title for a conversation using a provided seed message.
+
+    Body:
+      - seed_message: str (required) The message content to base the title on
+      - force: bool (optional) Regenerate even if a title already exists
+    """
+    try:
+        seed_message = None
+        force = False
+        if body:
+            seed_message = body.get("seed_message")
+            force = bool(body.get("force", False))
+
+        if not seed_message or not str(seed_message).strip():
+            raise HTTPException(status_code=400, detail="'seed_message' is required")
+
+        if not force:
+            existing = title_service.get_title(conversation_id)
+            if existing is not None:
+                return {"conversation_id": conversation_id, "title": existing}
+
+        title = await title_service.generate_title(str(seed_message), conversation_id)
+        if not title:
+            raise HTTPException(status_code=500, detail="Title generation failed")
+        return {"conversation_id": conversation_id, "title": title}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error generating conversation title for {conversation_id}: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
