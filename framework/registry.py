@@ -7,7 +7,7 @@ It maintains shared instances to prevent duplication and provides capability con
 
 import threading
 import uuid
-from typing import Dict, List, Optional, Any, Type, Callable, Set
+from typing import Dict, List, Optional, Any, Type, Set
 from collections import defaultdict
 
 from .tools.tool import Tool
@@ -264,24 +264,4 @@ def process_pending_sub_agent_registrations(agent_registry) -> None:
     sub_agent_registration_manager.process_pending_registrations(agent_registry)
 
 
-# Legacy compatibility - these functions are still used by existing code
-def register_agent_for_tool_registration(*args, **kwargs):
-    """Legacy function - deprecated but maintained for compatibility."""
-    logger.warning("register_agent_for_tool_registration is deprecated - use SubAgentRegistrationManager")
-
-
-def get_agents_for_tool_registration():
-    """Legacy function - deprecated but maintained for compatibility."""
-    logger.warning("get_agents_for_tool_registration is deprecated - use SubAgentRegistrationManager")
-    return []
-
-
-def register_tool_for_agent_registration(*args, **kwargs):
-    """Legacy function - deprecated but maintained for compatibility."""
-    logger.warning("register_tool_for_agent_registration is deprecated - use GlobalToolRegistry")
-
-
-def get_tools_for_agent_registration():
-    """Legacy function - deprecated but maintained for compatibility."""
-    logger.warning("get_tools_for_agent_registration is deprecated - use GlobalToolRegistry")
-    return []
+# Note: Deprecated registry shim functions removed. Use SubAgentRegistrationManager and GlobalToolRegistry instead.

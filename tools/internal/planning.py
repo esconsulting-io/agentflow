@@ -21,7 +21,7 @@ logger = get_logger()
 
 
 @tool(
-    agent="MasterAgent",
+    agent="MainAgent",
     tags=["planning", "capability"],
     group="Agent Capabilities",
     icon="queue_list",

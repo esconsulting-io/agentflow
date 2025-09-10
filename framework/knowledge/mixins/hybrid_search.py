@@ -206,7 +206,7 @@ class HybridSearchMixin(MetadataFilterMixin):
                         
                         results.append((doc, normalized_score))
             
-            logger.debug(f"BM25 keyword search: query='{query}' returned {len(results)} results")
+            logger.debug(f"BM25 keyword search returned {len(results)} results")
             return results
             
         except Exception as e:

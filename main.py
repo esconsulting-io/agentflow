@@ -29,11 +29,6 @@ from framework.logging.enhanced_logger import (
     conversation_id_var, 
     message_id_var, 
 )
-# Ensure capability tools are registered early via decorators
-try:
-    import framework.startup  # noqa: F401
-except Exception:
-    pass
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.tools.tool import Tool
@@ -303,8 +298,8 @@ async def lifespan(app: FastAPI):
     
     # Initialize knowledge bases if configured
     logger.debug(f"GLOBAL_KNOWLEDGE_BASES configured: {len(GLOBAL_KNOWLEDGE_BASES) if GLOBAL_KNOWLEDGE_BASES else 0}")
-    
-    if GLOBAL_KNOWLEDGE_BASES:
+
+    if GLOBAL_KNOWLEDGE_BASES and len(GLOBAL_KNOWLEDGE_BASES) > 0:
         from framework.knowledge.knowledge_base import KnowledgeBase
         
         kb_success_count = 0
@@ -357,7 +352,7 @@ async def lifespan(app: FastAPI):
         for kb in all_kbs:
             logger.debug(f"- {kb.name} (ID: {kb.id[:8]}...) - initialized: {kb._initialized}")
         
-        if kb_success_count == 0 and len(GLOBAL_KNOWLEDGE_BASES) > 0:
+        if kb_success_count == 0 and GLOBAL_KNOWLEDGE_BASES and len(GLOBAL_KNOWLEDGE_BASES) > 0:
             logger.error("No knowledge bases loaded successfully!")
         elif kb_success_count > 0:
             logger.info(f"Knowledge base loading completed: {kb_success_count} loaded successfully")
@@ -884,208 +879,7 @@ async def list_available_models():
             }
         ]
 
-@app.get("/tools")
-async def list_all_tools():
-    """List all tools across all agents using the global tool registry."""
-    try:
-        # Use global tool registry for efficient tool listing
-        from framework.registry import global_tool_registry
-        
-        all_tools = []
-        global_tools = global_tool_registry.list_all_tools()
-        
-        for tool in global_tools:
-            # Get target agents for this tool
-            target_agents = global_tool_registry._tool_target_agents.get(tool.name, set())
-            
-            # Determine primary agent name for grouping in UI
-            if target_agents:
-                # If MasterAgent is in target_agents, use it as primary, otherwise use first agent
-                if "MasterAgent" in target_agents:
-                    primary_agent_name = "MasterAgent"
-                else:
-                    primary_agent_name = next(iter(target_agents))  # Get first agent from set
-            else:
-                # Tool available to all agents - default to MasterAgent
-                primary_agent_name = "MasterAgent"
-            
-            # Create tool entry with agent context
-            tool_entry = {
-                "id": tool.id,
-                "name": tool.name,
-                "description": tool.description or "",
-                "parameters": tool.input_schema_openai or {},
-                "group": getattr(tool, 'group', None),
-                "tags": getattr(tool, 'tags', []),
-                "icon": getattr(tool, 'icon', None),
-                "icon_variant": getattr(tool, 'icon_variant', None),
-                "icon_color": getattr(tool, 'icon_color', None),
-                "animation_type": getattr(tool, 'animation_type', None),
-                "target_agents": list(target_agents) if target_agents else ["all"],
-                "agent_name": primary_agent_name,  # Add missing agent_name field
-                "is_capability_tool": global_tool_registry.is_capability_tool(tool.name)
-            }
-            all_tools.append(tool_entry)
-        
-        logger.info(f"Returning {len(all_tools)} tools from global registry")
-        return all_tools
-        
-    except Exception as e:
-        logger.error(f"Error listing tools from global registry: {e}", exc_info=True)
-        
-        # Fallback to old method if global registry fails
-        all_tools = []
-        
-        for agent_id, agent in agent_registry.list_all():
-            try:
-                # Use the same approach as the agent-specific endpoint
-                tools_internal = agent.tool_manager.list_tools(format="internal")
-                
-                for tool_dict in tools_internal:
-                    # Add agent context to each tool
-                    tool_with_agent = {
-                        "id": tool_dict.get("id", tool_dict.get("name", "")),
-                        "name": tool_dict.get("name", ""),
-                        "description": tool_dict.get("description", ""),
-                        "parameters": tool_dict.get("input_schema_openai", {}),
-                        "group": tool_dict.get("group", None),
-                        "tags": tool_dict.get("tags", []),
-                        "icon": tool_dict.get("icon", None),
-                        "icon_variant": tool_dict.get("icon_variant", None),
-                        "icon_color": tool_dict.get("icon_color", None),
-                        "animation_type": tool_dict.get("animation_type", None),
-                        "agent_id": agent_id,
-                        "agent_name": agent.name
-                    }
-                    all_tools.append(tool_with_agent)
-            except Exception as e:
-                logger.error(f"Error fetching tools for agent '{agent.name}': {e}", exc_info=True)
-        
-        logger.info(f"Returning {len(all_tools)} tools via fallback method")
-        return all_tools
 
-@app.get("/system/info")
-async def get_system_info():
-    """Get comprehensive system information."""
-    try:
-        # Get agent registry stats
-        agent_count = len(agent_registry)
-        agents_info = []
-        
-        for agent_id, agent in agent_registry.list_all():
-            try:
-                # Use the new to_dict method for consistent structure
-                agent_dict = agent.to_dict()
-                agent_dict["id"] = agent_id
-                agent_dict["status"] = "active"
-                agents_info.append(agent_dict)
-            except Exception as e:
-                logger.warning(f"Error getting info for agent {agent_id}: {e}")
-        
-        # Get knowledge base stats
-        try:
-            from framework.knowledge.knowledge_base import KnowledgeBase
-            kb_count = len(KnowledgeBase.list())
-        except Exception as e:
-            logger.warning(f"Error getting KB count: {e}")
-            kb_count = 0
-        
-        return {
-            "status": "operational",
-            "version": "2.0.0",
-            "agents": {
-                "count": agent_count,
-                "details": agents_info
-            },
-            "knowledge_bases": {
-                "count": kb_count
-            },
-            "capabilities": {
-                "streaming": True,
-                "event_system": True,
-                "tool_calling": True,
-                "knowledge_retrieval": True,
-                "agent_management": True
-            },
-            "endpoints": {
-                "agents": "/agents",
-                "agent_chat": "/agent/{agent_id}/chat",
-                "agent_run": "/agent/{agent_id}/run",
-                "tools": "/tools",
-                "knowledge_bases": "/knowledge-bases",
-                "system_info": "/system/info"
-            }
-        }
-    except Exception as e:
-        logger.error(f"Error getting system info: {e}", exc_info=True)
-        return {
-            "status": "error",
-            "error": str(e)
-        }
-
-@app.get("/health")
-async def health_check():
-    """Comprehensive health check endpoint."""
-    try:
-        health_status = {
-            "status": "healthy",
-            "timestamp": time.time(),
-            "checks": {}
-        }
-        
-        # Check agent registry
-        try:
-            agent_count = len(agent_registry)
-            health_status["checks"]["agent_registry"] = {
-                "status": "healthy",
-                "agent_count": agent_count
-            }
-        except Exception as e:
-            health_status["checks"]["agent_registry"] = {
-                "status": "unhealthy",
-                "error": str(e)
-            }
-            health_status["status"] = "unhealthy"
-        
-        # Check knowledge bases
-        try:
-            from framework.knowledge.knowledge_base import KnowledgeBase
-            kb_count = len(KnowledgeBase.list())
-            health_status["checks"]["knowledge_bases"] = {
-                "status": "healthy",
-                "kb_count": kb_count
-            }
-        except Exception as e:
-            health_status["checks"]["knowledge_bases"] = {
-                "status": "unhealthy",
-                "error": str(e)
-            }
-            health_status["status"] = "degraded"
-        
-        # Check master agent
-        try:
-            master_agent_id, master_agent = get_master_agent()
-            health_status["checks"]["master_agent"] = {
-                "status": "healthy",
-                "agent_id": master_agent_id,
-                "agent_name": master_agent.name
-            }
-        except Exception as e:
-            health_status["checks"]["master_agent"] = {
-                "status": "unhealthy",
-                "error": str(e)
-            }
-            health_status["status"] = "unhealthy"
-        
-        return health_status
-        
-    except Exception as e:
-        logger.error(f"Error in health check: {e}", exc_info=True)
-        return {
-            "status": "unhealthy",
-            "error": str(e),
-            "timestamp": time.time()
-        }
 
 
 # =============================================================================

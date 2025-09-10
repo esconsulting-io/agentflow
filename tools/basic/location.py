@@ -14,12 +14,13 @@ from typing import Optional, Dict, Any, AsyncGenerator, Literal
 from framework import tool
 from framework.models.agent_models import LocationResult
 from framework.logging.enhanced_logger import get_logger
+from config.settings import MASTER_AGENT_NAME
 
 logger = get_logger()
 
 
 @tool(
-    agent="MasterAgent",
+    agent=MASTER_AGENT_NAME,
     icon="map_pin",
     icon_color="green",
     tags=["location", "geolocation", "utility"],

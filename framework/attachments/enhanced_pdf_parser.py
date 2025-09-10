@@ -7,15 +7,11 @@ This module implements intelligent PDF processing using:
 3. Fallback -> Traditional PyMuPDF text extraction
 """
 
-import os
-from pathlib import Path
 from typing import Dict, Any, List, Optional
 from dataclasses import dataclass
 from enum import Enum
 
 import fitz  # PyMuPDF
-from PIL import Image
-import io
 
 from framework.logging.enhanced_logger import get_logger
 from framework.vision.analyzer import VisionAnalyzer

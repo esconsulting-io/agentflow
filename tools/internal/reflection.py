@@ -10,6 +10,7 @@ import uuid
 from typing import Optional, List, Dict, Any, AsyncGenerator
 
 from framework import tool
+from config.settings import MASTER_AGENT_NAME
 from framework.models.agent_models import ReflectionResult
 
 from framework.utils.serialization import safe_json_loads
@@ -22,7 +23,7 @@ logger = get_logger()
 
 
 @tool(
-    agent="MasterAgent",
+    agent=MASTER_AGENT_NAME,
     tags=["reflection", "evaluation"],
     group="Agent Capabilities",
     icon="magnifying_glass",

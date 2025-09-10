@@ -8,6 +8,7 @@ from typing import Dict, Any, Optional
 from pydantic import BaseModel, Field
 from framework import tool
 from framework.models.core_models import RetryStrategy, RetryConfig
+from config.settings import MASTER_AGENT_NAME
 
 
 class WeatherInput(BaseModel):
@@ -21,7 +22,7 @@ class WeatherInput(BaseModel):
 
 
 @tool(
-    agent="MasterAgent",
+    agent=MASTER_AGENT_NAME,
     icon="cloud",
     icon_color="blue",
     tags=["weather", "current", "temperature", "conditions"],
@@ -115,7 +116,7 @@ async def get_current_weather(location: str, units: str = "imperial") -> dict:
 
 
 @tool(
-    agent="MasterAgent", 
+    agent=MASTER_AGENT_NAME, 
     icon="cloud",
     tags=["weather", "forecast", "future", "temperature"],
     group="Weather & Environment",
