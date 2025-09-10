@@ -141,14 +141,8 @@ async def chat_with_agent(
         # Extract client IDs
         conversation_id, message_id = extract_client_ids(request)
         
-        # Prepare conversation title seed but defer generation until after response completes
+        # Conversation history used for execution context
         conversation_history = request.conversation_history or []
-        seed_message = None
-        if title_service.get_title(conversation_id) is None:
-            if conversation_history:
-                seed_message = conversation_history[0].get("content")
-            if not seed_message:
-                seed_message = request.message
         
         # Handle file attachments - assemble context if attachments are provided
         enhanced_message = request.message
