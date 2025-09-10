@@ -8,6 +8,7 @@ from pydantic import BaseModel
 from config.error_handling import ToolError
 from framework import tool
 from framework.logging.enhanced_logger import get_logger
+from config.settings import MASTER_AGENT_NAME
 
 logger = get_logger()
 
@@ -18,7 +19,7 @@ class SearchWebInput(BaseModel):
 
 
 @tool(
-    agent="MasterAgent",
+    agent=MASTER_AGENT_NAME,
     icon="globe",
     tags=["web", "search", "internet", "perplexity", "ai-enhanced"],
     group="Web & Search",

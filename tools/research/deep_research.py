@@ -21,6 +21,7 @@ from config.settings import (
     DEFAULT_ENABLE_PLANNING,
     DEFAULT_ENABLE_REASONING,
     DEFAULT_ENABLE_REFLECTION,
+    MASTER_AGENT_NAME,
 )
 from framework.services import ServiceRegistry
 from .search_web import search_web
@@ -146,7 +147,7 @@ class ResearchState:
 
 
 @tool(
-    agent="MasterAgent",
+    agent=MASTER_AGENT_NAME,
     tags=["research", "web", "analysis"],
     group="Research & Analysis",
     icon="document_magnifying_glass",

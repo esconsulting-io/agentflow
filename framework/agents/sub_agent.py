@@ -129,25 +129,13 @@ class SubAgent(Agent):
         """
         schema_model_name = f"{self.name.replace(' ', '_')}ToolInputModel"
         
-        # Get custom context description from config
-        custom_context_desc = None
-        if hasattr(self.config, 'custom_instructions') and self.config.custom_instructions:
-            custom_context_desc = self.config.custom_instructions
-        elif hasattr(self.config, 'additional_context') and self.config.additional_context:
-            if isinstance(self.config.additional_context, dict):
-                custom_context_desc = self.config.additional_context.get('context_description')
-            elif isinstance(self.config.additional_context, str):
-                custom_context_desc = self.config.additional_context
-        
-        default_context_desc = (
-            "REQUIRED. Relevant background or situational awareness from the broader "
+        # Use a concise, consistent description without config-based overrides
+        final_context_description = (
+            "Relevant background or situational awareness from the broader "
             "user conversation that could help this specialized agent perform its task "
             "more effectively. This agent has no memory of prior turns beyond what's "
-            "provided here and in the message. If no additional context is needed, "
-            "provide an empty string (\"\"). Consider including: conversation history, "
-            "user preferences, previous results, or any other relevant background."
+            "provided here and in the message."
         )
-        final_context_description = custom_context_desc or default_context_desc
 
         try:
             # Define fields directly - clean, maintainable approach
@@ -163,7 +151,7 @@ class SubAgent(Agent):
                 "additional_context": (
                     str,
                     Field(
-                        ...,
+                        default="",
                         description=final_context_description
                     )
                 ),

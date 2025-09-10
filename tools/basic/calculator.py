@@ -5,12 +5,13 @@ import logging
 from typing import Literal
 from config.error_handling import ToolError
 from framework.decorators import tool
+from config.settings import MASTER_AGENT_NAME
 
 # Setup logger for this module
 logger = logging.getLogger(__name__)
 
 @tool(
-    agent="MasterAgent",
+    agent=MASTER_AGENT_NAME,
     name="calculator",
     description="Performs basic calculations with two numbers using standard mathematical operators",
     tags=["math", "arithmetic", "calculation"],

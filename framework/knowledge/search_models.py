@@ -17,7 +17,7 @@ class SearchType(Enum):
     KEYWORD = "keyword" 
     HYBRID = "hybrid"
 
-from framework.knowledge.search_config import validate_search_config, get_global_default
+from framework.knowledge.search_config import validate_search_config
 
 
 @dataclass
@@ -54,6 +54,12 @@ class SearchRequest:
     filter_by_language: Optional[str] = None
     filter_by_file_size_range: Optional[Tuple[int, int]] = None
     
+    # Fusion parameters
+    fusion_alpha: Optional[float] = None  # RRF semantic/keyword weight (0.0-1.0)
+    fusion_rrf_k: Optional[int] = None    # RRF k parameter for rank fusion
+    fusion_title_alpha: Optional[float] = None  # Title embedding weight
+    fusion_field_alphas: Optional[Dict[str, float]] = None  # Field-specific weights
+
     # Additional parameters
     additional_params: Dict[str, Any] = field(default_factory=dict)
     
@@ -75,6 +81,18 @@ class SearchRequest:
         self.top_k = validated["top_k"]
         self.neighboring_chunks_count = validated["context_window"]
         
+        # Set fusion parameter defaults if not provided
+        if self.fusion_alpha is None:
+            self.fusion_alpha = 0.5
+        if self.fusion_rrf_k is None:
+            self.fusion_rrf_k = 60
+
+        # Validate fusion parameters
+        if not (0.0 <= self.fusion_alpha <= 1.0):
+            raise ValueError("fusion_alpha must be between 0.0 and 1.0")
+        if self.fusion_rrf_k <= 0:
+            raise ValueError("fusion_rrf_k must be positive")
+
         # Validate query
         if not self.query or not self.query.strip():
             raise ValueError("Search query cannot be empty")

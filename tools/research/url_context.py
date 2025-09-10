@@ -10,6 +10,7 @@ from bs4 import BeautifulSoup
 
 from framework.decorators import tool
 from config.error_handling import ToolError
+from config.settings import MASTER_AGENT_NAME
 
 # Default timeout for HTTP requests
 DEFAULT_TIMEOUT = 10 
@@ -50,7 +51,7 @@ async def _fetch_and_parse(client: httpx.AsyncClient, url: str) -> str:
 
 
 @tool(
-    agent="MasterAgent",
+    agent=MASTER_AGENT_NAME,
     tags=["web", "search", "url"],
     group="Web & Search",
 )

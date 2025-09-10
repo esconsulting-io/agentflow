@@ -509,7 +509,7 @@ async def describe_kb_metadata(kb_ids: List[str]) -> "pd.DataFrame":
     return df
 
 @tool(
-    agent="MasterAgent",
+    agent="MainAgent",
     tags=["retrieval", "capability"],
     group="Agent Capabilities",
     icon="circle_stack",
@@ -616,7 +616,7 @@ async def retrieval(
 
 
 @tool(
-    agent="MasterAgent", 
+    agent="MainAgent", 
     tags=["retrieval", "discovery"],
     group="Agent Capabilities",
     icon="list_bullet",

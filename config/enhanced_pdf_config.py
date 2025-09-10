@@ -5,7 +5,6 @@ This module manages configuration for the enhanced PDF processing system
 with the open-source Sycamore library.
 """
 
-import os
 from typing import Optional, Literal
 from pydantic_settings import BaseSettings
 from pydantic import Field, field_validator, ConfigDict
@@ -133,32 +132,4 @@ def validate_environment() -> dict:
     }
 
 
-# Environment setup documentation
-ENVIRONMENT_SETUP_DOCS = """
-# Enhanced PDF Processing Environment Setup
-
-## Required Environment Variables
-
-Add these to your .env file or environment:
-
-```bash
-# Aryn DocParse Integration (Sign up at https://www.aryn.ai/get-started)
-ARYN_API_KEY=your_aryn_api_key_here
-ARYN_PARTITIONING_SERVICE=true  # Use cloud service vs local processing
-
-# Hybrid Processing Strategy
-HYBRID_PDF_THRESHOLD=1           # Pages threshold: ≤1 page → Vision API, >1 page → Sycamore
-PDF_MAX_PAGES_SYCAMORE=50        # Maximum pages for Sycamore (larger files use fallback)
-
-# Vision API Configuration
-PDF_VISION_QUALITY=high          # Vision API image quality: 'low', 'high', 'auto'
-```
-
-## Processing Strategy
-
-The system automatically chooses the best processing method:
-
-1. **Single-page PDFs** → OpenAI Vision API
-2. **Multi-page PDFs (2-50 pages)** → Aryn Sycamore DocParse  
-3. **Large PDFs (50+ pages)** → Traditional PyMuPDF
-"""
+# The verbose ENVIRONMENT_SETUP_DOCS content was removed as dead weight; docs live in README.

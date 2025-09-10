@@ -10,6 +10,7 @@ import re
 from typing import Optional, List, Dict, Any, AsyncGenerator
 
 from framework import tool
+from config.settings import MASTER_AGENT_NAME
 from framework.utils.serialization import safe_json_loads
 from framework.logging.enhanced_logger import get_logger
 from framework.models.core_models import LLMParams
@@ -19,7 +20,7 @@ from framework.prompts.utils import format_conversation_history
 logger = get_logger()
 
 @tool(
-    agent="MasterAgent",
+    agent=MASTER_AGENT_NAME,
     tags=["reasoning", "capability"],
     group="Agent Capabilities",
     icon="light_bulb",

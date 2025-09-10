@@ -16,7 +16,6 @@ from framework.knowledge.search_models import (
 )
 from framework.knowledge.exceptions import SearchError, log_and_handle_error
 from framework.logging.enhanced_logger import get_logger
-from framework.knowledge.search_config import get_search_preset, SearchQuality, get_expanded_top_k, get_fusion_config
 
 logger = get_logger()
 
@@ -102,7 +101,7 @@ class QueryProcessor:
                 "original": query,
                 "rewritten": rewritten
             })
-            logger.debug(f"Query rewritten: '{query}' -> '{rewritten}'")
+            logger.debug(f"Query rewritten: {len(query)} -> {len(rewritten)} chars")
             return rewritten
         except Exception as e:
             logger.warning(f"Query rewriting failed: {e}")
@@ -117,7 +116,7 @@ class QueryProcessor:
                 "original": query,
                 "expanded": expanded
             })
-            logger.debug(f"Query expanded: '{query}' -> '{expanded}'")
+            logger.debug(f"Query expanded: {len(query)} -> {len(expanded)} chars")
             return expanded
         except Exception as e:
             logger.warning(f"Query expansion failed: {e}")
@@ -133,7 +132,7 @@ class QueryProcessor:
                 "current": current,
                 "hyde": hyde_query
             })
-            logger.debug(f"HyDE applied: '{current}' -> '{hyde_query}'")
+            logger.debug(f"HyDE applied: {len(current)} -> {len(hyde_query)} chars")
             return hyde_query
         except Exception as e:
             logger.warning(f"HyDE processing failed: {e}")
@@ -152,7 +151,7 @@ class QueryProcessor:
             return [query]
         
         try:
-            logger.debug(f"Processing query with modular pipeline: '{query}'")
+            logger.debug(f"Processing query with modular pipeline")
             processor_results = await self.kb.query_pipeline.process(
                 query,
                 processor_config=request.query_processor_config,
@@ -166,7 +165,7 @@ class QueryProcessor:
                     "generated_queries": queries,
                     "processor_count": len(processor_results)
                 })
-                logger.debug(f"Generated {len(queries)} queries: {queries}")
+                logger.debug(f"Generated {len(queries)} queries from pipeline")
                 return queries
             else:
                 logger.debug("No results from query processors, using original query")
@@ -205,8 +204,7 @@ class SearchExecutor:
         validated_search_type = self.kb._validate_search_type(request.search_type)
         
         # Calculate expanded top_k for better result quality  
-        preset = get_search_preset(SearchQuality.BALANCED)
-        expanded_top_k = request.get_expanded_top_k(preset.top_k_expansion_factor)
+        expanded_top_k = request.get_expanded_top_k()
         
         # Concurrency control for per-query searches
         from framework.knowledge.search_config import get_performance_constant
@@ -322,11 +320,11 @@ class SearchExecutor:
         # Apply hybrid presets and multi-vector defaults when explicit params are absent
         add = dict(request.additional_params or {})
         if search_type.value == "hybrid":
-            # Only set when missing
+            # Use fusion parameters from request, fallback to defaults
             if 'alpha' not in add:
-                add['alpha'] = get_fusion_config().default_alpha if hasattr(get_fusion_config(), 'default_alpha') else 0.5
+                add['alpha'] = request.fusion_alpha
             if 'rrf_k' not in add:
-                add['rrf_k'] = get_fusion_config().default_rrf_k if hasattr(get_fusion_config(), 'default_rrf_k') else 60
+                add['rrf_k'] = request.fusion_rrf_k
         # Multi-vector weights defaults from KB when not provided
         if 'title_alpha' not in add and getattr(self.kb, 'default_title_alpha', None) is not None:
             add['title_alpha'] = self.kb.default_title_alpha
@@ -411,7 +409,7 @@ class ResultProcessor:
                         timeout=get_timeout('knowledge_reranking')
                     )
                 except Exception as e:
-                    logger.warning(f"Reranking timed out or failed; proceeding without rerank: {e}")
+                    logger.warning(f"Reranking timed out after {get_timeout('knowledge_reranking')}s; proceeding without rerank")
         except Exception as e:
             logger.warning(f"Reranking step failed: {e}")
         
@@ -478,7 +476,7 @@ class ResultProcessor:
         try:
             reranked = await self.kb.reranker.rerank(query, documents)
             limited = reranked[:self.kb.reranker_top_n]
-            logger.debug(f"Reranked {len(documents)} documents, keeping top {len(limited)}")
+            logger.debug(f"Reranked {len(documents)} documents to top {len(limited)}")
             return limited
         except Exception as e:
             logger.warning(f"Reranking failed: {e}")
@@ -545,7 +543,7 @@ class SearchOrchestrator:
             response.add_debug_info("raw_results_count", len(search_results))
             response.add_debug_info("kb_name", self.kb.name)
             
-            logger.debug(f"Search completed in {search_time:.1f}ms: {len(final_documents)} results")
+            logger.info(f"Search completed: {len(final_documents)} results in {search_time:.1f}ms")
             return response
             
         except SearchError:

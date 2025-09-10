@@ -63,6 +63,12 @@ async def create_services() -> Dict[str, Any]:
     return services
 
 
+def _ensure_restricted_python_default():
+    """Ensure sandbox uses RestrictedPython by default for stability."""
+    import os as _os
+    _os.environ.setdefault("AGENTFLOW_DISABLE_WASM", "true")
+
+
 async def _create_openai_service():
     """Create and register OpenAI service."""
     if not settings or not settings.OPENAI_API_KEY:
@@ -75,9 +81,7 @@ async def _create_openai_service():
     
     ServiceRegistry.register('llm_service', llm_service)
     logger.info("OpenAI LLM service registered in ServiceRegistry.")
-    # Ensure sandbox uses RestrictedPython by default for stability
-    import os as _os
-    _os.environ.setdefault("AGENTFLOW_DISABLE_WASM", "true")
+    _ensure_restricted_python_default()
 
 
 async def _create_litellm_service():
@@ -116,9 +120,7 @@ async def _create_litellm_service():
     
     ServiceRegistry.register('llm_service', llm_service)
     logger.info(f"LiteLLM service registered with model: {default_model}")
-    # Ensure sandbox uses RestrictedPython by default for stability (align with OpenAI path)
-    import os as _os
-    _os.environ.setdefault("AGENTFLOW_DISABLE_WASM", "true")
+    _ensure_restricted_python_default()
 
 
 def _validate_litellm_api_keys(default_model: str, fallback_models: list):

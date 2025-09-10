@@ -7,10 +7,10 @@ from datetime import datetime
 
 def get_datetime_context() -> str:
     """
-    Generate a datetime context block with current date and time information.
-    
+    Generate a datetime block with current date and time information.
+
     Returns:
-        Formatted datetime context block
+        Formatted datetime block
     """
     now = datetime.now()
     datetime_info = {
@@ -22,8 +22,8 @@ def get_datetime_context() -> str:
         "iso_datetime": now.isoformat(),
     }
     
-    section = "<datetime_context>\n"
+    section = "<datetime>\n"
     for key, value in datetime_info.items():
         section += f"  {key.replace('_', ' ').capitalize()}: {value}\n"
-    section += "</datetime_context>"
+    section += "</datetime>"
     return section 

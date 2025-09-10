@@ -9,6 +9,7 @@ from framework.decorators import tool
 from framework.base_client import depends_on_client
 from framework.logging.enhanced_logger import get_logger
 from config.error_handling import ToolError
+from config.settings import MASTER_AGENT_NAME
 
 from tools.graphql.client_singleton import get_graphql_client
 
@@ -202,7 +203,7 @@ query TasksQuery($query: QueryPayload) {
 
 @depends_on_client("graphql")
 @tool(
-	agent="MasterAgent",
+	agent=MASTER_AGENT_NAME,
 	name="create_task",
 	description="Create a new task in Syncly via GraphQL.",
 	tags=["tasks", "create", "graphql"],
@@ -241,7 +242,7 @@ async def create_task(
 
 @depends_on_client("graphql")
 @tool(
-	agent="MasterAgent",
+	agent=MASTER_AGENT_NAME,
 	name="get_task",
 	description="Get a task by UUID.",
 	tags=["tasks", "read", "graphql"],
@@ -258,7 +259,7 @@ async def get_task(uuid: str) -> dict[str, Any]:
 
 @depends_on_client("graphql")
 @tool(
-	agent="MasterAgent",
+	agent=MASTER_AGENT_NAME,
 	name="update_task",
 	description="Update a task by UUID.",
 	tags=["tasks", "update", "graphql"],
@@ -310,7 +311,7 @@ async def update_task(
 
 @depends_on_client("graphql")
 @tool(
-	agent="MasterAgent",
+	agent=MASTER_AGENT_NAME,
 	name="delete_task",
 	description="Delete a task by UUID.",
 	tags=["tasks", "delete", "graphql"],
@@ -327,7 +328,7 @@ async def delete_task(uuid: str) -> dict[str, Any]:
 
 @depends_on_client("graphql")
 @tool(
-	agent="MasterAgent",
+	agent=MASTER_AGENT_NAME,
 	name="toggle_task",
 	description="Toggle a task by UUID.",
 	tags=["tasks", "update", "graphql"],
@@ -345,7 +346,7 @@ async def toggle_task(uuid: str) -> dict[str, Any]:
 
 @depends_on_client("graphql")
 @tool(
-	agent="MasterAgent",
+	agent=MASTER_AGENT_NAME,
 	name="list_tasks",
 	description="List tasks with optional pagination.",
 	tags=["tasks", "list", "graphql"],

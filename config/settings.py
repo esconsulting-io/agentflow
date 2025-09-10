@@ -4,12 +4,13 @@ Constants are defined BEFORE imports to avoid circular dependencies.
 """
 
 from typing import Dict, Any, Optional, List
+from pathlib import Path
 
 # ============ CORE LLM DEFAULTS ============
 # Using LiteLLM format for multi-provider support
-DEFAULT_AGENT_LLM_MODEL = "openai/gpt-4o-mini"
-DEFAULT_AGENT_LLM_TEMPERATURE = 0.1
-DEFAULT_AGENT_MAX_TOKENS = 2048
+DEFAULT_AGENT_LLM_MODEL = "openai/gpt-5-mini"
+DEFAULT_AGENT_LLM_TEMPERATURE = 1.0
+DEFAULT_AGENT_MAX_TOKENS = 2048*10
 
 # ============ TIMEOUT AND RETRY CONFIGURATIONS ============
 DEFAULT_TOOL_TIMEOUT = 300  # 5 minutes
@@ -28,26 +29,26 @@ DEFAULT_ENABLE_REFLECTION = False
 # ============ CAPABILITY-SPECIFIC CONFIGURATIONS ============
 
 # Reflection Configuration
-DEFAULT_REFLECTION_LLM_MODEL = "openai/gpt-4o"
+DEFAULT_REFLECTION_LLM_MODEL = "openai/gpt-5-mini"
 DEFAULT_REFLECTION_LLM_TEMPERATURE = 0.0
 DEFAULT_REFLECTION_MAX_TOKENS = 1024
 DEFAULT_MAX_REFLECTION_ATTEMPTS = 1
 
 # Planning Configuration
-DEFAULT_PLANNING_LLM_MODEL = "openai/gpt-4o"
+DEFAULT_PLANNING_LLM_MODEL = "openai/gpt-5-mini"
 DEFAULT_PLANNING_LLM_TEMPERATURE = 0.5
 DEFAULT_PLANNING_MAX_TOKENS = 768
 
 # Reasoning Configuration
-DEFAULT_REASONING_LLM_MODEL = "openai/gpt-4o"
+DEFAULT_REASONING_LLM_MODEL = "openai/gpt-5-mini"
 DEFAULT_REASONING_LLM_TEMPERATURE = 1.0
 DEFAULT_REASONING_MAX_TOKENS = 4000
 
 # ============ RETRIEVAL DEFAULTS ============
-DEFAULT_RETRIEVAL_TOP_K = 5
-DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD = 0.3
-DEFAULT_RETRIEVAL_SEARCH_TYPE = "semantic"
-DEFAULT_RETRIEVAL_CONTEXT_WINDOW = 0
+DEFAULT_RETRIEVAL_TOP_K = 10
+DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD = 0.1
+DEFAULT_RETRIEVAL_SEARCH_TYPE = "hybrid"
+DEFAULT_RETRIEVAL_CONTEXT_WINDOW = 1024
 DEFAULT_RETRIEVAL_LLM_MODEL = DEFAULT_AGENT_LLM_MODEL
 DEFAULT_RETRIEVAL_LLM_TEMPERATURE = DEFAULT_AGENT_LLM_TEMPERATURE
 
@@ -58,12 +59,12 @@ DEFAULT_RESEARCH_SOURCES_PER_ITERATION = 3
 
 # Research Phase LLM Configurations
 DEFAULT_RESEARCH_PLANNING_LLM_CONFIG: Dict[str, Any] = {
-    "model": "openai/gpt-4",
+    "model": DEFAULT_PLANNING_LLM_MODEL,
     "temperature": 0.5,  # Creative for diverse search strategies
 }
 
 DEFAULT_RESEARCH_REASONING_LLM_CONFIG: Dict[str, Any] = {
-    "model": "openai/gpt-4o",
+    "model": DEFAULT_REASONING_LLM_MODEL,
     "temperature": 0.7,
     "max_tokens": 4000,
     "top_p": 1.0,
@@ -73,42 +74,42 @@ DEFAULT_RESEARCH_REASONING_LLM_CONFIG: Dict[str, Any] = {
 }
 
 DEFAULT_RESEARCH_REFLECTION_LLM_CONFIG: Dict[str, Any] = {
-    "model": "openai/gpt-4", 
+    "model": DEFAULT_REFLECTION_LLM_MODEL, 
     "temperature": 0.1,  # Conservative for evaluation
 }
 
 DEFAULT_RESEARCH_SYNTHESIS_LLM_CONFIG: Dict[str, Any] = {
-    "model": "openai/gpt-4",
+    "model": DEFAULT_AGENT_LLM_MODEL,
     "temperature": 0.2,  # Balanced for synthesis
 }
 
 # ============ MASTER AGENT ============
-MASTER_AGENT_NAME = "MasterAgent"
+MASTER_AGENT_NAME = "MainAgent"
 
 # ============ GLOBAL KNOWLEDGE BASE CONFIGURATIONS ============
+
+# Resolve absolute paths relative to the agentflow package root
+_AGENTFLOW_ROOT = Path(__file__).resolve().parent.parent
+
 GLOBAL_KNOWLEDGE_BASES: List[Dict[str, Any]] = [
     {
         "name": "playbook",
         "description": "Company playbook and procedures knowledge base",
         "source_type": "file",
-        "source_paths": ["tests/fixtures/mock_playbook.txt"],
+        "source_paths": [
+            str(_AGENTFLOW_ROOT / "tests/fixtures/mock_playbook.txt"),
+        ],
         "vector_db_type": "faiss",
         "collection_name": "playbook_collection",
         "search_type": "hybrid",
         "similarity_threshold": 0.30,
         "top_k": 10,
-        
-        # Document processing parameters
         "chunk_size": 500,
         "chunk_overlap": 50,
-        
-        # Advanced features
         "enable_reranking": True,
         "enable_query_rewriting": False,
         "reranker_model": "ms-marco-TinyBERT-L-2-v2",
         "reranker_top_n": 5,
-        
-        # UI configuration
         "tags": ["playbook", "procedures"],
         "group": "Knowledge Bases",
         "icon": "book-open",
@@ -119,24 +120,20 @@ GLOBAL_KNOWLEDGE_BASES: List[Dict[str, Any]] = [
         "name": "mariana_tek",
         "description": "Comprehensive Mariana Tek product knowledge base for customer support and sales",
         "source_type": "file",
-        "source_paths": ["tests/fixtures/product_guide.txt"],
+        "source_paths": [
+            str(_AGENTFLOW_ROOT / "tests/fixtures/product_guide.txt"),
+        ],
         "vector_db_type": "faiss",
         "collection_name": "mariana_tek_collection",
         "search_type": "hybrid",
         "similarity_threshold": 0.30,
         "top_k": 10,
-        
-        # Document processing parameters
         "chunk_size": 500,
         "chunk_overlap": 50,
-        
-        # Advanced features
         "enable_reranking": True,
         "enable_query_rewriting": False,
         "reranker_model": "ms-marco-TinyBERT-L-2-v2",
         "reranker_top_n": 5,
-        
-        # UI configuration
         "tags": ["mariana_tek", "product", "xplor", "fitness", "software"],
         "group": "Product Knowledge",
         "icon": "building-office",
@@ -182,7 +179,7 @@ DEFAULT_RETRIEVAL_LLM_CONFIG: Dict[str, Any] = {
 }
 
 
-# ============ NOW SAFE TO IMPORT ============
+# ============ IMPORTS ===============
 import os
 from pydantic_settings import BaseSettings, SettingsConfigDict
 

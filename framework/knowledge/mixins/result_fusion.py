@@ -6,12 +6,12 @@ keyword search, including Reciprocal Rank Fusion (RRF).
 """
 
 from abc import ABC, abstractmethod
-from typing import List, Dict, Tuple, Any, Optional
+from typing import List, Dict, Tuple, Any
 import logging
 from collections import defaultdict
 
 from framework.knowledge.base import Document
-from framework.knowledge.search_config import get_fusion_config, normalize_bm25_score
+from framework.knowledge.search_config import get_fusion_config
 
 logger = logging.getLogger(__name__)
 
@@ -187,7 +187,6 @@ class WeightedScoreFusion(ResultFusionStrategy):
         """
         fusion_config = get_fusion_config("weighted_fusion")
         self.semantic_weight = semantic_weight or fusion_config.semantic_weight
-        self.keyword_weight = keyword_weight or fusion_config.keyword_weight
         self.keyword_weight = keyword_weight or fusion_config.keyword_weight
     
     def fuse(self, 

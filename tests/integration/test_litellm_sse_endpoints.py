@@ -29,8 +29,8 @@ async def test_sse_chat_with_grok4_streaming(monkeypatch):
         agents_resp = await client.get("/agents")
         assert agents_resp.status_code == 200
         agents = agents_resp.json()
-        master = next((a for a in agents if a.get("name") == "MasterAgent"), None)
-        assert master and master.get("id"), "MasterAgent not found"
+        master = next((a for a in agents if a.get("name") == "MainAgent"), None)
+        assert master and master.get("id"), "MainAgent not found"
 
         # Build chat payload to mirror frontend call
         payload = {

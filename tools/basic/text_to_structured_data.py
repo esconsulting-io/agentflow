@@ -8,6 +8,7 @@ from typing import Any
 from framework.llm.llm_service import LLMService
 from framework import tool
 from pydantic import BaseModel
+from config.settings import MASTER_AGENT_NAME
 
 logger = logging.getLogger(__name__)
 
@@ -18,7 +19,7 @@ class StructuredDataInput(BaseModel):
 
 
 @tool(
-    agent="MasterAgent",
+    agent=MASTER_AGENT_NAME,
     icon="table",
     name="convert_text_to_structured_data",
     description="Analyzes text and converts it to structured JSON data based on specified fields and attributes.",

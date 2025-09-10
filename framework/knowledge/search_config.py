@@ -219,16 +219,6 @@ def get_global_mmr_lambda(default: float = 0.5) -> float:
 
 # ============ UTILITY FUNCTIONS ============
 
-def get_similarity_threshold(quality: SearchQuality) -> float:
-    """Get similarity threshold for given quality level."""
-    preset = get_search_preset(quality)
-    return preset.similarity_threshold
-
-
-def get_expanded_top_k(base_top_k: int, quality: SearchQuality = SearchQuality.BALANCED) -> int:
-    """Calculate expanded top_k for result processing."""
-    preset = get_search_preset(quality)
-    return base_top_k * preset.top_k_expansion_factor
 
 
 def normalize_bm25_score(raw_score: float) -> float:
