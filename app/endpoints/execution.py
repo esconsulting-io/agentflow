@@ -4,7 +4,6 @@ Agent Execution Endpoints.
 This module contains endpoints for executing agents, tools, and sub-agents
 """
 
-import asyncio
 import json
 import time
 from contextlib import contextmanager
@@ -21,14 +20,12 @@ from framework.vision import (
 )
 from framework.models.enums import FileType
 from framework.utils.sse import create_sse_response
-from framework.models.executable import EventType
 from framework.services.conversation_title_service import ConversationTitleService
 from .shared import (
     BaseAgentRequest, ToolCallRequest, SubAgentCallRequest,
     get_agent_by_id, extract_client_ids, build_execution_kwargs, build_capability_overrides,
     collect_events_to_json, logger
 )
-from framework.knowledge.knowledge_base import KnowledgeBase
 
 # Create router
 router = APIRouter(prefix="/agent", tags=["agent-execution"])
@@ -261,7 +258,7 @@ async def chat_with_agent(
                 _result = search_knowledge_bases(
                     query=request.message,  # Use the user's message as the search query
                     top_k=DEFAULT_RETRIEVAL_TOP_K,
-                    search_type="hybrid",  # Use hybrid for best results (overrides semantic default)
+                    search_type=DEFAULT_RETRIEVAL_SEARCH_TYPE,  
                     similarity_threshold=DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
                     enable_query_rewrite=True,  # Enable query enhancement for better results
                     enable_query_expansion=False,
