@@ -1,0 +1,371 @@
+import asyncio
+import aiohttp
+import uuid
+import logging
+import time
+import random
+from typing import List, AsyncGenerator, Optional, Dict, Set, Tuple
+from urllib.parse import urljoin, urlparse
+from bs4 import BeautifulSoup
+from framework.knowledge.base import BaseKnowledgeSource, Document
+from framework.knowledge.chunking import DocumentSplitter, ChunkingConfig, get_document_type_config
+
+logger = logging.getLogger(__name__)
+
+
+class WebsiteKnowledgeSource(BaseKnowledgeSource):
+    """
+    A knowledge source that intelligently crawls and scrapes websites,
+    similar to Cursor's website scraping functionality.
+
+    Features:
+    - Intelligent crawling with depth limits
+    - Domain restriction to stay within the same site
+    - Content extraction with structure preservation
+    - Rate limiting and politeness
+    - Error handling for failed pages
+    - Memory-efficient processing
+    """
+
+    def __init__(
+        self,
+        url: str,
+        max_depth: int = 3,
+        max_pages: int = 20,
+        chunking_config: Optional[ChunkingConfig] = None,
+        # Rate limiting
+        delay_between_requests: float = 1.0,
+        random_delay_range: Tuple[float, float] = (0.5, 2.0),
+        # Content filtering
+        exclude_patterns: Optional[List[str]] = None,
+        include_patterns: Optional[List[str]] = None,
+        # Legacy parameters for backward compatibility
+        chunk_size: int = 1000,
+        chunk_overlap: int = 200,
+        enable_llm_enrichment: bool = False,
+        extra_metadata: Optional[dict] = None,
+        per_file_metadata: Optional[dict] = None,
+        # ML processing parameters
+        enable_ml_processing: bool = False,
+        enable_layout_detection: bool = True,
+        enable_table_extraction: bool = False,
+        ml_confidence_threshold: float = 0.6,
+        # Request settings
+        timeout: int = 30,
+        user_agent: str = "Mozilla/5.0 (compatible; SynclyBot/1.0)",
+    ):
+        self.start_url = url
+        self.max_depth = max_depth
+        self.max_pages = max_pages
+        self.delay_between_requests = delay_between_requests
+        self.random_delay_range = random_delay_range
+
+        # Content filtering
+        self.exclude_patterns = exclude_patterns or []
+        self.include_patterns = include_patterns or []
+
+        # Request settings
+        self.timeout = timeout
+        self.user_agent = user_agent
+
+        # Metadata
+        self.enable_llm_enrichment = enable_llm_enrichment
+        self.extra_metadata = extra_metadata or {}
+        self.per_file_metadata = per_file_metadata or {}
+
+        # Use provided config or create HTML-specific default
+        if chunking_config:
+            self.chunking_config = chunking_config
+        else:
+            # Create HTML-specific config with legacy parameters
+            self.chunking_config = get_document_type_config('html')
+            self.chunking_config.chunk_size = chunk_size
+            self.chunking_config.chunk_overlap = chunk_overlap
+
+        # Create appropriate chunker
+        self.chunker = DocumentSplitter.create_chunker(self.chunking_config)
+
+        # Crawling state
+        self.visited_urls: Set[str] = set()
+        self.urls_to_visit: List[Tuple[str, int]] = []  # (url, depth)
+        self.crawled_pages: Dict[str, Dict] = {}  # url -> metadata
+
+        # Extract domain for same-domain restriction
+        parsed = urlparse(url)
+        self.primary_domain = parsed.netloc.lower()
+
+    def _should_crawl_url(self, url: str, depth: int) -> bool:
+        """Determine if a URL should be crawled."""
+        if url in self.visited_urls:
+            return False
+
+        if depth > self.max_depth:
+            return False
+
+        if len(self.crawled_pages) >= self.max_pages:
+            return False
+
+        parsed = urlparse(url)
+        if parsed.netloc.lower() != self.primary_domain:
+            return False
+
+        # Skip common non-content URLs
+        path_lower = parsed.path.lower()
+        if any(path_lower.endswith(ext) for ext in ['.pdf', '.jpg', '.jpeg', '.png', '.gif', '.css', '.js', '.ico']):
+            return False
+
+        # Check exclude patterns
+        if self.exclude_patterns:
+            for pattern in self.exclude_patterns:
+                if pattern.lower() in url.lower():
+                    return False
+
+        # Check include patterns (if specified)
+        if self.include_patterns:
+            if not any(pattern.lower() in url.lower() for pattern in self.include_patterns):
+                return False
+
+        return True
+
+    def _extract_main_content(self, soup: BeautifulSoup, url: str) -> str:
+        """Extract the main content from a webpage."""
+        # Remove unwanted elements
+        for element in soup(['script', 'style', 'nav', 'footer', 'header', 'aside', 'noscript']):
+            element.decompose()
+
+        # Try to find main content areas
+        main_content = None
+
+        # Priority order for content extraction
+        content_selectors = [
+            'main',
+            'article',
+            '[role="main"]',
+            '.content',
+            '.main-content',
+            '.post-content',
+            '.entry-content',
+            '#content',
+            '#main'
+        ]
+
+        for selector in content_selectors:
+            element = soup.select_one(selector)
+            if element:
+                main_content = element
+                break
+
+        # Fallback to body if no main content found
+        if not main_content:
+            main_content = soup.body or soup
+
+        # Extract text with structure preservation
+        text_parts = []
+
+        # Add page title
+        title_tag = soup.find('title')
+        if title_tag:
+            title = title_tag.get_text().strip()
+            if title:
+                text_parts.append(f"# {title}\n\n")
+
+        # Extract structured content
+        for element in main_content.find_all(['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'div', 'section']):
+            text = element.get_text().strip()
+            if not text or len(text) < 10:  # Skip very short text blocks
+                continue
+
+            # Format headings
+            if element.name.startswith('h'):
+                level = int(element.name[1])
+                text_parts.append(f"{'#' * level} {text}\n\n")
+            elif len(text) > 50:  # Substantial content
+                text_parts.append(f"{text}\n\n")
+
+        # If no structured content found, extract all readable text
+        if not text_parts:
+            text_parts.append(main_content.get_text(separator='\n\n'))
+
+        return "\n".join(text_parts).strip()
+
+    async def _fetch_page_content(self, session: aiohttp.ClientSession, url: str) -> Tuple[str, Dict]:
+        """Fetch and extract content from a single page."""
+        try:
+            headers = {
+                'User-Agent': self.user_agent,
+                'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+                'Accept-Language': 'en-US,en;q=0.5',
+                'Accept-Encoding': 'gzip, deflate',
+                'Connection': 'keep-alive',
+            }
+
+            async with session.get(url, headers=headers, timeout=self.timeout) as response:
+                if response.status != 200:
+                    logger.warning(f"Failed to fetch {url}: HTTP {response.status}")
+                    return "", {
+                        "url": url,
+                        "status_code": response.status,
+                        "error": f"HTTP {response.status}",
+                        "depth": 0
+                    }
+
+                content = await response.text()
+                soup = BeautifulSoup(content, 'html.parser')
+
+                # Extract metadata
+                metadata = {
+                    "url": url,
+                    "status_code": response.status,
+                    "content_type": response.headers.get('content-type', ''),
+                    "content_length": len(content),
+                    "title": "",
+                    "description": "",
+                    "depth": 0,  # Will be set by caller
+                }
+
+                # Extract page metadata
+                title_tag = soup.find('title')
+                if title_tag:
+                    metadata["title"] = title_tag.get_text().strip()
+
+                meta_description = soup.find('meta', attrs={'name': 'description'})
+                if meta_description:
+                    metadata["description"] = meta_description.get('content', '')
+
+                # Extract main content
+                main_content = self._extract_main_content(soup, url)
+
+                # Add success indicator
+                metadata["success"] = True
+
+                return main_content, metadata
+
+        except Exception as e:
+            logger.error(f"Error fetching {url}: {e}")
+            return "", {
+                "url": url,
+                "status_code": 0,
+                "error": str(e),
+                "depth": 0,
+                "success": False
+            }
+
+    async def _crawl_website(self) -> Dict[str, Tuple[str, Dict]]:
+        """Crawl the website and collect content from multiple pages."""
+        results = {}
+
+        # Initialize crawling queue
+        self.urls_to_visit = [(self.start_url, 0)]  # (url, depth)
+
+        async with aiohttp.ClientSession() as session:
+            while self.urls_to_visit and len(results) < self.max_pages:
+                current_url, current_depth = self.urls_to_visit.pop(0)
+
+                if not self._should_crawl_url(current_url, current_depth):
+                    continue
+
+                self.visited_urls.add(current_url)
+
+                # Fetch page content
+                content, metadata = await self._fetch_page_content(session, current_url)
+                metadata["depth"] = current_depth
+
+                if content.strip():
+                    results[current_url] = (content, metadata)
+
+                    # Only extract links if we haven't reached our page limit
+                    if len(results) < self.max_pages and current_depth < self.max_depth:
+                        try:
+                            async with session.get(current_url, timeout=self.timeout) as response:
+                                if response.status == 200:
+                                    html = await response.text()
+                                    soup = BeautifulSoup(html, 'html.parser')
+
+                                    # Extract and queue new URLs
+                                    for link in soup.find_all('a', href=True):
+                                        href = link['href']
+                                        full_url = urljoin(current_url, href)
+
+                                        # Clean up the URL
+                                        parsed = urlparse(full_url)
+                                        clean_url = parsed._replace(fragment='', query='').geturl()
+
+                                        if self._should_crawl_url(clean_url, current_depth + 1):
+                                            self.urls_to_visit.append((clean_url, current_depth + 1))
+                        except Exception as e:
+                            logger.warning(f"Error extracting links from {current_url}: {e}")
+
+                # Rate limiting - add delay between requests
+                if self.urls_to_visit:
+                    delay = random.uniform(*self.random_delay_range)
+                    await asyncio.sleep(delay)
+
+        return results
+
+    async def load(self) -> AsyncGenerator[Document, None]:
+        """
+        Crawl the website and yield Documents for each page.
+        """
+        logger.info(f"Starting website crawl for {self.start_url} (max_depth={self.max_depth}, max_pages={self.max_pages})")
+
+        # Crawl the website
+        crawled_content = await self._crawl_website()
+
+        logger.info(f"Crawled {len(crawled_content)} pages from {self.start_url}")
+
+        for url, (content, metadata) in crawled_content.items():
+            if not content.strip():
+                continue
+
+            # Prepare metadata for chunking
+            chunking_metadata = {
+                "source_file": url,
+                "source_type": "website",
+                "url": url,
+                "website_start_url": self.start_url,
+                "crawl_depth": metadata.get("depth", 0),
+                **metadata  # Include all extracted metadata
+            }
+
+            # Ensure URL is preserved in the final metadata
+            # This will be accessible in the final document metadata
+
+            # Merge user-supplied metadata
+            try:
+                base = url
+                per_file = self.per_file_metadata.get(base, {})
+                if self.extra_metadata:
+                    chunking_metadata.update(self.extra_metadata)
+                if per_file:
+                    chunking_metadata.update(per_file)
+            except Exception:
+                pass
+
+            # Split content into chunks
+            # For URLs, we don't want to extract file metadata (since URLs aren't files)
+            # So we pass None as file_path to skip file metadata extraction
+            # But we still pass the chunking_metadata which contains the URL information
+            enhanced_chunks = await self.chunker.chunk_text_with_metadata(
+                content,
+                None,  # Don't try to extract file metadata from URLs
+                chunking_metadata,  # This contains URL information
+                enable_llm_enrichment=self.enable_llm_enrichment
+            )
+
+            for enhanced_doc in enhanced_chunks:
+                # Convert to base Document format for compatibility
+                yield Document(
+                    id=enhanced_doc.id,
+                    content=enhanced_doc.content,
+                    metadata={
+                        **enhanced_doc.metadata,
+                        "chunk_quality": enhanced_doc.quality_metrics.dict() if enhanced_doc.quality_metrics else None,
+                        "chunking_strategy": self.chunking_config.strategy.value,
+                        "token_count": enhanced_doc.quality_metrics.token_count if enhanced_doc.quality_metrics else None,
+                        "character_count": enhanced_doc.quality_metrics.character_count if enhanced_doc.quality_metrics else None,
+                    }
+                )
+
+            logger.info(f"Processed page {url} into {len(enhanced_chunks)} chunks (depth: {metadata.get('depth', 0)})")
+
+        logger.info(f"Completed website crawling for {self.start_url}")

@@ -217,9 +217,28 @@ class MetadataExtractor:
     
     def _extract_basic_metadata(self, file_path: str) -> DocumentMetadata:
         """Extract basic file-level metadata."""
+        import urllib.parse
+
+        # Check if this is a URL (starts with http/https)
+        parsed_url = urllib.parse.urlparse(file_path)
+        if parsed_url.scheme in ('http', 'https'):
+            # Handle URL metadata
+            return DocumentMetadata(
+                file_name=parsed_url.path.split('/')[-1] or 'index.html',
+                file_path=file_path,  # Keep the full URL
+                file_type=get_document_type_from_extension(file_path) or 'html',
+                file_size=0,  # URLs don't have file size
+                file_extension='.html',  # Assume HTML for web content
+                created_date=datetime.now(),  # Use current time for URLs
+                modified_date=datetime.now(),
+                accessed_date=datetime.now(),
+                extraction_method="url_basic"
+            )
+
+        # Handle regular file paths
         path = Path(file_path)
         stat = path.stat()
-        
+
         return DocumentMetadata(
             file_name=path.name,
             file_path=str(path.absolute()),

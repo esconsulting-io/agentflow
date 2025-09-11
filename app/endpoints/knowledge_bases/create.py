@@ -20,6 +20,14 @@ async def create_knowledge_base(
     files: List[UploadFile] = File(None),
     archive: Optional[UploadFile] = File(None),
     archive_bytes: Optional[bytes] = File(None),
+    # NEW: Website crawling parameters
+    website_url: Optional[str] = Form(None),
+    source_type: str = Form("file"),  # Allow explicit source type specification
+    max_crawl_depth: int = Form(3),
+    max_crawl_pages: int = Form(20),
+    crawl_delay: float = Form(1.0),
+    exclude_patterns: Optional[str] = Form(None),
+    include_patterns: Optional[str] = Form(None),
     name: str = Form(...),
     description: str = Form(...),
     tags: str = Form(""),
@@ -135,16 +143,52 @@ async def create_knowledge_base(
                 except Exception as e:
                     logger.warning(f"Failed to process archive: {e}")
 
-        if not all_files:
+        # Handle different source types
+        saved_files = []
+        source_paths = []
+
+        if website_url:
+            # Website crawling mode
+            import re
+            if not re.match(r'^https?://', website_url):
+                raise HTTPException(status_code=400, detail="Website URL must start with http:// or https://")
+
+            source_type = "website"
+            source_paths = [website_url]
+
+            # Parse exclude/include patterns
+            exclude_list = None
+            if exclude_patterns:
+                try:
+                    import json
+                    exclude_list = json.loads(exclude_patterns)
+                    if not isinstance(exclude_list, list):
+                        raise ValueError("exclude_patterns must be a JSON array")
+                except Exception as e:
+                    raise HTTPException(status_code=400, detail=f"Invalid exclude_patterns JSON: {e}")
+
+            include_list = None
+            if include_patterns:
+                try:
+                    import json
+                    include_list = json.loads(include_patterns)
+                    if not isinstance(include_list, list):
+                        raise ValueError("include_patterns must be a JSON array")
+                except Exception as e:
+                    raise HTTPException(status_code=400, detail=f"Invalid include_patterns JSON: {e}")
+
+        elif all_files:
+            # File upload mode
+            await validate_uploaded_files(all_files)
+            saved_files = await save_uploaded_files(all_files, name)
+            source_paths = saved_files
+            source_type = source_type or determine_source_type(saved_files)
+        else:
             if archive is not None:
                 raise HTTPException(status_code=400, detail="Invalid or empty archive provided")
-            raise HTTPException(status_code=400, detail="No files provided. Upload files or an archive.")
-
-        await validate_uploaded_files(all_files)
-        saved_files = await save_uploaded_files(all_files, name)
+            raise HTTPException(status_code=400, detail="No files provided. Upload files, provide an archive, or specify a website URL.")
 
         tags_list = [tag.strip() for tag in tags.split(",") if tag.strip()] if tags else []
-        source_type = determine_source_type(saved_files)
 
         # --- Adaptive defaults for chunking when client omitted explicit tuning ---
         try:
@@ -235,11 +279,7 @@ async def create_knowledge_base(
             raise HTTPException(status_code=400, detail=f"Invalid metadata or fields JSON: {e}")
 
         # Strict type validation with clear messages
-        if default_metadata is not None and not isinstance(default_metadata, dict):
-            raise HTTPException(status_code=400, detail="user_metadata must be a JSON object (e.g., {\"department\":\"sales\"})")
         if per_file_meta is not None:
-            if not isinstance(per_file_meta, dict):
-                raise HTTPException(status_code=400, detail="per_file_metadata must be a JSON object mapping filename -> object")
             # Ensure values are objects
             for k, v in per_file_meta.items():
                 if not isinstance(v, dict):
@@ -275,7 +315,7 @@ async def create_knowledge_base(
         kb = KnowledgeBase(
             name=name,
             description=description,
-            source_paths=saved_files,
+            source_paths=source_paths,
             tags=tags_list,
             group=group,
             icon=icon or "circle-stack",
@@ -299,17 +339,24 @@ async def create_knowledge_base(
             default_field_alphas=default_field_alphas_map or {},
             enable_reranking=enable_reranking,
             reranker_model=reranker_model or "sentence-transformers/all-MiniLM-L6-v2",
-            # NEW: ML Processing Parameters
+            # ML Processing Parameters
             enable_ml_processing=enable_ml_processing,
             enable_layout_detection=enable_layout_detection,
             enable_table_extraction=enable_table_extraction,
             ml_confidence_threshold=ml_confidence_threshold,
+            # Website crawling parameters
+            max_crawl_depth=max_crawl_depth,
+            max_crawl_pages=max_crawl_pages,
+            crawl_delay=crawl_delay,
+            exclude_patterns=exclude_list,
+            include_patterns=include_list,
         )
 
         await KnowledgeBase.register(kb, auto_initialize=True)
         try:
             from framework.knowledge.registry_persistence import save_kb_manifest_entry
-            save_kb_manifest_entry(name, {
+
+            manifest_data = {
                 "description": description,
                 "group": group,
                 "tags": tags_list,
@@ -317,17 +364,41 @@ async def create_knowledge_base(
                 "search_type": search_type,
                 "chunk_size": chunk_size,
                 "chunk_overlap": chunk_overlap,
-                "files": saved_files,
-            })
+                "source_type": source_type,
+            }
+
+            if website_url:
+                # For website crawling, store URL and crawling parameters
+                manifest_data.update({
+                    "website_url": website_url,
+                    "max_crawl_depth": max_crawl_depth,
+                    "max_crawl_pages": max_crawl_pages,
+                    "crawl_delay": crawl_delay,
+                    "exclude_patterns": exclude_list,
+                    "include_patterns": include_list,
+                })
+            else:
+                # For file uploads, store file list
+                manifest_data["files"] = saved_files
+
+            save_kb_manifest_entry(name, manifest_data)
         except Exception as _persist_err:
             logger.warning(f"Failed to persist KB manifest for '{name}': {_persist_err}")
-        logger.info(f"Created knowledge base '{name}' with {len(saved_files)} files")
+        if website_url:
+            logger.info(f"Created knowledge base '{name}' from website: {website_url}")
+            files_count = 0  # Will be determined during crawling
+        else:
+            logger.info(f"Created knowledge base '{name}' with {len(saved_files)} files")
+            files_count = len(saved_files)
+
         return {
             "message": f"Knowledge base '{name}' created successfully",
             "name": name,
-            "files_uploaded": len(saved_files),
+            "files_uploaded": files_count,
             "status": "completed",
             "configuration": kb.to_dict(),
+            "source_type": source_type,
+            "website_url": website_url,
         }
     except HTTPException:
         raise

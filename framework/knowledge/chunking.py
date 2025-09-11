@@ -224,9 +224,10 @@ class BaseChunker(ABC):
         # Enhance chunks with document metadata
         for chunk in chunks:
             chunk.document_metadata = document_metadata
-            
+
             # Add metadata to chunk metadata for retrieval
             if document_metadata:
+                # Merge with document metadata for files
                 enhanced_metadata = {
                     **chunk.metadata,
                     'document_title': document_metadata.title,
@@ -242,6 +243,11 @@ class BaseChunker(ABC):
                     'llm_summary': document_metadata.summary if hasattr(document_metadata, 'summary') else None,
                 }
                 chunk.metadata = enhanced_metadata
+            else:
+                # For cases where document_metadata is None (e.g., URLs),
+                # the chunk.metadata already contains the input metadata
+                # so we don't need to modify it
+                pass
         
         return chunks
     
@@ -649,8 +655,8 @@ class MarkdownChunker(BaseChunker):
         enhanced_docs = []
         for i, chunk in enumerate(chunks):
             quality_metrics = self._calculate_quality_metrics(chunk.page_content)
-            # Preserve section metadata (header hierarchy)
-            md = {'chunk_strategy': 'markdown', **chunk.metadata}
+            # Preserve section metadata (header hierarchy) and merge with original metadata
+            md = {'chunk_strategy': 'markdown', **(metadata or {}), **chunk.metadata}
             # Extract section_title from header metadata for multi-vector use
             if 'Header 1' in chunk.metadata:
                 md['section_title'] = chunk.metadata['Header 1']
@@ -675,8 +681,8 @@ class HtmlChunker(BaseChunker):
         enhanced_docs = []
         for i, chunk in enumerate(chunks):
             quality_metrics = self._calculate_quality_metrics(chunk.page_content)
-            # Preserve section metadata
-            md = {'chunk_strategy': 'html', **chunk.metadata}
+            # Preserve section metadata and merge with original metadata
+            md = {'chunk_strategy': 'html', **(metadata or {}), **chunk.metadata}
             # Extract section_title from header metadata for multi-vector use
             if 'Header 1' in chunk.metadata:
                 md['section_title'] = chunk.metadata['Header 1']

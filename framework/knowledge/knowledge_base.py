@@ -65,6 +65,7 @@ from .sources.file import FileKnowledgeSource
 from .sources.pdf import PdfKnowledgeSource
 from .sources.url import UrlKnowledgeSource
 from .sources.docx import DocxKnowledgeSource
+from .sources.website import WebsiteKnowledgeSource
 
 # Import VDB types
 from .vectordb.faiss_db import FaissVectorDB
@@ -152,6 +153,12 @@ class KnowledgeBase:
         enable_layout_detection: bool = True,
         enable_table_extraction: bool = True,
         ml_confidence_threshold: float = 0.6,
+        # Website crawling configuration (for source_type="website")
+        max_crawl_depth: int = 3,
+        max_crawl_pages: int = 20,
+        crawl_delay: float = 1.0,
+        exclude_patterns: Optional[List[str]] = None,
+        include_patterns: Optional[List[str]] = None,
         **kwargs
     ):
         """
@@ -275,6 +282,13 @@ class KnowledgeBase:
         self.enable_layout_detection = enable_layout_detection
         self.enable_table_extraction = enable_table_extraction
         self.ml_confidence_threshold = ml_confidence_threshold
+
+        # Website crawling configuration
+        self.max_crawl_depth = max_crawl_depth
+        self.max_crawl_pages = max_crawl_pages
+        self.crawl_delay = crawl_delay
+        self.exclude_patterns = exclude_patterns
+        self.include_patterns = include_patterns
         
         # Runtime state
         self._source = None
@@ -502,6 +516,35 @@ class KnowledgeBase:
             return UrlKnowledgeSource(
                 urls=self.source_paths,
                 chunking_config=chunking_config,
+                enable_llm_enrichment=self.enable_llm_enrichment,
+                extra_metadata=self.default_metadata,
+                per_file_metadata=self.per_file_metadata,
+                # ML processing parameters
+                enable_ml_processing=enable_ml_processing,
+                enable_layout_detection=enable_layout_detection,
+                enable_table_extraction=enable_table_extraction,
+                ml_confidence_threshold=ml_confidence_threshold,
+            )
+        elif self.source_type == "website":
+            # Website crawling support - expect single URL in source_paths
+            if not self.source_paths or len(self.source_paths) != 1:
+                raise ValueError("Website source type requires exactly one starting URL")
+
+            # Get website-specific parameters from the KnowledgeBase instance
+            max_depth = getattr(self, 'max_crawl_depth', 3)
+            max_pages = getattr(self, 'max_crawl_pages', 20)
+            crawl_delay = getattr(self, 'crawl_delay', 1.0)
+            exclude_patterns = getattr(self, 'exclude_patterns', None)
+            include_patterns = getattr(self, 'include_patterns', None)
+
+            return WebsiteKnowledgeSource(
+                url=self.source_paths[0],
+                max_depth=max_depth,
+                max_pages=max_pages,
+                chunking_config=chunking_config,
+                delay_between_requests=crawl_delay,
+                exclude_patterns=exclude_patterns,
+                include_patterns=include_patterns,
                 enable_llm_enrichment=self.enable_llm_enrichment,
                 extra_metadata=self.default_metadata,
                 per_file_metadata=self.per_file_metadata,
