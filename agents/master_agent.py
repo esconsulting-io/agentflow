@@ -6,7 +6,7 @@ from framework.logging.enhanced_logger import get_logger
 logger = get_logger()
 
 @agent(
-    name="MasterAgent",
+    name=MASTER_AGENT_NAME,
     description="The primary agent that orchestrates and coordinates with specialized sub-agents",
     enable_planning=False,
     enable_reasoning=False,

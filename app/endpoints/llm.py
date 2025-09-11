@@ -6,12 +6,14 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from framework.logging.enhanced_logger import get_logger
-from framework.utils.sse import create_sse_response, safe_json_serialize
+from framework.utils.sse import create_sse_response
 from framework.services import ServiceRegistry
 from config.settings import (
     DEFAULT_AGENT_LLM_MODEL,
     DEFAULT_AGENT_LLM_TEMPERATURE,
     DEFAULT_AGENT_MAX_TOKENS,
+    DEFAULT_CHAT_REASONING_EFFORT,
+    DEFAULT_CHAT_REASONING_BUDGET_TOKENS,
 )
 
 
@@ -40,11 +42,18 @@ class LLMChatRequest(BaseModel):
     stop: Optional[List[str]] = None
     seed: Optional[int] = None
 
+    # Reasoning controls
+    include_reasoning: Optional[bool] = None
+    reasoning_effort: Optional[str] = None  # e.g., "low" | "medium" | "high" (provider-specific)
+    reasoning_budget_tokens: Optional[int] = None  # Used by providers requiring a thinking budget
+
 
 class LLMChatResponse(BaseModel):
     content: Optional[str]
     model: str
     usage: Optional[Dict[str, Any]] = None
+
+
 
 
 def _build_messages(req: LLMChatRequest) -> List[Dict[str, Any]]:
@@ -80,6 +89,8 @@ def _extract_chunk_content(chunk: Any) -> Optional[str]:
         return None
 
 
+
+
 def _extract_finish_reason(obj: Any) -> Optional[str]:
     try:
         if isinstance(obj, dict):
@@ -106,6 +117,8 @@ async def llm_chat(request: LLMChatRequest):
     temperature = request.temperature if request.temperature is not None else DEFAULT_AGENT_LLM_TEMPERATURE
     max_tokens = request.max_tokens if request.max_tokens is not None else DEFAULT_AGENT_MAX_TOKENS
     messages = _build_messages(request)
+    reasoning_effort = request.reasoning_effort if request.reasoning_effort is not None else DEFAULT_CHAT_REASONING_EFFORT
+    reasoning_budget_tokens = request.reasoning_budget_tokens if request.reasoning_budget_tokens is not None else DEFAULT_CHAT_REASONING_BUDGET_TOKENS
 
     # Non-streaming path
     if not request.stream:
@@ -125,6 +138,8 @@ async def llm_chat(request: LLMChatRequest):
                 presence_penalty=request.presence_penalty,
                 stop=request.stop,
                 seed=request.seed,
+                reasoning_effort=reasoning_effort,
+                reasoning_budget_tokens=reasoning_budget_tokens,
             )
             llm_ms = (time.perf_counter() - llm_start) * 1000.0
 
@@ -159,7 +174,15 @@ async def llm_chat(request: LLMChatRequest):
                 usage = None
 
             total_ms = (time.perf_counter() - handler_start) * 1000.0
-            payload = LLMChatResponse(content=content, model=model, usage=usage).model_dump()
+
+            # Build standardized response
+            response_data = {
+                "content": content,
+                "model": model,
+                "usage": usage,
+            }
+            
+            payload = response_data
             return JSONResponse(content=payload, headers={
                 "X-LLM-Duration-ms": f"{llm_ms:.1f}",
                 "X-Handler-Total-ms": f"{total_ms:.1f}",
@@ -185,11 +208,14 @@ async def llm_chat(request: LLMChatRequest):
             presence_penalty=request.presence_penalty,
             stop=request.stop,
             seed=request.seed,
+            reasoning_effort=reasoning_effort,
+            reasoning_budget_tokens=reasoning_budget_tokens,
         )
 
         async def normalized_stream():
             llm_start = time.perf_counter()
             first_logged = False
+            last_chunk: Any = None
             try:
                 async for chunk in stream_iter:
                     if not first_logged:
@@ -199,11 +225,13 @@ async def llm_chat(request: LLMChatRequest):
                         except Exception:
                             pass
                         first_logged = True
+                    last_chunk = chunk
                     data = {
                         "model": model,
                         "delta": _extract_chunk_content(chunk),
                         "finish_reason": _extract_finish_reason(chunk),
                     }
+                    
                     yield data
             except Exception as e:
                 # Surface a simple error payload; SSE utility will wrap it

@@ -330,6 +330,7 @@ class OpenAICompletionService:
         stop: Optional[List[str]] = None,
         seed: Optional[int] = None,
         context: Optional[Any] = None,
+        **kwargs,
     ) -> Any:
         """
         Create a chat completion using the OpenAI API with retry logic.

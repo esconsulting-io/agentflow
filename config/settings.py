@@ -10,7 +10,13 @@ from pathlib import Path
 # Using LiteLLM format for multi-provider support
 DEFAULT_AGENT_LLM_MODEL = "openai/gpt-5-mini"
 DEFAULT_AGENT_LLM_TEMPERATURE = 1.0
-DEFAULT_AGENT_MAX_TOKENS = 2048*10
+DEFAULT_AGENT_MAX_TOKENS = 4096  # Safe default that works with most models
+
+# ============ CHAT REASONING DEFAULTS ============
+# Backend defaults for reasoning-related chat parameters
+DEFAULT_CHAT_INCLUDE_REASONING: bool = False
+DEFAULT_CHAT_REASONING_EFFORT: Optional[str] = "medium"  # Standardized effort levels: "low" | "medium" | "high"
+DEFAULT_CHAT_REASONING_BUDGET_TOKENS: Optional[int] = 4096  # Default thinking budget for Anthropic
 
 # ============ TIMEOUT AND RETRY CONFIGURATIONS ============
 DEFAULT_TOOL_TIMEOUT = 300  # 5 minutes
@@ -237,6 +243,10 @@ __all__ = [
     "DEFAULT_AGENT_LLM_MODEL",
     "DEFAULT_AGENT_LLM_TEMPERATURE", 
     "DEFAULT_AGENT_MAX_TOKENS",
+    # Chat reasoning defaults
+    "DEFAULT_CHAT_INCLUDE_REASONING",
+    "DEFAULT_CHAT_REASONING_EFFORT",
+    "DEFAULT_CHAT_REASONING_BUDGET_TOKENS",
     
     # Capability configurations
     "DEFAULT_REFLECTION_LLM_CONFIG",
