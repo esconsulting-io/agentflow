@@ -7,10 +7,11 @@ like planning, thinking, reflection, and knowledge base integration.
 
 from typing import Any, Dict, List, Optional, Literal
 from datetime import datetime
+from enum import Enum
 from pydantic import BaseModel, Field, ConfigDict
 
 from config.settings import (
-    DEFAULT_AGENT_LLM_CONFIG, 
+    DEFAULT_AGENT_LLM_CONFIG,
     DEFAULT_MAX_TURNS,
     DEFAULT_ENABLE_PLANNING,
     DEFAULT_ENABLE_REFLECTION,
@@ -19,11 +20,32 @@ from config.settings import (
     DEFAULT_PLANNING_LLM_CONFIG,
     DEFAULT_REASONING_LLM_CONFIG,
     DEFAULT_REFLECTION_LLM_CONFIG,
-    DEFAULT_MAX_REFLECTION_ATTEMPTS,
-    DEFAULT_RETRIEVAL_LLM_CONFIG,
-)
-from .core_models import BaseAgentInfo
-from framework.knowledge.chunking import ChunkingConfig, ChunkingStrategy
+
+
+# === Plan Status Enums ===
+class PlanStatus(str, Enum):
+    """Enumeration of possible plan statuses."""
+    ACTIVE = "active"
+    COMPLETED = "completed"
+    CANCELLED = "cancelled"
+    ARCHIVED = "archived"
+
+
+class StepStatus(str, Enum):
+    """Enumeration of possible step statuses."""
+    PENDING = "pending"
+    IN_PROGRESS = "in_progress"
+    COMPLETED = "completed"
+    CANCELLED = "cancelled"
+    BLOCKED = "blocked"
+
+
+class PlanOperation(str, Enum):
+    """Enumeration of supported plan update operations."""
+    ADD_STEP = "add_step"
+    UPDATE_STEP = "update_step"
+    REMOVE_STEP = "remove_step"
+    COMPLETE_STEP = "complete_step"
 
 
 class QueryRewriterConfig(BaseModel):
@@ -192,10 +214,10 @@ class PlanStep(BaseModel):
     """Individual step within a plan."""
     id: str
     content: str
-    status: str = "pending"  # "pending", "in_progress", "completed", "cancelled"
+    status: StepStatus = StepStatus.PENDING
     order: int
-    created_at: Optional[datetime] = None
-    updated_at: Optional[datetime] = None
+    created_at: datetime = Field(default_factory=datetime.now)
+    updated_at: datetime = Field(default_factory=datetime.now)
 
 
 class Plan(BaseModel):
@@ -203,20 +225,32 @@ class Plan(BaseModel):
     uuid: str
     version: int = 1
     steps: List[PlanStep] = Field(default_factory=list)
-    status: str = "active"  # "active", "completed", "cancelled"
+    status: PlanStatus = PlanStatus.ACTIVE
     created_at: datetime = Field(default_factory=datetime.now)
     updated_at: datetime = Field(default_factory=datetime.now)
     conversation_id: Optional[str] = None
     original_query: Optional[str] = None
 
+    def calculate_progress(self) -> float:
+        """Calculate plan completion percentage."""
+        if not self.steps:
+            return 100.0 if self.status == PlanStatus.COMPLETED else 0.0
+
+        completed_steps = sum(1 for step in self.steps if step.status == StepStatus.COMPLETED)
+        return (completed_steps / len(self.steps)) * 100.0
+
+    def update_progress(self) -> None:
+        """Update the progress percentage and version."""
+        self.updated_at = datetime.now()
+        self.version += 1
+
 
 class PlanUpdate(BaseModel):
     """Update operation for an existing plan."""
     plan_uuid: str
-    operation: str  # "update_step", "add_step", "remove_step", "complete_step", "cancel_step", "reorder_steps"
+    operation: PlanOperation
     step_id: Optional[str] = None  # For step-specific operations
-    step_data: Optional[Dict[str, Any]] = None  # New step data for add/update operations
-    new_order: Optional[List[str]] = None  # For reorder operations (step IDs in new order)
+    step_content: Optional[str] = None  # New content for step operations
 
 
 class LocationResult(BaseModel):

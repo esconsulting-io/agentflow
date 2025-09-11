@@ -199,6 +199,9 @@ Respond in this JSON format:
   "plan_uuid": "unique-identifier-for-plan-tracking",
   "answer": "Direct answer if requires_plan is false"
 }
+```
+
+**Plan Steps**: Provide steps as simple strings in an array
 """)
 
 DEFAULT_REASONING_PROMPT = dedent("""\

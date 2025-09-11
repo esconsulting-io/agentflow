@@ -11,7 +11,7 @@ from datetime import datetime
 from typing import Optional, List, Dict, Any, AsyncGenerator
 
 from framework import tool
-from framework.models.agent_models import Plan, PlanStep, PlanUpdate
+from framework.models.agent_models import Plan, PlanStep, PlanUpdate, PlanOperation, StepStatus
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -21,7 +21,7 @@ from .planning import _plan_store
 
 
 @tool(
-    agent="MainAgent",
+    agent=MASTER_AGENT_NAME,
     tags=["planning", "update"],
     group="Plan Management",
     icon="pencil_square",
@@ -32,23 +32,16 @@ async def update_plan(
     operation: str,
     step_id: Optional[str] = None,
     step_content: Optional[str] = None,
-    new_order: Optional[List[str]] = None,
     **kwargs  # Framework-injected context
 ) -> AsyncGenerator[Any, None]:
     """
-    Update an existing plan with various operations.
+    Update an existing plan.
 
     Args:
         plan_uuid: The UUID of the plan to update
-        operation: The type of update operation:
-            - "add_step": Add a new step
-            - "update_step": Modify an existing step
-            - "remove_step": Delete a step
-            - "complete_step": Mark a step as completed
-            - "reorder_steps": Change step order
-        step_id: ID of the step to operate on (required for most operations)
-        step_content: New content for the step (for add/update operations)
-        new_order: List of step IDs in new order (for reorder operations)
+        operation: The type of update operation ("add_step", "update_step", "remove_step", "complete_step")
+        step_id: ID of the step to operate on (required for update_step, remove_step, complete_step)
+        step_content: New content for the step (required for add_step and update_step)
 
     Returns:
         Updated plan information
@@ -65,14 +58,13 @@ async def update_plan(
         # Create PlanUpdate object for validation
         update = PlanUpdate(
             plan_uuid=plan_uuid,
-            operation=operation,
+            operation=PlanOperation(operation),
             step_id=step_id,
-            step_data={"content": step_content} if step_content else None,
-            new_order=new_order
+            step_content=step_content
         )
 
         # Perform the update operation
-        if operation == "add_step":
+        if operation == PlanOperation.ADD_STEP.value:
             if not step_content:
                 yield {"error": "step_content is required for add_step operation"}
                 return
@@ -88,12 +80,10 @@ async def update_plan(
             )
 
             plan.steps.append(new_step)
-            plan.updated_at = datetime.now()
-            plan.version += 1
-
+            plan.update_progress()
             logger.debug(f"Added step {new_step_id} to plan {plan_uuid}")
 
-        elif operation == "update_step":
+        elif operation == PlanOperation.UPDATE_STEP.value:
             if not step_id or not step_content:
                 yield {"error": "step_id and step_content are required for update_step operation"}
                 return
@@ -111,12 +101,10 @@ async def update_plan(
                 yield {"error": f"Step {step_id} not found in plan"}
                 return
 
-            plan.updated_at = datetime.now()
-            plan.version += 1
-
+            plan.update_progress()
             logger.debug(f"Updated step {step_id} in plan {plan_uuid}")
 
-        elif operation == "remove_step":
+        elif operation == PlanOperation.REMOVE_STEP.value:
             if not step_id:
                 yield {"error": "step_id is required for remove_step operation"}
                 return
@@ -133,12 +121,10 @@ async def update_plan(
             for i, step in enumerate(plan.steps):
                 step.order = i
 
-            plan.updated_at = datetime.now()
-            plan.version += 1
-
+            plan.update_progress()
             logger.debug(f"Removed step {step_id} from plan {plan_uuid}")
 
-        elif operation == "complete_step":
+        elif operation == PlanOperation.COMPLETE_STEP.value:
             if not step_id:
                 yield {"error": "step_id is required for complete_step operation"}
                 return
@@ -147,7 +133,7 @@ async def update_plan(
             step_found = False
             for step in plan.steps:
                 if step.id == step_id:
-                    step.status = "completed"
+                    step.status = StepStatus.COMPLETED
                     step.updated_at = datetime.now()
                     step_found = True
                     break
@@ -156,38 +142,8 @@ async def update_plan(
                 yield {"error": f"Step {step_id} not found in plan"}
                 return
 
-            plan.updated_at = datetime.now()
-            plan.version += 1
-
+            plan.update_progress()
             logger.debug(f"Completed step {step_id} in plan {plan_uuid}")
-
-        elif operation == "reorder_steps":
-            if not new_order:
-                yield {"error": "new_order is required for reorder_steps operation"}
-                return
-
-            # Validate that all step IDs exist
-            existing_step_ids = {step.id for step in plan.steps}
-            if set(new_order) != existing_step_ids:
-                yield {"error": "new_order must contain all existing step IDs"}
-                return
-
-            # Reorder steps according to new_order
-            step_map = {step.id: step for step in plan.steps}
-            reordered_steps = []
-
-            for i, step_id in enumerate(new_order):
-                if step_id in step_map:
-                    step = step_map[step_id]
-                    step.order = i
-                    step.updated_at = datetime.now()
-                    reordered_steps.append(step)
-
-            plan.steps = reordered_steps
-            plan.updated_at = datetime.now()
-            plan.version += 1
-
-            logger.debug(f"Reordered steps in plan {plan_uuid}")
 
         else:
             yield {"error": f"Unknown operation: {operation}"}

@@ -9,6 +9,7 @@ import uuid
 import re
 from datetime import datetime
 from typing import Optional, List, Dict, Any, AsyncGenerator
+from config.settings import MASTER_AGENT_NAME
 
 from framework import tool
 from framework.models.agent_models import PlanningResult, Plan, PlanStep
@@ -25,7 +26,7 @@ _plan_store: Dict[str, Plan] = {}
 
 
 @tool(
-    agent="MainAgent",
+    agent=MASTER_AGENT_NAME,
     tags=["planning", "capability"],
     group="Agent Capabilities",
     icon="queue_list",
@@ -88,9 +89,10 @@ async def planning(
             for plan in active_plans:
                 plan_context += f"Plan UUID: {plan.uuid}\n"
                 plan_context += f"Original Query: {plan.original_query}\n"
+                plan_context += f"Progress: {plan.calculate_progress():.1f}% complete\n"
                 plan_context += "Current Steps:\n"
                 for step in plan.steps:
-                    status_icon = "✅" if step.status == "completed" else "⏳" if step.status == "in_progress" else "⬜"
+                    status_icon = "✅" if step.status.value == "completed" else "⏳" if step.status.value == "in_progress" else "⬜"
                     plan_context += f"  {status_icon} {step.content}\n"
                 plan_context += "\n"
 
@@ -207,16 +209,28 @@ async def planning(
                     plan_uuid = str(uuid.uuid4())
                     result_data["plan_uuid"] = plan_uuid
 
-                    # Create Plan object
+                    # Create Plan object - handle both simple strings and structured objects
                     plan_steps = []
-                    for i, step_text in enumerate(result_data["plan_steps"]):
-                        step = PlanStep(
-                            id=f"step_{i+1}",
-                            content=step_text,
-                            order=i,
-                            created_at=datetime.now(),
-                            updated_at=datetime.now()
-                        )
+                    for i, step_data in enumerate(result_data["plan_steps"]):
+                        # Create simple PlanStep from step data
+                        if isinstance(step_data, str):
+                            step = PlanStep(
+                                id=f"step_{i+1}",
+                                content=step_data,
+                                order=i,
+                                created_at=datetime.now(),
+                                updated_at=datetime.now()
+                            )
+                        else:
+                            # Handle dict or other formats by extracting content
+                            content = step_data.get("content", str(step_data)) if isinstance(step_data, dict) else str(step_data)
+                            step = PlanStep(
+                                id=f"step_{i+1}",
+                                content=content,
+                                order=i,
+                                created_at=datetime.now(),
+                                updated_at=datetime.now()
+                            )
                         plan_steps.append(step)
 
                     plan = Plan(
