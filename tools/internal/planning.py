@@ -7,10 +7,11 @@ Uses @tool decorator and new progress() helper for clean progress tracking.
 import json
 import uuid
 import re
+from datetime import datetime
 from typing import Optional, List, Dict, Any, AsyncGenerator
 
 from framework import tool
-from framework.models.agent_models import PlanningResult
+from framework.models.agent_models import PlanningResult, Plan, PlanStep
 from framework.utils.serialization import safe_json_loads
 from framework.logging.enhanced_logger import get_logger
 from framework.models.core_models import LLMParams
@@ -18,6 +19,9 @@ from framework.llm.openai_utils import convert_to_openai_messages
 from framework.prompts.utils import format_conversation_history
 
 logger = get_logger()
+
+# Simple in-memory plan store (will be replaced with proper persistence later)
+_plan_store: Dict[str, Plan] = {}
 
 
 @tool(
@@ -68,29 +72,50 @@ async def planning(
     if conversation_history:
         normalized_history = convert_to_openai_messages(conversation_history)
         conversation_text = format_conversation_history(normalized_history[-5:])  # Last 5 messages
-    
+
+    # Prepare plan context for LLM (hidden from user but visible to LLM)
+    plan_context = ""
+    conversation_id = kwargs.get('conversation_id')
+    if conversation_id:
+        # Find plans associated with this conversation
+        active_plans = [
+            plan for plan in _plan_store.values()
+            if plan.conversation_id == conversation_id and plan.status == "active"
+        ]
+
+        if active_plans:
+            plan_context = "\n\nEXISTING ACTIVE PLANS (for reference only - do not display to user):\n"
+            for plan in active_plans:
+                plan_context += f"Plan UUID: {plan.uuid}\n"
+                plan_context += f"Original Query: {plan.original_query}\n"
+                plan_context += "Current Steps:\n"
+                for step in plan.steps:
+                    status_icon = "✅" if step.status == "completed" else "⏳" if step.status == "in_progress" else "⬜"
+                    plan_context += f"  {status_icon} {step.content}\n"
+                plan_context += "\n"
+
     # Get planning configuration
     planning_config = agent.config.planning_config
     llm_config = planning_config.llm_config if planning_config else agent.llm_config
-    
+
     # Apply LLM config override from tool context if provided
     llm_config_override = kwargs.get('_context', {}).get('llm_config_override')
     if llm_config_override:
         logger.debug(f"Applying LLM config override to planning: {llm_config_override}")
         llm_config.update(llm_config_override)
-    
+
     # Add response format for JSON parsing
     llm_config["response_format"] = {"type": "json_object"}
-    
+
     # Get prompt template
     from framework.prompts.system_prompts import DEFAULT_PLANNING_PROMPT
-    prompt_template = (planning_config.prompt_template 
-                      if planning_config and planning_config.prompt_template 
+    prompt_template = (planning_config.prompt_template
+                      if planning_config and planning_config.prompt_template
                       else DEFAULT_PLANNING_PROMPT)
-    
+
     # Prepare LLM messages
     system_prompt = agent.system_prompt
-    planning_task_description = f"User Query to plan for:\n{query}\n\nConversation History:\n{conversation_text}"
+    planning_task_description = f"User Query to plan for:\n{query}\n\nConversation History:\n{conversation_text}{plan_context}"
     user_content = planning_task_description + "\n\n" + prompt_template
     
     messages = [
@@ -166,5 +191,54 @@ async def planning(
     except Exception as e:
         logger.error(f"Error streaming planning response: {e}")
         response_content = ""
+
+    # Post-process the response to create Plan objects and add UUID
+    if response_content and scenario_detected:
+        try:
+            # Parse the final JSON response
+            result_data = safe_json_loads(response_content)
+            if result_data and isinstance(result_data, dict):
+                # Generate UUID if plan is required and steps exist
+                if (result_data.get("requires_plan") and
+                    result_data.get("plan_steps") and
+                    len(result_data["plan_steps"]) > 0):
+
+                    # Generate UUID for the plan
+                    plan_uuid = str(uuid.uuid4())
+                    result_data["plan_uuid"] = plan_uuid
+
+                    # Create Plan object
+                    plan_steps = []
+                    for i, step_text in enumerate(result_data["plan_steps"]):
+                        step = PlanStep(
+                            id=f"step_{i+1}",
+                            content=step_text,
+                            order=i,
+                            created_at=datetime.now(),
+                            updated_at=datetime.now()
+                        )
+                        plan_steps.append(step)
+
+                    plan = Plan(
+                        uuid=plan_uuid,
+                        steps=plan_steps,
+                        conversation_id=kwargs.get('conversation_id'),
+                        original_query=query
+                    )
+
+                    # Store the plan
+                    _plan_store[plan_uuid] = plan
+                    logger.debug(f"Created and stored plan with UUID: {plan_uuid}")
+
+                    # Convert back to JSON and yield the final chunk
+                    updated_json = json.dumps(result_data, indent=2)
+                    if len(updated_json) > len(streamed_content):
+                        final_chunk = updated_json[len(streamed_content):]
+                        streamed_content = updated_json
+                        yield final_chunk
+
+        except Exception as e:
+            logger.error(f"Error post-processing planning response: {e}")
+            # Continue with original response if post-processing fails
 
     # The Tool class will aggregate the chunks. We don't yield the final result here.

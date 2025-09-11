@@ -1122,7 +1122,7 @@ async def test_performance_benchmarks(
         from framework.tools import __init__ as _tools_init  # noqa: F401
         # Attempt import of capability modules to trigger decorator registration
         try:
-            from tools.internal import planning, retrieval, reasoning, reflection  # noqa: F401
+            from tools.internal import planning, plan_update, retrieval, reasoning, reflection  # noqa: F401
         except Exception:
             pass
     except Exception:

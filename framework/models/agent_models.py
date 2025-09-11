@@ -6,6 +6,7 @@ like planning, thinking, reflection, and knowledge base integration.
 """
 
 from typing import Any, Dict, List, Optional, Literal
+from datetime import datetime
 from pydantic import BaseModel, Field, ConfigDict
 
 from config.settings import (
@@ -184,6 +185,38 @@ class PlanningResult(BaseModel):
     requires_plan: bool
     plan_steps: Optional[List[str]] = None
     reasoning: Optional[str] = None
+    plan_uuid: Optional[str] = None  # UUID for tracking plan updates
+
+
+class PlanStep(BaseModel):
+    """Individual step within a plan."""
+    id: str
+    content: str
+    status: str = "pending"  # "pending", "in_progress", "completed", "cancelled"
+    order: int
+    created_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None
+
+
+class Plan(BaseModel):
+    """Living plan that can be updated over time."""
+    uuid: str
+    version: int = 1
+    steps: List[PlanStep] = Field(default_factory=list)
+    status: str = "active"  # "active", "completed", "cancelled"
+    created_at: datetime = Field(default_factory=datetime.now)
+    updated_at: datetime = Field(default_factory=datetime.now)
+    conversation_id: Optional[str] = None
+    original_query: Optional[str] = None
+
+
+class PlanUpdate(BaseModel):
+    """Update operation for an existing plan."""
+    plan_uuid: str
+    operation: str  # "update_step", "add_step", "remove_step", "complete_step", "cancel_step", "reorder_steps"
+    step_id: Optional[str] = None  # For step-specific operations
+    step_data: Optional[Dict[str, Any]] = None  # New step data for add/update operations
+    new_order: Optional[List[str]] = None  # For reorder operations (step IDs in new order)
 
 
 class LocationResult(BaseModel):

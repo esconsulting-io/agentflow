@@ -196,6 +196,7 @@ Respond in this JSON format:
     "Step 2: Analyze results to ...",
     "Step 3: ..."
   ],
+  "plan_uuid": "unique-identifier-for-plan-tracking",
   "answer": "Direct answer if requires_plan is false"
 }
 """)

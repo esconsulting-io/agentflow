@@ -215,7 +215,7 @@ class Agent(Executable):
                 # If no capability tools are registered yet, try to import them
                 # This handles the case where this method is called before tools are loaded
                 try:
-                    from tools.internal import retrieval, planning, reasoning, reflection
+                    from tools.internal import retrieval, planning, plan_update, reasoning, reflection
                     
                     # The import will trigger the decorators and register tools in global registry
                     # Now get them from the registry
