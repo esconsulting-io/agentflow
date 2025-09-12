@@ -20,6 +20,7 @@ from framework.models.agent_models import (
 )
 from .shared import (
     ToolInfo, ToolInfoResponse, AgentConfigResponse, SubAgentConfigResponse,
+    AgentConfigUpdate, SubAgentConfigUpdate,  # Added for config updates
     ToolRegistrationRequest, ToolGenerationRequest, ToolDryRunRequest, ToolPersistenceRequest,
     SubAgentRegistrationRequest, SubAgentToolRegistrationRequest,
     get_agent_by_id, get_agent_registry, logger
@@ -134,6 +135,111 @@ async def get_agent_config(agent_id: str) -> AgentConfigResponse:
         else:
             return {}
     
+    return AgentConfigResponse(
+        name=agent.name,
+        description=getattr(agent, 'description', None),
+        icon=getattr(agent, 'icon', None),
+        llm_config=config_to_dict(getattr(agent, 'llm_config', {})),
+        system_prompt=getattr(agent, 'system_prompt', ''),
+        custom_instructions=getattr(agent, 'custom_instructions', None),
+        additional_context=getattr(agent, 'additional_context', None),
+        examples=getattr(agent, 'examples', None),
+        max_turns=getattr(agent, 'max_turns', 10),
+        enable_planning=getattr(agent, 'enable_planning', False),
+        enable_reasoning=getattr(agent, 'enable_reasoning', False),
+        enable_reflection=getattr(agent, 'enable_reflection', False),
+        enable_retrieval=getattr(agent, 'enable_retrieval', False),
+        max_reflection_attempts=getattr(agent, 'max_reflection_attempts', 3),
+        planning_config=config_to_dict(getattr(agent, 'planning_config', {})),
+        reasoning_config=config_to_dict(getattr(agent, 'reasoning_config', {})),
+        reflection_config=config_to_dict(getattr(agent, 'reflection_config', {})),
+        retrieval_config=config_to_dict(getattr(agent, 'retrieval_config', {})),
+        knowledge_bases=getattr(agent, 'knowledge_bases', None),
+        tool_count=len(agent.get_tools()) if hasattr(agent, 'get_tools') else 0,
+        sub_agent_count=len(agent.get_sub_agents()) if hasattr(agent, 'get_sub_agents') else 0
+    )
+
+@router.put("/{agent_id}/config", response_model=AgentConfigResponse)
+async def update_agent_config(
+    config_update: AgentConfigUpdate,
+    agent_id: str = Path(..., description="The agent ID")
+) -> AgentConfigResponse:
+    """Update agent configuration at runtime."""
+    agent = get_agent_by_id(agent_id)
+
+    def config_to_dict(config_obj):
+        """Convert config object to dict, handling both dict and object types."""
+        if isinstance(config_obj, dict):
+            return config_obj
+        elif hasattr(config_obj, '__dict__'):
+            return {k: v for k, v in config_obj.__dict__.items() if not k.startswith('_')}
+        else:
+            return {}
+
+    # Update agent configuration dynamically
+    try:
+        # Update LLM config if provided
+        if config_update.llm_config is not None:
+            if hasattr(agent, 'config') and hasattr(agent.config, 'llm_config'):
+                # Merge with existing config to preserve other settings
+                existing_llm_config = config_to_dict(agent.config.llm_config)
+                existing_llm_config.update(config_update.llm_config)
+                agent.config.llm_config = existing_llm_config
+                logger.info(f"Updated LLM config for agent '{agent.name}': {config_update.llm_config}")
+
+        # Update other config fields if provided
+        if config_update.system_prompt is not None:
+            agent.config.system_prompt = config_update.system_prompt
+
+        if config_update.custom_instructions is not None:
+            agent.config.custom_instructions = config_update.custom_instructions
+
+        if config_update.additional_context is not None:
+            agent.config.additional_context = config_update.additional_context
+
+        if config_update.examples is not None:
+            agent.config.examples = config_update.examples
+
+        if config_update.max_turns is not None:
+            agent.config.max_turns = config_update.max_turns
+
+        if config_update.enable_planning is not None:
+            agent.config.enable_planning = config_update.enable_planning
+
+        if config_update.enable_reasoning is not None:
+            agent.config.enable_reasoning = config_update.enable_reasoning
+
+        if config_update.enable_reflection is not None:
+            agent.config.enable_reflection = config_update.enable_reflection
+
+        if config_update.enable_retrieval is not None:
+            agent.config.enable_retrieval = config_update.enable_retrieval
+
+        if config_update.max_reflection_attempts is not None:
+            agent.config.max_reflection_attempts = config_update.max_reflection_attempts
+
+        if config_update.planning_config is not None:
+            agent.config.planning_config = config_update.planning_config
+
+        if config_update.reasoning_config is not None:
+            agent.config.reasoning_config = config_update.reasoning_config
+
+        if config_update.reflection_config is not None:
+            agent.config.reflection_config = config_update.reflection_config
+
+        if config_update.retrieval_config is not None:
+            agent.config.retrieval_config = config_update.retrieval_config
+
+        if config_update.knowledge_bases is not None:
+            agent.config.knowledge_bases = config_update.knowledge_bases
+
+        logger.info(f"Successfully updated configuration for agent '{agent.name}'")
+
+    except Exception as e:
+        logger.error(f"Failed to update agent configuration: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to update agent configuration: {str(e)}")
+
+    # Return updated configuration
     return AgentConfigResponse(
         name=agent.name,
         description=getattr(agent, 'description', None),
@@ -999,7 +1105,118 @@ async def get_subagent_config(agent_id: str, subagent_id: str) -> SubAgentConfig
         knowledge_bases=getattr(sub_agent, 'knowledge_bases', None),
         tool_count=len(sub_agent.tool_manager.list_tools()) if hasattr(sub_agent, 'tool_manager') else 0,
         sub_agent_count=0  # Sub-agents don't have nested sub-agents
-    ) 
+    )
+
+@router.put("/{agent_id}/subagents/{subagent_id}/config", response_model=SubAgentConfigResponse)
+async def update_subagent_config(
+    config_update: SubAgentConfigUpdate,
+    agent_id: str = Path(..., description="The parent agent ID"),
+    subagent_id: str = Path(..., description="The sub-agent ID")
+) -> SubAgentConfigResponse:
+    """Update sub-agent configuration at runtime."""
+    agent = get_agent_by_id(agent_id)
+
+    def config_to_dict(config_obj):
+        """Convert config object to dict, handling both dict and object types."""
+        if isinstance(config_obj, dict):
+            return config_obj
+        elif hasattr(config_obj, '__dict__'):
+            return {k: v for k, v in config_obj.__dict__.items() if not k.startswith('_')}
+        else:
+            return {}
+
+    # Find the sub-agent
+    sub_agent = agent.get_sub_agent_by_identifier(subagent_id)
+    if not sub_agent:
+        raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
+
+    # Update sub-agent configuration dynamically
+    try:
+        # Update LLM config if provided
+        if config_update.llm_config is not None:
+            if hasattr(sub_agent, 'config') and hasattr(sub_agent.config, 'llm_config'):
+                # Merge with existing config to preserve other settings
+                existing_llm_config = config_to_dict(sub_agent.config.llm_config)
+                existing_llm_config.update(config_update.llm_config)
+                sub_agent.config.llm_config = existing_llm_config
+                logger.info(f"Updated LLM config for sub-agent '{sub_agent.name}': {config_update.llm_config}")
+
+        # Update other config fields if provided
+        if config_update.system_prompt is not None:
+            sub_agent.config.system_prompt = config_update.system_prompt
+
+        if config_update.custom_instructions is not None:
+            sub_agent.config.custom_instructions = config_update.custom_instructions
+
+        if config_update.additional_context is not None:
+            sub_agent.config.additional_context = config_update.additional_context
+
+        if config_update.examples is not None:
+            sub_agent.config.examples = config_update.examples
+
+        if config_update.max_turns is not None:
+            sub_agent.config.max_turns = config_update.max_turns
+
+        if config_update.enable_planning is not None:
+            sub_agent.config.enable_planning = config_update.enable_planning
+
+        if config_update.enable_reasoning is not None:
+            sub_agent.config.enable_reasoning = config_update.enable_reasoning
+
+        if config_update.enable_reflection is not None:
+            sub_agent.config.enable_reflection = config_update.enable_reflection
+
+        if config_update.enable_retrieval is not None:
+            sub_agent.config.enable_retrieval = config_update.enable_retrieval
+
+        if config_update.max_reflection_attempts is not None:
+            sub_agent.config.max_reflection_attempts = config_update.max_reflection_attempts
+
+        if config_update.planning_config is not None:
+            sub_agent.config.planning_config = config_update.planning_config
+
+        if config_update.reasoning_config is not None:
+            sub_agent.config.reasoning_config = config_update.reasoning_config
+
+        if config_update.reflection_config is not None:
+            sub_agent.config.reflection_config = config_update.reflection_config
+
+        if config_update.retrieval_config is not None:
+            sub_agent.config.retrieval_config = config_update.retrieval_config
+
+        if config_update.knowledge_bases is not None:
+            sub_agent.config.knowledge_bases = config_update.knowledge_bases
+
+        logger.info(f"Successfully updated configuration for sub-agent '{sub_agent.name}'")
+
+    except Exception as e:
+        logger.error(f"Failed to update sub-agent configuration: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to update sub-agent configuration: {str(e)}")
+
+    # Return updated configuration
+    return SubAgentConfigResponse(
+        name=sub_agent.name,
+        description=getattr(sub_agent, 'description', None),
+        icon=getattr(sub_agent, 'icon', None),
+        llm_config=config_to_dict(getattr(sub_agent, 'llm_config', {})),
+        system_prompt=getattr(sub_agent, 'system_prompt', ''),
+        custom_instructions=getattr(sub_agent, 'custom_instructions', None),
+        additional_context=getattr(sub_agent, 'additional_context', None),
+        examples=getattr(sub_agent, 'examples', None),
+        max_turns=getattr(sub_agent, 'max_turns', 10),
+        enable_planning=getattr(sub_agent, 'enable_planning', False),
+        enable_reasoning=getattr(sub_agent, 'enable_reasoning', False),
+        enable_reflection=getattr(sub_agent, 'enable_reflection', False),
+        enable_retrieval=getattr(sub_agent, 'enable_retrieval', False),
+        max_reflection_attempts=getattr(sub_agent, 'max_reflection_attempts', 3),
+        planning_config=config_to_dict(getattr(sub_agent, 'planning_config', {})),
+        reasoning_config=config_to_dict(getattr(sub_agent, 'reasoning_config', {})),
+        reflection_config=config_to_dict(getattr(sub_agent, 'reflection_config', {})),
+        retrieval_config=config_to_dict(getattr(sub_agent, 'retrieval_config', {})),
+        knowledge_bases=getattr(sub_agent, 'knowledge_bases', None),
+        tool_count=len(sub_agent.tool_manager.list_tools()) if hasattr(sub_agent, 'tool_manager') else 0,
+        sub_agent_count=0  # Sub-agents don't have nested sub-agents
+    )
 
 
 # =============================================================================

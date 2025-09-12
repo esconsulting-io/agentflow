@@ -283,6 +283,46 @@ class AgentConfigResponse(BaseModel):
     tool_count: int
     sub_agent_count: int
 
+class AgentConfigUpdate(BaseModel):
+    """Request model for updating agent configuration."""
+    llm_config: Optional[Dict[str, Any]] = None
+    system_prompt: Optional[str] = None
+    custom_instructions: Optional[str] = None
+    additional_context: Optional[Dict[str, Any]] = None
+    examples: Optional[List[Dict[str, Any]]] = None
+    max_turns: Optional[int] = None
+    enable_planning: Optional[bool] = None
+    enable_reasoning: Optional[bool] = None
+    enable_reflection: Optional[bool] = None
+    enable_retrieval: Optional[bool] = None
+    max_reflection_attempts: Optional[int] = None
+    planning_config: Optional[Dict[str, Any]] = None
+    reasoning_config: Optional[Dict[str, Any]] = None
+    reflection_config: Optional[Dict[str, Any]] = None
+    retrieval_config: Optional[Dict[str, Any]] = None
+    knowledge_bases: Optional[List[str]] = None
+
+
+class SubAgentConfigUpdate(BaseModel):
+    """Request model for updating sub-agent configuration."""
+    llm_config: Optional[Dict[str, Any]] = None
+    system_prompt: Optional[str] = None
+    custom_instructions: Optional[str] = None
+    additional_context: Optional[Dict[str, Any]] = None
+    examples: Optional[List[Dict[str, Any]]] = None
+    max_turns: Optional[int] = None
+    enable_planning: Optional[bool] = None
+    enable_reasoning: Optional[bool] = None
+    enable_reflection: Optional[bool] = None
+    enable_retrieval: Optional[bool] = None
+    max_reflection_attempts: Optional[int] = None
+    planning_config: Optional[Dict[str, Any]] = None
+    reasoning_config: Optional[Dict[str, Any]] = None
+    reflection_config: Optional[Dict[str, Any]] = None
+    retrieval_config: Optional[Dict[str, Any]] = None
+    knowledge_bases: Optional[List[str]] = None
+
+
 class SubAgentConfigResponse(BaseModel):
     """Response model for subagent configuration."""
     name: str
