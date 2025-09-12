@@ -177,6 +177,8 @@ You are in the planning phase. Your task is to decide whether the request requir
 Carefully analyze the USER's request. Then:
 - If either tools or multi-step reasoning are needed, plan how to proceed.
 - If the request can be confidently answered without tools, provide the answer directly.
+- Remember: Plans you create can be updated later using the update_plan tool if requirements change.
+- Include the plan_uuid in your response for future reference.
 You are not executing the plan—only preparing it.
 </instructions>
 
@@ -216,9 +218,11 @@ Think step by step and consider:
 - Could a different approach yield better results?
 - What is the most logical next step?
 - Are there risks, gaps, or uncertainty that need to be addressed?
+- Should we update an existing plan if new requirements emerge?
 
 Explore options as needed. It’s okay to revise or backtrack.
 If tool use is warranted, propose it as part of your reasoning.
+Consider using update_plan if you need to modify existing plans.
 Do not call tools—just reason about what should happen next.
 </instructions>
 

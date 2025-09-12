@@ -5,13 +5,12 @@ Allows the LLM to update existing plans by adding, removing, or modifying steps.
 This enables the creation of living, dynamic plans that can evolve during conversations.
 """
 
-import json
-import uuid
 from datetime import datetime
-from typing import Optional, List, Dict, Any, AsyncGenerator
+from typing import Optional, Any, AsyncGenerator
+from config.settings import MASTER_AGENT_NAME
 
 from framework import tool
-from framework.models.agent_models import Plan, PlanStep, PlanUpdate, PlanOperation, StepStatus
+from framework.models.agent_models import PlanStep, PlanOperation, StepStatus
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -25,7 +24,7 @@ from .planning import _plan_store
     tags=["planning", "update"],
     group="Plan Management",
     icon="pencil_square",
-    description="Update an existing plan by adding, removing, or modifying steps"
+    description="Modify existing plans: add/remove steps, update content, mark steps complete"
 )
 async def update_plan(
     plan_uuid: str,
@@ -35,16 +34,36 @@ async def update_plan(
     **kwargs  # Framework-injected context
 ) -> AsyncGenerator[Any, None]:
     """
-    Update an existing plan.
+    Update an existing plan with dynamic modifications.
+
+    This tool enables living plans that evolve during conversation. Use it when:
+    - New requirements emerge that need additional steps
+    - Step details need clarification or updating
+    - Steps become redundant or unnecessary
+    - Individual steps are completed and need marking
 
     Args:
-        plan_uuid: The UUID of the plan to update
-        operation: The type of update operation ("add_step", "update_step", "remove_step", "complete_step")
-        step_id: ID of the step to operate on (required for update_step, remove_step, complete_step)
-        step_content: New content for the step (required for add_step and update_step)
+        plan_uuid: The UUID of the plan to update (from original planning response)
+        operation: Operation type:
+            - "add_step": Add new step to plan
+            - "update_step": Modify existing step content
+            - "remove_step": Delete unnecessary step
+            - "complete_step": Mark step as finished
+        step_id: Target step ID (required for update_step, remove_step, complete_step)
+        step_content: New step content (required for add_step, update_step)
 
     Returns:
-        Updated plan information
+        Dict containing updated plan with all current steps and metadata
+
+    Examples:
+        # Add a new step for additional requirements
+        update_plan("uuid-123", "add_step", step_content="Verify data quality before processing")
+
+        # Update step with more specific details
+        update_plan("uuid-123", "update_step", step_id="step_2", step_content="Research API documentation and authentication requirements")
+
+        # Mark a step as completed
+        update_plan("uuid-123", "complete_step", step_id="step_1")
     """
 
     try:
@@ -54,14 +73,6 @@ async def update_plan(
             return
 
         plan = _plan_store[plan_uuid]
-
-        # Create PlanUpdate object for validation
-        update = PlanUpdate(
-            plan_uuid=plan_uuid,
-            operation=PlanOperation(operation),
-            step_id=step_id,
-            step_content=step_content
-        )
 
         # Perform the update operation
         if operation == PlanOperation.ADD_STEP.value:
@@ -80,7 +91,7 @@ async def update_plan(
             )
 
             plan.steps.append(new_step)
-            plan.update_progress()
+            plan.update_version()
             logger.debug(f"Added step {new_step_id} to plan {plan_uuid}")
 
         elif operation == PlanOperation.UPDATE_STEP.value:
@@ -101,7 +112,7 @@ async def update_plan(
                 yield {"error": f"Step {step_id} not found in plan"}
                 return
 
-            plan.update_progress()
+            plan.update_version()
             logger.debug(f"Updated step {step_id} in plan {plan_uuid}")
 
         elif operation == PlanOperation.REMOVE_STEP.value:
@@ -121,7 +132,7 @@ async def update_plan(
             for i, step in enumerate(plan.steps):
                 step.order = i
 
-            plan.update_progress()
+            plan.update_version()
             logger.debug(f"Removed step {step_id} from plan {plan_uuid}")
 
         elif operation == PlanOperation.COMPLETE_STEP.value:
@@ -142,7 +153,7 @@ async def update_plan(
                 yield {"error": f"Step {step_id} not found in plan"}
                 return
 
-            plan.update_progress()
+            plan.update_version()
             logger.debug(f"Completed step {step_id} in plan {plan_uuid}")
 
         else:
@@ -162,8 +173,7 @@ async def update_plan(
                 }
                 for step in plan.steps
             ],
-            "updated_at": plan.updated_at.isoformat(),
-            "operation_completed": operation
+            "updated_at": plan.updated_at.isoformat()
         }
 
         yield updated_plan_data

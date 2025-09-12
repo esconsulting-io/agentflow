@@ -12,7 +12,7 @@ from typing import Optional, List, Dict, Any, AsyncGenerator
 from config.settings import MASTER_AGENT_NAME
 
 from framework import tool
-from framework.models.agent_models import PlanningResult, Plan, PlanStep
+from framework.models.agent_models import PlanningResult, Plan, PlanStep, StepStatus
 from framework.utils.serialization import safe_json_loads
 from framework.logging.enhanced_logger import get_logger
 from framework.models.core_models import LLMParams
@@ -30,7 +30,6 @@ _plan_store: Dict[str, Plan] = {}
     tags=["planning", "capability"],
     group="Agent Capabilities",
     icon="queue_list",
-    description="Generate a structured plan for complex queries with step-by-step breakdown"
 )
 async def planning(
     query: str,
@@ -38,7 +37,14 @@ async def planning(
     agent_name: Optional[str] = None,
     **kwargs  # Framework-injected context
 ) -> AsyncGenerator[Any, None]:  # Keep Any since this streams strings and ends with PlanningResult
-    """Generate a structured plan for complex queries with detailed progress tracking."""
+    """
+    Generate a structured plan for complex queries with detailed progress tracking.
+
+    Creates living plans with unique UUIDs that can be modified using the update_plan tool.
+    Plans persist across conversation turns and can evolve as requirements change.
+
+    Returns plan with UUID for future reference and updates.
+    """
     
     # -----------------------------------------------------------------------------
     # Resolve target agent
@@ -89,7 +95,9 @@ async def planning(
             for plan in active_plans:
                 plan_context += f"Plan UUID: {plan.uuid}\n"
                 plan_context += f"Original Query: {plan.original_query}\n"
-                plan_context += f"Progress: {plan.calculate_progress():.1f}% complete\n"
+                completed_steps = sum(1 for step in plan.steps if step.status == StepStatus.COMPLETED)
+                progress = (completed_steps / len(plan.steps)) * 100.0 if plan.steps else 0.0
+                plan_context += f"Progress: {progress:.1f}% complete\n"
                 plan_context += "Current Steps:\n"
                 for step in plan.steps:
                     status_icon = "✅" if step.status.value == "completed" else "⏳" if step.status.value == "in_progress" else "⬜"
@@ -97,8 +105,8 @@ async def planning(
                 plan_context += "\n"
 
     # Get planning configuration
-    planning_config = agent.config.planning_config
-    llm_config = planning_config.llm_config if planning_config else agent.llm_config
+    planning_config = getattr(agent.config, 'planning_config', None)
+    llm_config = planning_config.llm_config.copy() if planning_config else agent.llm_config.copy()
 
     # Apply LLM config override from tool context if provided
     llm_config_override = kwargs.get('_context', {}).get('llm_config_override')

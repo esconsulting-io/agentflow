@@ -20,15 +20,15 @@ from config.settings import (
     DEFAULT_PLANNING_LLM_CONFIG,
     DEFAULT_REASONING_LLM_CONFIG,
     DEFAULT_REFLECTION_LLM_CONFIG,
+    DEFAULT_MAX_REFLECTION_ATTEMPTS,
+    DEFAULT_RETRIEVAL_LLM_CONFIG,
+)
 
+# Import chunking config for knowledge base configuration
+from ..knowledge.chunking import ChunkingConfig
 
-# === Plan Status Enums ===
-class PlanStatus(str, Enum):
-    """Enumeration of possible plan statuses."""
-    ACTIVE = "active"
-    COMPLETED = "completed"
-    CANCELLED = "cancelled"
-    ARCHIVED = "archived"
+# Import core models
+from .core_models import BaseAgentInfo
 
 
 class StepStatus(str, Enum):
@@ -36,8 +36,6 @@ class StepStatus(str, Enum):
     PENDING = "pending"
     IN_PROGRESS = "in_progress"
     COMPLETED = "completed"
-    CANCELLED = "cancelled"
-    BLOCKED = "blocked"
 
 
 class PlanOperation(str, Enum):
@@ -66,7 +64,6 @@ class PlanningConfig(BaseModel):
     """Configuration for planning capability."""
     llm_config: Dict[str, Any] = Field(default_factory=lambda: DEFAULT_PLANNING_LLM_CONFIG.copy())
     prompt_template: Optional[str] = None
-    max_thought_steps: Optional[int] = None
 
 
 class ReasoningConfig(BaseModel):
@@ -141,7 +138,7 @@ class KnowledgeConfig(BaseModel):
         base_config.chunk_overlap = self.chunk_overlap
         
         return base_config
- 
+
 
 class AgentConfig(BaseAgentInfo):
     """Configuration for an agent."""
@@ -225,22 +222,13 @@ class Plan(BaseModel):
     uuid: str
     version: int = 1
     steps: List[PlanStep] = Field(default_factory=list)
-    status: PlanStatus = PlanStatus.ACTIVE
     created_at: datetime = Field(default_factory=datetime.now)
     updated_at: datetime = Field(default_factory=datetime.now)
     conversation_id: Optional[str] = None
     original_query: Optional[str] = None
 
-    def calculate_progress(self) -> float:
-        """Calculate plan completion percentage."""
-        if not self.steps:
-            return 100.0 if self.status == PlanStatus.COMPLETED else 0.0
-
-        completed_steps = sum(1 for step in self.steps if step.status == StepStatus.COMPLETED)
-        return (completed_steps / len(self.steps)) * 100.0
-
-    def update_progress(self) -> None:
-        """Update the progress percentage and version."""
+    def update_version(self) -> None:
+        """Update the version and timestamp."""
         self.updated_at = datetime.now()
         self.version += 1
 
