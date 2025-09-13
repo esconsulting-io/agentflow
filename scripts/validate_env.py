@@ -67,6 +67,12 @@ def check_environment_variables() -> List[Tuple[str, bool, str]]:
         ("SALESFORCE_USERNAME", False),
         ("SALESFORCE_PASSWORD", False),
         ("SALESFORCE_SECURITY_TOKEN", False),
+        # Google Drive (optional)
+        ("GOOGLE_APPLICATION_CREDENTIALS", False),
+        ("GDRIVE_SERVICE_ACCOUNT_JSON", False),
+        ("GDRIVE_IMPERSONATE_USER", False),
+        ("GDRIVE_DEFAULT_DRIVE_ID", False),
+        ("GDRIVE_INCLUDE_ALL_DRIVES", False),
     ]
     
     results = []

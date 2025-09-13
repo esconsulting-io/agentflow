@@ -265,14 +265,7 @@ def process_deferred_registrations(services: Dict[str, Any], agent_registry, ski
     # === MODULE LOADING ===
     logger.info("Loading modules to trigger decorators...")
     load_modules("agents")
-    load_modules("tools") 
-    load_modules("tools.internal")
-    load_modules("tools.salesforce")
-    load_modules("tools.basic")
-    load_modules("tools.data")
-    load_modules("tools.research")
-    load_modules("tools.snowflake")
-    load_modules("tools.meetings")
+    load_modules("tools")
 
     # === GLOBAL TOOL REGISTRATION ===
     logger.info("Processing global tool registrations...")
@@ -353,11 +346,9 @@ async def initialize_app() -> Dict[str, Any]:
     core_config.llm_service = services["llm_service"]
     core_config.master_agent = services["master_agent"]
     
-    logger.debug("Loading 'agents', 'tools', and 'tools.internal' packages to trigger decorators...")
+    logger.debug("Loading 'agents' and 'tools' packages to trigger decorators...")
     load_modules("agents")
     load_modules("tools")
-    load_modules("tools.internal")
-    load_modules("tools.salesforce")
     
     logger.info("Application initialization complete.")
     return services

@@ -34,6 +34,12 @@ psycopg[binary]>=3.1  # For psql tooling if needed
 pgvector>=0.2.5  # PGVector client helpers (optional)
 langchain-openai>=0.1.0  # For SemanticChunker default embeddings if enabled
 
+# Google Drive API client
+google-api-python-client>=2.126.0
+google-auth>=2.29.0
+google-auth-httplib2>=0.2.0
+google-auth-oauthlib>=1.2.0  # For future end-user OAuth flows
+
 # Data analysis - minimal new dependencies
 duckdb>=0.10.0  # Fast analytical database for SQL queries
 pandas>=2.0.0  # Data manipulation and analysis
