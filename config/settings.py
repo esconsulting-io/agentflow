@@ -103,7 +103,7 @@ GLOBAL_KNOWLEDGE_BASES: List[Dict[str, Any]] = [
         "description": "Company playbook and procedures knowledge base",
         "source_type": "file",
         "source_paths": [
-            str(_AGENTFLOW_ROOT / "tests/fixtures/mock_playbook.txt"),
+            str(_AGENTFLOW_ROOT / "knowledge_bases/customer_success_playbook.txt"),
         ],
         "vector_db_type": "faiss",
         "collection_name": "playbook_collection",
@@ -127,7 +127,7 @@ GLOBAL_KNOWLEDGE_BASES: List[Dict[str, Any]] = [
         "description": "Comprehensive Mariana Tek product knowledge base for customer support and sales",
         "source_type": "file",
         "source_paths": [
-            str(_AGENTFLOW_ROOT / "tests/fixtures/product_guide.txt"),
+            str(_AGENTFLOW_ROOT / "knowledge_bases/mariana_tek_product_guide.txt"),
         ],
         "vector_db_type": "faiss",
         "collection_name": "mariana_tek_collection",
