@@ -6,13 +6,12 @@ Integrates with the existing file attachment system.
 """
 
 import os
-import json
-import tempfile
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List
 from pathlib import Path
 
 import duckdb
 import pandas as pd
+from config.settings import MASTER_AGENT_NAME
 
 from framework.decorators import tool
 from framework.attachments.ingestion import get_attachment_content
@@ -51,6 +50,7 @@ def get_duckdb_connection():
 
 
 @tool(
+    agent=MASTER_AGENT_NAME,
     name="load_data",
     description="Load uploaded files into DuckDB tables for SQL analysis. Supports CSV, JSON, XLSX files.",
     tags=["data", "duckdb", "loading"],
@@ -173,6 +173,7 @@ def load_data(
 
 
 @tool(
+    agent=MASTER_AGENT_NAME,
     name="list_tables",
     description="List all available tables in the DuckDB database with their schema information.",
     tags=["data", "duckdb", "schema"],

@@ -9,7 +9,7 @@ This module contains endpoints for managing agents, tools, and sub-agents:
 
 from __future__ import annotations
 
-from typing import List
+from typing import List, Optional, Dict
 from fastapi import APIRouter, HTTPException, Path
 
 from framework.models.agent_models import (
@@ -881,71 +881,30 @@ async def unregister_sub_agent(
         logger.error(f"Error unregistering sub-agent: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
-@router.get("/{agent_id}/subagents/{subagent_id}/tools")
+@router.get("/{agent_id}/subagents/{subagent_id}/tools", response_model=List[ToolInfo])
 async def get_subagent_tools(agent_id: str, subagent_id: str) -> List[ToolInfo]:
-    """Get tools available to a specific sub-agent.
+    """List only the tools directly registered to a specific sub-agent.
     
-    Sub-agents inherit all tools from their master agent plus any sub-agent specific tools.
-    This reflects the centralized tool architecture where most tools are registered to MasterAgent.
+    This excludes any tools registered to the master agent. Use this when you
+    need the sub-agent's own toolset.
     """
     try:
-        logger.debug(f"Getting sub-agent tools for agent_id={agent_id}, subagent_id={subagent_id}")
         agent = get_agent_by_id(agent_id)
-        logger.debug(f"Found agent: {agent.name}")
-        
-        # Find the sub-agent using ID
         sub_agent = agent.get_sub_agent_by_identifier(subagent_id)
-        logger.debug(f"Sub-agent found: {sub_agent is not None}")
-        
         if not sub_agent:
             raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
         
-        logger.debug(f"Sub-agent name: {sub_agent.name}")
-        
-        # Start with tools inherited from master agent (the centralized tool repository)
-        inherited_tools = []
-        inherited_tool_ids = set()
-        
-        if hasattr(agent, 'tool_manager') and agent.tool_manager:
-            try:
-                logger.debug(f"Getting inherited tools from master agent '{agent.name}'")
-                inherited_tools_api = agent.tool_manager.list_tools(format="api")
-                inherited_tools = [ToolInfo(**tool_dict) for tool_dict in inherited_tools_api]
-                inherited_tool_ids = {tool.id for tool in inherited_tools if hasattr(tool, 'id')}
-                logger.debug(f"Sub-agent inherits {len(inherited_tools)} tools from master agent")
-            except Exception as master_error:
-                logger.warning(f"Failed to get inherited tools from master agent: {master_error}")
-                inherited_tools = []
-        
-        # Add any sub-agent specific tools (avoiding duplicates)
-        subagent_specific_tools = []
+        tool_dicts = []
         if hasattr(sub_agent, 'tool_manager') and sub_agent.tool_manager:
-            try:
-                logger.debug(f"Getting sub-agent specific tools")
-                subagent_tools_api = sub_agent.tool_manager.list_tools(format="api")
-                for tool_dict in subagent_tools_api:
-                    tool = ToolInfo(**tool_dict)
-                    # Only add if not already inherited (avoid duplicates)
-                    if not hasattr(tool, 'id') or tool.id not in inherited_tool_ids:
-                        subagent_specific_tools.append(tool)
-                logger.debug(f"Sub-agent has {len(subagent_specific_tools)} specific tools")
-            except Exception as subagent_error:
-                logger.warning(f"Failed to get sub-agent specific tools: {subagent_error}")
-                subagent_specific_tools = []
-        
-        # Combine inherited tools + sub-agent specific tools
-        all_tools = inherited_tools + subagent_specific_tools
-        
-        logger.debug(f"Returning {len(all_tools)} total tools for sub-agent {subagent_id} "
-                    f"({len(inherited_tools)} inherited + {len(subagent_specific_tools)} specific)")
-        return all_tools
-        
+            tool_dicts = sub_agent.tool_manager.list_tools(format="api")
+        return [ToolInfo(**td) for td in tool_dicts]
     except HTTPException:
-        # Re-raise HTTPExceptions (like 404) without wrapping
         raise
     except Exception as e:
-        logger.error(f"Error getting sub-agent tools: {e}", exc_info=True)
+        logger.error(f"Error getting tools for sub-agent {subagent_id}: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
+
+# Note: The sub-agent tools endpoint returns only the sub-agent's registered tools.
 
 @router.post("/{agent_id}/subagents/{subagent_id}/tools")
 async def register_subagent_tool(

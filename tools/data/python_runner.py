@@ -10,12 +10,12 @@ Notes:
 
 from __future__ import annotations
 
-import os
 import uuid
 import shlex
 import subprocess
 from pathlib import Path
 from typing import Dict, Any, Optional
+from config.settings import MASTER_AGENT_NAME
 
 from framework.decorators import tool
 from framework.logging.enhanced_logger import get_logger
@@ -64,6 +64,7 @@ def _collect_artifacts(base_dir: str) -> Dict[str, Any]:
 
 
 @tool(
+    agent=MASTER_AGENT_NAME,
     name="python_runner",
     description="Run Python code in a subprocess scoped to a workspace directory. Supports reading/writing files.",
     tags=["data", "python", "runner", "workspace"],

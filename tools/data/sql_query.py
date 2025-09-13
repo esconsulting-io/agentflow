@@ -6,12 +6,11 @@ Returns smart summaries + file references to minimize token usage.
 """
 
 import time
-import json
 import uuid
 import os
 from pathlib import Path
 from typing import Dict, Any, Optional, Literal
-import duckdb
+from config.settings import MASTER_AGENT_NAME
 
 from framework.decorators import tool
 from framework.logging.enhanced_logger import get_logger
@@ -129,6 +128,7 @@ async def save_query_result(
 
 
 @tool(
+    agent=MASTER_AGENT_NAME,
     name="sql_query",
     icon="command_line",
     description="Execute SQL queries on loaded DuckDB tables. Returns summary + file UUID to minimize tokens. Use read_file(uuid) to get full results if needed.",
