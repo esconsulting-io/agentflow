@@ -812,6 +812,7 @@ def create_dynamic_sub_agent(request: SubAgentRegistrationRequest) -> SubAgent:
         name=request.name,
         description=request.description,
         icon=request.icon,
+        system_prompt=request.system_prompt,
         llm_config=request.llm_config,
         enable_retrieval=request.enable_retrieval,
         enable_planning=request.enable_planning,
