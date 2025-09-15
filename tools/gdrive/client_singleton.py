@@ -4,12 +4,16 @@ import asyncio
 import base64
 import io
 import json
+import logging
 import os
 from typing import Any, Dict, Optional
 
 from dotenv import load_dotenv
+from pathlib import Path
 
 from framework.base_client import BaseClientSingleton, client
+
+logger = logging.getLogger(__name__)
 
 
 def _load_service_account_credentials():
@@ -19,7 +23,16 @@ def _load_service_account_credentials():
     GDRIVE_SERVICE_ACCOUNT_JSON containing the JSON string.
     Optionally supports domain-wide delegation via GDRIVE_IMPERSONATE_USER.
     """
-    load_dotenv(override=True)
+    # Load .env from the agentflow package root to be robust against varying CWDs
+    # Only load from the explicit agentflow/.env if it exists; otherwise rely on process env
+    try:
+        agentflow_root = Path(__file__).resolve().parents[2]  # .../agentflow/tools/gdrive -> agentflow
+        env_path = agentflow_root / ".env"
+        if env_path.exists():
+            load_dotenv(dotenv_path=str(env_path), override=True)
+    except Exception:
+        # If path resolution fails, skip loading and rely on process environment
+        pass
 
     # Lazy import to avoid hard dependency if not used
     from google.oauth2 import service_account
@@ -191,8 +204,9 @@ class GDriveClient:
         """
         Export a Google Workspace document to a specified format.
 
-        Supported export_format values: 'pdf', 'docx', 'txt'.
+        Supported export_format values: 'pdf', 'docx', 'txt', 'csv'.
         - 'docx' and 'txt' are only supported for Google Docs.
+        - 'csv' is only supported for Google Sheets (first sheet).
         - 'pdf' is supported for Docs, Sheets, and Slides.
         """
         from googleapiclient.http import MediaIoBaseDownload
@@ -201,16 +215,17 @@ class GDriveClient:
             "pdf": "application/pdf",
             "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             "txt": "text/plain",
+            "csv": "text/csv",
         }
         export_format_l = (export_format or "").strip().lower()
         if export_format_l not in format_map:
-            raise ValueError("export_format must be one of: pdf, docx, txt")
+            raise ValueError("export_format must be one of: pdf, docx, txt, csv")
 
         # Inspect file mime to validate export compatibility
         meta = await asyncio.to_thread(
             lambda: self._service.files().get(
                 fileId=file_id,
-                fields="id,name,mimeType,size",
+                fields="id,name,mimeType,size,webViewLink",
                 supportsAllDrives=True,
             ).execute()
         )
@@ -222,6 +237,8 @@ class GDriveClient:
         # Validate export support
         if export_format_l in ("docx", "txt") and not is_docs:
             raise ValueError("docx/txt export is only supported for Google Docs")
+        if export_format_l == "csv" and not is_sheets:
+            raise ValueError("csv export is only supported for Google Sheets")
         if export_format_l == "pdf" and not (is_docs or is_sheets or is_slides):
             raise ValueError("pdf export is only supported for Google Docs/Sheets/Slides")
 
@@ -266,9 +283,12 @@ class GDriveClientSingleton(BaseClientSingleton[GDriveClient]):
 
     async def _initialize(self) -> None:
         try:
+            logger.info("Initializing GDrive client...")
             self._instance = GDriveClient()
             self._is_initialized = True
-        except Exception:
+            logger.info("GDrive client initialized successfully")
+        except Exception as e:
+            logger.error(f"Failed to initialize GDrive client: {e}", exc_info=True)
             self._instance = None
 
 

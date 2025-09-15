@@ -12,6 +12,7 @@ import sys
 import time
 import types
 import importlib.util as _importlib_util
+import warnings
 
 # Pre-stub heavy optional modules so core tests can run without extra deps
 # Provide a proper module with an 'open' attribute so patch('fitz.open') works
@@ -58,6 +59,30 @@ sys.modules['chromadb'] = _chromadb_pkg
 sys.modules['chromadb.utils'] = _chromadb_utils_pkg
 from typing import Dict, Any, List, Optional
 from unittest.mock import Mock
+
+# Suppress noisy DeprecationWarnings from SWIG types seen in CI
+warnings.filterwarnings(
+    "ignore",
+    message="builtin type SwigPyPacked has no __module__ attribute",
+    category=DeprecationWarning,
+)
+warnings.filterwarnings(
+    "ignore",
+    message="builtin type SwigPyObject has no __module__ attribute",
+    category=DeprecationWarning,
+)
+warnings.filterwarnings(
+    "ignore",
+    message="builtin type swigvarlink has no __module__ attribute",
+    category=DeprecationWarning,
+)
+
+# Suppress specific Pydantic UserWarning about field name 'schema'
+warnings.filterwarnings(
+    "ignore",
+    message=r"Field name \"schema\" in \"set_contextParameters\" shadows an attribute in parent \"BaseModel\"",
+    category=UserWarning,
+)
 
 # Add parent directory to path for imports
 current_dir = os.path.dirname(os.path.abspath(__file__))
@@ -332,6 +357,9 @@ def pytest_configure(config):
     config.addinivalue_line(
         "markers", "performance: marks tests as performance tests"
     )
+    # Register custom marks used in repo to avoid PytestUnknownMarkWarning
+    config.addinivalue_line("markers", "sub_agents: custom mark for sub-agent tests")
+    config.addinivalue_line("markers", "streaming: custom mark for streaming tests")
 
 
 def pytest_runtest_setup(item):

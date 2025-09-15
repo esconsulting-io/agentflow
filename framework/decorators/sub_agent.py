@@ -255,7 +255,8 @@ def create_sub_agent_schema(
         "enable_planning": (Optional[bool], Field(default=None, description="Enable a pre-execution planning phase for complex tasks.")),
         "enable_reasoning": (Optional[bool], Field(default=None, description="Enable a post-tool execution thinking phase.")),
         "enable_reflection": (Optional[bool], Field(default=None, description="Enable a post-response self-critique phase.")),
-        "enable_retrieval": (Optional[bool], Field(default=None, description="Enable retrieval (knowledge base auto-search) phase."))
+        "enable_retrieval": (Optional[bool], Field(default=None, description="Enable retrieval (knowledge base auto-search) phase.")),
+        "reset_conversation_history": (Optional[bool], Field(default=None, description="If True, clears this sub-agent's conversation history for this conversation before running."))
     }
     
     try:
@@ -288,6 +289,7 @@ def create_sub_agent_wrapper(sub_agent_class: Type, master_agent_name: str) -> C
         enable_reflection: Optional[bool] = None,
         parent_call_id: Optional[str] = None,
         message_id: Optional[str] = None,
+        reset_conversation_history: Optional[bool] = None,
         **kwargs
     ) -> AsyncGenerator[Any, None]:
         """
@@ -327,6 +329,7 @@ def create_sub_agent_wrapper(sub_agent_class: Type, master_agent_name: str) -> C
                 enable_reflection=enable_reflection,
                 parent_call_id=parent_call_id,
                 message_id=message_id,
+                reset_conversation_history=reset_conversation_history,
                 **kwargs  # Fixed: Pass through kwargs which includes verbose
             ):
                 yield event

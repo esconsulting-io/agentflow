@@ -19,19 +19,26 @@ def extract_client_ids(request: BaseModel) -> Tuple[str, str]:
     """
     Extract conversation and message IDs from a client request.
     
-    IMPORTANT: These IDs MUST be provided by the client to maintain conversation tracking.
-    Pydantic validation ensures these fields are present, but this function provides
-    a clean interface for ID extraction.
+    These IDs MUST be provided by the client to maintain proper conversation tracking.
+    Missing IDs indicate a client-side issue that should be addressed, not masked.
     
     Args:
         request: Pydantic model with conversation_id and message_id fields
         
     Returns:
         Tuple of (conversation_id, message_id)
+        
+    Raises:
+        ValueError: If required IDs are missing
     """
-    # Pydantic validation ensures these fields exist, but we use getattr for safety
-    conversation_id = getattr(request, 'conversation_id')
-    message_id = getattr(request, 'message_id')
+    conversation_id = getattr(request, 'conversation_id', None)
+    message_id = getattr(request, 'message_id', None)
+    
+    # Fail gracefully if IDs are missing - this indicates a client problem
+    if not conversation_id:
+        raise ValueError("conversation_id is required but was not provided by client")
+    if not message_id:
+        raise ValueError("message_id is required but was not provided by client")
     
     return conversation_id, message_id
 

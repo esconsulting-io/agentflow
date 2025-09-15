@@ -202,6 +202,13 @@ class SubAgent(Agent):
                         default=None,
                         description="Enable retrieval (knowledge base auto-search) phase."
                     )
+                ),
+                "reset_conversation_history": (
+                    Optional[bool],
+                    Field(
+                        default=None,
+                        description="If True, clears this sub-agent's conversation history for this conversation before running."
+                    )
                 )
             }
             
@@ -285,6 +292,7 @@ class SubAgent(Agent):
                              parent_call_id: Optional[str] = None,
                              message_id: Optional[str] = None,
                              conversation_history: Optional[List[Dict[str, Any]]] = None,
+                             reset_conversation_history: Optional[bool] = None,
                              **kwargs) -> AsyncIterator[Event]:
         """
         Execute the sub-agent as a tool and yield events.
@@ -316,16 +324,15 @@ class SubAgent(Agent):
         request = message
         if additional_context.strip():
             request = f"{message}\n\n{additional_context}"
-        
-        # Run sub-agent with override parameters passed directly to run()
-        # This is much cleaner and thread-safe compared to temporary setattr()
+
+        # Run sub-agent with conversation history - store operations handled in _do()
         async for event in self.run(
             input=request,
             call_id=call_id,
             parent_call_id=parent_call_id,
             root_call_id=kwargs.get('root_call_id', call_id),
             stream=True,
-            verbose=kwargs.get('verbose', False),  # Fixed: Default to False to respect parent's verbose setting
+            verbose=kwargs.get('verbose', False),
             conversation_id=conversation_id,
             message_id=message_id,
             conversation_history=conversation_history,
@@ -336,7 +343,9 @@ class SubAgent(Agent):
             enable_reflection=enable_reflection,
             # Pass LLM overrides as well
             model_override=model,
-            temperature_override=temperature
+            temperature_override=temperature,
+            # Pass reset flag to _do method
+            reset_conversation_history=reset_conversation_history
         ):
             yield event
     
@@ -367,11 +376,14 @@ class SubAgent(Agent):
     
     async def _do(self, input: str, context: ExecutionContext, **kwargs) -> AsyncIterator[Event]:
         """
-        Override Agent's _do method to handle JSON input arguments.
+        Override Agent's _do method to handle JSON input arguments and conversation store management.
         
         Sub-agents can receive either:
         1. JSON string (when called as tools) - parse to extract message and context
         2. Plain string (when called directly) - use as message directly
+        
+        This method also handles loading/storing conversation history from the ConversationStore
+        for persistent memory across sub-agent calls within the same conversation.
         
         Args:
             input: Either JSON string with tool arguments or plain message string
@@ -381,6 +393,34 @@ class SubAgent(Agent):
         Yields:
             Events from sub-agent execution
         """
+        # Handle conversation store operations (load history, apply memory management)
+        reset_requested = kwargs.pop('reset_conversation_history', None)
+        
+        try:
+            from ..services import ServiceRegistry
+            from ..services.conversation_store import build_thread_key, ConversationStore
+            thread_key = build_thread_key(context.conversation_id, self.identifier)
+            if thread_key:
+                store: ConversationStore = ServiceRegistry.get('conversation_store', ConversationStore)
+                if reset_requested:
+                    store.reset_thread(thread_key)
+                prior_messages = store.load_messages(thread_key)
+                if prior_messages:
+                    context.conversation_history = prior_messages
+                    
+                    # Apply memory management BEFORE execution (like main agent's _do start)
+                    from .conversation_memory import ConversationMemoryManager, MemoryConfig
+                    memory_config = MemoryConfig(
+                        max_total_messages=self.config.max_conversation_messages,
+                        target_messages=self.config.target_conversation_messages,
+                        preserve_recent_turns=self.config.preserve_recent_turns
+                    )
+                    memory_manager = ConversationMemoryManager(memory_config)
+                    context.conversation_history = memory_manager.manage_conversation_history(context.conversation_history)
+        except Exception:
+            # If store not available, proceed with original history
+            pass
+        
         # Try to parse input as JSON (tool call format)
         message = input
         additional_context = ""
@@ -404,6 +444,23 @@ class SubAgent(Agent):
         # Call parent _do method with the processed message
         async for event in super()._do(message, context, **kwargs):
             yield event
+            
+        # After execution completes, save the updated conversation history to store
+        try:
+            from ..services import ServiceRegistry
+            from ..services.conversation_store import build_thread_key, ConversationStore
+            thread_key = build_thread_key(context.conversation_id, self.identifier)
+            if thread_key:
+                store: ConversationStore = ServiceRegistry.get('conversation_store', ConversationStore)
+                # Store the complete updated conversation history (same as main agent approach)
+                # The context.conversation_history has been updated by reference during execution
+                store.store_messages(thread_key, context.conversation_history)
+                
+                # Apply memory management (implementation handles config internally)
+                store.apply_memory_management(thread_key)
+        except Exception:
+            # Store failures must not impact execution
+            pass
 
     def to_dict(self) -> Dict[str, Any]:
         """

@@ -486,6 +486,7 @@ class Agent(Executable):
                 verbose: bool = True,
                 conversation_id: Optional[str] = None,
                 message_id: Optional[str] = None,
+                reset_conversation_history: Optional[bool] = None,
                 **kwargs
             ):
                 """Wrapper to call sub-agent as a tool and stream all nested events."""
@@ -501,6 +502,7 @@ class Agent(Executable):
                     verbose=verbose,
                     conversation_id=conversation_id,
                     message_id=message_id,
+                    reset_conversation_history=reset_conversation_history,
                     **kwargs
                 ):
                     # Yield each event for frontend observability

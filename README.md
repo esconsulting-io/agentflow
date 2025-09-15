@@ -336,7 +336,7 @@ curl -X POST http://localhost:8000/cancel/all
 5. **Run the backend server:**
    ```bash
    cd agentflow
-   python3 -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+   python3 -m uvicorn main:app --host 0.0.0.0 --port 8000 --reload
    ```
 
 **Backend runs on** `http://localhost:8000`
@@ -659,7 +659,7 @@ tracker = CallTracker()
 1. **Set production environment variables**
 2. **Use production-grade ASGI server:**
    ```bash
-   gunicorn app.main:app -w 4 -k uvicorn.workers.UvicornWorker
+   gunicorn main:app -w 4 -k uvicorn.workers.UvicornWorker
    ```
 3. **Build frontend for production:**
    ```bash
@@ -678,7 +678,7 @@ COPY requirements.txt .
 RUN pip install -r requirements.txt
 
 COPY . .
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
 ```
 
 ## 📖 **Documentation**
