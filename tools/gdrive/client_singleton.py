@@ -101,7 +101,10 @@ class GDriveClient:
     # ---------- Ops ----------
     async def list_files(self, q: Optional[str] = None, page_size: int = 50, drive_id: Optional[str] = None) -> Dict[str, Any]:
         def _do() -> Dict[str, Any]:
-            params: Dict[str, Any] = {"pageSize": page_size, "fields": "files(id,name,mimeType,parents,modifiedTime,size),nextPageToken"}
+            params: Dict[str, Any] = {
+                "pageSize": page_size,
+                "fields": "files(id,name,mimeType,parents,modifiedTime,size,webViewLink,webContentLink),nextPageToken",
+            }
             if q:
                 params["q"] = q
             params.update(self._drive_flags(drive_id))
@@ -137,7 +140,7 @@ class GDriveClient:
             return self._service.files().create(
                 body=body,
                 media_body=media,
-                fields="id,name,mimeType,parents",
+                fields="id,name,mimeType,parents,webViewLink,webContentLink",
                 supportsAllDrives=True,
             ).execute()
 
@@ -152,7 +155,7 @@ class GDriveClient:
     ) -> Dict[str, Any]:
         from googleapiclient.http import MediaIoBaseDownload
 
-        meta = await asyncio.to_thread(lambda: self._service.files().get(fileId=file_id, fields="id,name,size,mimeType", supportsAllDrives=True).execute())
+        meta = await asyncio.to_thread(lambda: self._service.files().get(fileId=file_id, fields="id,name,size,mimeType,webViewLink,webContentLink", supportsAllDrives=True).execute())
 
         def _download_to_bytes() -> bytes:
             buf = io.BytesIO()
