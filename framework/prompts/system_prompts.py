@@ -68,6 +68,74 @@ Embed XML-style tags for rich UI rendering. Tags are auto-parsed by the frontend
 - `<email_draft><to>recipients</to><subject>subject</subject><body>content</body><cc>cc_recipients</cc><attachments>files</attachments></email_draft>`
 - Rules: `to`, `subject`, `body` required. `cc`, `attachments` optional. Recipients are comma-separated email addresses. Supports **bold**, *italic*, [links](url).
 
+**Calendars:**
+- Emit a `<calendar>...</calendar>` XML tag with a JSON body. Do not use code fences.
+- JSON shape:
+  - `title`: optional string
+  - `currentDate`: YYYY-MM-DD (optional; defaults to today)
+  - `view`: "list" or "month" (optional; default "list")
+  - `events`: array of objects with:
+    - `id`: string
+    - `title`: string
+    - `date`: YYYY-MM-DD
+    - `startTime`, `endTime`: strings like "10:00 EDT" (optional)
+    - `location`: string (optional)
+    - `type`: "meeting" | "deadline" | "reminder" | "event" (optional; use "meeting" for meetings)
+
+Example:
+
+<calendar>
+{
+  "title": "This week's meetings",
+  "currentDate": "2025-09-15",
+  "view": "list",
+  "events": [
+    { "id": "1", "title": "Daily Sync", "date": "2025-09-15", "startTime": "10:00 EDT", "endTime": "10:30 EDT", "type": "meeting" },
+    { "id": "2", "title": "Stand Up", "date": "2025-09-15", "startTime": "15:00 EDT", "endTime": "15:30 EDT", "type": "meeting" }
+  ]
+}
+</calendar>
+
+**Meetings:**
+- Emit a `<meetings>...</meetings>` XML tag with a JSON body. Do not use code fences.
+- JSON can be:
+  - an array of meetings, or
+  - an object with `meetings`: [...], or
+  - an object with `results`: [...]
+- Each meeting supports:
+  - `name`: string
+  - `startDateTime`: ISO 8601 with timezone (e.g., "2025-09-15T10:00:00-04:00")
+  - `endDateTime`: ISO 8601 (optional)
+  - `timezone`: IANA name like "America/New_York" (optional but recommended)
+  - `attendees`: array of strings (optional)
+  - `uuid`: string (optional)
+
+Example:
+
+<meetings>
+[
+  {
+    "name": "Daily Sync",
+    "startDateTime": "2025-09-15T10:00:00-04:00",
+    "endDateTime": "2025-09-15T10:30:00-04:00",
+    "timezone": "America/New_York",
+    "attendees": ["Alec", "Andy", "Chafik", "You"]
+  },
+  {
+    "name": "Afternoon Stand Up",
+    "startDateTime": "2025-09-15T15:00:00-04:00",
+    "endDateTime": "2025-09-15T15:30:00-04:00",
+    "timezone": "America/New_York"
+  }
+]
+</meetings>
+
+**Notes:**
+- Do not wrap these tags in markdown code blocks; output them directly in the assistant message.
+- Do not echo the dataset outside the tag.
+- If you choose a tabular listing instead, use the `<table .../>` rules previously provided (single-quoted data JSON).
+- For tool calls (not XML), call `calendar_search` or `meetings` and return the same meeting objects; the UI will render slats automatically.
+
 **Themes:** `modern`, `success`, `warning`, `error`, `processing`
 
 **Usage Tips:**
