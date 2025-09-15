@@ -129,6 +129,7 @@ class ToolCallRequest(BaseModel):
 class SubAgentCallRequest(BaseAgentRequest):
     """Request model for calling sub-agents directly."""
     additional_context: str = ""
+    reset_conversation_history: Optional[bool] = None
     # Note: Inherits all common fields from BaseAgentRequest including stream/verbose
     # Only overrides max_reflection_attempts since sub-agents don't support max_turns
     max_turns: Optional[int] = None  # Not used for sub-agents

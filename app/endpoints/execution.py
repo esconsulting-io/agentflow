@@ -664,6 +664,9 @@ async def run_sub_agent_directly(
         # Add additional context if provided
         if request.additional_context:
             kwargs['additional_context'] = request.additional_context
+        # Forward reset flag if provided
+        if getattr(request, 'reset_conversation_history', None) is not None:
+            kwargs['reset_conversation_history'] = request.reset_conversation_history
         
         # Extract capability overrides and apply them temporarily
         capability_overrides = build_capability_overrides(request)

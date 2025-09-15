@@ -15,6 +15,7 @@ os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 from framework.llm.llm_service import OpenAICompletionService
 from framework.services import ServiceRegistry
 from framework.models.enums import ExecutionType
+from framework.services.in_memory_conversation_store import InMemoryConversationStore
 
 from agents.master_agent import MasterAgent
 
@@ -36,6 +37,13 @@ async def create_services() -> Dict[str, Any]:
     else:
         await _create_openai_service()
     
+    # Register in-memory ConversationStore (swappable for DB later)
+    try:
+        ServiceRegistry.register('conversation_store', InMemoryConversationStore())
+        logger.info("ConversationStore (in-memory) registered in ServiceRegistry.")
+    except Exception as e:
+        logger.warning(f"Failed to register ConversationStore: {e}")
+
     # Initialize S3 service if credentials are available
     try:
         from framework.services.s3_service import get_s3_service
