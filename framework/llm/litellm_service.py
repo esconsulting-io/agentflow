@@ -671,6 +671,7 @@ class LiteLLMService:
             if provider_prefix == "openai":
                 # OpenAI reasoning_effort mapping
                 effort_mapping = {
+                    "minimal": "minimal",
                     "low": "low",
                     "medium": "medium",
                     "high": "high"
@@ -688,6 +689,7 @@ class LiteLLMService:
                 # Anthropic thinking mapping - requires budget_tokens
                 if reasoning_budget_tokens:
                     budget_mapping = {
+                        "minimal": max(1024, reasoning_budget_tokens // 4),
                         "low": max(2048, reasoning_budget_tokens // 2),
                         "medium": reasoning_budget_tokens,
                         "high": max(reasoning_budget_tokens, reasoning_budget_tokens * 2)
@@ -697,6 +699,7 @@ class LiteLLMService:
                 else:
                     # Default budget if not specified
                     budget_mapping = {
+                        "minimal": 1024,
                         "low": 2048,
                         "medium": 4096,
                         "high": 8192
@@ -709,6 +712,7 @@ class LiteLLMService:
                 if model_base.startswith("grok") and not model_base.startswith("grok-4"):
                     # Map to XAI's reasoning_effort parameter for compatible models
                     xai_effort_mapping = {
+                        "minimal": "minimal",
                         "low": "low",
                         "medium": "medium",
                         "high": "high"
@@ -727,6 +731,7 @@ class LiteLLMService:
 
                     # Base mapping - will be adjusted per model
                     base_budget_mapping = {
+                        "minimal": 512,
                         "low": 1024,    # Minimal thinking budget
                         "medium": 4096, # Balanced thinking budget
                         "high": 8192    # High thinking budget for detailed reasoning

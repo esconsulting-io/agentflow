@@ -15,7 +15,7 @@ DEFAULT_AGENT_MAX_TOKENS = 4096  # Safe default that works with most models
 # ============ CHAT REASONING DEFAULTS ============
 # Backend defaults for reasoning-related chat parameters
 DEFAULT_CHAT_INCLUDE_REASONING: bool = False
-DEFAULT_CHAT_REASONING_EFFORT: Optional[str] = "medium"  # Standardized effort levels: "low" | "medium" | "high"
+DEFAULT_CHAT_REASONING_EFFORT: Optional[str] = "low"  # Standardized effort levels: "minimal" | "low" | "medium" | "high"
 DEFAULT_CHAT_REASONING_BUDGET_TOKENS: Optional[int] = 4096  # Default thinking budget for Anthropic
 
 # ============ TIMEOUT AND RETRY CONFIGURATIONS ============
