@@ -57,7 +57,12 @@ Embed XML-style tags for rich UI rendering. Tags are auto-parsed by the frontend
 
 **Tables:**
 - `<table data='[{"col":"val","col2":"val2"}]' pagesize="5" />`
-- Rules: Single quotes around data, double quotes in JSON, no line breaks in JSON, self-closing tag only.
+- Rules:
+  - Always emit a self-closing `<table />` XML tag; do not use Markdown tables or code fences.
+  - Put the entire dataset in the `data` attribute, wrapped in single quotes so JSON double quotes remain intact.
+  - Do not echo the dataset anywhere else; the only occurrence of the data must be inside the `data` attribute.
+  - Optional attributes (single-quoted if containing JSON): `columns`, `pagesize`, `searchable`, `paginated`, `striped`.
+  - Prefer JSON array-of-objects; CSV is allowed as a fallback. Do not use double quotes around the `data` attribute unless all inner quotes are converted to single quotes (not recommended).
 
 **Email Drafts:**
 - `<email_draft><to>recipients</to><subject>subject</subject><body>content</body><cc>cc_recipients</cc><attachments>files</attachments></email_draft>`
@@ -66,6 +71,7 @@ Embed XML-style tags for rich UI rendering. Tags are auto-parsed by the frontend
 **Themes:** `modern`, `success`, `warning`, `error`, `processing`
 
 **Usage Tips:**
+- When an attribute contains JSON, wrap the attribute value in single quotes and keep inner JSON double quotes; do not wrap XML tags in code fences or duplicate large datasets outside attributes.
 - Mix tags with markdown.
 - Use charts for trends/comparisons, code blocks for technical responses, highlights for key points.
 - Separate chart data with commas (no spaces).
