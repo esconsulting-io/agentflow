@@ -11,7 +11,7 @@ This module provides simple, robust validation:
 import inspect
 import json
 from typing import Any, Dict, List, Optional, Type, get_type_hints
-from pydantic import BaseModel, Field, ValidationError, create_model
+from pydantic import BaseModel, Field, ValidationError, create_model, ConfigDict
 
 from framework.logging.enhanced_logger import get_logger
 from config.error_handling import ToolValidationError
@@ -59,22 +59,43 @@ def create_model_from_signature(
             
             # Create field with description
             description = param_descriptions.get(param_name, f"Parameter {param_name}")
-            
+
+            # Handle schema field name conflict with BaseModel.schema attribute
+            field_name = param_name
+            if param_name == "schema":
+                # Use alias to avoid conflict with BaseModel.schema
+                field_name = "schema_param"
+                field_kwargs = {"alias": "schema"}
+            else:
+                field_kwargs = {}
+
             if param.default == param.empty:
                 # Required parameter
-                fields[param_name] = (param_type, Field(description=description))
+                fields[field_name] = (param_type, Field(description=description, **field_kwargs))
             else:
                 # Optional parameter with default
-                fields[param_name] = (param_type, Field(default=param.default, description=description))
+                fields[field_name] = (param_type, Field(default=param.default, description=description, **field_kwargs))
         
         # If no fields, return None
         if not fields:
             return None
         
-        # Create model class
+        # Create model class with configuration to handle field aliases
         model_name = f"{func_name}Parameters"
-        model_class = create_model(model_name, **fields)
-        
+
+        # Check if any fields have aliases (like schema -> schema_param)
+        has_aliases = any(
+            isinstance(field_def[1], Field) and field_def[1].alias
+            for field_def in fields.values()
+        )
+
+        if has_aliases:
+            # Configure model to allow population by field name for aliases
+            model_config = ConfigDict(populate_by_name=True)
+            model_class = create_model(model_name, __config__=model_config, **fields)
+        else:
+            model_class = create_model(model_name, **fields)
+
         return model_class
         
     except Exception as e:

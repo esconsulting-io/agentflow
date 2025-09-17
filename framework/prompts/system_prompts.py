@@ -57,6 +57,10 @@ Embed XML-style tags for rich UI rendering. Tags are auto-parsed by the frontend
 
 **Tables:**
 - `<table data='[{"col":"val","col2":"val2"}]' pagesize="5" />`
+- Optional explicit columns typing and labels via `columns` attribute:
+  - `columns='[{"key":"name","label":"Name"},{"key":"url","label":"Link","type":"link"},{"key":"size","label":"Size","type":"bytes"},{"key":"price","label":"Price","type":"currency","formatOptions":{"currency":"USD"}},{"key":"modified","label":"Modified","type":"datetime","formatOptions":{"dateStyle":"medium","timeStyle":"short"}}]'`
+- Supported types: `text, boolean, integer, number, float, percent, currency, bytes, date, datetime, time, link, email`
+- Link/email values can be strings or objects with labels: `{ "url": "https://...", "label": "Open" }`, `{ "email": "a@b.com", "label": "Owner" }`
 - Rules:
   - Always emit a self-closing `<table />` XML tag; do not use Markdown tables or code fences.
   - Put the entire dataset in the `data` attribute, wrapped in single quotes so JSON double quotes remain intact.
