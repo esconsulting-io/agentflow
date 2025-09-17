@@ -113,6 +113,7 @@ class PromptBuilder:
             "error_handling": ("Error Handling", PromptBlockCategory.CAPABILITIES, ERROR_HANDLING),
             
             # Context blocks (dynamic)
+            "datetime": ("Datetime", PromptBlockCategory.CONTEXT, None),
             "salesforce_mappings": ("Salesforce Mappings", PromptBlockCategory.CONTEXT, None),
             "salesforce_user_summary": ("Salesforce User Summary", PromptBlockCategory.CONTEXT, None),
             "salesforce_fiscal_quarters": ("Salesforce Fiscal Quarters", PromptBlockCategory.CONTEXT, None),
@@ -126,6 +127,8 @@ class PromptBuilder:
                 if content is None:
                     # Dynamic generator-backed block
                     generator_name = None
+                    if block_id == "datetime":
+                        generator_name = "get_datetime_context"
                     if block_id == "salesforce_mappings":
                         generator_name = "get_salesforce_mappings_context"
                     elif block_id == "salesforce_user_summary":

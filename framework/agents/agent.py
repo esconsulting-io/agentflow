@@ -962,7 +962,8 @@ class Agent(Executable):
                    messages: List[Dict[str, Any]], 
                    context: ExecutionContext,
                    model_override: Optional[str] = None,
-                   temperature_override: Optional[float] = None) -> AsyncIterator[Event]:
+                   temperature_override: Optional[float] = None,
+                   effective_capabilities: Optional[Dict[str, bool]] = None) -> AsyncIterator[Event]:
         """
         Have a conversation with the LLM and stream the response.
         
@@ -977,6 +978,24 @@ class Agent(Executable):
         """
         # Get tools if available
         tools = self.get_tool_definitions()
+        # Filter out capability tools that are disabled for this execution
+        try:
+            if tools and isinstance(effective_capabilities, dict):
+                from ..registry import global_tool_registry
+                def is_capability_tool(defn: Dict[str, Any]) -> bool:
+                    return (
+                        isinstance(defn, dict)
+                        and defn.get('type') == 'function'
+                        and isinstance(defn.get('function'), dict)
+                        and global_tool_registry.is_capability_tool(defn['function'].get('name'))
+                    )
+                def is_enabled(defn: Dict[str, Any]) -> bool:
+                    func_name = defn['function']['name']
+                    return bool(effective_capabilities.get(func_name, False))
+                tools = [t for t in tools if not is_capability_tool(t) or is_enabled(t)]
+        except Exception:
+            # If filtering fails for any reason, proceed with original tools list
+            pass
         
         # Add system prompt if not already present
         if not messages or messages[0].get("role") != MessageRole.SYSTEM:
@@ -1908,7 +1927,8 @@ class Agent(Executable):
                 messages=context.conversation_history.copy(),
                 context=context,
                 model_override=model_override,
-                temperature_override=temperature_override
+                temperature_override=temperature_override,
+                effective_capabilities=effective_capabilities
             ):
                 if event.type == EventType.DELTA:
                     # Check if it's the final response with tool calls

@@ -6,9 +6,12 @@ to support the frontend's drag-and-drop prompt building interface.
 """
 
 from typing import List, Dict, Any, Optional
+from framework.logging.enhanced_logger import get_logger
 from .builder.prompt_builder import PromptBuilder
 from .builder.registry import get_agent_default_blocks
-from .models.builder_models import PromptBlockMetadata, PromptAssemblyResult
+from .models.builder_models import PromptBlockMetadata
+
+logger = get_logger()
 
 
 def list_prompt_blocks(agent_name: Optional[str] = None) -> List[PromptBlockMetadata]:
@@ -101,9 +104,36 @@ def build_prompt_preview(
     tool_manager = None
     if include_tools and agent_instance:
         try:
-            tool_manager = agent_instance.tool_manager
+            base_tool_manager = agent_instance.tool_manager
+            # Wrap with filtered tool manager so prompt only lists callable tools per agent config
+            class _FilteredToolManagerForPrompt:
+                def __init__(self, base_tm, agent_ref):
+                    self._base = base_tm
+                    self._agent = agent_ref
+                def list_tools(self, format: str = "openai"):
+                    try:
+                        tools = self._base.list_tools(format="openai")
+                        from ..registry import global_tool_registry
+                        filtered = []
+                        for t in tools or []:
+                            try:
+                                if isinstance(t, dict) and t.get("type") == "function":
+                                    fn = t.get("function", {}) if isinstance(t.get("function"), dict) else {}
+                                    name = fn.get("name")
+                                    if name and global_tool_registry.is_capability_tool(name):
+                                        # Include only if enabled by agent config
+                                        if getattr(self._agent.config, f"enable_{name}", False):
+                                            filtered.append(t)
+                                        continue
+                                filtered.append(t)
+                            except Exception:
+                                filtered.append(t)
+                        return filtered
+                    except Exception:
+                        return self._base.list_tools(format="openai")
+            tool_manager = _FilteredToolManagerForPrompt(base_tool_manager, agent_instance)
         except Exception as e:
-            logger.warning(f"Failed to get tool manager from agent: {e}")
+            logger.warning(f"Failed to prepare filtered tool manager for prompt: {e}")
     
     # Build preview with tool manager if available
     result = builder.build(tool_manager=tool_manager)

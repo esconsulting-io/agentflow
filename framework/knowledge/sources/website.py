@@ -1,8 +1,6 @@
 import asyncio
 import aiohttp
-import uuid
 import logging
-import time
 import random
 from typing import List, AsyncGenerator, Optional, Dict, Set, Tuple
 from urllib.parse import urljoin, urlparse
@@ -15,8 +13,7 @@ logger = logging.getLogger(__name__)
 
 class WebsiteKnowledgeSource(BaseKnowledgeSource):
     """
-    A knowledge source that intelligently crawls and scrapes websites,
-    similar to Cursor's website scraping functionality.
+    A knowledge source that intelligently crawls and scrapes websites
 
     Features:
     - Intelligent crawling with depth limits

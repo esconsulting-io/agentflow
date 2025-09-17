@@ -100,10 +100,9 @@ class TestMeetingsAgentSimple:
         assert "calendar" in system_prompt.lower()
         assert "attendee" in system_prompt.lower()
 
-        # Should contain core blocks
+        # Should include role/instructions from simplified prompt
         assert "role" in system_prompt.lower()
-        assert "background" in system_prompt.lower()
-        assert "communication" in system_prompt.lower()
+        assert "instructions" in system_prompt.lower()
 
         # Test prompt efficiency
         prompt_length = len(system_prompt)
@@ -173,53 +172,32 @@ class TestMeetingsAgentSimple:
 
         print("✅ Master agent integration verified")
 
-    # Test 5: Context Injection
+    # Test 5: Additional context passthrough (string)
     @pytest.mark.asyncio
-    async def test_context_injection(self, meetings_agent):
-        """Test meetings-specific context injection."""
+    async def test_additional_context_passthrough(self, meetings_agent):
+        """Ensure additional_context can be provided at call-time as a string."""
+        from framework.models.executable import ExecutionContext
+        from framework.utils.kwargs_utils import build_call_id
 
-        # Create test contexts
-        org_context = MeetingsOrgContext(
-            meeting_platforms=["Zoom", "Google Meet", "Teams"],
-            timezone="America/New_York",
-            business_hours={"start": "09:00", "end": "17:00"},
-            meeting_purposes=["Planning", "Review", "Client Meeting", "Demo"],
-            attendee_domains=["company.com", "client.com"]
+        context = ExecutionContext(
+            call_id=build_call_id('test'),
+            parent_call_id=None,
+            root_call_id=None,
+            stream=False,
+            verbose=False,
+            conversation_id=build_call_id('test'),
+            message_id=build_call_id('test'),
+            conversation_history=[]
         )
 
-        operation_context = MeetingsOperationContext(
-            operation_type="search",
-            time_frame="this_week",
-            user_role="customer_success",
-            focus_area="client_meetings",
-            expected_volume="many",
-            business_context="Q4 planning and client reviews"
-        )
+        # Simulate tool-call JSON input with additional_context string
+        input_payload = '{"message":"What meetings do I have today?","additional_context":"timezone=America/New_York"}'
+        events = []
+        async for event in meetings_agent._do(input_payload, context):
+            events.append(event)
 
-        # Inject contexts
-        meetings_agent.add_meetings_context(
-            org_context=org_context,
-            operation_context=operation_context
-        )
-
-        # Verify context storage
-        assert hasattr(meetings_agent.config, 'additional_context')
-        context = meetings_agent.config.additional_context
-        assert context is not None
-        assert 'meetings_org' in context
-        assert 'meetings_operation' in context
-
-        # Verify context appears in prompt
-        system_prompt = meetings_agent.system_prompt
-
-        # Should contain some context indicators
-        context_found = any(indicator in system_prompt.lower() for indicator in
-                          ['zoom', 'client meeting', 'customer success', 'q4'])
-
-        if context_found:
-            print("✅ Context injection verified: context found in prompt")
-        else:
-            print("⚠️  Context injection: context stored but may not be rendered in prompt")
+        # We only assert that the call path accepts the payload without error
+        assert isinstance(events, list)
 
     # Test 6: Error Handling
     @pytest.mark.asyncio

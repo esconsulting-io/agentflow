@@ -401,7 +401,17 @@ class SubAgent(Agent):
             from ..services.conversation_store import build_thread_key, ConversationStore
             thread_key = build_thread_key(context.conversation_id, self.identifier)
             if thread_key:
-                store: ConversationStore = ServiceRegistry.get('conversation_store', ConversationStore)
+                # Ensure a ConversationStore is available; auto-provision in-memory store if missing
+                try:
+                    store: ConversationStore = ServiceRegistry.get('conversation_store', ConversationStore)
+                except Exception:
+                    # Lazy register an in-memory store to guarantee sub-agent memory works without full startup
+                    try:
+                        from ..services.in_memory_conversation_store import InMemoryConversationStore
+                        ServiceRegistry.register('conversation_store', InMemoryConversationStore())
+                        store = ServiceRegistry.get('conversation_store', ConversationStore)
+                    except Exception:
+                        store = None  # Proceed without store if even fallback fails
                 if reset_requested:
                     store.reset_thread(thread_key)
                 prior_messages = store.load_messages(thread_key)
@@ -451,7 +461,16 @@ class SubAgent(Agent):
             from ..services.conversation_store import build_thread_key, ConversationStore
             thread_key = build_thread_key(context.conversation_id, self.identifier)
             if thread_key:
-                store: ConversationStore = ServiceRegistry.get('conversation_store', ConversationStore)
+                # Ensure a ConversationStore is available; auto-provision in-memory store if missing
+                try:
+                    store: ConversationStore = ServiceRegistry.get('conversation_store', ConversationStore)
+                except Exception:
+                    try:
+                        from ..services.in_memory_conversation_store import InMemoryConversationStore
+                        ServiceRegistry.register('conversation_store', InMemoryConversationStore())
+                        store = ServiceRegistry.get('conversation_store', ConversationStore)
+                    except Exception:
+                        store = None
                 # Store the complete updated conversation history (same as main agent approach)
                 # The context.conversation_history has been updated by reference during execution
                 store.store_messages(thread_key, context.conversation_history)

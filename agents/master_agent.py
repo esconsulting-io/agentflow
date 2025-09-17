@@ -11,6 +11,7 @@ logger = get_logger()
     enable_planning=False,
     enable_reasoning=False,
     enable_reflection=False,
+    enable_retrieval=False,
     icon="command-line",
     # knowledge_bases=[
     #     {
