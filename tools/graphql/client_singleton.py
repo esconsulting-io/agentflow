@@ -138,14 +138,32 @@ class GraphQLClient:
                 error_body: Any = response.json()
             except Exception:
                 error_body = response.text
-            logger.error(f"GraphQL request failed: {response.status_code} {error_body}")
+
+            # Check for authentication errors and provide clearer messaging
+            error_message = f"GraphQL request failed: {response.status_code}"
+
+            if response.status_code == 401:
+                error_message += " - UNAUTHORIZED: Check your GraphQL credentials (token may be expired)"
+                logger.error("🚨 GRAPHQL AUTHENTICATION FAILED - Token likely expired or invalid")
+                logger.error("   To fix: Update GRAPHQL_DEFAULT_BEARER_TOKEN in your .env file")
+            elif response.status_code == 500 and isinstance(error_body, dict):
+                # Check for common authentication error patterns
+                error_text = str(error_body).lower()
+                if any(keyword in error_text for keyword in ["sign in", "unauthenticated", "invalid token", "expired"]):
+                    logger.error("🚨 GRAPHQL TOKEN EXPIRED - Authentication failed")
+                    logger.error("   Error details:", error_body)
+                    logger.error("   To fix: Generate a new JWT token and update GRAPHQL_DEFAULT_BEARER_TOKEN in .env")
+                    error_message += " - TOKEN EXPIRED: Generate new JWT token and update .env"
+
+            logger.error(f"{error_message} - {error_body}")
             raise ToolError(
-                message=f"GraphQL request failed with status {response.status_code}",
+                message=error_message,
                 tool_name="graphql_client",
                 details={
                     "operation": operation_name,
                     "profile": profile or "default",
                     "response": error_body,
+                    "http_status": response.status_code,
                 },
                 is_retryable=False,
                 error_type="GRAPHQL_HTTP_ERROR",
@@ -154,14 +172,38 @@ class GraphQLClient:
         data = response.json()
 
         if isinstance(data, dict) and data.get("errors"):
-            logger.error(f"GraphQL responded with errors: {data['errors']}")
+            errors = data.get("errors", [])
+
+            # Check for authentication errors in GraphQL error response
+            error_messages = [str(error.get("message", "")).lower() for error in errors]
+            combined_error_text = " ".join(error_messages)
+
+            if any(keyword in combined_error_text for keyword in ["sign in", "unauthenticated", "invalid token", "expired", "unauthorized"]):
+                logger.error("🚨 GRAPHQL AUTHENTICATION ERROR - Token expired or invalid")
+                logger.error("   GraphQL Errors:", errors)
+                logger.error("   To fix: Update GRAPHQL_DEFAULT_BEARER_TOKEN in your .env file with a fresh JWT token")
+                raise ToolError(
+                    message="GraphQL authentication failed - token may be expired",
+                    tool_name="graphql_client",
+                    details={
+                        "operation": operation_name,
+                        "profile": profile or "default",
+                        "errors": errors,
+                        "solution": "Update GRAPHQL_DEFAULT_BEARER_TOKEN in .env file",
+                    },
+                    is_retryable=False,
+                    error_type="GRAPHQL_AUTH_ERROR",
+                )
+            else:
+                logger.error(f"GraphQL responded with errors: {errors}")
+
             raise ToolError(
                 message="GraphQL responded with errors",
                 tool_name="graphql_client",
                 details={
                     "operation": operation_name,
                     "profile": profile or "default",
-                    "errors": data.get("errors"),
+                    "errors": errors,
                 },
                 is_retryable=False,
                 error_type="GRAPHQL_ERRORS",

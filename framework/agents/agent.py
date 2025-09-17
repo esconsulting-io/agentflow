@@ -242,17 +242,17 @@ class Agent(Executable):
     def _register_agent_specific_tools(self) -> None:
         """
         Register agent-specific tools that are decorated with this agent's name.
-        
-        This automatically loads all tools that have been decorated with 
+
+        This automatically loads all tools that have been decorated with
         @tool(agent="ThisAgentName") from the global registry.
         """
         try:
             # Import the global registry
             from ..registry import global_tool_registry
-            
+
             # Get all tools targeted to this specific agent
             agent_tools = global_tool_registry.get_tools_for_agent(self.name)
-            
+
             # Register each tool with this agent
             for tool in agent_tools:
                 # Check if tool is already registered to avoid duplicate registration warnings
@@ -261,9 +261,45 @@ class Agent(Executable):
                     logger.debug(f"Registered agent-specific tool '{tool.name}' (ID: {tool.id}) for agent '{self.name}'")
                 else:
                     logger.debug(f"Agent-specific tool '{tool.name}' already registered for agent '{self.name}'")
-                        
+
         except Exception as e:
             logger.warning(f"Error registering agent-specific tools for agent '{self.name}': {e}")
+
+    def reload_tools_from_registry(self) -> int:
+        """
+        Reload agent-specific tools from the global registry.
+
+        This is useful when tools are registered after agent initialization.
+        Returns the number of new tools registered.
+        """
+        try:
+            # Import the global registry
+            from ..registry import global_tool_registry
+
+            # Get all tools targeted to this specific agent
+            agent_tools = global_tool_registry.get_tools_for_agent(self.name)
+
+            # Count new tools registered
+            new_tools_count = 0
+
+            # Register each tool with this agent
+            for tool in agent_tools:
+                # Check if tool is already registered
+                if not self.tool_manager.has_tool_id(tool.id):
+                    self.tool_manager.register_tool(tool)
+                    logger.debug(f"Reloaded agent-specific tool '{tool.name}' (ID: {tool.id}) for agent '{self.name}'")
+                    new_tools_count += 1
+                else:
+                    logger.debug(f"Agent-specific tool '{tool.name}' already registered for agent '{self.name}'")
+
+            if new_tools_count > 0:
+                logger.info(f"Reloaded {new_tools_count} new tools for agent '{self.name}'")
+
+            return new_tools_count
+
+        except Exception as e:
+            logger.warning(f"Error reloading tools for agent '{self.name}': {e}")
+            return 0
 
     @cached_property
     def config(self) -> AgentConfig:
@@ -1573,10 +1609,10 @@ class Agent(Executable):
                         ):
                             # Put event in queue for streaming to client
                             await event_queue.put(event)
-                            
+
                             # Collect the final response content for conversation history
                             # Handle both string and structured (JSON) content in delta events
-                            if (event.type == EventType.DELTA and 
+                            if (event.type == EventType.DELTA and
                                 event.content is not None):
                                 # For structured data (dict/list), store as the final result
                                 if isinstance(event.content, (dict, list)):
@@ -1609,32 +1645,36 @@ class Agent(Executable):
                                     "error_message": event.content.get("error_message", "Unknown error") if isinstance(event.content, dict) else str(event.content),
                                     "error_type": event.content.get("error_type", "SubAgentError") if isinstance(event.content, dict) else "SubAgentError"
                                 })
-                        
+                                # Don't send END event after ERROR - ERROR is the final event
+                                subagent_end_metrics = None
+
                         # Ensure a final END with metrics exists for the wrapper/node
-                        try:
-                            if subagent_end_metrics and isinstance(subagent_end_metrics, dict):
-                                from ..models.executable import ExecutionMetrics
-                                metrics = ExecutionMetrics(
-                                    total_tokens=subagent_end_metrics.get("total_tokens"),
-                                    input_tokens=subagent_end_metrics.get("input_tokens"),
-                                    output_tokens=subagent_end_metrics.get("output_tokens"),
-                                    total_cost=subagent_end_metrics.get("total_cost"),
-                                    llm_calls=subagent_end_metrics.get("llm_calls"),
-                                    models_used=subagent_end_metrics.get("models_used"),
-                                    context_window_size=subagent_end_metrics.get("context_window_size"),
-                                    context_usage_percentage=subagent_end_metrics.get("context_usage_percentage"),
-                                    custom_metrics=subagent_end_metrics.get("custom_metrics") or {}
-                                )
-                                await event_queue.put(Event.end(
-                                    call_id=tool_call_id,
-                                    result=sub_agent_result,
-                                    metrics=metrics,
-                                    parent_call_id=context.call_id,
-                                    root_call_id=context.root_call_id,
-                                    metadata=context.metadata
-                                ))
-                        except Exception:
-                            pass
+                        # Only send END if we didn't receive an ERROR event
+                        if not sub_agent_had_error:
+                            try:
+                                if subagent_end_metrics and isinstance(subagent_end_metrics, dict):
+                                    from ..models.executable import ExecutionMetrics
+                                    metrics = ExecutionMetrics(
+                                        total_tokens=subagent_end_metrics.get("total_tokens"),
+                                        input_tokens=subagent_end_metrics.get("input_tokens"),
+                                        output_tokens=subagent_end_metrics.get("output_tokens"),
+                                        total_cost=subagent_end_metrics.get("total_cost"),
+                                        llm_calls=subagent_end_metrics.get("llm_calls"),
+                                        models_used=subagent_end_metrics.get("models_used"),
+                                        context_window_size=subagent_end_metrics.get("context_window_size"),
+                                        context_usage_percentage=subagent_end_metrics.get("context_usage_percentage"),
+                                        custom_metrics=subagent_end_metrics.get("custom_metrics") or {}
+                                    )
+                                    await event_queue.put(Event.end(
+                                        call_id=tool_call_id,
+                                        result=sub_agent_result,
+                                        metrics=metrics,
+                                        parent_call_id=context.call_id,
+                                        root_call_id=context.root_call_id,
+                                        metadata=context.metadata
+                                    ))
+                            except Exception:
+                                pass
 
                         return sub_agent_result, sub_agent_had_error
                     

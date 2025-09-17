@@ -214,19 +214,45 @@ def load_modules(package_name: str, recursive: bool = True) -> None:
         logger.error(f"Error loading modules from package {package_name}: {e}", exc_info=True)
 
 
+async def _reload_agent_tools(services: Dict[str, Any]) -> None:
+    """Reload tools for agents that may have been created before tools were loaded."""
+    try:
+        master_agent = services.get("master_agent")
+        if master_agent and hasattr(master_agent, 'reload_tools_from_registry'):
+            new_tools = master_agent.reload_tools_from_registry()
+            if new_tools > 0:
+                logger.info(f"Reloaded {new_tools} tools for MasterAgent")
+
+        # Also reload tools for any sub-agents
+        if master_agent and hasattr(master_agent, 'list_sub_agents'):
+            # Get sub-agent objects, not just names
+            sub_agent_objects = master_agent.get_sub_agents()
+            for sub_agent in sub_agent_objects:
+                if hasattr(sub_agent, 'reload_tools_from_registry'):
+                    new_tools = sub_agent.reload_tools_from_registry()
+                    if new_tools > 0:
+                        logger.info(f"Reloaded {new_tools} tools for sub-agent {sub_agent.name}")
+
+    except Exception as e:
+        logger.warning(f"Error reloading agent tools: {e}")
+
+
 async def startup_sequence() -> Dict[str, Any]:
     """Complete startup sequence for the application."""
     logger.info("🚀 Starting AgentFlow application...")
-    
-    # Load all modules to trigger decorators
+
+    # Load all modules to trigger decorators BEFORE creating services
     logger.info("📦 Loading agent and tool modules...")
     load_modules("agents", recursive=True)
     load_modules("tools", recursive=True)
-    
-    # Create and register services
+
+    # Create and register services AFTER modules are loaded
     logger.info("🔧 Creating core services...")
     services = await create_services()
-    
+
+    # Reload tools for agents that may have been created before tools were loaded
+    await _reload_agent_tools(services)
+
     logger.info("✅ AgentFlow startup completed successfully!")
     return services
 
@@ -345,19 +371,31 @@ def process_deferred_registrations(services: Dict[str, Any], agent_registry, ski
 async def initialize_app() -> Dict[str, Any]:
     """Initialize the application."""
     logger.info("Application startup: Initializing core services and components...")
-    
+
+    # Load modules BEFORE creating services to ensure tools are registered
+    logger.debug("Loading 'agents' and 'tools' packages to trigger decorators...")
+    load_modules("agents")
+    load_modules("tools")
+
     services = await create_services()
-    
+
+    # Process deferred registrations including sub-agent registration
+    from main import AgentRegistry
+    agent_registry = AgentRegistry()
+    # Register the master agent with the registry
+    if services.get("master_agent"):
+        agent_registry.register(services["master_agent"])
+    process_deferred_registrations(services, agent_registry, skip_sub_agent_registration=False)
+
+    # Reload tools for agents AFTER sub-agents are registered
+    await _reload_agent_tools(services)
+
     # Update config module with instances
     import config.settings as core_config
     # Set the config globals
     core_config.llm_service = services["llm_service"]
     core_config.master_agent = services["master_agent"]
-    
-    logger.debug("Loading 'agents' and 'tools' packages to trigger decorators...")
-    load_modules("agents")
-    load_modules("tools")
-    
+
     logger.info("Application initialization complete.")
     return services
 

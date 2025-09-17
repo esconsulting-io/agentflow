@@ -12,6 +12,7 @@ import inspect
 import json
 from typing import Any, Dict, List, Optional, Type, get_type_hints
 from pydantic import BaseModel, Field, ValidationError, create_model, ConfigDict
+from pydantic.fields import FieldInfo
 
 from framework.logging.enhanced_logger import get_logger
 from config.error_handling import ToolValidationError
@@ -85,7 +86,7 @@ def create_model_from_signature(
 
         # Check if any fields have aliases (like schema -> schema_param)
         has_aliases = any(
-            isinstance(field_def[1], Field) and field_def[1].alias
+            isinstance(field_def[1], FieldInfo) and field_def[1].alias
             for field_def in fields.values()
         )
 

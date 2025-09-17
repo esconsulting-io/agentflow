@@ -685,7 +685,16 @@ class KnowledgeBase:
             
             # Initialize search orchestrator regardless of build status
             self._search_orchestrator = SearchOrchestrator(self)
-            
+
+            # Initialize query pipeline during startup (not lazily during first search)
+            if self.enable_query_processors:
+                try:
+                    _ = self.query_pipeline  # This triggers initialization and logging
+                    if self._query_pipeline:
+                        logger.info(f"Initialized query pipeline for KB '{self.name}' with {len(self._query_pipeline.processors)} processors")
+                except Exception as e:
+                    logger.warning(f"Failed to initialize query pipeline for KB '{self.name}': {e}")
+
             self._initialized = True
             logger.info(f"Initialized knowledge base: {self.name}")
         except Exception as e:
