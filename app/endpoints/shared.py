@@ -224,6 +224,7 @@ class SubAgentRegistrationRequest(BaseModel):
     name: str
     description: str
     icon: Optional[str] = None
+    system_prompt: Optional[str] = None
     llm_config: Optional[Dict[str, Any]] = None
     enable_retrieval: bool = True
     enable_planning: bool = True

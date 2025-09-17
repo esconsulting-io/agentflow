@@ -17,6 +17,7 @@ UI = """<ui>
 - `<line_chart title="..." x="..." y="..." />` `<bar_chart title="..." x="..." y="..." />` `<donut_chart title="..." labels="..." values="..." />` `<sparkline values="..." />`  
 - `<badge variant="success|error|warning|processing" size="small|medium|large" outline="true" pulse="true" icon="info|bell|fire" />`  
 - `<table data='[{"col":"val"}]' pagesize="5" />` — single quotes around data, JSON double quotes, no line breaks, self-closing.  
+- `<table data='[{"col":"val"}]' pagesize="5" />` — self-closing only; put the full dataset in `data` wrapped in single quotes; do not echo data elsewhere; optional attrs: `columns`, `pagesize`, `searchable`, `paginated`, `striped`.  
 - `<email_draft><to>...</to><subject>...</subject><body>...</body></email_draft>` — `to`, `subject`, `body` required; `cc`, `attachments` optional.
 
 Mix XML-style tags with Markdown for clarity. Pair narrative text with a visual element when it adds value.

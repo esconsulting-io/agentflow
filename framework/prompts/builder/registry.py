@@ -2,7 +2,7 @@
 Simplified agent defaults for prompt blocks.
 """
 
-from typing import Dict, List, Optional
+from typing import Dict, List
 
 # Default block lists per agent - flattened and simplified
 AGENT_DEFAULT_BLOCKS: Dict[str, List[str]] = {
@@ -14,7 +14,7 @@ AGENT_DEFAULT_BLOCKS: Dict[str, List[str]] = {
     "MasterAgent": [
         "role", "communication", "instructions", "answer_format",
         "ui_formatting", "data_analysis", "tool_guidance", "error_handling",
-        "planning", "reasoning", "reflection", "datetime"
+        "datetime"
     ],
     
     "SalesforceAgent": [
