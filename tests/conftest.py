@@ -77,12 +77,7 @@ warnings.filterwarnings(
     category=DeprecationWarning,
 )
 
-# Suppress specific Pydantic UserWarning about field name 'schema'
-warnings.filterwarnings(
-    "ignore",
-    message=r"Field name \"schema\" in \"set_contextParameters\" shadows an attribute in parent \"BaseModel\"",
-    category=UserWarning,
-)
+# Pydantic warning filter removed - issue has been fixed by renaming conflicting parameter
 
 # Add parent directory to path for imports
 current_dir = os.path.dirname(os.path.abspath(__file__))

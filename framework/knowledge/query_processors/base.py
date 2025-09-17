@@ -42,9 +42,9 @@ class BaseQueryProcessor(ABC):
         self.processor_type = self.__class__.__name__
         
         if self.config.enabled:
-            logger.info(f"Initialized {self.processor_type} with config: {self.config.config}")
+            logger.debug(f"Initialized {self.processor_type} with config: {self.config.config}")
         else:
-            logger.info(f"{self.processor_type} is disabled")
+            logger.debug(f"{self.processor_type} is disabled")
     
     @abstractmethod
     async def process_query(self, query: str, **kwargs) -> QueryProcessorResult:
