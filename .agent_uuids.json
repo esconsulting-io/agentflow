@@ -1,0 +1,9 @@
+{
+  "MainAgent": "314c9222-262c-4110-822f-f81e34b7859f",
+  "MeetingsAgent": "038f1be6-fe25-4fc2-af2b-6c9666705ec1",
+  "SalesforceAgent": "7fa82919-7a1f-4a8e-ab07-7ab97498d2ed",
+  "WordOfTheDayAgent": "d7908fea-8020-4832-be39-7e329947662e",
+  "TestMasterAgent": "1ff458ff-44f2-4b3b-b810-50f8df34c086",
+  "TestSubAgent": "f44a4fd9-4758-4974-b37e-580f2ac657ab",
+  "PersistenceTestAgent": "d8184620-e6a9-4cab-8e16-4590b5a13cdf"
+}

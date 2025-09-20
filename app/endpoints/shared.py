@@ -56,6 +56,9 @@ class ToolInfo(BaseModel):
     icon_color: Optional[str] = None
     animation_type: Optional[str] = None
     requires_approval: Optional[bool] = None
+    # Agent context (for agent-scoped tool listings)
+    agent_id: Optional[str] = None
+    agent_name: Optional[str] = None
 
     # SubAgentInfo centralized in framework.models.agent_models
 
@@ -83,6 +86,11 @@ class BaseAgentRequest(BaseModel):
     # LLM overrides
     model_override: Optional[str] = None
     temperature_override: Optional[float] = None
+    # New fine-grained generation overrides
+    max_tokens_override: Optional[int] = None
+    top_p_override: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    frequency_penalty_override: Optional[float] = None
+    presence_penalty_override: Optional[float] = None
     max_turns: Optional[int] = None
     
     # Vision options

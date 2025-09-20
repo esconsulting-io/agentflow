@@ -54,7 +54,8 @@ def get_duckdb_connection():
     name="load_data",
     description="Load uploaded files into DuckDB tables for SQL analysis. Supports CSV, JSON, XLSX files.",
     tags=["data", "duckdb", "loading"],
-    group="data_analysis"
+    group="data_analysis",
+    icon="duckdb"
 )
 def load_data(
     file_ids: List[str],
@@ -177,7 +178,8 @@ def load_data(
     name="list_tables",
     description="List all available tables in the DuckDB database with their schema information.",
     tags=["data", "duckdb", "schema"],
-    group="data_analysis"
+    group="data_analysis",
+    icon="duckdb"
 )
 def list_tables() -> Dict[str, Any]:
     """

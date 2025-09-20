@@ -186,12 +186,14 @@ class SubAgentRegistrationManager:
             self._pending_registrations.append(registration_info)
             logger.debug(f"Queued sub-agent '{config.get('name', sub_agent_class.__name__)}' for auto-registration with: {master_agent_names}")
     
-    def process_pending_registrations(self, agent_registry) -> None:
+    def process_pending_registrations(self, agent_registry, cleanup_processed: bool = False) -> None:
         """
         Process all pending sub-agent registrations.
-        
+
         Args:
             agent_registry: Agent registry to register sub-agents with
+            cleanup_processed: If True, remove successfully processed registrations from memory
+                              (disabled by default to maintain test compatibility)
         """
         with self._lock:
             processed = []
@@ -209,8 +211,12 @@ class SubAgentRegistrationManager:
                     for master_agent_name in master_agent_names:
                         master_agent = agent_registry.get(master_agent_name)
                         if master_agent:
-                            master_agent.register_sub_agent(sub_agent_instance)
-                            logger.info(f"Auto-registered sub-agent '{sub_agent_instance.name}' with master agent '{master_agent_name}'")
+                            # Check if sub-agent is already registered to avoid duplicate registration errors
+                            if hasattr(master_agent, '_sub_agents') and sub_agent_instance.name in master_agent._sub_agents:
+                                logger.debug(f"Sub-agent '{sub_agent_instance.name}' already registered with master agent '{master_agent_name}' - skipping")
+                            else:
+                                master_agent.register_sub_agent(sub_agent_instance)
+                                logger.info(f"Auto-registered sub-agent '{sub_agent_instance.name}' with master agent '{master_agent_name}'")
                         else:
                             logger.warning(f"Master agent '{master_agent_name}' not found for sub-agent '{sub_agent_instance.name}'")
                     
@@ -219,10 +225,19 @@ class SubAgentRegistrationManager:
                 except Exception as e:
                     logger.error(f"Failed to process sub-agent registration: {e}", exc_info=True)
             
-            # Note: We don't remove processed registrations from the pending list
-            # to allow for multiple initialization cycles (e.g., in tests)
-            # The registration process is idempotent, so re-registering is safe
-            
+            # Optional cleanup: remove processed registrations to prevent memory leaks
+            # Only do this if explicitly requested (disabled by default for test compatibility)
+            if cleanup_processed and processed:
+                # Safe cleanup: only remove items that were successfully processed
+                original_count = len(self._pending_registrations)
+                self._pending_registrations = [
+                    item for item in self._pending_registrations
+                    if item not in processed
+                ]
+                removed_count = original_count - len(self._pending_registrations)
+                if removed_count > 0:
+                    logger.debug(f"Cleaned up {removed_count} processed registrations from memory")
+
             logger.info(f"Processed {len(processed)} sub-agent auto-registrations")
     
     def get_pending_count(self) -> int:

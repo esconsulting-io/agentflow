@@ -33,7 +33,7 @@ ALLOWED_IMPORTS = [
     description="Execute Python code for data analysis in a secure sandbox. Access loaded DuckDB tables as pandas DataFrames.",
     tags=["data", "python", "analysis", "sandbox"],
     group="data_analysis",
-    icon="code",
+    icon="python_brand",
 )
 def python_analysis(
     code: str,
@@ -317,7 +317,8 @@ print(json.dumps(result))
     name="python_stats",
     description="Generate comprehensive statistical analysis of a dataset using Python.",
     tags=["data", "statistics", "python", "analysis"],
-    group="data_analysis"
+    group="data_analysis",
+    icon="python_brand"
 )
 def python_stats(
     table_name: str,

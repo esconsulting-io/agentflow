@@ -27,7 +27,7 @@ QUERY_RESULTS_DIR = "uploads/query_results"
     description="Read file contents using UUID or file path. IMPORTANT: For uploaded attachments, use the UUID (shown in document headers like 'UUID: abc-123-def'), NOT the filename. Also supports SQL query result UUIDs.",
     tags=["file", "filesystem", "read", "uuid", "attachment"],
     group="File Operations",
-    icon="document-text"
+    icon="aws_s3"
 )
 async def read_file(path: str, max_lines: int = 0) -> str:
     """Read a file from disk using UUID or file path.
@@ -171,7 +171,7 @@ async def read_file(path: str, max_lines: int = 0) -> str:
     description="List files and directories in a filesystem path with detailed metadata (size, date, type). For uploaded attachments, use search_attachments instead.",
     tags=["file", "filesystem", "list", "directory", "browse"],
     group="File Operations",
-    icon="folder-open",
+    icon="folder",
 )
 async def list_directory(directory: str, pattern: Literal["*", "*.txt", "*.csv", "*.json", "*.md", "*.pdf", "*.docx", "*.xlsx"] = "*", show_details: bool = True) -> str:
     """List files in a filesystem directory with detailed metadata.
@@ -341,7 +341,7 @@ async def write_file(
     description="Search uploaded file attachments by name, type, or conversation. Shows rich metadata including file IDs, sizes, and summaries.",
     tags=["file", "attachment", "search", "upload"],
     group="File Operations",
-    icon="magnifying-glass",
+    icon="aws_s3",
 )
 async def search_attachments(
     query: str = "", 

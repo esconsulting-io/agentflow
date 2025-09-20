@@ -38,6 +38,18 @@ def safe_json_serialize(obj: Any) -> Any:
     if isinstance(obj, (list, tuple, set)):
         return [safe_json_serialize(item) for item in obj]
     
+    # Prefer Pydantic BaseModel serialization when available to avoid deep, non-serializable internals
+    try:
+        # Pydantic v2
+        if hasattr(obj, "model_dump") and callable(getattr(obj, "model_dump")):
+            return obj.model_dump()
+        # Pydantic v1
+        if hasattr(obj, "dict") and callable(getattr(obj, "dict")):
+            return obj.dict()
+    except Exception:
+        # Fall through to generic handling below
+        pass
+
     # Handle async generators and other async objects
     if inspect.isasyncgen(obj):
         return f"<async_generator: {type(obj).__name__}>"

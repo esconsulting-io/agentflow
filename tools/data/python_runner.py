@@ -69,7 +69,7 @@ def _collect_artifacts(base_dir: str) -> Dict[str, Any]:
     description="Run Python code in a subprocess scoped to a workspace directory. Supports reading/writing files.",
     tags=["data", "python", "runner", "workspace"],
     group="data_analysis",
-    icon="terminal"
+    icon="python_brand"
 )
 def python_runner(
     code: str,

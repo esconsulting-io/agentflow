@@ -499,10 +499,11 @@ class Agent(Executable):
         if not hasattr(agent, 'name') or not agent.name:
             raise ValueError(f"Agent must have a name: {agent}")
         
-        # Check for duplicates
+        # Check for duplicates - handle gracefully instead of throwing error
         if agent.name in self._sub_agents:
-            raise ValueError(f"Duplicate sub-agent name: Agent '{agent.name}' is already registered for agent '{self.name}'.")
-        
+            logger.warning(f"Sub-agent '{agent.name}' is already registered for agent '{self.name}' - skipping duplicate registration")
+            return
+
         # Store in local registry for direct access
         self._sub_agents[agent.name] = agent
         
@@ -999,7 +1000,11 @@ class Agent(Executable):
                    context: ExecutionContext,
                    model_override: Optional[str] = None,
                    temperature_override: Optional[float] = None,
-                   effective_capabilities: Optional[Dict[str, bool]] = None) -> AsyncIterator[Event]:
+                   effective_capabilities: Optional[Dict[str, bool]] = None,
+                   max_tokens_override: Optional[int] = None,
+                   top_p_override: Optional[float] = None,
+                   frequency_penalty_override: Optional[float] = None,
+                   presence_penalty_override: Optional[float] = None) -> AsyncIterator[Event]:
         """
         Have a conversation with the LLM and stream the response.
         
@@ -1062,7 +1067,11 @@ class Agent(Executable):
                 stream=True,
                 tools=tools,
                 tool_choice="auto" if tools else "none",
-                context=context
+                context=context,
+                max_tokens=max_tokens_override,
+                top_p=top_p_override,
+                frequency_penalty=frequency_penalty_override,
+                presence_penalty=presence_penalty_override,
             ),
             timeout=self._llm_timeout
         )
@@ -1600,12 +1609,7 @@ class Agent(Executable):
                             conversation_history=context.conversation_history,
                             # Pass LLM overrides from parent agent
                             model_override=model_override,
-                            temperature_override=temperature_override,
-                            # Pass capability overrides to sub-agent
-                            enable_retrieval=enable_retrieval,
-                            enable_planning=enable_planning,
-                            enable_reasoning=enable_reasoning,
-                            enable_reflection=enable_reflection
+                            temperature_override=temperature_override
                         ):
                             # Put event in queue for streaming to client
                             await event_queue.put(event)
@@ -1791,6 +1795,10 @@ class Agent(Executable):
                  max_turns: Optional[int] = None,
                  model_override: Optional[str] = None,
                  temperature_override: Optional[float] = None,
+                 max_tokens_override: Optional[int] = None,
+                 top_p_override: Optional[float] = None,
+                 frequency_penalty_override: Optional[float] = None,
+                 presence_penalty_override: Optional[float] = None,
                  enable_retrieval: Optional[bool] = None,
                  enable_planning: Optional[bool] = None,
                  enable_reasoning: Optional[bool] = None,
@@ -1968,7 +1976,11 @@ class Agent(Executable):
                 context=context,
                 model_override=model_override,
                 temperature_override=temperature_override,
-                effective_capabilities=effective_capabilities
+                effective_capabilities=effective_capabilities,
+                max_tokens_override=max_tokens_override,
+                top_p_override=top_p_override,
+                frequency_penalty_override=frequency_penalty_override,
+                presence_penalty_override=presence_penalty_override
             ):
                 if event.type == EventType.DELTA:
                     # Check if it's the final response with tool calls

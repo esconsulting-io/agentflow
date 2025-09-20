@@ -619,7 +619,7 @@ async def retrieval(
     agent="MainAgent", 
     tags=["retrieval", "discovery"],
     group="Agent Capabilities",
-    icon="list_bullet",
+    icon="circle_stack",
     description="List available knowledge bases with metadata for targeted searching"
 )
 async def list_knowledge_bases(

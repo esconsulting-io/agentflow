@@ -1,0 +1,60 @@
+from __future__ import annotations
+
+from typing import Any, Dict, List
+
+from framework.decorators.tool import tool
+from framework.base_client import depends_on_client
+
+from .client_singleton import get_youtube_client
+
+
+@tool(
+    name="youtube_search_videos",
+    description="Search YouTube videos and return videoId/title/description/thumbnail metadata.",
+    icon="youtube",
+    icon_color="red",
+    tags=["youtube", "search", "videos"],
+    group="YouTube",
+)
+@depends_on_client("youtube")
+async def youtube_search_videos(query: str, max_results: int = 10, order: str = "relevance") -> Dict[str, Any]:
+    """Search YouTube for videos.
+
+    Args:
+        query: Search query string.
+        max_results: Max number of results (1-50).
+        order: Result ordering (e.g., relevance, date, viewCount, rating).
+
+    Returns:
+        JSON with a "results" array of compact video items.
+    """
+    client = await get_youtube_client()
+    if client is None:
+        raise RuntimeError("YouTube client is not available")
+    return await client.search_videos(query=query, max_results=max_results, order=order)
+
+
+@tool(
+    name="youtube_list_videos",
+    description="Fetch detailed info for given video IDs (snippet, contentDetails, statistics).",
+    icon="youtube",
+    icon_color="red",
+    tags=["youtube", "videos", "details"],
+    group="YouTube",
+)
+@depends_on_client("youtube")
+async def youtube_list_videos(video_ids: List[str]) -> Dict[str, Any]:
+    """Get details for specific YouTube video IDs.
+
+    Args:
+        video_ids: List of YouTube video IDs.
+
+    Returns:
+        JSON with a "videos" array containing title, thumbnails, duration, and statistics.
+    """
+    client = await get_youtube_client()
+    if client is None:
+        raise RuntimeError("YouTube client is not available")
+    return await client.list_videos(video_ids=video_ids)
+
+

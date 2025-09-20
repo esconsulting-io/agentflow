@@ -295,6 +295,9 @@ async def list_tools(
                     td["requires_approval"] = bool(tool_obj.requires_approval())
             except Exception:
                 pass
+            # Ensure agent context is present for frontend grouping
+            td["agent_id"] = td.get("agent_id") or agent_id
+            td["agent_name"] = td.get("agent_name") or getattr(agent, "name", None)
             enriched.append(ToolInfo(**td))
         
         logger.debug(f"Agent '{agent.name}' has {len(enriched)} tools available")

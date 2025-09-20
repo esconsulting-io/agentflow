@@ -54,6 +54,7 @@ async def _fetch_and_parse(client: httpx.AsyncClient, url: str) -> str:
     agent=MASTER_AGENT_NAME,
     tags=["web", "search", "url"],
     group="Web & Search",
+    icon="globe_alt",
 )
 async def get_url_context(urls: List[str]) -> Dict[str, str]:
     """
