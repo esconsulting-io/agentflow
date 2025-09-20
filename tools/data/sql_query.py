@@ -130,8 +130,8 @@ async def save_query_result(
 @tool(
     agent=MASTER_AGENT_NAME,
     name="sql_query",
-    icon="command_line",
-    description="Execute SQL queries on loaded DuckDB tables. Returns summary + file UUID to minimize tokens. Use read_file(uuid) to get full results if needed.",
+    icon="duckdb",
+    description="Execute SQL queries on loaded DuckDB tables. Saves large results and uploads to S3 when configured; returns a UUID (use read_file(uuid)).",
     tags=["data", "sql", "duckdb", "query"],
     group="data_analysis"
 )

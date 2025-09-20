@@ -14,6 +14,10 @@ from config.settings import (
     DEFAULT_AGENT_MAX_TOKENS,
     DEFAULT_CHAT_REASONING_EFFORT,
     DEFAULT_CHAT_REASONING_BUDGET_TOKENS,
+    DEFAULT_RECOMMENDER_LLM_MODEL,
+    DEFAULT_RECOMMENDER_LLM_TEMPERATURE,
+    DEFAULT_RECOMMENDER_MAX_TOKENS,
+    DEFAULT_RECOMMENDER_SYSTEM_PROMPT,
 )
 
 
@@ -252,5 +256,120 @@ async def llm_chat(request: LLMChatRequest):
     except Exception as e:
         logger.error(f"LLM stream failed: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+# =========================
+# Recommendation endpoint
+# =========================
+
+class LLMRecommendRequest(BaseModel):
+    user_input: str
+    candidates: List[str]
+    system_prompt: Optional[str] = None
+    model: Optional[str] = None
+    temperature: Optional[float] = None
+    max_tokens: Optional[int] = None
+
+
+class LLMRecommendResponse(BaseModel):
+    index: int
+    reason: Optional[str] = None
+    model: str
+
+
+@router.post("/recommend")
+async def llm_recommend(request: LLMRecommendRequest):
+    if not request.candidates or len(request.candidates) < 2:
+        raise HTTPException(status_code=400, detail="At least two candidates are required")
+
+    try:
+        llm_service = ServiceRegistry.get('llm_service')
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"LLM service unavailable: {e}")
+
+    # Defaults
+    model = request.model or DEFAULT_RECOMMENDER_LLM_MODEL
+    temperature = (
+        request.temperature if request.temperature is not None else DEFAULT_RECOMMENDER_LLM_TEMPERATURE
+    )
+    max_tokens = request.max_tokens if request.max_tokens is not None else DEFAULT_RECOMMENDER_MAX_TOKENS
+    system_prompt = request.system_prompt or DEFAULT_RECOMMENDER_SYSTEM_PROMPT
+
+    # Build messages. Provide user input and enumerate candidates with indices.
+    numbered = "\n".join([f"{i}. {cand}" for i, cand in enumerate(request.candidates)])
+    user_content = (
+        "User input:\n" + request.user_input.strip() + "\n\n" +
+        "Candidates (zero-based indices):\n" + numbered + "\n\n" +
+        "Return your decision now."
+    )
+
+    messages = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": user_content},
+    ]
+
+    try:
+        result = await llm_service.create_chat_completion(
+            messages=messages,
+            model=model,
+            temperature=temperature,
+            stream=False,
+            max_tokens=max_tokens,
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+    # Extract content
+    content: Optional[str] = None
+    try:
+        if hasattr(result, 'choices') and result.choices:
+            choice0 = result.choices[0]
+            if hasattr(choice0, 'message') and hasattr(choice0.message, 'content'):
+                content = choice0.message.content
+        elif isinstance(result, dict):
+            choices = result.get('choices') or []
+            if choices:
+                msg = choices[0].get('message') or {}
+                content = msg.get('content') or choices[0].get('text')
+    except Exception:
+        content = None
+
+    if not content:
+        raise HTTPException(status_code=500, detail="LLM returned empty content for recommendation")
+
+    # Parse JSON {"index": number, "reason": string}
+    import json
+    parsed_index: Optional[int] = None
+    parsed_reason: Optional[str] = None
+    try:
+        # Find first JSON object in content if wrapped in text
+        start = content.find('{')
+        end = content.rfind('}')
+        obj_text = content[start:end+1] if start != -1 and end != -1 else content
+        obj = json.loads(obj_text)
+        idx = obj.get("index")
+        if isinstance(idx, int):
+            parsed_index = idx
+        elif isinstance(idx, str) and idx.isdigit():
+            parsed_index = int(idx)
+        parsed_reason = obj.get("reason") if isinstance(obj.get("reason"), str) else None
+    except Exception:
+        # Fallback: try to extract a leading integer
+        try:
+            import re
+            m = re.search(r"\b(\d+)\b", content)
+            if m:
+                parsed_index = int(m.group(1))
+        except Exception:
+            pass
+
+    if parsed_index is None or not (0 <= parsed_index < len(request.candidates)):
+        raise HTTPException(status_code=500, detail="Failed to parse a valid index from LLM output")
+
+    return JSONResponse(content={
+        "index": parsed_index,
+        "reason": parsed_reason,
+        "model": model,
+    })
 
 

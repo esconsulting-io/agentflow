@@ -1,10 +1,12 @@
 import asyncio
+import json
 import logging
 import os
 import sys
 import time
 import uuid
 from contextlib import asynccontextmanager
+from pathlib import Path as PathLibPath
 from typing import List, Union, Dict, Any, Optional
 from pydantic import BaseModel, Field
 
@@ -149,24 +151,29 @@ class AgentRegistry:
     def __init__(self):
         self._agents: Dict[str, Agent] = {}  # agent_id -> Agent
         self._name_to_id: Dict[str, str] = {}  # agent_name -> agent_id
+        self._load_existing_uuids()
     
     def register(self, agent: Agent, agent_id: Optional[str] = None) -> str:
         """Register an agent and return its UUID."""
         if agent_id is None:
-            agent_id = str(uuid.uuid4())
-        
+            # Try to get existing UUID for this agent name first
+            agent_id = self._get_persistent_uuid(agent.name)
+
         # Check for duplicate names
         if agent.name in self._name_to_id:
             existing_id = self._name_to_id[agent.name]
             if existing_id != agent_id:
                 raise ValueError(f"Agent name '{agent.name}' already exists with ID '{existing_id}'")
-        
+
         self._agents[agent_id] = agent
         self._name_to_id[agent.name] = agent_id
-        
+
         # Set the agent ID on the agent instance so it can access it
         agent._registry_id = agent_id
-        
+
+        # Persist the UUID for future restarts
+        self._persist_uuid(agent.name, agent_id)
+
         logger.info(f"Registered agent '{agent.name}' with ID '{agent_id}'")
         return agent_id
     
@@ -212,6 +219,76 @@ class AgentRegistry:
     
     def __bool__(self) -> bool:
         return bool(self._agents)
+
+    def _load_existing_uuids(self) -> None:
+        """Load existing UUID mappings from disk on startup."""
+        try:
+            uuid_file = self._get_uuid_file_path()
+            if uuid_file.exists():
+                with open(uuid_file, 'r') as f:
+                    uuid_map = json.load(f)
+                    # Store in a class variable for quick lookup during registration
+                    self._persistent_uuids = uuid_map
+                    logger.info(f"Loaded {len(uuid_map)} persistent UUID mappings")
+            else:
+                self._persistent_uuids = {}
+                logger.debug("No existing UUID file found, will create new mappings")
+        except Exception as e:
+            logger.warning(f"Failed to load existing UUIDs: {e}")
+            self._persistent_uuids = {}
+
+    def _get_uuid_file_path(self) -> PathLibPath:
+        """Get the path to the UUID persistence file."""
+        return PathLibPath(".agent_uuids.json")
+
+    def _get_persistent_uuid(self, agent_name: str) -> str:
+        """Get a persistent UUID for an agent name, or generate a new one."""
+        # Check if we have a persistent UUID for this agent
+        if hasattr(self, '_persistent_uuids') and agent_name in self._persistent_uuids:
+            return self._persistent_uuids[agent_name]
+
+        # Generate new UUID for this agent
+        return str(uuid.uuid4())
+
+    def _persist_uuid(self, agent_name: str, agent_id: str) -> None:
+        """Persist a UUID mapping to disk."""
+        try:
+            uuid_file = self._get_uuid_file_path()
+            uuid_map = {}
+
+            # Load existing mappings if file exists
+            if uuid_file.exists():
+                try:
+                    with open(uuid_file, 'r') as f:
+                        uuid_map = json.load(f)
+                except json.JSONDecodeError:
+                    # If file is corrupted, start fresh
+                    pass
+
+            # Update the mapping
+            uuid_map[agent_name] = agent_id
+
+            # Save back to file
+            with open(uuid_file, 'w') as f:
+                json.dump(uuid_map, f, indent=2)
+
+        except Exception as e:
+            logger.warning(f"Failed to persist UUID for agent '{agent_name}': {e}")
+            # Don't raise - persistence failure shouldn't break agent registration
+
+    def get_persistent_uuids(self) -> Dict[str, str]:
+        """Get all persistent UUID mappings for debugging."""
+        return getattr(self, '_persistent_uuids', {}).copy()
+
+    def cleanup_persistent_uuids(self) -> None:
+        """Clean up the UUID persistence file (useful for testing or reset)."""
+        try:
+            uuid_file = self._get_uuid_file_path()
+            if uuid_file.exists():
+                uuid_file.unlink()
+                logger.info("UUID persistence file cleaned up")
+        except Exception as e:
+            logger.warning(f"Failed to cleanup UUID persistence file: {e}")
 
 # Global agent registry
 agent_registry = AgentRegistry()
@@ -294,7 +371,8 @@ async def lifespan(app: FastAPI):
         logger.warning("Master agent not found in services during startup")
     
     # Complete initialization with deferred registrations
-    complete_initialization(services, agent_registry)
+    # Skip sub-agent registration since it was already processed above
+    complete_initialization(services, agent_registry, skip_sub_agent_registration=True)
     
     # Initialize knowledge bases if configured
     logger.debug(f"GLOBAL_KNOWLEDGE_BASES configured: {len(GLOBAL_KNOWLEDGE_BASES) if GLOBAL_KNOWLEDGE_BASES else 0}")
@@ -417,14 +495,22 @@ async def lifespan(app: FastAPI):
     finally:
         # Shutdown cleanup
         logger.info("Starting application shutdown cleanup...")
-        
+
         try:
             # Clean up knowledge base resources
             await _cleanup_knowledge_bases()
-            
+
             # Clean up agent registry resources
             await _cleanup_agents()
-            
+
+            # Persist UUIDs before shutdown (defensive programming)
+            try:
+                persistent_uuids = agent_registry.get_persistent_uuids()
+                if persistent_uuids:
+                    logger.debug(f"Persisting {len(persistent_uuids)} UUID mappings before shutdown")
+            except Exception as e:
+                logger.warning(f"Failed to persist UUIDs during shutdown: {e}")
+
             # Stop evaluation worker
             try:
                 from app.endpoints.rag_evaluation_dev import stop_evaluation_worker
@@ -434,7 +520,7 @@ async def lifespan(app: FastAPI):
 
             # Clean up service registry
             _cleanup_services()
-            
+
             logger.info("Application shutdown cleanup complete.")
         except Exception as cleanup_error:
             logger.error(f"Error during shutdown cleanup: {cleanup_error}", exc_info=True)
@@ -537,7 +623,7 @@ app = FastAPI(
         "email": "support@syncly.us"
     },
     license_info={
-        "name": "MIT License",
+        "name": "",
         "url": "https://github.com/SynclyUS/agentflow/blob/main/LICENSE"
     },
     openapi_tags=[
@@ -681,6 +767,38 @@ async def root():
         "redoc_url": "/redoc"
     }
 
+@app.get("/agents/uuids",
+         tags=["system"],
+         summary="Get UUID Persistence Status",
+         description="Get information about persistent UUID mappings for agents.",
+         response_description="UUID persistence status and mappings")
+async def get_uuid_status():
+    """
+    Get the status of UUID persistence for debugging purposes.
+
+    Returns:
+        dict: UUID persistence information including file status and mappings
+    """
+    try:
+        uuid_file = agent_registry._get_uuid_file_path()
+        persistent_uuids = agent_registry.get_persistent_uuids()
+
+        return {
+            "uuid_file_exists": uuid_file.exists(),
+            "uuid_file_path": str(uuid_file),
+            "persistent_mappings_count": len(persistent_uuids),
+            "persistent_mappings": persistent_uuids,
+            "current_agents": list(agent_registry._name_to_id.keys())
+        }
+    except Exception as e:
+        logger.error(f"Error getting UUID status: {e}", exc_info=True)
+        return {
+            "error": str(e),
+            "uuid_file_exists": False,
+            "persistent_mappings_count": 0
+        }
+
+
 @app.get("/agents",
          tags=["agents"],
          summary="List All Agents",
@@ -715,7 +833,7 @@ async def list_agents():
                 agent_registry.register(services["master_agent"])  # type: ignore
                 from framework.registry import process_pending_sub_agent_registrations
                 process_pending_sub_agent_registrations(agent_registry)
-                complete_initialization(services, agent_registry)
+                complete_initialization(services, agent_registry, skip_sub_agent_registration=True)
     except Exception:
         pass
     

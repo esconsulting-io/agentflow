@@ -5,7 +5,7 @@ import asyncio
 import importlib
 import os
 import pkgutil
-from typing import Dict, Any
+from typing import Dict, Any, Set
 from openai import AsyncOpenAI
 
 # Set tokenizers parallelism before any imports that might use tokenizers
@@ -23,6 +23,9 @@ from config.settings import settings, MASTER_AGENT_NAME
 
 from framework.logging.enhanced_logger import get_logger
 logger = get_logger()
+
+# Track loaded packages to prevent duplicate loading
+_loaded_packages: Set[str] = set()
 
 
 async def create_services() -> Dict[str, Any]:
@@ -177,6 +180,47 @@ def _validate_litellm_api_keys(default_model: str, fallback_models: list):
         logger.warning("Some models may not work without proper API keys.")
 
 
+def load_application_modules() -> None:
+    """
+    Load all application modules exactly once.
+
+    This is the centralized function for loading all agent and tool modules.
+    It ensures automatic discovery while preventing duplicate loading.
+
+    This function should be called at the start of any initialization sequence
+    to ensure all decorators are triggered and modules are available.
+    """
+    logger.info("📦 Loading application modules...")
+
+    # Load agent modules (triggers @agent and @sub_agent decorators)
+    ensure_package_loaded("agents", recursive=True)
+
+    # Load tool modules (triggers @tool decorators)
+    ensure_package_loaded("tools", recursive=True)
+
+    logger.debug("Application module loading complete")
+
+
+def ensure_package_loaded(package_name: str, recursive: bool = True) -> None:
+    """
+    Ensure a package and its submodules are loaded exactly once.
+
+    This preserves the automatic discovery behavior while preventing duplicate loading.
+    Developers can add new tool/agent directories and they will be automatically discovered.
+
+    Args:
+        package_name: Name of the package to load (e.g., "tools", "agents")
+        recursive: Whether to recursively load subpackages
+    """
+    if package_name in _loaded_packages:
+        logger.debug(f"Package '{package_name}' already loaded, skipping to prevent duplicates")
+        return
+
+    logger.debug(f"Loading package '{package_name}' for the first time")
+    load_modules(package_name, recursive)
+    _loaded_packages.add(package_name)
+
+
 def load_modules(package_name: str, recursive: bool = True) -> None:
     """Load all modules from a package to trigger decorators."""
     try:
@@ -184,10 +228,10 @@ def load_modules(package_name: str, recursive: bool = True) -> None:
         if not hasattr(package, '__path__'):
             logger.debug(f"Skipping {package_name} as it's not a package (no __path__).")
             return
-            
+
         package_path = package.__path__[0]
         logger.debug(f"Loading modules from package: {package_name} (Path: {package_path})")
-        
+
         # Load direct modules
         count_loaded = 0
         for _, name, is_pkg in pkgutil.iter_modules([package_path]):
@@ -198,7 +242,7 @@ def load_modules(package_name: str, recursive: bool = True) -> None:
                 importlib.import_module(full_name)
                 logger.debug(f"Successfully imported module: {full_name}")
                 count_loaded +=1
-                
+
                 if is_pkg and recursive:
                     load_modules(full_name, recursive=True)
             except Exception as e:
@@ -242,9 +286,7 @@ async def startup_sequence() -> Dict[str, Any]:
     logger.info("🚀 Starting AgentFlow application...")
 
     # Load all modules to trigger decorators BEFORE creating services
-    logger.info("📦 Loading agent and tool modules...")
-    load_modules("agents", recursive=True)
-    load_modules("tools", recursive=True)
+    load_application_modules()
 
     # Create and register services AFTER modules are loaded
     logger.info("🔧 Creating core services...")
@@ -277,13 +319,13 @@ async def switch_llm_provider(provider: str, **kwargs):
 def process_deferred_registrations(services: Dict[str, Any], agent_registry, skip_sub_agent_registration: bool = False) -> None:
     """
     Process deferred registrations and initialize all agents.
-    
+
     This function:
     1. Loads all module imports to trigger tool decorators
     2. Registers shared tools with target agents via global registry
     3. Processes sub-agent auto-registrations (if not already done)
     4. Completes agent initialization
-    
+
     Args:
         services: Services dictionary from initialize_app
         agent_registry: Agent registry for sub-agent registration
@@ -297,24 +339,32 @@ def process_deferred_registrations(services: Dict[str, Any], agent_registry, ski
     logger.info("Processing deferred registrations...")
 
     # === MODULE LOADING ===
-    logger.info("Loading modules to trigger decorators...")
-    load_modules("agents")
-    load_modules("tools")
+    load_application_modules()
+
+    # === SUB-AGENT AUTO-REGISTRATION ===
+    # IMPORTANT: Process sub-agent registrations BEFORE tool registration
+    # This ensures target agents exist when tools try to register with them
+    if not skip_sub_agent_registration:
+        logger.info("Processing sub-agent auto-registrations...")
+        from framework.registry import process_pending_sub_agent_registrations
+        process_pending_sub_agent_registrations(agent_registry)
+    else:
+        logger.debug("Skipping sub-agent auto-registration (already processed)")
 
     # === GLOBAL TOOL REGISTRATION ===
     logger.info("Processing global tool registrations...")
     from framework.registry import global_tool_registry
-    
+
     # Get all tools from global registry
     all_tools = global_tool_registry.list_all_tools()
     logger.info(f"Found {len(all_tools)} unique tools in global registry")
-    
+
     # Register tools with target agents
     tools_registered = 0
     for tool in all_tools:
         # Get target agents for this tool (empty means available to all agents)
         target_agents = global_tool_registry._tool_target_agents.get(tool.name, set())
-        
+
         if not target_agents:
             # Tool available to all agents - register with master agent
             try:
@@ -332,7 +382,7 @@ def process_deferred_registrations(services: Dict[str, Any], agent_registry, ski
                     target_agent = master_agent
                 else:
                     target_agent = agent_registry.get_by_name(agent_name)
-                
+
                 if target_agent:
                     try:
                         if not target_agent.tool_manager.has_tool_id(tool.id):
@@ -345,14 +395,6 @@ def process_deferred_registrations(services: Dict[str, Any], agent_registry, ski
                     logger.warning(f"Target agent '{agent_name}' not found for tool '{tool.name}'")
 
     logger.info(f"Registered {tools_registered} tool instances with agents")
-
-    # === SUB-AGENT AUTO-REGISTRATION ===
-    if not skip_sub_agent_registration:
-        logger.info("Processing sub-agent auto-registrations...")
-        from framework.registry import process_pending_sub_agent_registrations
-        process_pending_sub_agent_registrations(agent_registry)
-    else:
-        logger.debug("Skipping sub-agent auto-registration (already processed)")
 
     # === FINAL STATISTICS ===
     # Log final tool counts for master agent
@@ -373,9 +415,7 @@ async def initialize_app() -> Dict[str, Any]:
     logger.info("Application startup: Initializing core services and components...")
 
     # Load modules BEFORE creating services to ensure tools are registered
-    logger.debug("Loading 'agents' and 'tools' packages to trigger decorators...")
-    load_modules("agents")
-    load_modules("tools")
+    load_application_modules()
 
     services = await create_services()
 
@@ -400,7 +440,7 @@ async def initialize_app() -> Dict[str, Any]:
     return services
 
 
-def complete_initialization(services: Dict[str, Any], agent_registry) -> None:
+def complete_initialization(services: Dict[str, Any], agent_registry, skip_sub_agent_registration: bool = False) -> None:
     """Complete the initialization by processing deferred registrations."""
     # Process deferred registrations, skipping sub-agent registration if already done
-    process_deferred_registrations(services, agent_registry, skip_sub_agent_registration=True)
+    process_deferred_registrations(services, agent_registry, skip_sub_agent_registration=skip_sub_agent_registration)

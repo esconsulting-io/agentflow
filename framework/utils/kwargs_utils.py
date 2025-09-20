@@ -135,6 +135,16 @@ def build_llm_overrides(request: BaseModel) -> Dict[str, Any]:
     if hasattr(request, 'temperature_override') and request.temperature_override is not None:
         overrides['temperature_override'] = request.temperature_override
     
+    # Optional generation controls
+    if hasattr(request, 'max_tokens_override') and request.max_tokens_override is not None:
+        overrides['max_tokens_override'] = request.max_tokens_override
+    if hasattr(request, 'top_p_override') and request.top_p_override is not None:
+        overrides['top_p_override'] = request.top_p_override
+    if hasattr(request, 'frequency_penalty_override') and request.frequency_penalty_override is not None:
+        overrides['frequency_penalty_override'] = request.frequency_penalty_override
+    if hasattr(request, 'presence_penalty_override') and request.presence_penalty_override is not None:
+        overrides['presence_penalty_override'] = request.presence_penalty_override
+    
     return overrides
 
 
@@ -282,7 +292,11 @@ def build_simple_overrides(**kwargs) -> Dict[str, Any]:
 
 
 def build_llm_overrides_simple(model: Optional[str] = None, 
-                              temperature: Optional[float] = None) -> Dict[str, Any]:
+                              temperature: Optional[float] = None,
+                              max_tokens: Optional[int] = None,
+                              top_p: Optional[float] = None,
+                              frequency_penalty: Optional[float] = None,
+                              presence_penalty: Optional[float] = None) -> Dict[str, Any]:
     """
     Build LLM overrides from simple parameters.
     
@@ -293,7 +307,14 @@ def build_llm_overrides_simple(model: Optional[str] = None,
     Returns:
         Dictionary of LLM overrides
     """
-    return build_simple_overrides(model=model, temperature=temperature)
+    return build_simple_overrides(
+        model=model,
+        temperature=temperature,
+        max_tokens=max_tokens,
+        top_p=top_p,
+        frequency_penalty=frequency_penalty,
+        presence_penalty=presence_penalty,
+    )
 
 
 def build_capability_overrides_simple(enable_retrieval: Optional[bool] = None,

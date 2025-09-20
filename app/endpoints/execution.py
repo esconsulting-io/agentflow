@@ -466,6 +466,19 @@ The above examples were automatically retrieved from the {', '.join(kb_sources)}
         # Pass capability overrides as parameters to agent.run()
         # The agent's _do() method will use these for PRE-CONVERSATION execution
         kwargs.update(capability_overrides)
+
+        # Map LLM overrides with explicit names expected by Agent methods
+        if 'model_override' in kwargs or 'temperature_override' in kwargs or \
+           hasattr(request, 'max_tokens_override') or hasattr(request, 'top_p_override') or \
+           hasattr(request, 'frequency_penalty_override') or hasattr(request, 'presence_penalty_override'):
+            if hasattr(request, 'max_tokens_override') and request.max_tokens_override is not None:
+                kwargs['max_tokens_override'] = request.max_tokens_override
+            if hasattr(request, 'top_p_override') and request.top_p_override is not None:
+                kwargs['top_p_override'] = request.top_p_override
+            if hasattr(request, 'frequency_penalty_override') and request.frequency_penalty_override is not None:
+                kwargs['frequency_penalty_override'] = request.frequency_penalty_override
+            if hasattr(request, 'presence_penalty_override') and request.presence_penalty_override is not None:
+                kwargs['presence_penalty_override'] = request.presence_penalty_override
         
         with temporary_capability_overrides(agent.config, capability_overrides):
             # Execute the agent with appropriate message format

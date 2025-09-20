@@ -50,6 +50,19 @@ DEFAULT_REASONING_LLM_MODEL = "openai/gpt-5-mini"
 DEFAULT_REASONING_LLM_TEMPERATURE = 1.0
 DEFAULT_REASONING_MAX_TOKENS = 4000
 
+# ============ RECOMMENDER DEFAULTS ============
+# Lightweight evaluator to pick the best among multiple candidate responses
+DEFAULT_RECOMMENDER_LLM_MODEL = DEFAULT_REFLECTION_LLM_MODEL
+DEFAULT_RECOMMENDER_LLM_TEMPERATURE = 0.0
+DEFAULT_RECOMMENDER_MAX_TOKENS = 512
+DEFAULT_RECOMMENDER_SYSTEM_PROMPT = (
+    "You are an impartial evaluator. Given the user's input and several candidate answers, "
+    "select the single best answer based on correctness, completeness, clarity, and helpfulness. "
+    "Prefer concise, accurate answers that directly address the question. "
+    "Output strictly in JSON with the following schema: {\"index\": number, \"reason\": string}. "
+    "The index must be the zero-based index of the best candidate."
+)
+
 # ============ RETRIEVAL DEFAULTS ============
 DEFAULT_RETRIEVAL_TOP_K = 10
 DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD = 0.1
