@@ -466,7 +466,13 @@ def format_key_insights(insights: List[str]) -> str:
     return "\n".join([f"• {insight}" for insight in insights])
 
 def format_documents(documents: List[Dict[str, Any]], max_preview: int = 200) -> str:
-    """Format document list with metadata tags for source identification."""
+    """Format document list with metadata tags for source identification.
+    
+    Supports optional attributes per document:
+      - source_file: original file path/name
+      - chunk_index: numeric index of the chunk within the file
+    These are exposed as attributes on the kb_document tag so the model can reference them in inline citations.
+    """
     if not documents:
         return "<kb_content_empty>No relevant documents found.</kb_content_empty>"
     
@@ -474,11 +480,25 @@ def format_documents(documents: List[Dict[str, Any]], max_preview: int = 200) ->
     for i, doc in enumerate(documents[:5], 1):  # Top 5 documents
         content = doc.get("content", "")
         source = doc.get("source", "unknown")
+        source_file = doc.get("source_file")
+        chunk_index = doc.get("chunk_index")
         
         # Truncate content if too long
         preview = content[:max_preview] + ("..." if len(content) > max_preview else "")
+        # Build attribute string with optional fields
+        extra_attrs = ""
+        if source_file:
+            # Escape quotes if present
+            safe_sf = str(source_file).replace('"', "'")
+            extra_attrs += f' source_file="{safe_sf}"'
+        if chunk_index is not None:
+            try:
+                ci = int(chunk_index)
+            except Exception:
+                ci = chunk_index
+            extra_attrs += f' chunk_index="{ci}"'
         formatted_docs.append(
-            f'<kb_document index="{i}" source="{source}">'
+            f'<kb_document index="{i}" source="{source}"{extra_attrs}>'
             f'{preview}'
             f'</kb_document>'
         )

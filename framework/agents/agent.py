@@ -1019,24 +1019,8 @@ class Agent(Executable):
         """
         # Get tools if available
         tools = self.get_tool_definitions()
-        # Filter out capability tools that are disabled for this execution
-        try:
-            if tools and isinstance(effective_capabilities, dict):
-                from ..registry import global_tool_registry
-                def is_capability_tool(defn: Dict[str, Any]) -> bool:
-                    return (
-                        isinstance(defn, dict)
-                        and defn.get('type') == 'function'
-                        and isinstance(defn.get('function'), dict)
-                        and global_tool_registry.is_capability_tool(defn['function'].get('name'))
-                    )
-                def is_enabled(defn: Dict[str, Any]) -> bool:
-                    func_name = defn['function']['name']
-                    return bool(effective_capabilities.get(func_name, False))
-                tools = [t for t in tools if not is_capability_tool(t) or is_enabled(t)]
-        except Exception:
-            # If filtering fails for any reason, proceed with original tools list
-            pass
+        # IMPORTANT: Capability tools always remain available for LLM tool-calling.
+        # The capability flags only control automatic execution phases elsewhere.
         
         # Add system prompt if not already present
         if not messages or messages[0].get("role") != MessageRole.SYSTEM:
@@ -1581,6 +1565,18 @@ class Agent(Executable):
                         "result": error_msg,
                         "success": False
                     }
+                    # Stream an immediate ERROR event for this tool to ensure the client sees a terminal state
+                    try:
+                        await event_queue.put(Event.error(
+                            call_id=tool_call_id,
+                            error_message=error_msg,
+                            error_type=type(e).__name__,
+                            parent_call_id=context.call_id,
+                            root_call_id=context.root_call_id,
+                            metadata=context.metadata
+                        ))
+                    except Exception:
+                        pass
             
             # Check if it's a sub-agent
             elif tool_name in self._sub_agents:
@@ -1710,6 +1706,18 @@ class Agent(Executable):
                         "result": error_msg,
                         "success": False
                     }
+                    # Stream an immediate ERROR event for the sub-agent wrapper
+                    try:
+                        await event_queue.put(Event.error(
+                            call_id=tool_call_id,
+                            error_message=error_msg,
+                            error_type=type(e).__name__,
+                            parent_call_id=context.call_id,
+                            root_call_id=context.root_call_id,
+                            metadata=context.metadata
+                        ))
+                    except Exception:
+                        pass
             
             else:
                 # Unknown tool

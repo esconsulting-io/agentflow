@@ -4,9 +4,9 @@ Retrieval capability tool for agents.
 Uses @tool decorator for clean tool integration.
 """
 
-import uuid
 import time
 from typing import Optional, List, Dict, Any, AsyncGenerator, Union, Tuple
+import asyncio
 
 from framework import tool
 from framework.knowledge.knowledge_base import KnowledgeBase
@@ -124,12 +124,15 @@ async def search_knowledge_bases(
             }
         
         kb_names_searched = []
+        per_kb_errors: List[Dict[str, Any]] = []
+        per_kb_timings: List[Dict[str, Any]] = []
         
-        # Concurrency: search all KBs in parallel
-        import asyncio
-        async def search_single_kb(kb) -> Tuple[str, List]:
+        # Concurrency: search all KBs in parallel with per-KB timeouts
+        KB_SEARCH_TIMEOUT_SEC = 20
+        async def search_single_kb(kb) -> Tuple[str, List, float]:
             try:
-                results = await kb.search(
+                _t0 = time.time()
+                coro = kb.search(
                     query=query,
                     top_k=top_k,  # gather ample results; final fusion/MMR will trim
                     search_type=search_type,
@@ -153,10 +156,27 @@ async def search_knowledge_bases(
                     rerank=rerank,
                     reranker_model=reranker_model,
                 )
-                return kb.name, results
+                results = await asyncio.wait_for(coro, timeout=KB_SEARCH_TIMEOUT_SEC)
+                duration_ms = round((time.time() - _t0) * 1000, 2)
+                return kb.name, results, duration_ms
+            except asyncio.TimeoutError:
+                duration_ms = round((time.time() - _t0) * 1000, 2)
+                per_kb_errors.append({
+                    "kb": getattr(kb, 'id', getattr(kb, 'name', 'unknown')),
+                    "error": "timeout",
+                    "message": f"KB search exceeded {KB_SEARCH_TIMEOUT_SEC}s"
+                })
+                logger.warning(f"KB '{kb.name}' search timed out after {KB_SEARCH_TIMEOUT_SEC}s")
+                return kb.name, [], duration_ms
             except Exception as e:
+                duration_ms = round((time.time() - _t0) * 1000, 2)
+                per_kb_errors.append({
+                    "kb": getattr(kb, 'id', getattr(kb, 'name', 'unknown')),
+                    "error": type(e).__name__,
+                    "message": str(e)[:500]
+                })
                 logger.warning(f"Error searching KB '{kb.name}' with {search_type} search: {e}")
-                return kb.name, []
+                return kb.name, [], duration_ms
         
         per_kb = await asyncio.gather(*[search_single_kb(kb) for kb in available_kbs])
         
@@ -194,14 +214,19 @@ async def search_knowledge_bases(
             fused.sort(key=lambda x: x[1], reverse=True)
             return [d for d, _ in fused]
         
-        fused_documents = rrf_fuse(per_kb)
+        # Collect timings and build fusion input
+        fused_documents = rrf_fuse([(name, docs) for (name, docs, _dur) in per_kb])
+        per_kb_timings = [
+            {
+                "kb_name": name,
+                "duration_ms": dur,
+                "result_count": len(docs)
+            } for (name, docs, dur) in per_kb
+        ]
         
         # Flatten and collect KB names searched
-        all_documents: List = []
-        for kb_name, docs in per_kb:
-            if docs:
-                kb_names_searched.append(kb_name)
-        all_documents = fused_documents
+        kb_names_searched = [kb_name for kb_name, docs, _dur in per_kb if docs]
+        all_documents: List = fused_documents
         
         # Early return if nothing, include per-KB debug diagnostics
         if not all_documents:
@@ -248,7 +273,9 @@ async def search_knowledge_bases(
                     },
                     "processing_time_ms": round((time.time() - start_time) * 1000, 2),
                     "knowledge_bases_searched": kb_names_searched,
-                    "kb_debug": kb_debug
+                    "kb_debug": kb_debug,
+                    "errors": per_kb_errors,
+                    "kb_timings": per_kb_timings,
                 }
             }
         
@@ -306,7 +333,18 @@ async def search_knowledge_bases(
             pool = candidates[: min(len(candidates), max(k * 5, k))]
             try:
                 contents = [d.content for d in pool]
-                embeddings = await KnowledgeBase.list()[0].embedder.embed_documents(contents) if KnowledgeBase.list() else []
+                embeddings = []
+                kb_list = KnowledgeBase.list()
+                if kb_list and getattr(kb_list[0], 'embedder', None) and hasattr(kb_list[0].embedder, 'embed_documents'):
+                    # Guard the embedder call with a timeout to prevent hanging the entire retrieval
+                    try:
+                        embeddings = await asyncio.wait_for(
+                            kb_list[0].embedder.embed_documents(contents),
+                            timeout=8.0
+                        )
+                    except asyncio.TimeoutError:
+                        # Timeout: skip embeddings; fallback to relevance-only diversification
+                        embeddings = []
             except Exception:
                 embeddings = []
             
@@ -404,7 +442,9 @@ async def search_knowledge_bases(
                     "mmr_lambda": mmr_lambda
                 },
                 "processing_time_ms": round((time.time() - start_time) * 1000, 2),
-                "knowledge_bases_searched": kb_names_searched
+                "knowledge_bases_searched": kb_names_searched,
+                "errors": per_kb_errors,
+                "kb_timings": per_kb_timings,
             }
         }
         
@@ -523,8 +563,8 @@ async def retrieval(
     top_k: int = 5,
     search_type: str = "hybrid",  # Default to hybrid for best results
     similarity_threshold: Optional[float] = None,
-    enable_query_rewrite: bool = True,  # Enable LLM query enhancement by default
-    enable_query_expansion: bool = False,  # Enable query expansion by default  
+    enable_query_rewrite: bool = False,  # Enable LLM query enhancement (opt-in to avoid timeouts)
+    enable_query_expansion: bool = False,  # Enable query expansion by default
     enable_hyde: bool = False,  # Enable HyDE by default
     enable_surrounding_chunks: bool = False,  # Keep disabled to avoid overwhelming results
     neighboring_chunks_count: int = 0,
@@ -533,27 +573,27 @@ async def retrieval(
 ) -> AsyncGenerator[RetrievalResult, None]:
     """
     Search knowledge bases for relevant information using advanced search capabilities.
-    
+
     This tool can search across all configured knowledge bases or specific ones,
-    returning results in the KnowledgeBaseSearchResponse format for consistency 
+    returning results in the KnowledgeBaseSearchResponse format for consistency
     with the Knowledge Base API. Supports all advanced search features.
-    
+
     Args:
         query (str): The search query string to find relevant documents.
             Should be a natural language question or topic.
-        conversation_history (Optional[List[Dict[str, Any]]], optional): 
+        conversation_history (Optional[List[Dict[str, Any]]], optional):
             Previous conversation context for enhanced search relevance.
             Not currently used but available for future enhancements.
             Defaults to None.
-        agent_name (Optional[str], optional): 
+        agent_name (Optional[str], optional):
             Name of the calling agent for context.
             Not currently used but available for future enhancements.
             Defaults to None.
         knowledge_bases (Optional[List[str]], optional):
             List of knowledge base IDs to search. If None, searches all
-            available knowledge bases. Use list_knowledge_bases tool to 
+            available knowledge bases. Use list_knowledge_bases tool to
             discover available KBs and their IDs. Defaults to None.
-        top_k (int, optional): 
+        top_k (int, optional):
             Maximum number of results to return across selected knowledge bases.
             Results are ranked by relevance score. Defaults to 5.
         search_type (str, optional):
@@ -566,16 +606,16 @@ async def retrieval(
         enable_query_rewrite (bool, optional):
             Enable LLM-powered query rewriting for better search results.
             Defaults to True for enhanced retrieval quality.
-        enable_query_expansion (bool, optional): 
+        enable_query_expansion (bool, optional):
             Expand query with related terms for broader search coverage.
             Defaults to False for more focused results.
-        enable_hyde (bool, optional): 
+        enable_hyde (bool, optional):
             Use HyDE (Hypothetical Document Embeddings) technique for better
             semantic matching. Defaults to False for standard search.
-        enable_surrounding_chunks (bool, optional): 
+        enable_surrounding_chunks (bool, optional):
             Include neighboring chunks around each match for more context.
             Defaults to False to keep results focused.
-        neighboring_chunks_count (int, optional): 
+        neighboring_chunks_count (int, optional):
             Number of neighboring chunks to include around each match.
             Only used when enable_surrounding_chunks=True. Defaults to 0.
         metadata_filters (Optional[Dict[str, Any]], optional):
@@ -588,31 +628,129 @@ async def retrieval(
         RetrievalResult with structured knowledge base search results.
 
     Raises:
-        Exception: Any errors during search are caught and returned in the 
+        Exception: Any errors during search are caught and returned in the
             result format with error details in the explanation field.
     """
-    
-    # Use the shared search function for specified or all knowledge bases
-    result = await search_knowledge_bases(
-        query=query,
-        top_k=top_k,
-        search_type=search_type,
-        similarity_threshold=similarity_threshold,
-        enable_query_rewrite=enable_query_rewrite,
-        enable_query_expansion=enable_query_expansion,
-        enable_hyde=enable_hyde,
-        enable_surrounding_chunks=enable_surrounding_chunks,
-        neighboring_chunks_count=neighboring_chunks_count,
-        metadata_filters=metadata_filters,
-        kb_filter=knowledge_bases,  # Search specified KBs or all if None
-        agent_name=agent_name,
-        dynamic_threshold_percentile=kwargs.get('dynamic_threshold_percentile'),
-        mmr_lambda=kwargs.get('mmr_lambda', 0.5),
-        rerank=kwargs.get('rerank')
-    )
-    
-    # Convert to Pydantic model for structured content type
-    yield RetrievalResult(**result)
+
+    # Log the start of retrieval execution with key parameters
+    logger.info(f"[Retrieval] Starting retrieval tool execution: query='{query}', top_k={top_k}, search_type='{search_type}', kb_filter={knowledge_bases}")
+    start_time = time.time()
+
+    try:
+        logger.info(f"[Retrieval] Calling search_knowledge_bases with query='{query}'")
+
+        # Add timeout protection to prevent hanging streams
+        RETRIEVAL_TIMEOUT_SEC = 60  # 60 second timeout for retrieval operations
+
+        # Use the shared search function for specified or all knowledge bases
+        result = await asyncio.wait_for(
+            search_knowledge_bases(
+                query=query,
+                top_k=top_k,
+                search_type=search_type,
+                similarity_threshold=similarity_threshold,
+                enable_query_rewrite=enable_query_rewrite,
+                enable_query_expansion=enable_query_expansion,
+                enable_hyde=enable_hyde,
+                enable_surrounding_chunks=enable_surrounding_chunks,
+                neighboring_chunks_count=neighboring_chunks_count,
+                metadata_filters=metadata_filters,
+                kb_filter=knowledge_bases,  # Search specified KBs or all if None
+                agent_name=agent_name,
+                dynamic_threshold_percentile=kwargs.get('dynamic_threshold_percentile'),
+                mmr_lambda=kwargs.get('mmr_lambda', 0.5),
+                rerank=kwargs.get('rerank')
+            ),
+            timeout=RETRIEVAL_TIMEOUT_SEC
+        )
+
+        execution_time = time.time() - start_time
+        result_count = result.get('total_results', 0)
+        logger.info(f"[Retrieval] Search completed successfully in {execution_time:.2f}s, found {result_count} results")
+
+        # Convert to Pydantic model for structured content type
+        retrieval_result = RetrievalResult(**result)
+        logger.info(f"[Retrieval] Yielding RetrievalResult with {len(retrieval_result.results)} results")
+        yield retrieval_result
+
+        logger.info(f"[Retrieval] Tool execution completed successfully in {execution_time:.2f}s")
+
+    except asyncio.TimeoutError as e:
+        execution_time = time.time() - start_time
+        logger.error(f"[Retrieval] Tool execution timed out after {execution_time:.2f}s (limit: {RETRIEVAL_TIMEOUT_SEC}s)")
+
+        # Create a timeout-specific error result
+        error_result = {
+            "results": [],
+            "total_results": 0,
+            "search_metadata": {
+                "query": query,
+                "search_type": search_type,
+                "top_k": top_k,
+                "similarity_threshold": similarity_threshold,
+                "threshold_applied_to": "all_results",
+                "explanation": f"Retrieval tool timed out after {RETRIEVAL_TIMEOUT_SEC} seconds",
+                "advanced_features": {
+                    "query_rewrite": enable_query_rewrite,
+                    "query_expansion": enable_query_expansion,
+                    "hyde": enable_hyde,
+                    "surrounding_chunks": enable_surrounding_chunks,
+                    "neighboring_chunks_count": neighboring_chunks_count if enable_surrounding_chunks else 0
+                },
+                "processing_time_ms": round(execution_time * 1000, 2),
+                "knowledge_bases_searched": [],
+                "error": f"Timeout after {RETRIEVAL_TIMEOUT_SEC} seconds",
+                "error_type": "TimeoutError"
+            }
+        }
+
+        logger.info(f"[Retrieval] Yielding error result for timeout")
+        yield RetrievalResult(**error_result)
+
+        logger.info(f"[Retrieval] Timeout error handling completed, streaming should terminate properly")
+
+    except GeneratorExit:
+        # Handle async generator cleanup - consumer stopped consuming
+        logger.info("[Retrieval] Generator exit - consumer stopped consuming")
+        return
+    except Exception as e:
+        execution_time = time.time() - start_time
+        logger.error(f"[Retrieval] Tool execution failed after {execution_time:.2f}s with error: {e}", exc_info=True)
+
+        # Create an error result to ensure the generator yields something and streaming completes
+        error_result = {
+            "results": [],
+            "total_results": 0,
+            "search_metadata": {
+                "query": query,
+                "search_type": search_type,
+                "top_k": top_k,
+                "similarity_threshold": similarity_threshold,
+                "threshold_applied_to": "all_results",
+                "explanation": f"Retrieval tool failed: {str(e)}",
+                "advanced_features": {
+                    "query_rewrite": enable_query_rewrite,
+                    "query_expansion": enable_query_expansion,
+                    "hyde": enable_hyde,
+                    "surrounding_chunks": enable_surrounding_chunks,
+                    "neighboring_chunks_count": neighboring_chunks_count if enable_surrounding_chunks else 0
+                },
+                "processing_time_ms": round(execution_time * 1000, 2),
+                "knowledge_bases_searched": [],
+                "error": str(e),
+                "error_type": type(e).__name__
+            }
+        }
+
+        logger.info(f"[Retrieval] Yielding error result for failed execution")
+        try:
+            yield RetrievalResult(**error_result)
+        except GeneratorExit:
+            # Consumer stopped consuming during error yield
+            logger.info("[Retrieval] Generator exit during error yield")
+            return
+
+        logger.info(f"[Retrieval] Error handling completed, streaming should terminate properly")
 
 
 @tool(

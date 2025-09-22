@@ -315,7 +315,9 @@ async def chat_with_agent(
                 
                 kb_formatted_results.append({
                     'content': content,
-                    'source': f"{kb_name}: {source_file}"
+                    'source': f"{kb_name}: {source_file}",
+                    'source_file': source_file,
+                    'chunk_index': chunk.get('chunk_index')
                 })
                 kb_sources.add(kb_name)
             
@@ -354,7 +356,9 @@ async def chat_with_agent(
 </user_query>
 
 The background knowledge above was automatically retrieved from the {', '.join(kb_sources)} knowledge base(s) based on the user's query, representing the top {kb_results['total_results']} most similar chunks. The uploaded documents are the user's primary sources. If you need more knowledge base content, use your retrieval tool to search these knowledge bases by name. For images, use your vision capabilities to analyze them directly. Use both the background knowledge and uploaded documents to provide a comprehensive response. Prioritize the uploaded documents for specific details and the background knowledge for broader context.
-</combined_context>"""
+</combined_context>
+
+Guidance: When referencing the above knowledge base material, include inline citations using the <cite file=\"<source_file>\" chunk_index=\"<chunk_index>\">[n]</cite> tag near the relevant text. Only cite sources you actually used."""
             
         elif kb_results:
             # Only knowledge base results - use enhanced KB template with metadata
@@ -371,7 +375,9 @@ The background knowledge above was automatically retrieved from the {', '.join(k
                 
                 formatted_results.append({
                     'content': content,
-                    'source': f"{kb_name}: {source_file}"
+                    'source': f"{kb_name}: {source_file}",
+                    'source_file': source_file,
+                    'chunk_index': chunk.get('chunk_index')
                 })
                 kb_sources.add(kb_name)
             
@@ -400,7 +406,9 @@ Here is relevant background knowledge to help provide context and guide our thin
 {formatted_documents}
 
 The above examples were automatically retrieved from the {', '.join(kb_sources)} knowledge base(s) based on the user's query. They represent the top {kb_results['total_results']} most similar chunks. If you would like to retrieve more chunks, use your retrieval tool to search these knowledge bases by name. Please prioritize these sources over any general knowledge since they likely reflect more correct and up-to-date information.
-</knowledge_base_context>"""
+</knowledge_base_context>
+
+Guidance: When referencing the above knowledge base material, include inline citations using the <cite file=\"<source_file>\" chunk_index=\"<chunk_index>\">[n]</cite> tag near the relevant text. Only cite sources you actually used."""
             
             # Prepend knowledge base context to the transformed user message
             enhanced_message = kb_context + "\n\n" + transformed_user_message
