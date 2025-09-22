@@ -10,9 +10,10 @@ from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse
 from openapipages import Elements, RapiDoc, ReDoc, Scalar, SwaggerUI
 
+
 def add_documentation_routes(app: FastAPI):
     """Add enhanced documentation routes to the FastAPI app."""
-    
+
     @app.get("/docs/swagger", response_class=HTMLResponse, include_in_schema=False)
     async def get_swagger_ui(request: Request):
         """Enhanced Swagger UI with custom configuration."""
@@ -33,10 +34,10 @@ def add_documentation_routes(app: FastAPI):
                 "persistAuthorization": True,
                 "layout": "BaseLayout",
                 "operationsSorter": "alpha",
-                "tagsSorter": "alpha"
-            }
+                "tagsSorter": "alpha",
+            },
         ).render()
-    
+
     @app.get("/docs/redoc", response_class=HTMLResponse, include_in_schema=False)
     async def get_redoc(request: Request):
         """Enhanced ReDoc documentation."""
@@ -44,13 +45,7 @@ def add_documentation_routes(app: FastAPI):
             title="AgentFlow API - ReDoc",
             openapi_url=str(request.url_for("openapi")),
             redoc_options={
-                "theme": {
-                    "colors": {
-                        "primary": {
-                            "main": "#2563eb"
-                        }
-                    }
-                },
+                "theme": {"colors": {"primary": {"main": "#2563eb"}}},
                 "hideDownloadButton": False,
                 "hideHostname": False,
                 "hideLoading": False,
@@ -65,10 +60,10 @@ def add_documentation_routes(app: FastAPI):
                 "scrollYOffset": 0,
                 "hideSchemaPattern": False,
                 "expandDefaultServerVariables": True,
-                "maxDisplayedEnumValues": 10
-            }
+                "maxDisplayedEnumValues": 10,
+            },
         ).render()
-    
+
     @app.get("/docs/scalar", response_class=HTMLResponse, include_in_schema=False)
     async def get_scalar(request: Request):
         """Modern Scalar API documentation."""
@@ -87,11 +82,11 @@ def add_documentation_routes(app: FastAPI):
                 "metaData": {
                     "title": "AgentFlow API Documentation",
                     "description": "Comprehensive AI Agent Framework API",
-                    "ogDescription": "Production-ready AI agent framework with knowledge bases, tools, and streaming support"
-                }
-            }
+                    "ogDescription": "Production-ready AI agent framework with knowledge bases, tools, and streaming support",
+                },
+            },
         ).render()
-    
+
     @app.get("/docs/elements", response_class=HTMLResponse, include_in_schema=False)
     async def get_elements(request: Request):
         """Stoplight Elements documentation."""
@@ -106,10 +101,10 @@ def add_documentation_routes(app: FastAPI):
                 "hideServerInfo": False,
                 "router": "hash",
                 "layout": "sidebar",
-                "logo": "https://raw.githubusercontent.com/SynclyUS/agentflow/main/docs/assets/logo.png"
-            }
+                "logo": "https://raw.githubusercontent.com/SynclyUS/agentflow/main/docs/assets/logo.png",
+            },
         ).render()
-    
+
     @app.get("/docs/rapidoc", response_class=HTMLResponse, include_in_schema=False)
     async def get_rapidoc(request: Request):
         """RapiDoc documentation interface."""
@@ -149,14 +144,15 @@ def add_documentation_routes(app: FastAPI):
                 "route-prefix": "#",
                 "goto-path": "",
                 "fill-request-fields-with-example": True,
-                "persist-auth": True
-            }
+                "persist-auth": True,
+            },
         ).render()
-    
+
     @app.get("/docs/overview", response_class=HTMLResponse, include_in_schema=False)
     async def get_docs_overview():
         """Documentation overview page with links to all documentation interfaces."""
-        return HTMLResponse(content="""
+        return HTMLResponse(
+            content="""
         <!DOCTYPE html>
         <html lang="en">
         <head>
@@ -434,15 +430,17 @@ def add_documentation_routes(app: FastAPI):
             </div>
         </body>
         </html>
-        """)
+        """
+        )
+
 
 if __name__ == "__main__":
     # Example usage
     from fastapi import FastAPI
-    
+
     app = FastAPI()
     add_documentation_routes(app)
-    
+
     print("Documentation routes added successfully!")
     print("Available documentation interfaces:")
     print("- /docs/overview - Documentation overview")
@@ -451,4 +449,4 @@ if __name__ == "__main__":
     print("- /docs/redoc - ReDoc")
     print("- /docs/scalar - Scalar")
     print("- /docs/elements - Elements")
-    print("- /docs/rapidoc - RapiDoc") 
+    print("- /docs/rapidoc - RapiDoc")

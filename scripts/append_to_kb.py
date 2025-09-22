@@ -10,9 +10,16 @@ from framework.knowledge.knowledge_base import KnowledgeBase
 
 async def main():
     parser = argparse.ArgumentParser(description="Append files to a stable PGVector KB")
-    parser.add_argument("--kb_name", required=True, help="Stable KB name (also used as collection_name)")
+    parser.add_argument(
+        "--kb_name", required=True, help="Stable KB name (also used as collection_name)"
+    )
     parser.add_argument("--chunk_size", type=int, default=300)
-    parser.add_argument("--file", action="append", required=True, help="File path to append (can repeat)")
+    parser.add_argument(
+        "--file",
+        action="append",
+        required=True,
+        help="File path to append (can repeat)",
+    )
     args = parser.parse_args()
 
     kb = KnowledgeBase(
@@ -31,5 +38,3 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
-
-

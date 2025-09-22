@@ -5,14 +5,14 @@ This module defines improved data models for the human approval system in tool c
 Includes better validation, cleaner logic, and enhanced error handling.
 """
 
-import uuid
 import os
+import uuid
 from datetime import datetime, timedelta
-from typing import Any, Dict, List, Literal, Optional, Union, Set
 from enum import Enum
-from pydantic import BaseModel, Field, field_validator, model_validator, ConfigDict
+from typing import Any
 
-from .executable import EventType
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -20,8 +20,9 @@ logger = get_logger()
 
 class ApprovalStatus(str, Enum):
     """Status types for approval requests."""
+
     PENDING = "pending"
-    APPROVED = "approved" 
+    APPROVED = "approved"
     DENIED = "denied"
     TIMEOUT = "timeout"
     BYPASSED = "bypassed"
@@ -30,6 +31,7 @@ class ApprovalStatus(str, Enum):
 
 class EnvironmentType(str, Enum):
     """Environment types for bypass detection."""
+
     UI = "ui"
     API = "api"
     NOTEBOOK = "notebook"
@@ -40,6 +42,7 @@ class EnvironmentType(str, Enum):
 
 class RiskLevel(str, Enum):
     """Risk levels for approval decisions."""
+
     LOW = "low"
     MEDIUM = "medium"
     HIGH = "high"
@@ -47,17 +50,19 @@ class RiskLevel(str, Enum):
 
 class ApprovalConfig(BaseModel):
     """Enhanced configuration for tool approval requirements."""
-    
+
     enabled: bool = True
     timeout_seconds: int = Field(300, ge=30, le=3600)  # 30 seconds to 1 hour
-    auto_approve_after_success: int = Field(0, ge=0)  # Auto-approve after N successful runs
+    auto_approve_after_success: int = Field(
+        0, ge=0
+    )  # Auto-approve after N successful runs
     escalate_on_timeout: bool = False
-    allowed_approvers: Optional[List[str]] = None
+    allowed_approvers: list[str] | None = None
     require_reason_on_denial: bool = True
-    
+
     model_config = ConfigDict(frozen=True)
-        
-    @field_validator('timeout_seconds')
+
+    @field_validator("timeout_seconds")
     @classmethod
     def validate_timeout(cls, v):
         """Ensure reasonable timeout values."""
@@ -70,59 +75,59 @@ class ApprovalConfig(BaseModel):
 
 class ApprovalRequest(BaseModel):
     """Enhanced request for human approval of a tool call."""
-    
+
     # Core identifiers
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     tool_id: str
     tool_name: str
-    
+
     # Request details
-    arguments: Dict[str, Any]
-    description: Optional[str] = None
+    arguments: dict[str, Any]
+    description: str | None = None
     risk_level: RiskLevel = RiskLevel.MEDIUM
-    
+
     # Context information
-    conversation_id: Optional[str] = None
-    user_id: Optional[str] = None
-    agent_name: Optional[str] = None
-    call_id: Optional[str] = None
-    session_id: Optional[str] = None
-    
+    conversation_id: str | None = None
+    user_id: str | None = None
+    agent_name: str | None = None
+    call_id: str | None = None
+    session_id: str | None = None
+
     # Timing
     timestamp: datetime = Field(default_factory=datetime.utcnow)
     timeout_seconds: int = 300
-    expires_at: Optional[datetime] = None
-    
+    expires_at: datetime | None = None
+
     # Approval configuration
-    allowed_approvers: Optional[List[str]] = None
+    allowed_approvers: list[str] | None = None
     require_reason: bool = True
-    
+
     # Internal flags (not exposed to UI) - using private fields
-    bypass_reason_internal: Optional[str] = Field(None, alias="bypass_reason")
-    bypass_source_internal: Optional[str] = Field(None, alias="bypass_source") 
+    bypass_reason_internal: str | None = Field(None, alias="bypass_reason")
+    bypass_source_internal: str | None = Field(None, alias="bypass_source")
     auto_bypass_internal: bool = Field(False, alias="auto_bypass")
-    
+
     model_config = ConfigDict(validate_by_name=True)
-        
-    @model_validator(mode='before')
+
+    @model_validator(mode="before")
     @classmethod
     def set_expiration(cls, values):
         """Set expiration time based on timeout."""
         if isinstance(values, dict):
-            if 'expires_at' not in values or values['expires_at'] is None:
-                timestamp = values.get('timestamp', datetime.utcnow())
-                timeout = values.get('timeout_seconds', 300)
-                values['expires_at'] = timestamp + timedelta(seconds=timeout)
+            if "expires_at" not in values or values["expires_at"] is None:
+                timestamp = values.get("timestamp", datetime.utcnow())
+                timeout = values.get("timeout_seconds", 300)
+                values["expires_at"] = timestamp + timedelta(seconds=timeout)
         return values
-        
+
     def is_expired(self) -> bool:
         """Check if the request has expired."""
         return datetime.utcnow() > self.expires_at
-        
+
     def is_bypassed(self) -> bool:
         """Check if this request should be bypassed."""
         return bool(self.bypass_reason_internal or self.auto_bypass_internal)
-        
+
     def time_remaining(self) -> int:
         """Get seconds remaining before timeout."""
         if self.is_expired():
@@ -133,92 +138,97 @@ class ApprovalRequest(BaseModel):
 
 class ApprovalResponse(BaseModel):
     """Enhanced response to an approval request."""
-    
+
     request_id: str
     status: ApprovalStatus
     approver: str
-    reason: Optional[str] = None
-    modified_arguments: Optional[Dict[str, Any]] = None
+    reason: str | None = None
+    modified_arguments: dict[str, Any] | None = None
     timestamp: datetime = Field(default_factory=datetime.utcnow)
-    
+
     # Response metadata
-    response_time_seconds: Optional[float] = None
+    response_time_seconds: float | None = None
     auto_approved: bool = False
     escalated: bool = False
-    
-    @field_validator('reason')
+
+    @field_validator("reason")
     @classmethod
     def validate_reason_for_denial(cls, v, info):
         """Require reason for denied requests."""
-        if hasattr(info, 'data') and info.data and info.data.get('status') == ApprovalStatus.DENIED and not v:
+        if (
+            hasattr(info, "data")
+            and info.data
+            and info.data.get("status") == ApprovalStatus.DENIED
+            and not v
+        ):
             raise ValueError("Reason is required for denied approvals")
         return v
 
 
 class BypassContext(BaseModel):
     """Context for determining if approval should be bypassed."""
-    
+
     environment: EnvironmentType = EnvironmentType.UNKNOWN
     force_bypass: bool = False
     interactive_session: bool = True
     test_mode: bool = False
-    
+
     # Environment detection hints
-    user_agent: Optional[str] = None
-    session_type: Optional[str] = None
-    execution_context: Optional[str] = None
-    
+    user_agent: str | None = None
+    session_type: str | None = None
+    execution_context: str | None = None
+
     @classmethod
-    def detect_environment(cls) -> 'BypassContext':
+    def detect_environment(cls) -> "BypassContext":
         """Automatically detect the current environment."""
         context = cls()
-        
+
         # Check environment variables
         if os.getenv("AGENTFLOW_BYPASS_APPROVAL", "").lower() == "true":
             context.force_bypass = True
             context.environment = EnvironmentType.SCRIPT
             return context
-            
+
         # Detect Jupyter notebook
         try:
-            if 'ipykernel' in os.environ.get('JUPYTER_RUNTIME_DIR', ''):
+            if "ipykernel" in os.environ.get("JUPYTER_RUNTIME_DIR", ""):
                 context.environment = EnvironmentType.NOTEBOOK
                 context.interactive_session = True
         except:
             pass
-            
+
         # Detect pytest
-        if 'pytest' in os.environ.get('_', '') or os.getenv('PYTEST_CURRENT_TEST'):
+        if "pytest" in os.environ.get("_", "") or os.getenv("PYTEST_CURRENT_TEST"):
             context.environment = EnvironmentType.TEST
             context.test_mode = True
             context.force_bypass = True
-            
+
         return context
-    
+
     def should_bypass_approval(self) -> bool:
         """Determine if approval should be bypassed."""
         if self.force_bypass:
             return True
-            
+
         if self.test_mode:
             return True
-            
-        # Auto-bypass for non-interactive environments  
+
+        # Auto-bypass for non-interactive environments
         if not self.interactive_session and self.environment in [
-            EnvironmentType.SCRIPT, 
-            EnvironmentType.NOTEBOOK
+            EnvironmentType.SCRIPT,
+            EnvironmentType.NOTEBOOK,
         ]:
             return True
-            
+
         return False
 
 
 class ApprovalStats(BaseModel):
     """Enhanced statistics for approval tracking."""
-    
+
     tool_id: str
     tool_name: str
-    
+
     # Counters
     total_requests: int = 0
     approved_count: int = 0
@@ -227,23 +237,25 @@ class ApprovalStats(BaseModel):
     bypassed_count: int = 0
     cancelled_count: int = 0
     auto_approved_count: int = 0
-    
+
     # Performance metrics
     avg_response_time: float = 0.0
     success_rate: float = 0.0
-    
+
     # Time tracking
-    first_request: Optional[datetime] = None
-    last_request: Optional[datetime] = None
-    
+    first_request: datetime | None = None
+    last_request: datetime | None = None
+
     def calculate_success_rate(self) -> float:
         """Calculate success rate (approved + auto-approved / total)."""
         if self.total_requests == 0:
             return 0.0
         successful = self.approved_count + self.auto_approved_count
         return successful / self.total_requests
-    
-    def should_auto_approve(self, min_requests: int = 5, min_success_rate: float = 0.95) -> bool:
+
+    def should_auto_approve(
+        self, min_requests: int = 5, min_success_rate: float = 0.95
+    ) -> bool:
         """Determine if this tool should be auto-approved."""
         if self.total_requests < min_requests:
             return False
@@ -253,22 +265,25 @@ class ApprovalStats(BaseModel):
 # Custom Exceptions for better error handling
 class ApprovalError(Exception):
     """Base exception for approval system errors."""
+
     pass
 
 
 class ApprovalTimeoutError(ApprovalError):
     """Raised when an approval request times out."""
-    
+
     def __init__(self, request_id: str, timeout_seconds: int):
         self.request_id = request_id
         self.timeout_seconds = timeout_seconds
-        super().__init__(f"Approval request {request_id} timed out after {timeout_seconds} seconds")
+        super().__init__(
+            f"Approval request {request_id} timed out after {timeout_seconds} seconds"
+        )
 
 
 class ApprovalDeniedError(ApprovalError):
     """Raised when an approval request is denied."""
-    
-    def __init__(self, request_id: str, approver: str, reason: Optional[str] = None):
+
+    def __init__(self, request_id: str, approver: str, reason: str | None = None):
         self.request_id = request_id
         self.approver = approver
         self.reason = reason
@@ -280,7 +295,7 @@ class ApprovalDeniedError(ApprovalError):
 
 class ApprovalNotFoundError(ApprovalError):
     """Raised when an approval request cannot be found."""
-    
+
     def __init__(self, request_id: str):
         self.request_id = request_id
         super().__init__(f"Approval request {request_id} not found")
@@ -288,20 +303,22 @@ class ApprovalNotFoundError(ApprovalError):
 
 class ApprovalPermissionError(ApprovalError):
     """Raised when a user lacks permission to approve a request."""
-    
+
     def __init__(self, user_id: str, request_id: str):
         self.user_id = user_id
         self.request_id = request_id
-        super().__init__(f"User {user_id} is not authorized to approve request {request_id}")
+        super().__init__(
+            f"User {user_id} is not authorized to approve request {request_id}"
+        )
 
 
-# Event types for approval workflow  
+# Event types for approval workflow
 class ApprovalEventType:
     """Event types for approval workflow streaming."""
-    
+
     APPROVAL_REQUIRED = "approval_required"
     APPROVAL_APPROVED = "approval_approved"
-    APPROVAL_DENIED = "approval_denied" 
+    APPROVAL_DENIED = "approval_denied"
     APPROVAL_TIMEOUT = "approval_timeout"
     APPROVAL_BYPASSED = "approval_bypassed"
     APPROVAL_CANCELLED = "approval_cancelled"
@@ -309,36 +326,37 @@ class ApprovalEventType:
 
 class ApprovalRequestEvent(BaseModel):
     """Event data for approval requests."""
-    
+
     request_id: str
     tool_id: str
     tool_name: str
-    arguments: Dict[str, Any]
+    arguments: dict[str, Any]
     risk_level: RiskLevel
     timeout_seconds: int
     time_remaining: int
-    conversation_id: Optional[str] = None
-    call_id: Optional[str] = None
+    conversation_id: str | None = None
+    call_id: str | None = None
 
 
 class ApprovalResponseEvent(BaseModel):
     """Event data for approval responses."""
-    
+
     request_id: str
     status: ApprovalStatus
     approver: str
-    reason: Optional[str] = None
+    reason: str | None = None
     response_time: float
     auto_approved: bool = False
 
 
 class ApprovalContext(BaseModel):
     """Lightweight context used when evaluating approval in tool execution."""
-    conversation_id: Optional[str] = None
-    user_id: Optional[str] = None
-    agent_name: Optional[str] = None
-    session_id: Optional[str] = None
-    environment: Optional[str] = None
+
+    conversation_id: str | None = None
+    user_id: str | None = None
+    agent_name: str | None = None
+    session_id: str | None = None
+    environment: str | None = None
     risk_level: RiskLevel = RiskLevel.MEDIUM
     force_bypass: bool = False
     bypass_interactive_check: bool = False

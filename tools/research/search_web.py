@@ -1,14 +1,13 @@
-import json
 import os
-import re
-from typing import Any, Literal
+from typing import Any
+
 import httpx
 from pydantic import BaseModel
 
 from config.error_handling import ToolError
+from config.settings import MASTER_AGENT_NAME
 from framework import tool
 from framework.logging.enhanced_logger import get_logger
-from config.settings import MASTER_AGENT_NAME
 
 logger = get_logger()
 
@@ -31,7 +30,7 @@ async def search_web(
 ) -> dict[str, Any]:
     """
     Search the web using Perplexity AI for intelligent, research-focused results.
-    
+
     Perplexity uses LLMs to understand queries, rank results by relevance, filter quality sources,
     and synthesize factual responses. Returns both an AI-generated synthesis and individual sources.
 
@@ -80,68 +79,85 @@ async def search_web(
                     error_detail = response.json()
                 except:
                     error_detail = response.text
-                raise Exception(f"Perplexity API error (status {response.status_code}): {error_detail}")
+                raise Exception(
+                    f"Perplexity API error (status {response.status_code}): {error_detail}"
+                )
 
             response_json = response.json()
-            
+
             # Get the main AI synthesis for context
             ai_synthesis = ""
             if response_json.get("choices"):
-                ai_synthesis = response_json["choices"][0].get("message", {}).get("content", "")
-            
+                ai_synthesis = (
+                    response_json["choices"][0].get("message", {}).get("content", "")
+                )
+
             # Get individual search results that Perplexity found
             search_results = response_json.get("search_results", [])
             citations = response_json.get("citations", [])
-            
+
             if not search_results and not ai_synthesis:
                 return {"results": ["No results found for the given query."]}
 
             # Create separate results from individual sources
             results = []
-            
+
             # FIRST: Include the AI synthesis as the primary result (Perplexity's main value)
             if ai_synthesis:
                 results.append(f"**AI Research Overview**\n\n{ai_synthesis}")
-            
+
             # SECOND: Add individual search results that Perplexity found
             if search_results:
-                for i, result in enumerate(search_results[:num_results-1 if ai_synthesis else num_results]):
+                for i, result in enumerate(
+                    search_results[: num_results - 1 if ai_synthesis else num_results]
+                ):
                     # Extract key information from each search result
                     title = result.get("title", "")
                     url = result.get("url", "")
                     snippet = result.get("snippet", "")
                     date = result.get("date", "")
-                    
+
                     # Create a formatted result for this source
                     formatted_result = f"**{title}**\n\n{snippet}"
                     if url:
                         formatted_result += f"\n\nSource: {url}"
                     if date:
                         formatted_result += f"\nDate: {date}"
-                    
+
                     results.append(formatted_result)
-            
+
             # FALLBACK: If no search_results but we have AI synthesis, try to split it
             elif ai_synthesis and not search_results:
                 # We already added the full synthesis above, so add any clear sections if available
-                paragraphs = [p.strip() for p in ai_synthesis.split('\n\n') if p.strip() and len(p) > 100]
-                
+                paragraphs = [
+                    p.strip()
+                    for p in ai_synthesis.split("\n\n")
+                    if p.strip() and len(p) > 100
+                ]
+
                 if len(paragraphs) > 1 and len(paragraphs) <= num_results:
                     # Replace the full synthesis with sectioned parts
-                    results = [f"**AI Research Overview - Section {i+1}**\n\n{p}" for i, p in enumerate(paragraphs[:num_results])]
+                    results = [
+                        f"**AI Research Overview - Section {i+1}**\n\n{p}"
+                        for i, p in enumerate(paragraphs[:num_results])
+                    ]
 
             if not results:
                 return {"results": ["No content found in the response."]}
 
             # Limit to requested number of results
             results = results[:num_results]
-            
+
             # Optionally add basic metadata
             if include_metadata:
                 enhanced_results = []
                 for i, content in enumerate(results):
                     # First result is AI synthesis, rest are individual sources
-                    if i == 0 and ai_synthesis and content.startswith("**AI Research Overview**"):
+                    if (
+                        i == 0
+                        and ai_synthesis
+                        and content.startswith("**AI Research Overview**")
+                    ):
                         # AI synthesis metadata
                         result_with_metadata = {
                             "content": content,
@@ -153,42 +169,52 @@ async def search_web(
                                 "word_count": len(content.split()),
                                 "result_rank": 0,  # Special rank for AI synthesis
                                 "is_ai_generated": True,
-                                "synthesis_sources": len(search_results)
-                            }
+                                "synthesis_sources": len(search_results),
+                            },
                         }
                     else:
                         # Individual source metadata
                         # Adjust index for search_results (account for AI synthesis being first)
                         search_index = i - 1 if ai_synthesis and len(results) > 1 else i
-                        corresponding_search_result = search_results[search_index] if search_index < len(search_results) else {}
-                        
+                        corresponding_search_result = (
+                            search_results[search_index]
+                            if search_index < len(search_results)
+                            else {}
+                        )
+
                         result_with_metadata = {
                             "content": content,
                             "metadata": {
                                 "source_type": "individual_source",
-                                "source_url": corresponding_search_result.get("url", ""),
-                                "source_title": corresponding_search_result.get("title", ""),
-                                "source_date": corresponding_search_result.get("date", ""),
+                                "source_url": corresponding_search_result.get(
+                                    "url", ""
+                                ),
+                                "source_title": corresponding_search_result.get(
+                                    "title", ""
+                                ),
+                                "source_date": corresponding_search_result.get(
+                                    "date", ""
+                                ),
                                 "word_count": len(content.split()),
                                 "result_rank": i,
                                 "is_ai_generated": False,
-                                "search_result": corresponding_search_result
-                            }
+                                "search_result": corresponding_search_result,
+                            },
                         }
                     enhanced_results.append(result_with_metadata)
-                
+
                 return {
                     "results": enhanced_results,
                     "search_metadata": {
                         "query": query,
-                        "engine": "perplexity", 
+                        "engine": "perplexity",
                         "num_results": len(enhanced_results),
                         "has_ai_synthesis": bool(ai_synthesis),
                         "individual_sources": len(search_results),
                         "total_sources": len(search_results),
                         "ai_synthesis_available": bool(ai_synthesis),
-                        "citations": citations
-                    }
+                        "citations": citations,
+                    },
                 }
             else:
                 # Simple format - return the individual results
@@ -200,6 +226,7 @@ async def search_web(
         except Exception as e:
             logger.error(f"Error searching web: {str(e)}")
             raise Exception(f"Error searching web: {str(e)}")
+
 
 def create_tool_error(
     error_type: str, message: str, inputs: dict[str, Any], is_retryable: bool

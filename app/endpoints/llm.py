@@ -1,78 +1,83 @@
-from typing import Any, Dict, List, Optional
 import time
+from typing import Any
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from framework.logging.enhanced_logger import get_logger
-from framework.utils.sse import create_sse_response
-from framework.services import ServiceRegistry
 from config.settings import (
     DEFAULT_AGENT_LLM_MODEL,
     DEFAULT_AGENT_LLM_TEMPERATURE,
     DEFAULT_AGENT_MAX_TOKENS,
-    DEFAULT_CHAT_REASONING_EFFORT,
     DEFAULT_CHAT_REASONING_BUDGET_TOKENS,
+    DEFAULT_CHAT_REASONING_EFFORT,
     DEFAULT_RECOMMENDER_LLM_MODEL,
     DEFAULT_RECOMMENDER_LLM_TEMPERATURE,
     DEFAULT_RECOMMENDER_MAX_TOKENS,
     DEFAULT_RECOMMENDER_SYSTEM_PROMPT,
 )
-
+from framework.logging.enhanced_logger import get_logger
+from framework.services import ServiceRegistry
+from framework.utils.sse import create_sse_response
 
 router = APIRouter(prefix="/llm", tags=["llm"])
 logger = get_logger()
 
 
 class LLMChatRequest(BaseModel):
-    system_prompt: Optional[str] = None
-    prompt: Optional[str] = None
-    messages: Optional[List[Dict[str, Any]]] = None
+    system_prompt: str | None = None
+    prompt: str | None = None
+    messages: list[dict[str, Any]] | None = None
 
     # Core generation params
-    model: Optional[str] = Field(default=None, description="Model id (provider/model). Defaults to config.")
-    temperature: Optional[float] = Field(default=None, ge=0.0, le=2.0)
-    max_tokens: Optional[int] = Field(default=None, ge=1)
+    model: str | None = Field(
+        default=None, description="Model id (provider/model). Defaults to config."
+    )
+    temperature: float | None = Field(default=None, ge=0.0, le=2.0)
+    max_tokens: int | None = Field(default=None, ge=1)
     stream: bool = True
 
     # Advanced params
-    tools: Optional[List[Dict[str, Any]]] = None
-    tool_choice: Optional[str] = "auto"
-    response_format: Optional[Dict[str, Any]] = None
-    top_p: Optional[float] = Field(default=None, ge=0.0, le=1.0)
-    frequency_penalty: Optional[float] = None
-    presence_penalty: Optional[float] = None
-    stop: Optional[List[str]] = None
-    seed: Optional[int] = None
+    tools: list[dict[str, Any]] | None = None
+    tool_choice: str | None = "auto"
+    response_format: dict[str, Any] | None = None
+    top_p: float | None = Field(default=None, ge=0.0, le=1.0)
+    frequency_penalty: float | None = None
+    presence_penalty: float | None = None
+    stop: list[str] | None = None
+    seed: int | None = None
 
     # Reasoning controls
-    include_reasoning: Optional[bool] = None
-    reasoning_effort: Optional[str] = None  # e.g., "low" | "medium" | "high" (provider-specific)
-    reasoning_budget_tokens: Optional[int] = None  # Used by providers requiring a thinking budget
+    include_reasoning: bool | None = None
+    reasoning_effort: str | None = (
+        None  # e.g., "low" | "medium" | "high" (provider-specific)
+    )
+    reasoning_budget_tokens: int | None = (
+        None  # Used by providers requiring a thinking budget
+    )
 
 
 class LLMChatResponse(BaseModel):
-    content: Optional[str]
+    content: str | None
     model: str
-    usage: Optional[Dict[str, Any]] = None
+    usage: dict[str, Any] | None = None
 
 
-
-
-def _build_messages(req: LLMChatRequest) -> List[Dict[str, Any]]:
+def _build_messages(req: LLMChatRequest) -> list[dict[str, Any]]:
     if req.messages and isinstance(req.messages, list) and len(req.messages) > 0:
         return req.messages
     if not req.prompt:
-        raise HTTPException(status_code=400, detail="Either 'messages' or 'prompt' must be provided")
-    messages: List[Dict[str, Any]] = []
+        raise HTTPException(
+            status_code=400, detail="Either 'messages' or 'prompt' must be provided"
+        )
+    messages: list[dict[str, Any]] = []
     if req.system_prompt:
         messages.append({"role": "system", "content": req.system_prompt})
     messages.append({"role": "user", "content": req.prompt})
     return messages
 
 
-def _extract_chunk_content(chunk: Any) -> Optional[str]:
+def _extract_chunk_content(chunk: Any) -> str | None:
     try:
         # Dict-like
         if isinstance(chunk, dict):
@@ -93,9 +98,7 @@ def _extract_chunk_content(chunk: Any) -> Optional[str]:
         return None
 
 
-
-
-def _extract_finish_reason(obj: Any) -> Optional[str]:
+def _extract_finish_reason(obj: Any) -> str | None:
     try:
         if isinstance(obj, dict):
             choices = obj.get("choices") or []
@@ -112,17 +115,33 @@ def _extract_finish_reason(obj: Any) -> Optional[str]:
 async def llm_chat(request: LLMChatRequest):
     handler_start = time.perf_counter()
     try:
-        llm_service = ServiceRegistry.get('llm_service')
+        llm_service = ServiceRegistry.get("llm_service")
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"LLM service unavailable: {e}")
 
     # Defaults
     model = request.model or DEFAULT_AGENT_LLM_MODEL
-    temperature = request.temperature if request.temperature is not None else DEFAULT_AGENT_LLM_TEMPERATURE
-    max_tokens = request.max_tokens if request.max_tokens is not None else DEFAULT_AGENT_MAX_TOKENS
+    temperature = (
+        request.temperature
+        if request.temperature is not None
+        else DEFAULT_AGENT_LLM_TEMPERATURE
+    )
+    max_tokens = (
+        request.max_tokens
+        if request.max_tokens is not None
+        else DEFAULT_AGENT_MAX_TOKENS
+    )
     messages = _build_messages(request)
-    reasoning_effort = request.reasoning_effort if request.reasoning_effort is not None else DEFAULT_CHAT_REASONING_EFFORT
-    reasoning_budget_tokens = request.reasoning_budget_tokens if request.reasoning_budget_tokens is not None else DEFAULT_CHAT_REASONING_BUDGET_TOKENS
+    reasoning_effort = (
+        request.reasoning_effort
+        if request.reasoning_effort is not None
+        else DEFAULT_CHAT_REASONING_EFFORT
+    )
+    reasoning_budget_tokens = (
+        request.reasoning_budget_tokens
+        if request.reasoning_budget_tokens is not None
+        else DEFAULT_CHAT_REASONING_BUDGET_TOKENS
+    )
 
     # Non-streaming path
     if not request.stream:
@@ -148,32 +167,38 @@ async def llm_chat(request: LLMChatRequest):
             llm_ms = (time.perf_counter() - llm_start) * 1000.0
 
             # Extract content robustly
-            content: Optional[str] = None
-            usage: Optional[Dict[str, Any]] = None
+            content: str | None = None
+            usage: dict[str, Any] | None = None
             try:
-                if hasattr(result, 'choices'):
+                if hasattr(result, "choices"):
                     choice0 = result.choices[0]
-                    if hasattr(choice0, 'message') and hasattr(choice0.message, 'content'):
+                    if hasattr(choice0, "message") and hasattr(
+                        choice0.message, "content"
+                    ):
                         content = choice0.message.content
-                    elif hasattr(choice0, 'delta') and hasattr(choice0.delta, 'content'):
+                    elif hasattr(choice0, "delta") and hasattr(
+                        choice0.delta, "content"
+                    ):
                         content = choice0.delta.content
                 elif isinstance(result, dict):
-                    choices = result.get('choices') or []
+                    choices = result.get("choices") or []
                     if choices:
-                        msg = choices[0].get('message') or {}
-                        content = msg.get('content') or choices[0].get('text')
+                        msg = choices[0].get("message") or {}
+                        content = msg.get("content") or choices[0].get("text")
             except Exception:
                 content = None
 
             try:
-                if hasattr(result, 'usage') and result.usage:
+                if hasattr(result, "usage") and result.usage:
                     usage = {
-                        "prompt_tokens": getattr(result.usage, 'prompt_tokens', None),
-                        "completion_tokens": getattr(result.usage, 'completion_tokens', None),
-                        "total_tokens": getattr(result.usage, 'total_tokens', None),
+                        "prompt_tokens": getattr(result.usage, "prompt_tokens", None),
+                        "completion_tokens": getattr(
+                            result.usage, "completion_tokens", None
+                        ),
+                        "total_tokens": getattr(result.usage, "total_tokens", None),
                     }
-                elif isinstance(result, dict) and result.get('usage'):
-                    usage = result.get('usage')
+                elif isinstance(result, dict) and result.get("usage"):
+                    usage = result.get("usage")
             except Exception:
                 usage = None
 
@@ -185,12 +210,15 @@ async def llm_chat(request: LLMChatRequest):
                 "model": model,
                 "usage": usage,
             }
-            
+
             payload = response_data
-            return JSONResponse(content=payload, headers={
-                "X-LLM-Duration-ms": f"{llm_ms:.1f}",
-                "X-Handler-Total-ms": f"{total_ms:.1f}",
-            })
+            return JSONResponse(
+                content=payload,
+                headers={
+                    "X-LLM-Duration-ms": f"{llm_ms:.1f}",
+                    "X-Handler-Total-ms": f"{total_ms:.1f}",
+                },
+            )
         except Exception as e:
             logger.error(f"LLM non-stream call failed: {e}")
             raise HTTPException(status_code=500, detail=str(e))
@@ -225,7 +253,9 @@ async def llm_chat(request: LLMChatRequest):
                     if not first_logged:
                         try:
                             ttft_ms = (time.perf_counter() - llm_start) * 1000.0
-                            logger.info(f"[Latency] /llm/chat TTFT_ms={ttft_ms:.1f} model={model}")
+                            logger.info(
+                                f"[Latency] /llm/chat TTFT_ms={ttft_ms:.1f} model={model}"
+                            )
                         except Exception:
                             pass
                         first_logged = True
@@ -235,7 +265,7 @@ async def llm_chat(request: LLMChatRequest):
                         "delta": _extract_chunk_content(chunk),
                         "finish_reason": _extract_finish_reason(chunk),
                     }
-                    
+
                     yield data
             except Exception as e:
                 # Surface a simple error payload; SSE utility will wrap it
@@ -243,7 +273,9 @@ async def llm_chat(request: LLMChatRequest):
             finally:
                 try:
                     total_ms = (time.perf_counter() - llm_start) * 1000.0
-                    logger.info(f"[Latency] /llm/chat StreamTotal_ms={total_ms:.1f} model={model}")
+                    logger.info(
+                        f"[Latency] /llm/chat StreamTotal_ms={total_ms:.1f} model={model}"
+                    )
                 except Exception:
                     pass
 
@@ -262,45 +294,58 @@ async def llm_chat(request: LLMChatRequest):
 # Recommendation endpoint
 # =========================
 
+
 class LLMRecommendRequest(BaseModel):
     user_input: str
-    candidates: List[str]
-    system_prompt: Optional[str] = None
-    model: Optional[str] = None
-    temperature: Optional[float] = None
-    max_tokens: Optional[int] = None
+    candidates: list[str]
+    system_prompt: str | None = None
+    model: str | None = None
+    temperature: float | None = None
+    max_tokens: int | None = None
 
 
 class LLMRecommendResponse(BaseModel):
     index: int
-    reason: Optional[str] = None
+    reason: str | None = None
     model: str
 
 
 @router.post("/recommend")
 async def llm_recommend(request: LLMRecommendRequest):
     if not request.candidates or len(request.candidates) < 2:
-        raise HTTPException(status_code=400, detail="At least two candidates are required")
+        raise HTTPException(
+            status_code=400, detail="At least two candidates are required"
+        )
 
     try:
-        llm_service = ServiceRegistry.get('llm_service')
+        llm_service = ServiceRegistry.get("llm_service")
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"LLM service unavailable: {e}")
 
     # Defaults
     model = request.model or DEFAULT_RECOMMENDER_LLM_MODEL
     temperature = (
-        request.temperature if request.temperature is not None else DEFAULT_RECOMMENDER_LLM_TEMPERATURE
+        request.temperature
+        if request.temperature is not None
+        else DEFAULT_RECOMMENDER_LLM_TEMPERATURE
     )
-    max_tokens = request.max_tokens if request.max_tokens is not None else DEFAULT_RECOMMENDER_MAX_TOKENS
+    max_tokens = (
+        request.max_tokens
+        if request.max_tokens is not None
+        else DEFAULT_RECOMMENDER_MAX_TOKENS
+    )
     system_prompt = request.system_prompt or DEFAULT_RECOMMENDER_SYSTEM_PROMPT
 
     # Build messages. Provide user input and enumerate candidates with indices.
     numbered = "\n".join([f"{i}. {cand}" for i, cand in enumerate(request.candidates)])
     user_content = (
-        "User input:\n" + request.user_input.strip() + "\n\n" +
-        "Candidates (zero-based indices):\n" + numbered + "\n\n" +
-        "Return your decision now."
+        "User input:\n"
+        + request.user_input.strip()
+        + "\n\n"
+        + "Candidates (zero-based indices):\n"
+        + numbered
+        + "\n\n"
+        + "Return your decision now."
     )
 
     messages = [
@@ -320,43 +365,49 @@ async def llm_recommend(request: LLMRecommendRequest):
         raise HTTPException(status_code=500, detail=str(e))
 
     # Extract content
-    content: Optional[str] = None
+    content: str | None = None
     try:
-        if hasattr(result, 'choices') and result.choices:
+        if hasattr(result, "choices") and result.choices:
             choice0 = result.choices[0]
-            if hasattr(choice0, 'message') and hasattr(choice0.message, 'content'):
+            if hasattr(choice0, "message") and hasattr(choice0.message, "content"):
                 content = choice0.message.content
         elif isinstance(result, dict):
-            choices = result.get('choices') or []
+            choices = result.get("choices") or []
             if choices:
-                msg = choices[0].get('message') or {}
-                content = msg.get('content') or choices[0].get('text')
+                msg = choices[0].get("message") or {}
+                content = msg.get("content") or choices[0].get("text")
     except Exception:
         content = None
 
     if not content:
-        raise HTTPException(status_code=500, detail="LLM returned empty content for recommendation")
+        raise HTTPException(
+            status_code=500, detail="LLM returned empty content for recommendation"
+        )
 
     # Parse JSON {"index": number, "reason": string}
     import json
-    parsed_index: Optional[int] = None
-    parsed_reason: Optional[str] = None
+
+    parsed_index: int | None = None
+    parsed_reason: str | None = None
     try:
         # Find first JSON object in content if wrapped in text
-        start = content.find('{')
-        end = content.rfind('}')
-        obj_text = content[start:end+1] if start != -1 and end != -1 else content
+        start = content.find("{")
+        end = content.rfind("}")
+        obj_text = content[start : end + 1] if start != -1 and end != -1 else content
         obj = json.loads(obj_text)
         idx = obj.get("index")
         if isinstance(idx, int):
             parsed_index = idx
         elif isinstance(idx, str) and idx.isdigit():
             parsed_index = int(idx)
-        parsed_reason = obj.get("reason") if isinstance(obj.get("reason"), str) else None
+        parsed_reason = (
+            obj.get("reason") if isinstance(obj.get("reason"), str) else None
+        )
     except Exception:
         # Fallback: try to extract a leading integer
         try:
             import re
+
             m = re.search(r"\b(\d+)\b", content)
             if m:
                 parsed_index = int(m.group(1))
@@ -364,12 +415,14 @@ async def llm_recommend(request: LLMRecommendRequest):
             pass
 
     if parsed_index is None or not (0 <= parsed_index < len(request.candidates)):
-        raise HTTPException(status_code=500, detail="Failed to parse a valid index from LLM output")
+        raise HTTPException(
+            status_code=500, detail="Failed to parse a valid index from LLM output"
+        )
 
-    return JSONResponse(content={
-        "index": parsed_index,
-        "reason": parsed_reason,
-        "model": model,
-    })
-
-
+    return JSONResponse(
+        content={
+            "index": parsed_index,
+            "reason": parsed_reason,
+            "model": model,
+        }
+    )

@@ -1,14 +1,16 @@
 """
 A simple service registry for managing and accessing shared services.
 """
-from typing import Dict, Any, TypeVar, Type, Optional
 
-T = TypeVar('T')
+from typing import Any, TypeVar
+
+T = TypeVar("T")
 
 
 class ServiceRegistry:
     """A simple service registry."""
-    _services: Dict[str, Any] = {}
+
+    _services: dict[str, Any] = {}
 
     @classmethod
     def register(cls, name: str, service: Any):
@@ -16,17 +18,17 @@ class ServiceRegistry:
         cls._services[name] = service
 
     @classmethod
-    def get(cls, name: str, service_type: Optional[Type[T]] = None) -> T:
+    def get(cls, name: str, service_type: type[T] | None = None) -> T:
         """
         Get a service instance by name.
-        
+
         Args:
             name: Service name
             service_type: Optional type hint for better IDE support
-            
+
         Returns:
             The registered service instance
-            
+
         Raises:
             ValueError: If service not found
         """
@@ -44,11 +46,11 @@ class ServiceRegistry:
         return name in cls._services
 
     @classmethod
-    def all(cls) -> Dict[str, Any]:
+    def all(cls) -> dict[str, Any]:
         """Get all registered services."""
         return cls._services
 
     @classmethod
     def clear(cls):
         """Clear all services - useful for testing."""
-        cls._services.clear() 
+        cls._services.clear()

@@ -1,8 +1,8 @@
-from typing import List
 from fastapi import HTTPException, Path  # type: ignore
 
 from framework.knowledge.knowledge_base import KnowledgeBase
-from . import router, logger
+
+from . import logger, router
 
 
 @router.get("/{id}/summary")
@@ -10,13 +10,16 @@ async def get_kb_content_summary(id: str = Path(...)):
     try:
         kb = KnowledgeBase.get(id)
         if not kb:
-            raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
+            raise HTTPException(
+                status_code=404, detail=f"Knowledge base '{id}' not found"
+            )
 
         stats = kb.get_stats()
-        files_data: List[dict] = []
+        files_data: list[dict] = []
         for file_path in kb.source_paths:
             try:
                 from framework.utils.file_utils import get_file_metadata
+
                 file_info = await get_file_metadata(file_path)
                 files_data.append(file_info)
             except Exception as e:
@@ -38,7 +41,9 @@ async def get_kb_content_summary(id: str = Path(...)):
                 "supports_reranking": kb.enable_reranking,
                 "supports_query_rewriting": kb.enable_query_rewriting,
             },
-            "last_analyzed": __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat(),
+            "last_analyzed": __import__("datetime")
+            .datetime.now(__import__("datetime").timezone.utc)
+            .isoformat(),
         }
         logger.info(f"Generated content summary for knowledge base '{id}'")
         return summary
@@ -46,6 +51,6 @@ async def get_kb_content_summary(id: str = Path(...)):
         raise
     except Exception as e:
         logger.error(f"Error getting content summary for KB '{id}': {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error getting content summary: {str(e)}")
-
-
+        raise HTTPException(
+            status_code=500, detail=f"Error getting content summary: {str(e)}"
+        )

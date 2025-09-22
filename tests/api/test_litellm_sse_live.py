@@ -1,7 +1,7 @@
-import os
 import json
+import os
 import uuid
-import time
+
 import pytest
 import requests
 
@@ -23,7 +23,11 @@ def test_live_sse_grok4_streaming():
     if resp.status_code != 200:
         pytest.skip(f"Server returned {resp.status_code} for /agents")
 
-    agents = resp.json() if resp.headers.get("content-type", "").startswith("application/json") else []
+    agents = (
+        resp.json()
+        if resp.headers.get("content-type", "").startswith("application/json")
+        else []
+    )
     master = next((a for a in agents if a.get("name") == "MasterAgent"), None)
     if not master or not master.get("id"):
         pytest.skip("MasterAgent not registered on server")

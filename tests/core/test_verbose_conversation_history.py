@@ -1,4 +1,5 @@
 import json
+
 import pytest
 
 from framework.agents.agent import Agent
@@ -54,10 +55,12 @@ async def test_verbose_false_hides_events_but_updates_history():
         events.append(ev)
 
     # With verbose=false, we should not see tool/sub-agent START/DELTA/END
-    assert all(e.type not in (EventType.START, EventType.DELTA, EventType.END) or e.call_id == context.call_id for e in events)
+    assert all(
+        e.type not in (EventType.START, EventType.DELTA, EventType.END)
+        or e.call_id == context.call_id
+        for e in events
+    )
 
     # Conversation history should contain a TOOL message entry for the tool call
     tool_msgs = [m for m in context.conversation_history if m.get("role") == "tool"]
     assert len(tool_msgs) == 1, "Conversation history should record tool result"
-
-

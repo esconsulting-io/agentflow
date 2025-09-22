@@ -5,13 +5,14 @@ Allows the LLM to update existing plans by adding, removing, or modifying steps.
 This enables the creation of living, dynamic plans that can evolve during conversations.
 """
 
+from collections.abc import AsyncGenerator
 from datetime import datetime
-from typing import Optional, Any, AsyncGenerator
-from config.settings import MASTER_AGENT_NAME
+from typing import Any
 
+from config.settings import MASTER_AGENT_NAME
 from framework import tool
-from framework.models.agent_models import PlanStep, PlanOperation, StepStatus
 from framework.logging.enhanced_logger import get_logger
+from framework.models.agent_models import PlanOperation, PlanStep, StepStatus
 
 logger = get_logger()
 
@@ -24,14 +25,14 @@ from .planning import _plan_store
     tags=["planning", "update"],
     group="Plan Management",
     icon="pencil_square",
-    description="Modify existing plans: add/remove steps, update content, mark steps complete"
+    description="Modify existing plans: add/remove steps, update content, mark steps complete",
 )
 async def update_plan(
     plan_uuid: str,
     operation: str,
-    step_id: Optional[str] = None,
-    step_content: Optional[str] = None,
-    **kwargs  # Framework-injected context
+    step_id: str | None = None,
+    step_content: str | None = None,
+    **kwargs,  # Framework-injected context
 ) -> AsyncGenerator[Any, None]:
     """
     Update an existing plan with dynamic modifications.
@@ -87,7 +88,7 @@ async def update_plan(
                 content=step_content,
                 order=len(plan.steps),
                 created_at=datetime.now(),
-                updated_at=datetime.now()
+                updated_at=datetime.now(),
             )
 
             plan.steps.append(new_step)
@@ -96,7 +97,9 @@ async def update_plan(
 
         elif operation == PlanOperation.UPDATE_STEP.value:
             if not step_id or not step_content:
-                yield {"error": "step_id and step_content are required for update_step operation"}
+                yield {
+                    "error": "step_id and step_content are required for update_step operation"
+                }
                 return
 
             # Find and update the step
@@ -169,11 +172,11 @@ async def update_plan(
                     "id": step.id,
                     "content": step.content,
                     "status": step.status,
-                    "order": step.order
+                    "order": step.order,
                 }
                 for step in plan.steps
             ],
-            "updated_at": plan.updated_at.isoformat()
+            "updated_at": plan.updated_at.isoformat(),
         }
 
         yield updated_plan_data

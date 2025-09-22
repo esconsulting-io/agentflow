@@ -7,17 +7,21 @@ to validate that QueryPipeline and contextual retrieval initialize without error
 """
 
 import asyncio
-from framework.knowledge.knowledge_base import KnowledgeBase, Document
+
+from framework.knowledge.knowledge_base import KnowledgeBase
 
 
 async def main() -> int:
     # Create a temporary KB with minimal content via file source
     # Use an in-memory-like approach by pointing to a simple text file in uploads/temp
     import os
+
     os.makedirs("uploads/temp", exist_ok=True)
     sample_path = "uploads/temp/kb_smoke_sample.txt"
     with open(sample_path, "w", encoding="utf-8") as f:
-        f.write("Machine learning improves from data. Retrieval augmented generation helps answers.")
+        f.write(
+            "Machine learning improves from data. Retrieval augmented generation helps answers."
+        )
 
     kb = KnowledgeBase(
         name="kb_smoke",
@@ -35,16 +39,16 @@ async def main() -> int:
     await kb.initialize()
     results = await kb.search("retrieval", top_k=3)
 
-    print({
-        "ok": True,
-        "kb": kb.to_dict()["name"],
-        "results": len(results),
-        "first": results[0].content if results else None,
-    })
+    print(
+        {
+            "ok": True,
+            "kb": kb.to_dict()["name"],
+            "results": len(results),
+            "first": results[0].content if results else None,
+        }
+    )
     return 0
 
 
 if __name__ == "__main__":
     raise SystemExit(asyncio.run(main()))
-
-

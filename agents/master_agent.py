@@ -1,13 +1,15 @@
-from framework.decorators import agent
-from framework.agents.agent import Agent
 from config.settings import MASTER_AGENT_NAME
+from framework.agents.agent import Agent
+from framework.decorators import agent
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 
+
 @agent(
     name=MASTER_AGENT_NAME,
     description="The primary agent that orchestrates and coordinates with specialized sub-agents",
+
     enable_planning=False,
     enable_reasoning=False,
     enable_reflection=False,
@@ -28,4 +30,5 @@ class MasterAgent(Agent):
     """
     The master agent that coordinates with specialized sub-agents and custom tooling.
     """
+
     pass

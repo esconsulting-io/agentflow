@@ -2,7 +2,7 @@
 import json
 import logging
 from datetime import datetime
-from typing import Any, Union, Optional
+from typing import Any
 
 # Framework imports (assuming models.py and enhanced_logger.py are accessible)
 # Adjust relative paths if needed based on final structure
@@ -49,50 +49,52 @@ def json_serialize_fallback(obj):
 
 
 def safe_json_loads(
-    json_str: Union[str, Any], 
-    fallback: Any = None, 
-    context: Optional[str] = None
+    json_str: str | Any, fallback: Any = None, context: str | None = None
 ) -> Any:
     """
     Safely parse JSON string with automatic cleanup and error handling.
-    
+
     Args:
         json_str: The JSON string to parse (or any other type)
         fallback: Value to return if parsing fails (defaults to the original value)
         context: Optional context string for logging (e.g., "planning_result", "tool_response")
-    
+
     Returns:
         Parsed JSON object, or fallback value if parsing fails
     """
     # If it's not a string, return as-is
     if not isinstance(json_str, str):
         return json_str
-    
+
     # Set fallback to original value if not provided
     if fallback is None:
         fallback = json_str
-    
+
     try:
         # Clean up the JSON string first
         cleaned_json = cleanup_json_response(json_str)
-        
+
         # Try to parse the cleaned JSON
         return json.loads(cleaned_json)
-        
+
     except json.JSONDecodeError as e:
         # Log the parsing error with context
         context_msg = f" (context: {context})" if context else ""
-        logger.debug(f"JSON parsing failed{context_msg}: {e}. Returning fallback value.")
+        logger.debug(
+            f"JSON parsing failed{context_msg}: {e}. Returning fallback value."
+        )
         return fallback
-        
+
     except Exception as e:
-        # Handle any other unexpected errors 
+        # Handle any other unexpected errors
         context_msg = f" (context: {context})" if context else ""
-        logger.warning(f"Unexpected error during JSON parsing{context_msg}: {e}. Returning fallback value.")
+        logger.warning(
+            f"Unexpected error during JSON parsing{context_msg}: {e}. Returning fallback value."
+        )
         return fallback
 
 
-def serialize_tool_result(result: Any, tool_name: Optional[str] = None) -> str:
+def serialize_tool_result(result: Any, tool_name: str | None = None) -> str:
     """
     Centralized function to serialize tool results/errors consistently into a JSON string
     suitable for adding to conversation history.
@@ -112,7 +114,8 @@ def serialize_tool_result(result: Any, tool_name: Optional[str] = None) -> str:
             if result.error:
                 error_info = {
                     "error": str(result.error.message),  # Access message from ErrorInfo
-                    "error_type": result.error.type or "TOOL_ERROR",  # Access type from ErrorInfo
+                    "error_type": result.error.type
+                    or "TOOL_ERROR",  # Access type from ErrorInfo
                 }
             else:
                 # Serialize the actual result content from the ToolResponse
@@ -172,16 +175,16 @@ def serialize_tool_result(result: Any, tool_name: Optional[str] = None) -> str:
 
 def cleanup_json_response(json_str: str) -> str:
     """Clean up JSON response string by removing markdown code blocks and whitespace.
-    
+
     Args:
         json_str: The JSON string to clean up
-        
+
     Returns:
         Cleaned JSON string
     """
     # Remove any leading/trailing whitespace
     cleaned = json_str.strip()
-    
+
     # Remove any markdown code block markers
     if cleaned.startswith("```json"):
         cleaned = cleaned[7:]
@@ -189,5 +192,5 @@ def cleanup_json_response(json_str: str) -> str:
         cleaned = cleaned[3:]
     if cleaned.endswith("```"):
         cleaned = cleaned[:-3]
-    
+
     return cleaned.strip()

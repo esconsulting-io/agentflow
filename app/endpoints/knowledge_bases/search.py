@@ -1,148 +1,143 @@
-from typing import Dict, Any, Optional, List, Literal
-from fastapi import HTTPException, Path, Body  # type: ignore
+from typing import Any, Literal
+
+from fastapi import HTTPException, Path  # type: ignore
 from pydantic import BaseModel, Field, field_validator
 
 from framework.knowledge.knowledge_base import KnowledgeBase
-from . import router, logger
+
+from . import logger, router
 
 
 class SearchRequestModel(BaseModel):
     """Request model for knowledge base search with validation and documentation."""
-    
+
     # Required fields
     query: str = Field(
-        ..., 
-        min_length=1, 
+        ...,
+        min_length=1,
         max_length=2000,
-        description="The search query string to find relevant documents"
+        description="The search query string to find relevant documents",
     )
-    
+
     # Search configuration
     search_type: Literal["semantic", "keyword", "hybrid"] = Field(
         default="hybrid",
-        description="Type of search to perform - hybrid combines semantic and keyword search for best results"
+        description="Type of search to perform - hybrid combines semantic and keyword search for best results",
     )
-    
+
     top_k: int = Field(
         default=10,
         ge=1,
         le=100,
-        description="Maximum number of results to return (1-100)"
+        description="Maximum number of results to return (1-100)",
     )
-    
-    similarity_threshold: Optional[float] = Field(
+
+    similarity_threshold: float | None = Field(
         default=0.1,
         ge=0.0,
         le=1.0,
-        description="Minimum similarity score for results (0.0-1.0, applies to semantic search)"
+        description="Minimum similarity score for results (0.0-1.0, applies to semantic search)",
     )
-    
+
     # Advanced search options
     enable_query_rewrite: bool = Field(
         default=False,
-        description="Enable LLM-powered query rewriting for better search results"
+        description="Enable LLM-powered query rewriting for better search results",
     )
-    
+
     enable_query_expansion: bool = Field(
         default=False,
-        description="Expand query with related terms for broader coverage"
+        description="Expand query with related terms for broader coverage",
     )
-    
+
     enable_hyde: bool = Field(
         default=False,
-        description="Use HyDE (Hypothetical Document Embeddings) technique"
+        description="Use HyDE (Hypothetical Document Embeddings) technique",
     )
-    
+
     enable_surrounding_chunks: bool = Field(
         default=False,
-        description="Include neighboring chunks around matches for more context"
+        description="Include neighboring chunks around matches for more context",
     )
-    
+
     neighboring_chunks_count: int = Field(
         default=0,
         ge=0,
         le=10,
-        description="Number of neighboring chunks to include (0-10)"
+        description="Number of neighboring chunks to include (0-10)",
     )
-    
+
     # Filtering options
-    metadata_filters: Optional[Dict[str, Any]] = Field(
-        default=None,
-        description="Filters for document metadata to narrow search scope"
+    metadata_filters: dict[str, Any] | None = Field(
+        default=None, description="Filters for document metadata to narrow search scope"
     )
-    
-    filters_sql: Optional[str] = Field(
+
+    filters_sql: str | None = Field(
         default=None,
         max_length=1000,
-        description="SQL-style filter string for advanced filtering"
+        description="SQL-style filter string for advanced filtering",
     )
-    
+
     # Search tuning parameters
-    alpha: Optional[float] = Field(
+    alpha: float | None = Field(
         default=None,
         ge=0.0,
         le=1.0,
-        description="Weighting parameter for hybrid search (0=keyword only, 1=semantic only)"
+        description="Weighting parameter for hybrid search (0=keyword only, 1=semantic only)",
     )
-    
-    rrf_k: Optional[float] = Field(
+
+    rrf_k: float | None = Field(
         default=None,
         ge=1.0,
-        description="RRF (Reciprocal Rank Fusion) parameter for result merging"
+        description="RRF (Reciprocal Rank Fusion) parameter for result merging",
     )
-    
-    freshness_boost: Optional[float] = Field(
-        default=None,
-        ge=0.0,
-        description="Boost factor for newer documents"
+
+    freshness_boost: float | None = Field(
+        default=None, ge=0.0, description="Boost factor for newer documents"
     )
-    
-    freshness_half_life_days: Optional[float] = Field(
-        default=None,
-        ge=1.0,
-        description="Half-life in days for freshness scoring"
+
+    freshness_half_life_days: float | None = Field(
+        default=None, ge=1.0, description="Half-life in days for freshness scoring"
     )
-    
-    title_alpha: Optional[float] = Field(
+
+    title_alpha: float | None = Field(
         default=None,
         ge=0.0,
         le=1.0,
-        description="Weighting for title field in multi-field search"
+        description="Weighting for title field in multi-field search",
     )
-    
-    field_alphas: Optional[Dict[str, float]] = Field(
-        default=None,
-        description="Per-field weighting for multi-field search"
+
+    field_alphas: dict[str, float] | None = Field(
+        default=None, description="Per-field weighting for multi-field search"
     )
-    
+
     # Reranking options
-    rerank: Optional[bool] = Field(
-        default=None,
-        description="Enable result reranking for improved relevance"
+    rerank: bool | None = Field(
+        default=None, description="Enable result reranking for improved relevance"
     )
-    
-    reranker_model: Optional[str] = Field(
-        default=None,
-        max_length=200,
-        description="Model to use for reranking results"
+
+    reranker_model: str | None = Field(
+        default=None, max_length=200, description="Model to use for reranking results"
     )
-    
-    @field_validator('query')
+
+    @field_validator("query")
     @classmethod
     def validate_query(cls, v):
         """Ensure query is not just whitespace."""
         if not v or not v.strip():
-            raise ValueError('Query cannot be empty or whitespace only')
+            raise ValueError("Query cannot be empty or whitespace only")
         return v.strip()
-    
-    @field_validator('field_alphas')
+
+    @field_validator("field_alphas")
     @classmethod
     def validate_field_alphas(cls, v):
         """Validate field alpha values are between 0 and 1."""
         if v:
             for field, alpha in v.items():
                 if not (0.0 <= alpha <= 1.0):
-                    raise ValueError(f'Field alpha for "{field}" must be between 0.0 and 1.0')
+                    raise ValueError(
+                        f'Field alpha for "{field}" must be between 0.0 and 1.0'
+                    )
         return v
 
 
@@ -164,39 +159,39 @@ class SearchRequestModel(BaseModel):
                                 "metadata": {
                                     "filename": "example.pdf",
                                     "page": 1,
-                                    "score": 0.95
-                                }
+                                    "score": 0.95,
+                                },
                             }
                         ],
                         "total_results": 5,
                         "search_metadata": {
                             "query": "example search",
                             "search_type": "hybrid",
-                            "kb_name": "Example KB"
-                        }
+                            "kb_name": "Example KB",
+                        },
                     }
                 }
-            }
+            },
         },
         400: {"description": "Invalid search parameters"},
         404: {"description": "Knowledge base not found"},
         422: {"description": "Validation error in request data"},
-        500: {"description": "Internal server error during search"}
-    }
+        500: {"description": "Internal server error during search"},
+    },
 )
 async def search_knowledge_base(
     search_request: SearchRequestModel,
-    id: str = Path(..., description="UUID of the knowledge base to search")
-) -> Dict[str, Any]:
+    id: str = Path(..., description="UUID of the knowledge base to search"),
+) -> dict[str, Any]:
     """
     Search a knowledge base for relevant documents.
-    
+
     This endpoint provides comprehensive search capabilities including:
     - **Semantic search**: Uses embeddings to find semantically similar content
-    - **Keyword search**: Uses BM25 algorithm for exact term matching  
+    - **Keyword search**: Uses BM25 algorithm for exact term matching
     - **Hybrid search**: Combines semantic and keyword search for best results
     - **Advanced features**: Query rewriting, HyDE, surrounding chunks, and more
-    
+
     Search results are ranked by relevance and can be filtered using metadata
     or SQL-style filters for precise control over returned documents.
     """
@@ -208,15 +203,14 @@ async def search_knowledge_base(
         if not kb:
             logger.warning(f"Search attempted on non-existent KB: {id}")
             raise HTTPException(
-                status_code=404, 
-                detail=f"Knowledge base with ID '{id}' not found"
+                status_code=404, detail=f"Knowledge base with ID '{id}' not found"
             )
 
         # Validate query is not empty (additional check beyond Pydantic)
         if not search_request.query or not search_request.query.strip():
             raise HTTPException(
                 status_code=400,
-                detail="Query parameter is required and cannot be empty"
+                detail="Query parameter is required and cannot be empty",
             )
 
         # Perform search using validated parameters
@@ -245,15 +239,19 @@ async def search_knowledge_base(
         )
 
         # Log successful search
-        total_results = result.get('total_results', 0)
-        query_preview = search_request.query[:50] + "..." if len(search_request.query) > 50 else search_request.query
+        total_results = result.get("total_results", 0)
+        query_preview = (
+            search_request.query[:50] + "..."
+            if len(search_request.query) > 50
+            else search_request.query
+        )
         logger.info(
             f"Search completed for KB '{id}' (name: '{kb.name}') - "
             f"Query: '{query_preview}' - "
             f"Type: {search_request.search_type} - "
             f"Results: {total_results}"
         )
-        
+
         return result
 
     except HTTPException:
@@ -267,8 +265,6 @@ async def search_knowledge_base(
         # Handle unexpected errors
         logger.error(f"Unexpected error searching KB '{id}': {e}", exc_info=True)
         raise HTTPException(
-            status_code=500, 
-            detail="An unexpected error occurred during search. Please try again."
+            status_code=500,
+            detail="An unexpected error occurred during search. Please try again.",
         )
-
-

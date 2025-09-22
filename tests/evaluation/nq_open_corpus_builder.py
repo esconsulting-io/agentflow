@@ -7,12 +7,10 @@ page titles from the question text and saving plaintext extracts.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Optional
 
 import requests
 
@@ -29,7 +27,7 @@ class FetchedArticle:
     text: str
 
 
-def _wiki_search(query: str) -> Optional[str]:
+def _wiki_search(query: str) -> str | None:
     params = {
         "action": "query",
         "list": "search",
@@ -43,13 +41,18 @@ def _wiki_search(query: str) -> Optional[str]:
     if not items:
         # Fallback: use opensearch API
         try:
-            r2 = requests.get(WIKI_API, params={
-                "action": "opensearch",
-                "search": query,
-                "limit": 1,
-                "namespace": 0,
-                "format": "json"
-            }, headers=HEADERS, timeout=20)
+            r2 = requests.get(
+                WIKI_API,
+                params={
+                    "action": "opensearch",
+                    "search": query,
+                    "limit": 1,
+                    "namespace": 0,
+                    "format": "json",
+                },
+                headers=HEADERS,
+                timeout=20,
+            )
             r2.raise_for_status()
             data = r2.json()
             titles = data[1] if isinstance(data, list) and len(data) > 1 else []
@@ -60,7 +63,7 @@ def _wiki_search(query: str) -> Optional[str]:
     return items[0]["title"]
 
 
-def _wiki_fetch_extract(title: str) -> Optional[FetchedArticle]:
+def _wiki_fetch_extract(title: str) -> FetchedArticle | None:
     params = {
         "action": "query",
         "prop": "extracts",
@@ -85,7 +88,11 @@ def _wiki_fetch_extract(title: str) -> Optional[FetchedArticle]:
             if r2.status_code == 200:
                 text = r2.text.strip()
                 if text:
-                    return FetchedArticle(title=resolved_title, url=f"https://en.wikipedia.org/wiki/{resolved_title.replace(' ', '_')}", text=text)
+                    return FetchedArticle(
+                        title=resolved_title,
+                        url=f"https://en.wikipedia.org/wiki/{resolved_title.replace(' ', '_')}",
+                        text=text,
+                    )
         except Exception:
             return None
     url = f"https://en.wikipedia.org/wiki/{resolved_title.replace(' ', '_')}"
@@ -97,7 +104,7 @@ def ensure_corpus_for_questions(
     out_dir: str,
     max_questions: int,
     delay_between: float = 0.5,
-) -> List[Path]:
+) -> list[Path]:
     """
     Ensure we have at least one Wikipedia page per question in the dataset.
     Returns list of written .txt paths.
@@ -106,8 +113,8 @@ def ensure_corpus_for_questions(
     out.mkdir(parents=True, exist_ok=True)
 
     # Read questions
-    questions: List[str] = []
-    with open(dataset_file, "r", encoding="utf-8") as f:
+    questions: list[str] = []
+    with open(dataset_file, encoding="utf-8") as f:
         for i, line in enumerate(f):
             if max_questions and i >= max_questions:
                 break
@@ -119,7 +126,7 @@ def ensure_corpus_for_questions(
             if q:
                 questions.append(q)
 
-    written: List[Path] = []
+    written: list[Path] = []
     for i, q in enumerate(questions, 1):
         try:
             title = _wiki_search(q)
@@ -160,5 +167,3 @@ def ensure_corpus_for_questions(
             continue
 
     return written
-
-

@@ -8,7 +8,6 @@ ERR_INCOMPLETE_CHUNKED_ENCODING.
 
 import asyncio
 import time
-from typing import List, Dict, Any
 
 from framework.logging.enhanced_logger import get_logger
 
@@ -17,7 +16,9 @@ logger = get_logger()
 
 async def test_retrieval_through_agent_framework():
     """Test the exact failing scenario through the agent framework."""
-    logger.info("🧪 Starting final verification: retrieval tool through agent framework")
+    logger.info(
+        "🧪 Starting final verification: retrieval tool through agent framework"
+    )
 
     # Import here to avoid import issues
     from framework.agents.agent import Agent
@@ -31,17 +32,13 @@ async def test_retrieval_through_agent_framework():
 
         # The exact failing query and parameters from the error report
         query = "mariana tek's xplor growth product"
-        arguments = {
-            "query": query,
-            "top_k": 5,
-            "search_type": "hybrid"
-        }
+        arguments = {"query": query, "top_k": 5, "search_type": "hybrid"}
 
         logger.info(f"📝 Testing with exact failing query: '{query}'")
         logger.info(f"🔧 Arguments: {arguments}")
 
         start_time = time.time()
-        events_received: List[Event] = []
+        events_received: list[Event] = []
         streaming_completed = False
         error_occurred = False
 
@@ -54,7 +51,9 @@ async def test_retrieval_through_agent_framework():
                     error_occurred = True
                     logger.warning(f"⚠️  Error event received: {event.content}")
                 else:
-                    logger.info(f"📦 Received {event.type.value} event: call_id={event.call_id}")
+                    logger.info(
+                        f"📦 Received {event.type.value} event: call_id={event.call_id}"
+                    )
 
                 # Log progress for long-running queries
                 if len(events_received) % 10 == 0:
@@ -75,29 +74,41 @@ async def test_retrieval_through_agent_framework():
 
         # Check for proper event structure
         for i, event in enumerate(events_received):
-            assert hasattr(event, 'type'), f"❌ Event {i} missing type"
-            assert hasattr(event, 'call_id'), f"❌ Event {i} missing call_id"
-            assert hasattr(event, 'content'), f"❌ Event {i} missing content"
+            assert hasattr(event, "type"), f"❌ Event {i} missing type"
+            assert hasattr(event, "call_id"), f"❌ Event {i} missing call_id"
+            assert hasattr(event, "content"), f"❌ Event {i} missing content"
             assert event.call_id, f"❌ Event {i} has empty call_id"
 
         # Should have received some result events (not just START/END)
-        result_events = [e for e in events_received if e.type.value not in ["START", "END", "ERROR"]]
+        result_events = [
+            e for e in events_received if e.type.value not in ["START", "END", "ERROR"]
+        ]
         assert len(result_events) > 0, "❌ Should receive at least one result event"
 
         # Check that we got proper RetrievalResult objects
-        retrieval_results = [e for e in events_received if isinstance(e.content, RetrievalResult)]
+        retrieval_results = [
+            e for e in events_received if isinstance(e.content, RetrievalResult)
+        ]
         if retrieval_results:
             result = retrieval_results[0].content
-            logger.info(f"🎯 Found valid RetrievalResult with {len(result.results)} chunks")
+            logger.info(
+                f"🎯 Found valid RetrievalResult with {len(result.results)} chunks"
+            )
 
             # Verify result structure
-            assert hasattr(result, 'results'), "❌ RetrievalResult missing results"
-            assert hasattr(result, 'search_metadata'), "❌ RetrievalResult missing search_metadata"
-            assert 'query' in result.search_metadata, "❌ Missing query in metadata"
-            assert result.search_metadata['query'] == query, f"❌ Query mismatch: {result.search_metadata['query']} != {query}"
+            assert hasattr(result, "results"), "❌ RetrievalResult missing results"
+            assert hasattr(
+                result, "search_metadata"
+            ), "❌ RetrievalResult missing search_metadata"
+            assert "query" in result.search_metadata, "❌ Missing query in metadata"
+            assert (
+                result.search_metadata["query"] == query
+            ), f"❌ Query mismatch: {result.search_metadata['query']} != {query}"
 
         # Success!
-        logger.info("🎉 VERIFICATION SUCCESS: Retrieval tool streaming works correctly!")
+        logger.info(
+            "🎉 VERIFICATION SUCCESS: Retrieval tool streaming works correctly!"
+        )
         logger.info(f"⏱️  Total execution time: {execution_time:.2f}s")
         logger.info(f"📦 Events processed: {len(events_received)}")
         logger.info(f"🚫 Errors encountered: {'Yes' if error_occurred else 'No'}")
@@ -107,7 +118,7 @@ async def test_retrieval_through_agent_framework():
             "execution_time": execution_time,
             "events_count": len(events_received),
             "error_occurred": error_occurred,
-            "streaming_completed": streaming_completed
+            "streaming_completed": streaming_completed,
         }
 
     except Exception as e:
@@ -115,8 +126,10 @@ async def test_retrieval_through_agent_framework():
         return {
             "success": False,
             "error": str(e),
-            "execution_time": time.time() - start_time if 'start_time' in locals() else 0,
-            "streaming_completed": False
+            "execution_time": (
+                time.time() - start_time if "start_time" in locals() else 0
+            ),
+            "streaming_completed": False,
         }
 
 

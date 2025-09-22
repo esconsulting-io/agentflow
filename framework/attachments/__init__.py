@@ -6,23 +6,23 @@ in agent conversations. Files are parsed into text content and injected
 directly into the LLM context.
 """
 
-from .parsers import PARSER_REGISTRY, FileParser
 from .ingestion import (
-    ingest_file, 
-    get_attachment_content, 
-    save_attachment_metadata, 
-    search_attachment_files,
     delete_attachment,
-    update_attachment_metadata
+    get_attachment_content,
+    ingest_file,
+    save_attachment_metadata,
+    search_attachment_files,
+    update_attachment_metadata,
 )
+from .parsers import PARSER_REGISTRY, FileParser
 
 __all__ = [
     "PARSER_REGISTRY",
-    "FileParser", 
+    "FileParser",
     "ingest_file",
     "get_attachment_content",
     "save_attachment_metadata",
     "search_attachment_files",
     "delete_attachment",
-    "update_attachment_metadata"
-] 
+    "update_attachment_metadata",
+]

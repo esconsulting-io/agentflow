@@ -25,7 +25,3 @@ SOURCE_ATTRIBUTION = """<source_attribution>
 </output_attachment>
 <de_duplication>Merge identical sources; keep highest-confidence entry.</de_duplication>
 </source_attribution>"""
-
-
-
-

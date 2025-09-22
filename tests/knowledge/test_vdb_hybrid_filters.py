@@ -1,8 +1,3 @@
-import asyncio
-import os
-import tempfile
-from typing import List
-
 import pytest
 
 from framework.knowledge.knowledge_base import KnowledgeBase
@@ -13,8 +8,12 @@ async def test_hybrid_search_faiss_and_chroma_with_filters(tmp_path):
     # Prepare small in-memory files
     file1 = tmp_path / "doc_a.txt"
     file2 = tmp_path / "doc_b.txt"
-    file1.write_text("Alpha apple analytics. Beta business intelligence. Charting signals.")
-    file2.write_text("Customer support ticket. Escalations and response SLAs. Account health.")
+    file1.write_text(
+        "Alpha apple analytics. Beta business intelligence. Charting signals."
+    )
+    file2.write_text(
+        "Customer support ticket. Escalations and response SLAs. Account health."
+    )
 
     # Common KB args
     common_kwargs = dict(
@@ -61,7 +60,9 @@ async def test_hybrid_search_faiss_and_chroma_with_filters(tmp_path):
     if res_faiss:
         # Check that all documents have metadata (either as dict or Pydantic model)
         for doc in res_faiss:
-            assert hasattr(doc, "metadata"), f"Document {doc} missing metadata attribute"
+            assert hasattr(
+                doc, "metadata"
+            ), f"Document {doc} missing metadata attribute"
             metadata = doc.metadata
             # Accept both dict and Pydantic model types
             assert metadata is not None, f"Document {doc} has None metadata"
@@ -78,14 +79,18 @@ async def test_hybrid_search_faiss_and_chroma_with_filters(tmp_path):
     if res_chroma:
         # Check that all documents have metadata (either as dict or Pydantic model)
         for doc in res_chroma:
-            assert hasattr(doc, "metadata"), f"Document {doc} missing metadata attribute"
+            assert hasattr(
+                doc, "metadata"
+            ), f"Document {doc} missing metadata attribute"
             metadata = doc.metadata
             # Accept both dict and Pydantic model types
             assert metadata is not None, f"Document {doc} has None metadata"
 
     # If both are empty (e.g., when optional deps/tokenizers are unavailable), skip
     if len(res_faiss) == 0 and len(res_chroma) == 0:
-        pytest.skip("Hybrid search returned no results on minimal corpus; optional deps may be unavailable")
+        pytest.skip(
+            "Hybrid search returned no results on minimal corpus; optional deps may be unavailable"
+        )
 
     # Check stats include expected keys
     for kb in (kb_faiss, kb_chroma):
@@ -93,5 +98,3 @@ async def test_hybrid_search_faiss_and_chroma_with_filters(tmp_path):
         for key in ("total_documents", "total_chunks", "initialized"):
             assert key in stats
         assert stats.get("initialized") is True
-
-

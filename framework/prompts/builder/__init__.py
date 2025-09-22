@@ -5,6 +5,6 @@ from .registry import get_agent_default_blocks, list_all_agents
 
 __all__ = [
     "PromptBuilder",
-    "get_agent_default_blocks", 
+    "get_agent_default_blocks",
     "list_all_agents",
-] 
+]

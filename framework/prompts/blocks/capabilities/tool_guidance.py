@@ -11,4 +11,4 @@ You have tools at your disposal to answer the user's request. Follow these rules
 4. Only calls tools when they are necessary. If the USER's task is general or you already know the answer, just respond without calling tools.
 5. Before calling each tool, first explain to the USER why you are calling it.
 6. Before calling each tool, consider if the information might already be available in the recent conversation history from an identical previous call.
-</tool_guidance>""" 
+</tool_guidance>"""

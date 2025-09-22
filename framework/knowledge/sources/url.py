@@ -1,28 +1,30 @@
-import asyncio
-import aiohttp
-import uuid
 import logging
-from typing import List, AsyncGenerator, Optional
+from collections.abc import AsyncGenerator
+
+import aiohttp
 from bs4 import BeautifulSoup
+
 from framework.knowledge.base import BaseKnowledgeSource, Document
-from framework.knowledge.chunking import DocumentSplitter, ChunkingConfig, get_document_type_config
+from framework.knowledge.chunking import ChunkingConfig, DocumentSplitter
 
 logger = logging.getLogger(__name__)
+
 
 class UrlKnowledgeSource(BaseKnowledgeSource):
     """
     A knowledge source that loads and chunks text from URLs using enhanced chunking strategies.
     """
+
     def __init__(
-        self, 
-        urls: List[str],
-        chunking_config: Optional[ChunkingConfig] = None,
+        self,
+        urls: list[str],
+        chunking_config: ChunkingConfig | None = None,
         # Legacy parameters for backward compatibility
         chunk_size: int = 1000,
         chunk_overlap: int = 200,
         enable_llm_enrichment: bool = False,
-        extra_metadata: Optional[dict] = None,
-        per_file_metadata: Optional[dict] = None,
+        extra_metadata: dict | None = None,
+        per_file_metadata: dict | None = None,
         # NEW: ML processing parameters
         enable_ml_processing: bool = False,
         enable_layout_detection: bool = True,
@@ -33,91 +35,104 @@ class UrlKnowledgeSource(BaseKnowledgeSource):
         self.enable_llm_enrichment = enable_llm_enrichment
         self.extra_metadata = extra_metadata or {}
         self.per_file_metadata = per_file_metadata or {}
-        
-        # Use provided config or create HTML-specific default
-        if chunking_config:
-            self.chunking_config = chunking_config
-        else:
-            # Create HTML-specific config with legacy parameters
-            self.chunking_config = get_document_type_config('html')
-            self.chunking_config.chunk_size = chunk_size
-            self.chunking_config.chunk_overlap = chunk_overlap
-        
+
+        # Use provided config or create default with legacy parameters
+        self.chunking_config = self._configure_chunking(
+            chunking_config, chunk_size, chunk_overlap, "html"
+        )
+
         # Create appropriate chunker
         self.chunker = DocumentSplitter.create_chunker(self.chunking_config)
 
-    async def _fetch_url_content(self, session: aiohttp.ClientSession, url: str) -> tuple[str, dict]:
+    async def _fetch_url_content(
+        self, session: aiohttp.ClientSession, url: str
+    ) -> tuple[str, dict]:
         """Fetches content from a URL and returns text with metadata."""
         try:
             async with session.get(url) as response:
                 if response.status != 200:
                     logger.warning(f"Failed to fetch {url}: HTTP {response.status}")
                     return "", {}
-                
+
                 content = await response.text()
-                soup = BeautifulSoup(content, 'html.parser')
-                
+                soup = BeautifulSoup(content, "html.parser")
+
                 # Extract metadata
                 metadata = {
                     "url": url,
                     "status_code": response.status,
-                    "content_type": response.headers.get('content-type', ''),
+                    "content_type": response.headers.get("content-type", ""),
                     "content_length": len(content),
                     "title": "",
                     "description": "",
                     "keywords": "",
                     "author": "",
-                    "published_date": ""
+                    "published_date": "",
                 }
-                
+
                 # Extract page metadata
-                title_tag = soup.find('title')
+                title_tag = soup.find("title")
                 if title_tag:
                     metadata["title"] = title_tag.get_text().strip()
-                
+
                 # Meta tags
-                meta_description = soup.find('meta', attrs={'name': 'description'})
+                meta_description = soup.find("meta", attrs={"name": "description"})
                 if meta_description:
-                    metadata["description"] = meta_description.get('content', '')
-                
-                meta_keywords = soup.find('meta', attrs={'name': 'keywords'})
+                    metadata["description"] = meta_description.get("content", "")
+
+                meta_keywords = soup.find("meta", attrs={"name": "keywords"})
                 if meta_keywords:
-                    metadata["keywords"] = meta_keywords.get('content', '')
-                
-                meta_author = soup.find('meta', attrs={'name': 'author'})
+                    metadata["keywords"] = meta_keywords.get("content", "")
+
+                meta_author = soup.find("meta", attrs={"name": "author"})
                 if meta_author:
-                    metadata["author"] = meta_author.get('content', '')
-                
+                    metadata["author"] = meta_author.get("content", "")
+
                 # Remove unwanted elements
-                for element in soup(['script', 'style', 'nav', 'footer', 'header', 'aside']):
+                for element in soup(
+                    ["script", "style", "nav", "footer", "header", "aside"]
+                ):
                     element.decompose()
-                
+
                 # Extract main content with structure
                 text_parts = []
-                
+
                 # Add title if available
                 if metadata["title"]:
                     text_parts.append(f"# {metadata['title']}\n\n")
-                
+
                 # Extract headings and content
-                for element in soup.find_all(['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'div', 'article', 'section']):
+                for element in soup.find_all(
+                    [
+                        "h1",
+                        "h2",
+                        "h3",
+                        "h4",
+                        "h5",
+                        "h6",
+                        "p",
+                        "div",
+                        "article",
+                        "section",
+                    ]
+                ):
                     text = element.get_text().strip()
                     if not text:
                         continue
-                    
+
                     # Format headings
-                    if element.name.startswith('h'):
+                    if element.name.startswith("h"):
                         level = int(element.name[1])
                         text_parts.append(f"\n{'#' * level} {text}\n\n")
                     elif len(text) > 20:  # Only include substantial paragraphs
                         text_parts.append(f"{text}\n\n")
-                
+
                 # If no structured content found, fall back to all text
                 if not text_parts:
                     text_parts.append(soup.get_text())
-                
+
                 return "\n".join(text_parts), metadata
-                
+
         except Exception as e:
             logger.error(f"Error fetching {url}: {e}")
             return "", {}
@@ -131,7 +146,7 @@ class UrlKnowledgeSource(BaseKnowledgeSource):
                 try:
                     # Fetch content asynchronously
                     content, url_metadata = await self._fetch_url_content(session, url)
-                    
+
                     if not content.strip():
                         logger.warning(f"No text content found at URL {url}. Skipping.")
                         continue
@@ -141,7 +156,7 @@ class UrlKnowledgeSource(BaseKnowledgeSource):
                         "source_file": url,
                         "source_type": "html",
                         "url": url,
-                        **url_metadata  # Include URL-specific metadata
+                        **url_metadata,  # Include URL-specific metadata
                     }
 
                     # Merge user-supplied metadata (global and per-file-style by URL key)
@@ -160,7 +175,7 @@ class UrlKnowledgeSource(BaseKnowledgeSource):
                         content,
                         url,
                         chunking_metadata,
-                        enable_llm_enrichment=self.enable_llm_enrichment
+                        enable_llm_enrichment=self.enable_llm_enrichment,
                     )
 
                     for enhanced_doc in enhanced_chunks:
@@ -170,15 +185,29 @@ class UrlKnowledgeSource(BaseKnowledgeSource):
                             content=enhanced_doc.content,
                             metadata={
                                 **enhanced_doc.metadata,
-                                "chunk_quality": enhanced_doc.quality_metrics.dict() if enhanced_doc.quality_metrics else None,
+                                "chunk_quality": (
+                                    enhanced_doc.quality_metrics.dict()
+                                    if enhanced_doc.quality_metrics
+                                    else None
+                                ),
                                 "chunking_strategy": self.chunking_config.strategy.value,
-                                "token_count": enhanced_doc.quality_metrics.token_count if enhanced_doc.quality_metrics else None,
-                                "character_count": enhanced_doc.quality_metrics.character_count if enhanced_doc.quality_metrics else None,
-                            }
+                                "token_count": (
+                                    enhanced_doc.quality_metrics.token_count
+                                    if enhanced_doc.quality_metrics
+                                    else None
+                                ),
+                                "character_count": (
+                                    enhanced_doc.quality_metrics.character_count
+                                    if enhanced_doc.quality_metrics
+                                    else None
+                                ),
+                            },
                         )
-                        
-                    logger.info(f"Successfully processed URL {url} into {len(enhanced_chunks)} chunks using {self.chunking_config.strategy.value} strategy")
-                    
+
+                    logger.info(
+                        f"Successfully processed URL {url} into {len(enhanced_chunks)} chunks using {self.chunking_config.strategy.value} strategy"
+                    )
+
                 except Exception as e:
                     logger.error(f"Error processing URL {url}: {e}")
-                    continue 
+                    continue

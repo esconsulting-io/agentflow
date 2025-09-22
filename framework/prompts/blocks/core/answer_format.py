@@ -7,4 +7,4 @@ Your responses must:
 1. Match the requested format exactly
 2. Include only the information asked for
 3. Be precise and accurate
-</answer_format>""" 
+</answer_format>"""

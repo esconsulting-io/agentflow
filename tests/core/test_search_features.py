@@ -8,9 +8,10 @@ Tests the search functionality of the KnowledgeBase class including:
 - Result Quality Validation
 """
 
-import pytest
 import time
-from typing import Dict
+
+import pytest
+
 from framework.knowledge.knowledge_base import KnowledgeBase
 
 
@@ -23,7 +24,7 @@ async def measure_search_time(kb, query: str, search_type: str, **kwargs) -> tup
 
 
 @pytest.mark.asyncio
-async def test_search_type_validation(results, test_kbs: Dict[str, KnowledgeBase]):
+async def test_search_type_validation(results, test_kbs: dict[str, KnowledgeBase]):
     """Test Search Type Validation"""
     results.start_section("1. Search Type Validation")
 
@@ -32,18 +33,18 @@ async def test_search_type_validation(results, test_kbs: Dict[str, KnowledgeBase
         "semantic": [
             "machine learning algorithms",
             "artificial intelligence concepts",
-            "learning from data patterns"
+            "learning from data patterns",
         ],
         "keyword": [
             "API authentication bearer",
             "error handling codes",
-            "customer support email"
+            "customer support email",
         ],
         "hybrid": [
             "machine learning API implementation",
             "authentication error handling",
-            "customer support automation"
-        ]
+            "customer support automation",
+        ],
     }
 
     # Test semantic search behavior
@@ -56,11 +57,13 @@ async def test_search_type_validation(results, test_kbs: Dict[str, KnowledgeBase
                 )
 
                 assert isinstance(search_results, list)
-                assert len(search_results) > 0, f"No results for semantic query: {query}"
+                assert (
+                    len(search_results) > 0
+                ), f"No results for semantic query: {query}"
 
                 for doc in search_results:
-                    assert hasattr(doc, 'content')
-                    assert hasattr(doc, 'metadata')
+                    assert hasattr(doc, "content")
+                    assert hasattr(doc, "metadata")
                     assert len(doc.content) > 0
 
                 results.record_search_time(f"semantic ({query[:20]}...)", duration)
@@ -84,8 +87,8 @@ async def test_search_type_validation(results, test_kbs: Dict[str, KnowledgeBase
                 assert isinstance(search_results, list)
 
                 for doc in search_results:
-                    assert hasattr(doc, 'content')
-                    assert hasattr(doc, 'metadata')
+                    assert hasattr(doc, "content")
+                    assert hasattr(doc, "metadata")
                     assert len(doc.content) > 0
 
                 results.record_search_time(f"keyword ({query[:20]}...)", duration)
@@ -110,8 +113,8 @@ async def test_search_type_validation(results, test_kbs: Dict[str, KnowledgeBase
                 assert len(search_results) > 0, f"No results for hybrid query: {query}"
 
                 for doc in search_results:
-                    assert hasattr(doc, 'content')
-                    assert hasattr(doc, 'metadata')
+                    assert hasattr(doc, "content")
+                    assert hasattr(doc, "metadata")
                     assert len(doc.content) > 0
 
                 results.record_search_time(f"hybrid ({query[:20]}...)", duration)
@@ -145,11 +148,15 @@ async def test_search_type_validation(results, test_kbs: Dict[str, KnowledgeBase
 
 
 @pytest.mark.asyncio
-async def test_advanced_search_features(results, test_kbs: Dict[str, KnowledgeBase]):
+async def test_advanced_search_features(results, test_kbs: dict[str, KnowledgeBase]):
     """Test Advanced Search Features"""
     results.start_section("2. Advanced Search Features")
 
-    test_kb = test_kbs.get("semantic") if "semantic" in test_kbs and test_kbs["semantic"]._initialized else None
+    test_kb = (
+        test_kbs.get("semantic")
+        if "semantic" in test_kbs and test_kbs["semantic"]._initialized
+        else None
+    )
 
     if test_kb:
         # Test query expansion
@@ -157,15 +164,11 @@ async def test_advanced_search_features(results, test_kbs: Dict[str, KnowledgeBa
             base_query = "ML"
 
             results_normal = await test_kb.search(
-                query=base_query,
-                top_k=3,
-                enable_query_expansion=False
+                query=base_query, top_k=3, enable_query_expansion=False
             )
 
             results_expanded = await test_kb.search(
-                query=base_query,
-                top_k=3,
-                enable_query_expansion=True
+                query=base_query, top_k=3, enable_query_expansion=True
             )
 
             assert isinstance(results_normal, list)
@@ -181,16 +184,10 @@ async def test_advanced_search_features(results, test_kbs: Dict[str, KnowledgeBa
             query = "What is supervised learning?"
 
             results_normal = await test_kb.search(
-                query=query,
-                top_k=3,
-                enable_hyde=False
+                query=query, top_k=3, enable_hyde=False
             )
 
-            results_hyde = await test_kb.search(
-                query=query,
-                top_k=3,
-                enable_hyde=True
-            )
+            results_hyde = await test_kb.search(query=query, top_k=3, enable_hyde=True)
 
             assert isinstance(results_normal, list)
             assert isinstance(results_hyde, list)
@@ -205,16 +202,14 @@ async def test_advanced_search_features(results, test_kbs: Dict[str, KnowledgeBa
             query = "machine learning"
 
             results_normal = await test_kb.search(
-                query=query,
-                top_k=2,
-                enable_surrounding_chunks=False
+                query=query, top_k=2, enable_surrounding_chunks=False
             )
 
             results_surrounding = await test_kb.search(
                 query=query,
                 top_k=2,
                 enable_surrounding_chunks=True,
-                neighboring_chunks_count=1
+                neighboring_chunks_count=1,
             )
 
             assert isinstance(results_normal, list)
@@ -230,11 +225,17 @@ async def test_advanced_search_features(results, test_kbs: Dict[str, KnowledgeBa
 
 
 @pytest.mark.asyncio
-async def test_search_parameters_performance(results, test_kbs: Dict[str, KnowledgeBase]):
+async def test_search_parameters_performance(
+    results, test_kbs: dict[str, KnowledgeBase]
+):
     """Test Search Parameters and Performance"""
     results.start_section("3. Search Parameters and Performance")
 
-    test_kb = test_kbs.get("semantic") if "semantic" in test_kbs and test_kbs["semantic"]._initialized else None
+    test_kb = (
+        test_kbs.get("semantic")
+        if "semantic" in test_kbs and test_kbs["semantic"]._initialized
+        else None
+    )
 
     if test_kb:
         # Test top-k parameter validation
@@ -244,7 +245,9 @@ async def test_search_parameters_performance(results, test_kbs: Dict[str, Knowle
             for k in [1, 3, 5, 10]:
                 search_results = await test_kb.search(query=query, top_k=k)
                 assert isinstance(search_results, list)
-                assert len(search_results) <= k, f"Got {len(search_results)} results when requesting {k}"
+                assert (
+                    len(search_results) <= k
+                ), f"Got {len(search_results)} results when requesting {k}"
 
             results.test_passed("Top-k parameter validation")
 
@@ -259,9 +262,7 @@ async def test_search_parameters_performance(results, test_kbs: Dict[str, Knowle
 
             for threshold in thresholds:
                 search_results = await test_kb.search(
-                    query=query,
-                    top_k=10,
-                    similarity_threshold=threshold
+                    query=query, top_k=10, similarity_threshold=threshold
                 )
                 assert isinstance(search_results, list)
 
@@ -292,7 +293,7 @@ async def test_search_parameters_performance(results, test_kbs: Dict[str, Knowle
                 "API documentation",
                 "customer support",
                 "error handling",
-                "authentication"
+                "authentication",
             ]
 
             total_duration = 0
@@ -319,4 +320,4 @@ async def test_search_parameters_performance(results, test_kbs: Dict[str, Knowle
             results.test_failed("Performance measurement", str(e))
 
     else:
-        results.test_failed("Search Parameters and Performance", "No test KB available") 
+        results.test_failed("Search Parameters and Performance", "No test KB available")

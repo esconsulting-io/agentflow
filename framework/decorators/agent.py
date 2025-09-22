@@ -7,14 +7,15 @@ Usage:
     @agent(name="MasterAgent", description="Main orchestrator agent")
     class MasterAgent(Agent):
         pass
-    
+
     @agent(name="HelperAgent", enable_planning=True, enable_retrieval=True)
     class HelperAgent(Agent):
         pass
 """
 
 import inspect
-from typing import Any, Dict, List, Optional, Callable, Type
+from collections.abc import Callable
+from typing import Any
 
 from ..logging.enhanced_logger import get_logger
 
@@ -23,9 +24,10 @@ logger = get_logger()
 
 # === Exceptions ===
 
+
 class InvalidAgentDefinitionError(Exception):
     """Exception raised for invalid agent definitions."""
-    
+
     def __init__(self, agent_name: str, message: str):
         super().__init__(f"Invalid agent definition for '{agent_name}': {message}")
         self.agent_name = agent_name
@@ -33,38 +35,39 @@ class InvalidAgentDefinitionError(Exception):
 
 # === Main Decorator ===
 
+
 def agent(
-    cls: Optional[Type] = None,
+    cls: type | None = None,
     *,
-    name: Optional[str] = None,
-    description: Optional[str] = None,
-    system_prompt: Optional[str] = None,
-    llm_config: Optional[Dict[str, Any]] = None,
-    examples: Optional[List[Dict[str, Any]]] = None,
-    icon: Optional[str] = None,
+    name: str | None = None,
+    description: str | None = None,
+    system_prompt: str | None = None,
+    llm_config: dict[str, Any] | None = None,
+    examples: list[dict[str, Any]] | None = None,
+    icon: str | None = None,
     enable_planning: bool = False,
-    planning_llm_config: Optional[Dict[str, Any]] = None,
-    planning_prompt_template: Optional[str] = None,
-    planning_max_thought_steps: Optional[int] = None,
-    custom_instructions: Optional[str] = None,
-    additional_context_for_prompt: Optional[Dict[str, Any]] = None,
+    planning_llm_config: dict[str, Any] | None = None,
+    planning_prompt_template: str | None = None,
+    planning_max_thought_steps: int | None = None,
+    custom_instructions: str | None = None,
+    additional_context_for_prompt: dict[str, Any] | None = None,
     enable_reflection: bool = False,
-    reflection_llm_config: Optional[Dict[str, Any]] = None,
-    reflection_prompt_template: Optional[str] = None,
-    max_reflection_attempts: Optional[int] = None,
+    reflection_llm_config: dict[str, Any] | None = None,
+    reflection_prompt_template: str | None = None,
+    max_reflection_attempts: int | None = None,
     enable_reasoning: bool = False,
-    reasoning_llm_config: Optional[Dict[str, Any]] = None,
-    reasoning_prompt_template: Optional[str] = None,
+    reasoning_llm_config: dict[str, Any] | None = None,
+    reasoning_prompt_template: str | None = None,
     enable_retrieval: bool = False,
-    retrieval_config: Optional[Dict[str, Any]] = None,
-    knowledge_bases: Optional[List[Dict[str, Any]]] = None
+    retrieval_config: dict[str, Any] | None = None,
+    knowledge_bases: list[dict[str, Any]] | None = None,
 ) -> Callable:
     """
     Decorator to configure regular Agent classes with common settings.
-    
+
     This decorator stores configuration on the class for later use during
     instantiation. It does NOT handle sub-agents (use @sub_agent for those).
-    
+
     Args:
         cls: Class to decorate (when used without parentheses)
         name: Name of the agent (defaults to class name)
@@ -89,46 +92,46 @@ def agent(
         enable_retrieval: Enable retrieval (knowledge base auto-search)
         retrieval_config: Configuration for retrieval phase
         knowledge_bases: List of knowledge base configs for retrieval
-    
+
     Returns:
         The decorated class with _agent_config attribute
-    
+
     Raises:
         InvalidAgentDefinitionError: If the class doesn't inherit from Agent
     """
-    
-    def decorator(cls: Type) -> Type:
+
+    def decorator(cls: type) -> type:
         # Import here to avoid circular imports
         from ..agents.agent import Agent
-        
+
         # Extract defaults from class if not provided
         agent_name = name or cls.__name__
         agent_description = description
-        
+
         # Extract description from docstring if not provided
         if agent_description is None:
             docstring = inspect.getdoc(cls)
             if docstring:
                 # Use first line of docstring as description
-                agent_description = docstring.split('\n')[0].strip()
+                agent_description = docstring.split("\n")[0].strip()
             else:
                 agent_description = f"Agent: {agent_name}"
-        
+
         # Validate that the class inherits from Agent (not SubAgent)
         if not issubclass(cls, Agent):
             raise InvalidAgentDefinitionError(
-                agent_name,
-                f"Class '{cls.__name__}' must inherit from Agent"
+                agent_name, f"Class '{cls.__name__}' must inherit from Agent"
             )
-        
+
         # Check if it's trying to use @agent on a SubAgent
         from ..agents.sub_agent import SubAgent
+
         if issubclass(cls, SubAgent):
             raise InvalidAgentDefinitionError(
                 agent_name,
-                f"Class '{cls.__name__}' inherits from SubAgent. Use @sub_agent decorator instead."
+                f"Class '{cls.__name__}' inherits from SubAgent. Use @sub_agent decorator instead.",
             )
-        
+
         # Store configuration on the class
         config = {
             "name": agent_name,
@@ -155,18 +158,18 @@ def agent(
             "retrieval_config": retrieval_config,
             "knowledge_bases": knowledge_bases,
         }
-        
+
         # Only include llm_config if provided (so Pydantic defaults work)
         if llm_config is not None:
             config["llm_config"] = llm_config
-        
+
         # Store the configuration on the class
         cls._agent_config = config  # type: ignore
-        
+
         logger.debug(f"Enhanced Agent class '{cls.__name__}' with name '{agent_name}'")
-        
+
         return cls
-    
+
     # Handle both @agent and @agent() syntax
     if cls is None:
         # Called with parentheses: @agent() or @agent(name="...")
@@ -178,23 +181,27 @@ def agent(
 
 # === Utility Functions ===
 
-def get_agent_config(cls: Type) -> Optional[Dict[str, Any]]:
+
+def get_agent_config(cls: type) -> dict[str, Any] | None:
     """Get the agent configuration from a decorated class."""
-    return getattr(cls, '_agent_config', None)
+    return getattr(cls, "_agent_config", None)
 
 
-def is_agent_class(cls: Type) -> bool:
+def is_agent_class(cls: type) -> bool:
     """Check if a class is decorated with @agent."""
-    return hasattr(cls, '_agent_config') and getattr(cls, '_agent_config', {}).get('agent_type') == 'agent'
+    return (
+        hasattr(cls, "_agent_config")
+        and getattr(cls, "_agent_config", {}).get("agent_type") == "agent"
+    )
 
 
-def get_agent_name(cls: Type) -> Optional[str]:
+def get_agent_name(cls: type) -> str | None:
     """Get the agent name from a decorated class."""
     config = get_agent_config(cls)
-    return config.get('name') if config else None
+    return config.get("name") if config else None
 
 
-def get_agent_type(cls: Type) -> Optional[str]:
+def get_agent_type(cls: type) -> str | None:
     """Get the agent type from a decorated class."""
     config = get_agent_config(cls)
-    return config.get('agent_type') if config else None 
+    return config.get("agent_type") if config else None

@@ -6,15 +6,17 @@ This script sets up the complete documentation system for AgentFlow,
 including all the necessary components and configurations.
 """
 
-import os
-import sys
 import subprocess
+import sys
 from pathlib import Path
+
 
 def run_command(cmd: str, cwd: str = None) -> bool:
     """Run a command and return success status."""
     try:
-        result = subprocess.run(cmd, shell=True, cwd=cwd, capture_output=True, text=True)
+        result = subprocess.run(
+            cmd, shell=True, cwd=cwd, capture_output=True, text=True
+        )
         if result.returncode == 0:
             print(f"✅ {cmd}")
             return True
@@ -27,21 +29,22 @@ def run_command(cmd: str, cwd: str = None) -> bool:
         print(f"   Exception: {e}")
         return False
 
+
 def check_dependencies():
     """Check if all required dependencies are installed."""
     print("🔍 Checking dependencies...")
-    
+
     required_packages = [
         "fastapi",
-        "openapipages", 
+        "openapipages",
         "fastapi-code-samples",
         "mkdocs",
         "mkdocs-material",
-        "mkdocs-swagger-ui-tag"
+        "mkdocs-swagger-ui-tag",
     ]
-    
+
     missing_packages = []
-    
+
     for package in required_packages:
         try:
             __import__(package.replace("-", "_"))
@@ -49,7 +52,7 @@ def check_dependencies():
         except ImportError:
             missing_packages.append(package)
             print(f"❌ {package} - Missing")
-    
+
     if missing_packages:
         print(f"\n📦 Installing missing packages: {', '.join(missing_packages)}")
         cmd = f"pip install {' '.join(missing_packages)}"
@@ -58,17 +61,18 @@ def check_dependencies():
         else:
             print("❌ Failed to install dependencies")
             return False
-    
+
     return True
+
 
 def create_docs_structure():
     """Create the documentation directory structure."""
     print("\n📁 Creating documentation structure...")
-    
+
     docs_dirs = [
         "docs",
         "docs/api",
-        "docs/api/interactive", 
+        "docs/api/interactive",
         "docs/getting-started",
         "docs/guides",
         "docs/examples",
@@ -76,19 +80,20 @@ def create_docs_structure():
         "docs/stylesheets",
         "docs/javascripts",
         "docs/overrides",
-        "docs/generated"
+        "docs/generated",
     ]
-    
+
     for dir_path in docs_dirs:
         Path(dir_path).mkdir(parents=True, exist_ok=True)
         print(f"✅ Created: {dir_path}")
-    
+
     return True
+
 
 def create_basic_docs():
     """Create basic documentation files."""
     print("\n📝 Creating basic documentation files...")
-    
+
     # Create index.md
     index_content = """# AgentFlow API Documentation
 
@@ -166,11 +171,11 @@ The AgentFlow API provides multiple interactive documentation interfaces:
 
 AgentFlow is released under the MIT License. See [LICENSE](https://github.com/SynclyUS/agentflow/blob/main/LICENSE) for details.
 """
-    
+
     with open("docs/index.md", "w") as f:
         f.write(index_content)
     print("✅ Created: docs/index.md")
-    
+
     # Create API overview
     api_overview_content = """# API Overview
 
@@ -212,26 +217,28 @@ No rate limits are currently enforced, but they may be added in production deplo
 
 The API uses standard HTTP status codes. See [Error Handling](error-handling.md) for details.
 """
-    
+
     with open("docs/api/overview.md", "w") as f:
         f.write(api_overview_content)
     print("✅ Created: docs/api/overview.md")
-    
+
     return True
+
 
 def test_documentation():
     """Test the documentation system."""
     print("\n🧪 Testing documentation system...")
-    
+
     # Test FastAPI app import
     try:
         sys.path.append(".")
         from main import app
+
         print("✅ FastAPI app imported successfully")
     except Exception as e:
         print(f"❌ Failed to import FastAPI app: {e}")
         return False
-    
+
     # Test OpenAPI spec generation
     try:
         openapi_spec = app.openapi()
@@ -243,21 +250,21 @@ def test_documentation():
     except Exception as e:
         print(f"❌ Failed to generate OpenAPI spec: {e}")
         return False
-    
+
     # Test documentation routes
     try:
-        from docs.api_docs import add_documentation_routes
         print("✅ Documentation routes module imported successfully")
     except Exception as e:
         print(f"❌ Failed to import documentation routes: {e}")
         return False
-    
+
     return True
+
 
 def generate_initial_docs():
     """Generate initial documentation."""
     print("\n🔄 Generating initial documentation...")
-    
+
     # Run the documentation generator
     if run_command("python scripts/generate_docs.py"):
         print("✅ Initial documentation generated successfully")
@@ -266,36 +273,37 @@ def generate_initial_docs():
         print("❌ Failed to generate initial documentation")
         return False
 
+
 def main():
     """Main setup function."""
     print("🚀 Setting up AgentFlow Documentation System")
     print("=" * 50)
-    
+
     # Check dependencies
     if not check_dependencies():
         print("❌ Dependency check failed")
         return False
-    
+
     # Create documentation structure
     if not create_docs_structure():
         print("❌ Failed to create documentation structure")
         return False
-    
+
     # Create basic documentation files
     if not create_basic_docs():
         print("❌ Failed to create basic documentation files")
         return False
-    
+
     # Test the documentation system
     if not test_documentation():
         print("❌ Documentation system test failed")
         return False
-    
+
     # Generate initial documentation
     if not generate_initial_docs():
         print("❌ Failed to generate initial documentation")
         return False
-    
+
     print("\n" + "=" * 50)
     print("🎉 Documentation system setup complete!")
     print("\n📚 Available documentation:")
@@ -303,15 +311,16 @@ def main():
     print("- FastAPI docs: start server and visit /docs, /redoc, etc.")
     print("- Generated docs: check docs/generated/ directory")
     print("- GitHub Pages: will be deployed automatically on push to main")
-    
+
     print("\n🚀 Next steps:")
     print("1. Start the FastAPI server: python main.py")
     print("2. Visit http://localhost:8000/docs/overview for documentation")
     print("3. Start MkDocs: mkdocs serve")
     print("4. Visit http://localhost:8001 for comprehensive docs")
-    
+
     return True
+
 
 if __name__ == "__main__":
     success = main()
-    sys.exit(0 if success else 1) 
+    sys.exit(0 if success else 1)

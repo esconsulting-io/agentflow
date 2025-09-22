@@ -1,7 +1,7 @@
 import pytest
 
-from framework.knowledge.search_models import create_search_request
 from framework.knowledge.knowledge_base import KnowledgeBase
+from framework.knowledge.search_models import create_search_request
 from framework.knowledge.search_orchestrator import QueryProcessor
 
 
@@ -36,5 +36,3 @@ async def test_processed_query_contains_steps_when_expansion_enabled(tmp_path):
     # When expansion is on, we expect a processing step to be tracked (even if fallback/no-op)
     assert isinstance(processed.processing_steps, list)
     assert len(processed.processing_steps) >= 0
-
-

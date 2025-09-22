@@ -2,15 +2,16 @@
 Examples context block - provides examples for the agent to follow.
 """
 
-from typing import List, Dict, Any
+from typing import Any
 
-def get_examples_context(examples: List[Dict[str, Any]]) -> str:
+
+def get_examples_context(examples: list[dict[str, Any]]) -> str:
     """
     Generate an examples context block with formatted examples.
-    
+
     Args:
         examples: List of example dictionaries
-        
+
     Returns:
         Formatted examples context block
     """
@@ -46,4 +47,4 @@ def get_examples_context(examples: List[Dict[str, Any]]) -> str:
         examples_text += "\n\n"
 
     examples_text += "</examples>"
-    return examples_text 
+    return examples_text

@@ -4,7 +4,8 @@ Planning execution prompt block - used for planning capability.
 
 from textwrap import dedent
 
-PLANNING_PROMPT = dedent("""\
+PLANNING_PROMPT = dedent(
+    """\
 <context>
 You are in the planning phase. Your task is to decide whether the request requires a detailed plan with tool use or can be answered directly.
 </context>
@@ -34,4 +35,5 @@ Respond in this JSON format:
   ],
   "answer": "Direct answer if requires_plan is false"
 }
-""") 
+"""
+)

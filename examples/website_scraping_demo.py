@@ -15,10 +15,9 @@ Features demonstrated:
 
 import asyncio
 import logging
-from pathlib import Path
 
 # Setup logging
-logging.basicConfig(level=logging.INFO, format='%(levelname)s: %(message)s')
+logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
 logger = logging.getLogger(__name__)
 
 
@@ -52,12 +51,15 @@ async def demo_website_scraping():
             max_crawl_depth=2,
             max_crawl_pages=10,
             crawl_delay=1.5,
-            exclude_patterns=["examples", "library"],  # Skip examples and library sections
+            exclude_patterns=[
+                "examples",
+                "library",
+            ],  # Skip examples and library sections
             chunk_size=1000,
             chunk_overlap=100,
             enable_llm_enrichment=True,
             tags=["python", "tutorial", "documentation"],
-            vector_db_type="faiss"
+            vector_db_type="faiss",
         )
 
         print(f"✅ Created KB: {kb.name}")
@@ -93,7 +95,7 @@ async def demo_website_scraping():
             chunk_size=800,
             chunk_overlap=80,
             tags=["api", "github", "documentation", "development"],
-            vector_db_type="chroma"
+            vector_db_type="chroma",
         )
 
         print(f"✅ Created KB: {kb2.name}")
@@ -132,7 +134,7 @@ async def demo_website_scraping():
             enable_multi_vector=True,
             multi_vector_fields=["title", "section_title", "summary"],
             tags=["kubernetes", "containers", "orchestration", "cloud"],
-            vector_db_type="faiss"
+            vector_db_type="faiss",
         )
 
         print(f"✅ Created KB: {kb3.name}")
@@ -160,7 +162,9 @@ async def demo_website_scraping():
 
         print("\n📊 Comparison with File Upload:")
         print("  File Upload:     Upload files → Process → Store → Search")
-        print("  Website URL:     Provide URL → Crawl → Extract → Process → Store → Search")
+        print(
+            "  Website URL:     Provide URL → Crawl → Extract → Process → Store → Search"
+        )
         print("  Result:          Same KB functionality, different input method!")
 
     except Exception as e:
@@ -187,8 +191,8 @@ async def demo_api_usage():
                 "max_crawl_pages": 20,
                 "crawl_delay": 1.0,
                 "chunk_size": 1000,
-                "vector_db_type": "faiss"
-            }
+                "vector_db_type": "faiss",
+            },
         },
         {
             "name": "API Documentation with Filtering",
@@ -200,11 +204,11 @@ async def demo_api_usage():
                 "source_type": "website",
                 "max_crawl_depth": 2,
                 "max_crawl_pages": 15,
-                "include_patterns": ["[\"guides\", \"reference\"]"],
-                "exclude_patterns": "[\"examples\", \"changelog\"]",
+                "include_patterns": ['["guides", "reference"]'],
+                "exclude_patterns": '["examples", "changelog"]',
                 "enable_ml_processing": True,
-                "chunk_size": 800
-            }
+                "chunk_size": 800,
+            },
         },
         {
             "name": "Large Documentation Site",
@@ -220,17 +224,24 @@ async def demo_api_usage():
                 "enable_reranking": True,
                 "enable_multi_vector": True,
                 "chunk_size": 1200,
-                "vector_db_type": "chroma"
-            }
-        }
+                "vector_db_type": "chroma",
+            },
+        },
     ]
 
     for example in examples:
         print(f"\n📝 {example['name']}:")
         print(f"   Endpoint: {example['endpoint']}")
-        print(f"   Key parameters:")
-        for key, value in example['payload'].items():
-            if key in ['name', 'description', 'website_url', 'max_crawl_depth', 'max_crawl_pages', 'crawl_delay']:
+        print("   Key parameters:")
+        for key, value in example["payload"].items():
+            if key in [
+                "name",
+                "description",
+                "website_url",
+                "max_crawl_depth",
+                "max_crawl_pages",
+                "crawl_delay",
+            ]:
                 print(f"     {key}: {value}")
 
     print("\n💡 Pro Tips:")

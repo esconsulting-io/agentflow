@@ -6,23 +6,25 @@ Integrates with the existing file attachment system.
 """
 
 import os
-from typing import Dict, Any, List
 from pathlib import Path
+from typing import Any
 
 import duckdb
 import pandas as pd
-from config.settings import MASTER_AGENT_NAME
 
-from framework.decorators import tool
+from config.settings import MASTER_AGENT_NAME
 from framework.attachments.ingestion import get_attachment_content
+from framework.decorators import tool
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 
 # Global DuckDB connection (in-memory) with thread safety
 import threading
+
 _duckdb_connection = None
 _connection_lock = threading.Lock()
+
 
 def get_duckdb_connection():
     """Get or create global DuckDB connection in a thread-safe manner.
@@ -33,7 +35,9 @@ def get_duckdb_connection():
     global _duckdb_connection
 
     # Determine persistent DB path
-    db_path = os.getenv("DUCKDB_PATH") or os.path.join("uploads", ".cache", "duckdb", "agent_analysis.duckdb")
+    db_path = os.getenv("DUCKDB_PATH") or os.path.join(
+        "uploads", ".cache", "duckdb", "agent_analysis.duckdb"
+    )
     try:
         Path(os.path.dirname(db_path)).mkdir(parents=True, exist_ok=True)
     except Exception:
@@ -55,22 +59,19 @@ def get_duckdb_connection():
     description="Load uploaded files into DuckDB tables for SQL analysis. Supports CSV, JSON, XLSX files.",
     tags=["data", "duckdb", "loading"],
     group="data_analysis",
-    icon="duckdb"
+    icon="duckdb",
 )
-def load_data(
-    file_ids: List[str],
-    table_prefix: str = "data"
-) -> Dict[str, Any]:
+def load_data(file_ids: list[str], table_prefix: str = "data") -> dict[str, Any]:
     """
     Load uploaded files into DuckDB tables.
-    
+
     Args:
         file_ids: List of file IDs from uploaded attachments
         table_prefix: Prefix for table names (default: 'data')
-        
+
     Returns:
         Dictionary with table information and loading status
-        
+
     Examples:
         >>> load_data(file_ids=["file-123"], table_prefix="sales")
         {
@@ -84,83 +85,93 @@ def load_data(
         loaded_tables = []
         total_rows = 0
         table_info = {}
-        
+
         for i, file_id in enumerate(file_ids):
             # Get file content and metadata
             attachment = get_attachment_content(file_id)
             if not attachment:
                 logger.warning(f"File not found: {file_id}")
                 continue
-                
+
             metadata = attachment["metadata"]
             file_name = metadata["original_name"]
             file_type = metadata["file_type"]
             file_path = metadata["file_path"]
-            
+
             # Generate table name
             table_name = f"{table_prefix}_{i+1}"
-            
+
             logger.info(f"Loading {file_name} ({file_type}) into table '{table_name}'")
-            
+
             try:
                 # Load based on file type
                 if file_type == ".csv":
                     # Use DuckDB's native CSV reader for better performance
-                    conn.execute(f"""
+                    conn.execute(
+                        f"""
                         CREATE OR REPLACE TABLE {table_name} AS 
                         SELECT * FROM read_csv_auto('{file_path}')
-                    """)
-                    
+                    """
+                    )
+
                 elif file_type == ".json":
                     # Load JSON through pandas
                     df = pd.read_json(file_path)
                     conn.register(table_name, df)
-                    
+
                 elif file_type in [".xlsx", ".xls"]:
                     # Load Excel through pandas
                     df = pd.read_excel(file_path)
                     conn.register(table_name, df)
-                    
+
                 else:
-                    logger.warning(f"Unsupported file type for data loading: {file_type}")
+                    logger.warning(
+                        f"Unsupported file type for data loading: {file_type}"
+                    )
                     continue
-                
+
                 # Get table information
-                row_count = conn.execute(f"SELECT COUNT(*) FROM {table_name}").fetchone()[0]
-                columns = [col[0] for col in conn.execute(f"DESCRIBE {table_name}").fetchall()]
-                
+                row_count = conn.execute(
+                    f"SELECT COUNT(*) FROM {table_name}"
+                ).fetchone()[0]
+                columns = [
+                    col[0] for col in conn.execute(f"DESCRIBE {table_name}").fetchall()
+                ]
+
                 loaded_tables.append(table_name)
                 total_rows += row_count
-                
+
                 table_info[table_name] = {
                     "source_file": file_name,
                     "file_type": file_type,
                     "row_count": row_count,
                     "column_count": len(columns),
-                    "columns": columns
+                    "columns": columns,
                 }
-                
-                logger.info(f"Successfully loaded '{table_name}': {row_count:,} rows, {len(columns)} columns")
-                
+
+                logger.info(
+                    f"Successfully loaded '{table_name}': {row_count:,} rows, {len(columns)} columns"
+                )
+
             except Exception as e:
                 logger.error(f"Failed to load {file_name}: {e}")
                 continue
-        
+
         result = {
             "status": "success",
             "loaded_tables": loaded_tables,
             "total_tables": len(loaded_tables),
             "total_rows": total_rows,
             "table_info": table_info,
-            "message": f"Successfully loaded {len(loaded_tables)} table(s) with {total_rows:,} total rows"
+            "message": f"Successfully loaded {len(loaded_tables)} table(s) with {total_rows:,} total rows",
         }
-        
+
         if len(loaded_tables) == 0:
             result["status"] = "warning"
             result["message"] = "No tables were loaded. Check file IDs and file types."
-        
+
         return result
-        
+
     except Exception as e:
         logger.error(f"Error in load_data: {e}")
         return {
@@ -169,7 +180,7 @@ def load_data(
             "loaded_tables": [],
             "total_tables": 0,
             "total_rows": 0,
-            "table_info": {}
+            "table_info": {},
         }
 
 
@@ -179,15 +190,15 @@ def load_data(
     description="List all available tables in the DuckDB database with their schema information.",
     tags=["data", "duckdb", "schema"],
     group="data_analysis",
-    icon="duckdb"
+    icon="duckdb",
 )
-def list_tables() -> Dict[str, Any]:
+def list_tables() -> dict[str, Any]:
     """
     List all tables in the current DuckDB database.
-    
+
     Returns:
         Dictionary with table names and their schema information
-        
+
     Examples:
         >>> list_tables()
         {
@@ -197,47 +208,43 @@ def list_tables() -> Dict[str, Any]:
     """
     try:
         conn = get_duckdb_connection()
-        
+
         # Get all table names
         tables = conn.execute("SHOW TABLES").fetchall()
         table_names = [table[0] for table in tables]
-        
+
         schemas = {}
         total_rows = 0
-        
+
         for table_name in table_names:
             # Get schema information
             columns_info = conn.execute(f"DESCRIBE {table_name}").fetchall()
             row_count = conn.execute(f"SELECT COUNT(*) FROM {table_name}").fetchone()[0]
-            
+
             schemas[table_name] = {
                 "columns": [
-                    {
-                        "name": col[0],
-                        "type": col[1],
-                        "nullable": col[2] == "YES"
-                    }
+                    {"name": col[0], "type": col[1], "nullable": col[2] == "YES"}
                     for col in columns_info
                 ],
                 "row_count": row_count,
-                "column_count": len(columns_info)
+                "column_count": len(columns_info),
             }
             total_rows += row_count
-        
+
         return {
             "status": "success",
             "tables": table_names,
             "total_tables": len(table_names),
             "total_rows": total_rows,
             "schemas": schemas,
-            "message": f"Found {len(table_names)} table(s) with {total_rows:,} total rows"
+            "message": f"Found {len(table_names)} table(s) with {total_rows:,} total rows",
         }
-        
+
     except Exception as e:
         logger.error(f"Error in list_tables: {e}")
         return {
             "status": "error",
             "message": f"Failed to list tables: {str(e)}",
             "tables": [],
-            "schemas": {}
-        } 
+            "schemas": {},
+        }

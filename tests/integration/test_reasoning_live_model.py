@@ -1,17 +1,20 @@
-import os
 import json
+import os
+
 import pytest
 from fastapi.testclient import TestClient
 
 from main import app
-
 
 REASONING_MODEL = os.getenv("REASONING_TEST_MODEL")  # e.g., "openai/o3"
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 
 
 @pytest.mark.integration
-@pytest.mark.skipif(not REASONING_MODEL or not OPENAI_API_KEY, reason="Reasoning model or API key not configured")
+@pytest.mark.skipif(
+    not REASONING_MODEL or not OPENAI_API_KEY,
+    reason="Reasoning model or API key not configured",
+)
 def test_live_reasoning_stream_deltas():
     with TestClient(app) as client:
         body = {
@@ -25,7 +28,9 @@ def test_live_reasoning_stream_deltas():
         headers = {"Accept": "text/event-stream"}
 
         found_reasoning = False
-        with client.stream("POST", "/llm/chat", json=body, headers=headers, timeout=60) as resp:
+        with client.stream(
+            "POST", "/llm/chat", json=body, headers=headers, timeout=60
+        ) as resp:
             assert resp.status_code == 200
             for line in resp.iter_lines():
                 if not line:
@@ -47,5 +52,6 @@ def test_live_reasoning_stream_deltas():
                     assert isinstance(reasoning_meta["delta"], str)
                     assert reasoning_meta["delta"].strip() != ""
                     found_reasoning = True
-        assert found_reasoning, "Expected live reasoning deltas from the reasoning-capable model"
-
+        assert (
+            found_reasoning
+        ), "Expected live reasoning deltas from the reasoning-capable model"

@@ -5,10 +5,8 @@ Provides a simple interface to load/store conversation messages.
 Implementations handle their own memory management internally.
 """
 
-from typing import Any, Dict, List, Optional
-
-
 from abc import ABC, abstractmethod
+from typing import Any
 
 
 class ConversationStore(ABC):
@@ -19,16 +17,12 @@ class ConversationStore(ABC):
     """
 
     @abstractmethod
-    def load_messages(self, thread_key: str) -> List[Dict[str, Any]]:
+    def load_messages(self, thread_key: str) -> list[dict[str, Any]]:
         """Return stored messages for a thread in agent chat format."""
         pass
 
     @abstractmethod
-    def store_messages(
-        self,
-        thread_key: str,
-        messages: List[Dict[str, Any]]
-    ) -> None:
+    def store_messages(self, thread_key: str, messages: list[dict[str, Any]]) -> None:
         """Store the complete conversation history for a thread."""
         pass
 
@@ -46,7 +40,7 @@ class ConversationStore(ABC):
         pass
 
 
-def build_thread_key(conversation_id: Optional[str], callee_id: str) -> Optional[str]:
+def build_thread_key(conversation_id: str | None, callee_id: str) -> str | None:
     """
     Build a stable thread key using only the conversation_id and callee.
     Returns None if conversation_id is missing.
@@ -54,5 +48,3 @@ def build_thread_key(conversation_id: Optional[str], callee_id: str) -> Optional
     if not conversation_id:
         return None
     return f"{conversation_id}::{callee_id}"
-
-

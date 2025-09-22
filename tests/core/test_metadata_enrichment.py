@@ -11,9 +11,5 @@ def test_metadata_enrichment_with_pydantic_metadata():
     assert enriched.metadata is not None
     # Enrichment goes into custom
     assert isinstance(enriched.metadata.custom, dict)
-    assert enriched.metadata.custom.get('knowledge_base') == 'kb'
-    assert enriched.metadata.custom.get('neighboring_chunks_applied') is True
-
-
-
-
+    assert enriched.metadata.custom.get("knowledge_base") == "kb"
+    assert enriched.metadata.custom.get("neighboring_chunks_applied") is True

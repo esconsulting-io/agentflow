@@ -1,10 +1,15 @@
-import asyncio
 import json
+
 import pytest
 
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
-from framework.models.executable import Event, EventType, ExecutionContext, EventMetadata
+from framework.models.executable import (
+    Event,
+    EventMetadata,
+    EventType,
+    ExecutionContext,
+)
 from framework.utils.kwargs_utils import build_call_id
 
 
@@ -74,16 +79,23 @@ async def test_approval_events_visible_when_verbose_false():
         events.append(ev)
 
     # Approval events should be present and re-parented to the parent container
-    approval_events = [e for e in events if e.type in (
-        EventType.APPROVAL_REQUIRED,
-        EventType.APPROVAL_PENDING,
-        EventType.APPROVAL_APPROVED,
-        EventType.APPROVAL_DENIED,
-        EventType.APPROVAL_TIMEOUT,
-        EventType.APPROVAL_BYPASSED,
-    )]
+    approval_events = [
+        e
+        for e in events
+        if e.type
+        in (
+            EventType.APPROVAL_REQUIRED,
+            EventType.APPROVAL_PENDING,
+            EventType.APPROVAL_APPROVED,
+            EventType.APPROVAL_DENIED,
+            EventType.APPROVAL_TIMEOUT,
+            EventType.APPROVAL_BYPASSED,
+        )
+    ]
 
-    assert len(approval_events) >= 1, "Approval events should be surfaced even when verbose=false"
-    assert all(e.call_id == context.call_id for e in approval_events), "Approval events should attach to parent container when verbose=false"
-
-
+    assert (
+        len(approval_events) >= 1
+    ), "Approval events should be surfaced even when verbose=false"
+    assert all(
+        e.call_id == context.call_id for e in approval_events
+    ), "Approval events should attach to parent container when verbose=false"

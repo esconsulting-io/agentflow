@@ -11,11 +11,10 @@ Simple tests for file attachment API endpoints focusing on:
 This is a minimal test suite to validate the API endpoints work correctly.
 """
 
+import io
+
 import pytest
 import requests
-import tempfile
-import io
-import json
 
 # Test configuration
 BASE_URL = "http://localhost:8000"
@@ -28,7 +27,7 @@ pytestmark = pytest.mark.integration
 def test_attachment_endpoints_available():
     """Test that attachment endpoints are properly configured"""
     print("\n🧪 Testing attachment endpoints availability...")
-    
+
     # Test server is running
     try:
         response = requests.get(f"{BASE_URL}/agents", timeout=TIMEOUT)
@@ -42,7 +41,7 @@ def test_attachment_endpoints_available():
 def test_file_upload_endpoint():
     """Test file upload endpoint basic functionality"""
     print("\n🧪 Testing file upload endpoint...")
-    
+
     # First get or create a test agent
     try:
         # Try to get existing agents
@@ -64,22 +63,18 @@ def test_file_upload_endpoint():
     try:
         # Create a simple test file
         test_content = "This is a test file for attachment upload."
-        files = {
-            'file': ('test.txt', io.StringIO(test_content), 'text/plain')
-        }
-        data = {
-            'conversation_id': 'test_conversation'
-        }
-        
+        files = {"file": ("test.txt", io.StringIO(test_content), "text/plain")}
+        data = {"conversation_id": "test_conversation"}
+
         # Note: This might fail if the endpoint isn't fully implemented
         # That's OK - we're testing if the endpoint exists and responds appropriately
         response = requests.post(
             f"{BASE_URL}/agents/{agent_id}/attachments",
             files=files,
             data=data,
-            timeout=TIMEOUT
+            timeout=TIMEOUT,
         )
-        
+
         if response.status_code in [200, 201]:
             print("✅ File upload endpoint works")
             assert True  # Test passed
@@ -90,28 +85,31 @@ def test_file_upload_endpoint():
             print("⚠️  File upload endpoint exists but has validation issues")
             assert True  # Test passed
         else:
-            print(f"⚠️  File upload endpoint responded with status: {response.status_code}")
+            print(
+                f"⚠️  File upload endpoint responded with status: {response.status_code}"
+            )
             assert True  # Test passed
-            
+
     except Exception as e:
         print(f"❌ Error testing file upload: {e}")
         assert False  # Test failed
+
+
 def test_file_list_endpoint():
     """Test file listing endpoint"""
     print("\n🧪 Testing file list endpoint...")
-    
+
     try:
         # Get agents first
         response = requests.get(f"{BASE_URL}/agents", timeout=TIMEOUT)
         if response.status_code == 200 and response.json():
             agent_id = response.json()[0]["id"]
-            
+
             # Test file listing
             response = requests.get(
-                f"{BASE_URL}/agents/{agent_id}/attachments",
-                timeout=TIMEOUT
+                f"{BASE_URL}/agents/{agent_id}/attachments", timeout=TIMEOUT
             )
-            
+
             if response.status_code in [200, 404]:
                 print("✅ File list endpoint responds appropriately")
                 assert True  # Test passed
@@ -124,20 +122,22 @@ def test_file_list_endpoint():
     except Exception as e:
         print(f"❌ Error testing file list: {e}")
         assert False  # Test failed
+
+
 def test_file_attachment_api_suite():
     """Run all file attachment API tests"""
     print("\n🧪 Running File Attachment API Tests...")
     print("📝 Note: These tests check endpoint availability during development")
-    
+
     test_functions = [
         test_attachment_endpoints_available,
         test_file_upload_endpoint,
-        test_file_list_endpoint
+        test_file_list_endpoint,
     ]
-    
+
     passed = 0
     failed = 0
-    
+
     for test_func in test_functions:
         try:
             if test_func():
@@ -148,18 +148,19 @@ def test_file_attachment_api_suite():
             print(f"❌ {test_func.__name__} FAILED: {str(e)}")
             failed += 1
             import traceback
+
             traceback.print_exc()
-    
-    print(f"\n📊 File Attachment API Test Results:")
+
+    print("\n📊 File Attachment API Test Results:")
     print(f"   ✅ Passed: {passed}")
     print(f"   ❌ Failed: {failed}")
-    
+
     if failed == 0:
-        print(f"   🎉 All API availability tests passed!")
-    
+        print("   🎉 All API availability tests passed!")
+
     return failed == 0
 
 
 if __name__ == "__main__":
     success = test_file_attachment_api_suite()
-    exit(0 if success else 1) 
+    exit(0 if success else 1)

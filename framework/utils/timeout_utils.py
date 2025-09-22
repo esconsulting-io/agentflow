@@ -7,51 +7,54 @@ that use threadpools, ensuring production resilience.
 
 import asyncio
 import functools
-from typing import Any, Callable, TypeVar, Optional
+from collections.abc import Callable
+from typing import TypeVar
+
 from config.error_handling import ToolError
 
-T = TypeVar('T')
+T = TypeVar("T")
 
 # Default timeouts (in seconds)
 DEFAULT_TIMEOUTS = {
-    'salesforce_api': 30,
-    'knowledge_embedding': 600,
-    'knowledge_reranking': 120,
-    'file_operations': 30,
-    'model_inference': 300,
-    'general': 60
+    "salesforce_api": 30,
+    "knowledge_embedding": 600,
+    "knowledge_reranking": 120,
+    "file_operations": 30,
+    "model_inference": 300,
+    "general": 60,
 }
+
 
 async def run_with_timeout(
     func: Callable[..., T],
-    timeout: Optional[float] = None,
-    timeout_type: str = 'general',
+    timeout: float | None = None,
+    timeout_type: str = "general",
     *args,
-    **kwargs
+    **kwargs,
 ) -> T:
     """
     Run a function in threadpool with timeout.
-    
+
     Args:
         func: Function to execute
         timeout: Custom timeout in seconds (overrides timeout_type)
         timeout_type: Type of operation for default timeout
         *args, **kwargs: Arguments for func
-        
+
     Returns:
         Result of func execution
-        
+
     Raises:
         ToolError: If timeout occurs or execution fails
     """
     if timeout is None:
-        timeout = DEFAULT_TIMEOUTS.get(timeout_type, DEFAULT_TIMEOUTS['general'])
-    
+        timeout = DEFAULT_TIMEOUTS.get(timeout_type, DEFAULT_TIMEOUTS["general"])
+
     try:
         loop = asyncio.get_event_loop()
         result = await asyncio.wait_for(
             loop.run_in_executor(None, functools.partial(func, *args, **kwargs)),
-            timeout=timeout
+            timeout=timeout,
         )
         return result
     except asyncio.TimeoutError:
@@ -59,16 +62,17 @@ async def run_with_timeout(
             tool_name="timeout_utils",
             message=f"Operation timed out after {timeout} seconds",
             error_type="TIMEOUT_ERROR",
-            inputs={"timeout": timeout, "timeout_type": timeout_type}
+            inputs={"timeout": timeout, "timeout_type": timeout_type},
         )
     except Exception as e:
         raise ToolError(
-            tool_name="timeout_utils", 
+            tool_name="timeout_utils",
             message=f"Operation failed: {str(e)}",
             error_type="EXECUTION_ERROR",
-            inputs={"timeout": timeout, "timeout_type": timeout_type}
+            inputs={"timeout": timeout, "timeout_type": timeout_type},
         )
+
 
 def get_timeout(operation_type: str) -> float:
     """Get default timeout for operation type."""
-    return DEFAULT_TIMEOUTS.get(operation_type, DEFAULT_TIMEOUTS['general']) 
+    return DEFAULT_TIMEOUTS.get(operation_type, DEFAULT_TIMEOUTS["general"])

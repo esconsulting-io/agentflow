@@ -4,7 +4,8 @@ Reflection execution prompt block - used for self-reflection capability.
 
 from textwrap import dedent
 
-REFLECTION_PROMPT = dedent("""\
+REFLECTION_PROMPT = dedent(
+    """\
 <context>
 Your task is to assess another AI's response based on an original user query and some additional conversation history. Focus on factual accuracy, relevance, and whether the response directly addresses the query.
 </context>
@@ -31,4 +32,5 @@ Provide your assessment as a JSON object with EXACTLY this structure:
 }}
 
 IMPORTANT: Return ONLY the JSON object, no additional text or explanation. If 'adequate' is true, the 'critique' field is optional.
-""") 
+"""
+)

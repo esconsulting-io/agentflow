@@ -11,7 +11,9 @@ from framework.services.s3_service import get_s3_service
 
 
 async def main():
-    parser = argparse.ArgumentParser(description="Upload a corpus file to S3 under knowledge_bases/nq_open/corpus/")
+    parser = argparse.ArgumentParser(
+        description="Upload a corpus file to S3 under knowledge_bases/nq_open/corpus/"
+    )
     parser.add_argument("--file", required=True, help="Local file path to upload")
     args = parser.parse_args()
 
@@ -19,7 +21,11 @@ async def main():
     filename = _P(local_path).name
 
     # Ensure S3 service registered
-    s3 = ServiceRegistry.get("s3_service") if ServiceRegistry.has("s3_service") else get_s3_service()
+    s3 = (
+        ServiceRegistry.get("s3_service")
+        if ServiceRegistry.has("s3_service")
+        else get_s3_service()
+    )
     ServiceRegistry.register("s3_service", s3)
 
     key = await s3.upload_file(
@@ -36,5 +42,3 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
-
-

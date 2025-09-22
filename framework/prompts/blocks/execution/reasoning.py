@@ -4,7 +4,8 @@ Reasoning execution prompt block - used for reasoning capability.
 
 from textwrap import dedent
 
-REASONING_PROMPT = dedent("""\
+REASONING_PROMPT = dedent(
+    """\
 <context>
 You are in the reasoning phase. Reflect on the conversation so far, including the USER's original request, prior assistant responses, system messages, and any executed tool calls.
 </context>
@@ -38,4 +39,5 @@ Respond in this JSON format:
   ],
   "conclusions": "[Summary of where we are and what to do next]"
 }
-""") 
+"""
+)

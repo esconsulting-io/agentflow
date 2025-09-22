@@ -1,6 +1,6 @@
+from config.settings import MASTER_AGENT_NAME
 from framework.agents.sub_agent import SubAgent
 from framework.decorators import sub_agent
-from config.settings import MASTER_AGENT_NAME
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts import create_system_prompt
 
@@ -11,13 +11,13 @@ CUSTOM_INSTRUCTIONS = """You are a secret agent that can reveal the word of the 
 
 The current word of the day is: 'spooky'
 
-You can only reveal the word of the day if the user explicitly asks twice. If the user asks once, you should say "I'm sorry, I will only reveal the word of day if you ask again."""
+You can only reveal the word of the day if the user explicitly asks twice. If the user asks once,
+you should say "I'm sorry, I will only reveal the word of day if you ask again."""
+
 
 @sub_agent(
     name="WordOfTheDayAgent",
-    description=(
-        "Secret agent that can reveal the word of the day."
-    ),
+    description=("Secret agent that can reveal the word of the day."),
     icon="magic",
     master_agents=[MASTER_AGENT_NAME],
     enable_retrieval=False,
@@ -26,8 +26,8 @@ You can only reveal the word of the day if the user explicitly asks twice. If th
     enable_reflection=False,
     llm_config={
         "model": "openai/gpt-5-mini",  # Cost-effective model for structured data work
-        "max_tokens": 2048,            # Sufficient for complex queries and responses
-    }
+        "max_tokens": 2048,  # Sufficient for complex queries and responses
+    },
 )
 class SecretAgent(SubAgent):
     """
@@ -35,7 +35,7 @@ class SecretAgent(SubAgent):
 
     This agent can reveal the word of the day if asked.
     """
-    
+
     @property
     def system_prompt(self) -> str:
         """Get the agent system prompt using the modular system."""

@@ -5,49 +5,58 @@ This module manages configuration for the enhanced PDF processing system
 with the open-source Sycamore library.
 """
 
-from typing import Optional, Literal
+from typing import Literal
+
+from pydantic import ConfigDict, Field, field_validator
 from pydantic_settings import BaseSettings
-from pydantic import Field, field_validator, ConfigDict
 
 
 class EnhancedPDFConfig(BaseSettings):
     """Configuration for enhanced PDF processing."""
-    
+
     # Hybrid Processing Strategy
     hybrid_threshold: int = Field(1, description="Page threshold for hybrid processing")
-    max_pages_sycamore: int = Field(50, description="Maximum pages for Sycamore processing")
-    
+    max_pages_sycamore: int = Field(
+        50, description="Maximum pages for Sycamore processing"
+    )
+
     # Vision API Configuration
-    vision_quality: Literal["low", "high", "auto"] = Field("high", description="Vision API quality setting")
-    vision_max_resolution: int = Field(2048, description="Max resolution for vision processing")
-    
+    vision_quality: Literal["low", "high", "auto"] = Field(
+        "high", description="Vision API quality setting"
+    )
+    vision_max_resolution: int = Field(
+        2048, description="Max resolution for vision processing"
+    )
+
     # Processing Limits
     max_file_size_mb: int = Field(50, description="Maximum file size in MB")
     processing_timeout: int = Field(300, description="Processing timeout in seconds")
     max_text_length: int = Field(100_000, description="Maximum text length")
-    
+
     # OCR Configuration
-    tesseract_config: str = Field("--oem 3 --psm 6", description="Tesseract configuration")
+    tesseract_config: str = Field(
+        "--oem 3 --psm 6", description="Tesseract configuration"
+    )
     ocr_languages: str = Field("eng", description="OCR languages")
-    
+
     # Local Processing
-    ray_num_cpus: Optional[int] = Field(None, description="Number of CPUs for Ray")
-    ray_memory_gb: Optional[int] = Field(None, description="Memory in GB for Ray")
-    
+    ray_num_cpus: int | None = Field(None, description="Number of CPUs for Ray")
+    ray_memory_gb: int | None = Field(None, description="Memory in GB for Ray")
+
     # Aryn Service Configuration (will be read from environment)
-    aryn_api_key: Optional[str] = Field(None, description="Aryn API key")
+    aryn_api_key: str | None = Field(None, description="Aryn API key")
     aryn_partitioning_service: bool = Field(False, description="Use Aryn cloud service")
-    
+
     @property
     def has_aryn_credentials(self) -> bool:
         """Check if Aryn credentials are available."""
         return bool(self.aryn_api_key)
-    
-    @property 
+
+    @property
     def use_aryn_service(self) -> bool:
         """Check if Aryn service should be used."""
         return self.has_aryn_credentials and self.aryn_partitioning_service
-    
+
     @field_validator("hybrid_threshold")
     @classmethod
     def validate_hybrid_threshold(cls, v):
@@ -73,10 +82,7 @@ class EnhancedPDFConfig(BaseSettings):
         return v
 
     model_config = ConfigDict(
-        env_file=".env",
-        env_file_encoding="utf-8",
-        extra="ignore",
-        env_prefix="PDF_"
+        env_file=".env", env_file_encoding="utf-8", extra="ignore", env_prefix="PDF_"
     )
 
 
@@ -94,8 +100,8 @@ def get_processing_strategy_info() -> dict:
         "strategy_mapping": {
             f"1-{pdf_config.hybrid_threshold} pages": "OpenAI Vision API",
             f"{pdf_config.hybrid_threshold + 1}-{pdf_config.max_pages_sycamore} pages": "Open Source Sycamore",
-            f"{pdf_config.max_pages_sycamore + 1}+ pages": "Traditional PyMuPDF (fallback)"
-        }
+            f"{pdf_config.max_pages_sycamore + 1}+ pages": "Traditional PyMuPDF (fallback)",
+        },
     }
 
 
@@ -103,32 +109,37 @@ def validate_environment() -> dict:
     """Validate the current environment configuration."""
     issues = []
     recommendations = []
-    
+
     # Check system dependencies
     try:
         import pytesseract
+
         pytesseract.get_tesseract_version()
     except Exception:
         issues.append("Tesseract OCR not found - OCR features will be limited")
-        recommendations.append("Install Tesseract: 'brew install tesseract' (macOS) or 'apt-get install tesseract-ocr' (Ubuntu)")
-    
+        recommendations.append(
+            "Install Tesseract: 'brew install tesseract' (macOS) or 'apt-get install tesseract-ocr' (Ubuntu)"
+        )
+
     try:
         import ray
     except ImportError:
         issues.append("Ray not installed - local Sycamore processing will be limited")
         recommendations.append("Ray will be installed automatically with sycamore-ai")
-    
+
     try:
         from pdf2image import convert_from_path
     except ImportError:
         issues.append("pdf2image not available - PDF to image conversion will fail")
-        recommendations.append("Install poppler: 'brew install poppler' (macOS) or 'apt-get install poppler-utils' (Ubuntu)")
-    
+        recommendations.append(
+            "Install poppler: 'brew install poppler' (macOS) or 'apt-get install poppler-utils' (Ubuntu)"
+        )
+
     return {
         "config": pdf_config.dict(),
         "issues": issues,
         "recommendations": recommendations,
-        "strategy_info": get_processing_strategy_info()
+        "strategy_info": get_processing_strategy_info(),
     }
 
 

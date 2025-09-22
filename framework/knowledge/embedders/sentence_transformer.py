@@ -1,5 +1,3 @@
-import asyncio
-from typing import List, Optional
 try:
     from sentence_transformers import SentenceTransformer  # type: ignore
 except Exception:
@@ -7,14 +5,17 @@ except Exception:
 from framework.knowledge.base import BaseEmbedder
 from framework.utils.timeout_utils import run_with_timeout
 
+
 class SentenceTransformerEmbedder(BaseEmbedder):
     """
     An embedder that uses a Sentence Transformers model to create embeddings.
     """
+
     def __init__(self, model_name: str = "all-MiniLM-L6-v2"):
         # Mitigate potential segmentation faults on some systems by limiting torch threads.
         try:
             import torch
+
             torch.set_num_threads(1)
             torch.set_num_interop_threads(1)
         except Exception:
@@ -39,9 +40,11 @@ class SentenceTransformerEmbedder(BaseEmbedder):
             class _Vector(list):
                 def tolist(self):
                     return list(self)
+
             class _FallbackModel:
                 def __init__(self, dim: int = 384):
                     self.dim = dim
+
                 def _embed_text(self, text: str):
                     vec = [0.0] * self.dim
                     # Simple hashed bag-of-words embedding for deterministic non-zero vectors
@@ -54,22 +57,27 @@ class SentenceTransformerEmbedder(BaseEmbedder):
                     # L2 normalize to unit length when possible
                     try:
                         import math
-                        norm = math.sqrt(sum(v*v for v in vec)) or 1.0
+
+                        norm = math.sqrt(sum(v * v for v in vec)) or 1.0
                         vec = [v / norm for v in vec]
                     except Exception:
                         pass
                     return _Vector(vec)
-                def encode(self, inputs, convert_to_numpy=False, show_progress_bar=False):
+
+                def encode(
+                    self, inputs, convert_to_numpy=False, show_progress_bar=False
+                ):
                     if isinstance(inputs, list):
                         return [self._embed_text(text) for text in inputs]
                     return self._embed_text(inputs)
+
             self.model = _FallbackModel()
 
     async def _run_in_executor(self, func, *args):
         """Helper to run a synchronous function in a thread pool with timeout."""
-        return await run_with_timeout(func, timeout_type='knowledge_embedding', *args)
+        return await run_with_timeout(func, timeout_type="knowledge_embedding", *args)
 
-    async def embed_documents(self, documents: List[str]) -> List[List[float]]:
+    async def embed_documents(self, documents: list[str]) -> list[list[float]]:
         """
         Embeds a list of documents using the Sentence Transformers model.
         """
@@ -83,7 +91,7 @@ class SentenceTransformerEmbedder(BaseEmbedder):
         )
         return [embedding.tolist() for embedding in embeddings]
 
-    async def embed_query(self, query: str) -> List[float]:
+    async def embed_query(self, query: str) -> list[float]:
         """
         Embeds a single query using the Sentence Transformers model.
         """
@@ -102,33 +110,39 @@ class SentenceTransformerEmbedder(BaseEmbedder):
         class _Wrapper:
             def __init__(self, encoder):
                 self._encoder = encoder
+
             def name(self):
                 # Chroma uses this for conflict checks
                 try:
                     return f"sentence-transformers::{self._encoder.model_name}"
                 except Exception:
                     return "sentence-transformers::unknown"
+
             def __call__(self, texts):
                 if isinstance(texts, list):
                     try:
                         return [list(map(float, self._encoder.model.encode(t, convert_to_numpy=False))) for t in texts]  # type: ignore
                     except Exception:
                         # Fallback if model not available
-                        return [[0.0] * (self._encoder.get_embedding_dimension() or 384) for _ in texts]
+                        return [
+                            [0.0] * (self._encoder.get_embedding_dimension() or 384)
+                            for _ in texts
+                        ]
                 else:
                     try:
                         vec = self._encoder.model.encode(texts, convert_to_numpy=False)  # type: ignore
                         return list(map(float, vec))
                     except Exception:
                         return [0.0] * (self._encoder.get_embedding_dimension() or 384)
+
         return _Wrapper(self)
 
-    def get_embedding_dimension(self) -> Optional[int]:
+    def get_embedding_dimension(self) -> int | None:
         try:
-            if hasattr(self.model, 'get_sentence_embedding_dimension'):
+            if hasattr(self.model, "get_sentence_embedding_dimension"):
                 return int(self.model.get_sentence_embedding_dimension())  # type: ignore
             # Fallback model exposes dim
-            dim = getattr(self.model, 'dim', None)
+            dim = getattr(self.model, "dim", None)
             return int(dim) if dim else None
         except Exception:
             return None

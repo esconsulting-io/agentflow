@@ -11,8 +11,6 @@ parameters were passed.
 """
 
 import pytest
-import asyncio
-from typing import Optional, List, Dict, Any
 
 from framework.agents.sub_agent import SubAgent
 from framework.decorators.sub_agent import sub_agent
@@ -23,10 +21,11 @@ from framework.utils.kwargs_utils import build_call_id
 @sub_agent(
     name="TestCapabilitySubAgent",
     description="Test sub-agent for capability parameter testing",
-    master_agents=["MasterAgent"]
+    master_agents=["MasterAgent"],
 )
 class TestCapabilitySubAgent(SubAgent):
     """Test sub-agent that should accept capability parameters."""
+
     pass
 
 
@@ -38,19 +37,19 @@ class TestSubAgentCapabilityParameters:
         """Test that sub-agents can accept enable_retrieval and other capability parameters."""
         # Create test sub-agent
         sub_agent = TestCapabilitySubAgent()
-        
+
         # Create execution context
         context = ExecutionContext(
-            call_id=build_call_id('test'),
+            call_id=build_call_id("test"),
             parent_call_id=None,
             root_call_id=None,
             stream=True,
             verbose=True,
-            conversation_id=build_call_id('test'),
-            message_id=build_call_id('test'),
-            conversation_history=[]
+            conversation_id=build_call_id("test"),
+            message_id=build_call_id("test"),
+            conversation_history=[],
         )
-        
+
         # Test that _do() method accepts capability parameters without error
         try:
             events = []
@@ -60,13 +59,13 @@ class TestSubAgentCapabilityParameters:
                 enable_retrieval=True,
                 enable_planning=False,
                 enable_reasoning=True,
-                enable_reflection=False
+                enable_reflection=False,
             ):
                 events.append(event)
-            
+
             # If we get here without exception, the signature is correct
             assert True, "Sub-agent should accept capability parameters"
-            
+
         except TypeError as e:
             if "unexpected keyword argument" in str(e):
                 pytest.fail(f"Sub-agent _do() method has incorrect signature: {e}")
@@ -74,11 +73,11 @@ class TestSubAgentCapabilityParameters:
                 # Re-raise if it's a different TypeError
                 raise
 
-    @pytest.mark.asyncio 
+    @pytest.mark.asyncio
     async def test_sub_agent_run_with_capability_overrides(self):
         """Test that sub-agent run() method accepts capability overrides."""
         sub_agent = TestCapabilitySubAgent()
-        
+
         try:
             events = []
             async for event in sub_agent.run(
@@ -88,16 +87,18 @@ class TestSubAgentCapabilityParameters:
                 enable_retrieval=True,
                 enable_planning=False,
                 enable_reasoning=True,
-                enable_reflection=False
+                enable_reflection=False,
             ):
                 events.append(event)
-                
+
             # If we get here, the run() method properly handles capability overrides
             assert True, "Sub-agent run() should accept capability overrides"
-            
+
         except TypeError as e:
             if "unexpected keyword argument" in str(e):
-                pytest.fail(f"Sub-agent run() method doesn't handle capability overrides: {e}")
+                pytest.fail(
+                    f"Sub-agent run() method doesn't handle capability overrides: {e}"
+                )
             else:
                 raise
 
@@ -106,20 +107,20 @@ class TestSubAgentCapabilityParameters:
         """Specific test for SalesforceAgent capability parameter handling."""
         # Import the actual SalesforceAgent
         from agents.salesforce_agent import SalesforceAgent
-        
+
         salesforce_agent = SalesforceAgent()
-        
+
         context = ExecutionContext(
-            call_id=build_call_id('test'),
+            call_id=build_call_id("test"),
             parent_call_id=None,
             root_call_id=None,
             stream=True,
             verbose=True,
-            conversation_id=build_call_id('test'),
-            message_id=build_call_id('test'),
-            conversation_history=[]
+            conversation_id=build_call_id("test"),
+            message_id=build_call_id("test"),
+            conversation_history=[],
         )
-        
+
         # This should not raise TypeError: unexpected keyword argument 'enable_retrieval'
         try:
             events = []
@@ -129,13 +130,13 @@ class TestSubAgentCapabilityParameters:
                 enable_retrieval=True,
                 enable_planning=False,
                 enable_reasoning=True,
-                enable_reflection=False
+                enable_reflection=False,
             ):
                 events.append(event)
-                
+
             # If we reach here, the signature issue is fixed
             assert True, "SalesforceAgent should accept capability parameters"
-            
+
         except TypeError as e:
             if "unexpected keyword argument" in str(e) and "enable_" in str(e):
                 pytest.fail(f"SalesforceAgent still has signature issue: {e}")
@@ -149,57 +150,59 @@ class TestSubAgentCapabilityParameters:
         # Clear registries first
         from framework.registry import global_tool_registry
         from framework.services import ServiceRegistry
+
         global_tool_registry.clear()
         ServiceRegistry.clear()
-        
+
         # Import the main agent registry
         from main import agent_registry
-        
+
         # Clear the agent registry
         agent_registry._agents.clear()
         agent_registry._name_to_id.clear()
-        
+
         # Import agent modules to trigger decorators
         import agents.master_agent
         import agents.salesforce_agent
-        
+
         # Manually register master agent first (required for sub-agent registration)
         master_agent_instance = agents.master_agent.MasterAgent()
         agent_registry.register(master_agent_instance)
-        
+
         # Process pending sub-agent registrations
         from framework.registry import process_pending_sub_agent_registrations
+
         process_pending_sub_agent_registrations(agent_registry)
-        
+
         # Get all agents and check sub-agents
         all_agents = agent_registry.list_all()
         sub_agents = []
-        
+
         for agent_id, agent in all_agents:
             if isinstance(agent, SubAgent):
                 sub_agents.append(agent)
             # Also check master agent's sub-agents
-            elif hasattr(agent, 'get_sub_agents'):
+            elif hasattr(agent, "get_sub_agents"):
                 master_sub_agents = agent.get_sub_agents()
                 sub_agents.extend(master_sub_agents)
-        
+
         if not sub_agents:
             pytest.skip("No sub-agents found in registry")
-        
+
         # Test each sub-agent's _do() method signature
         context = ExecutionContext(
-            call_id=build_call_id('test'),
+            call_id=build_call_id("test"),
             parent_call_id=None,
             root_call_id=None,
             stream=True,
             verbose=True,
-            conversation_id=build_call_id('test'),
-            message_id=build_call_id('test'),
-            conversation_history=[]
+            conversation_id=build_call_id("test"),
+            message_id=build_call_id("test"),
+            conversation_history=[],
         )
-        
+
         signature_errors = []
-        
+
         for sub_agent in sub_agents:
             try:
                 # Test with a minimal event collection
@@ -210,16 +213,18 @@ class TestSubAgentCapabilityParameters:
                     enable_retrieval=False,
                     enable_planning=False,
                     enable_reasoning=False,
-                    enable_reflection=False
+                    enable_reflection=False,
                 ):
                     event_count += 1
                     if event_count > 5:  # Limit events to avoid long-running tests
                         break
-                        
+
             except TypeError as e:
                 if "unexpected keyword argument" in str(e) and "enable_" in str(e):
                     signature_errors.append(f"{sub_agent.name}: {e}")
                 # Other errors are acceptable for this signature test
-                
+
         if signature_errors:
-            pytest.fail(f"Sub-agents with signature issues:\n" + "\n".join(signature_errors)) 
+            pytest.fail(
+                "Sub-agents with signature issues:\n" + "\n".join(signature_errors)
+            )

@@ -23,18 +23,15 @@ STRUCTURED_OUTPUT_ENFORCEMENT = """<structured_output_enforcement>
 <example_hint>If unsure, emit the minimal valid instance per schema.</example_hint>
 </structured_output_enforcement>"""
 
+
 def get_structured_output_enforcement(schema_json: str) -> str:
     """
     Generate structured output enforcement block with specific schema.
-    
+
     Args:
         schema_json: The JSON schema to enforce
-        
+
     Returns:
         Formatted structured output enforcement block
     """
     return STRUCTURED_OUTPUT_ENFORCEMENT.replace("{SCHEMA_JSON_HERE}", schema_json)
-
-
-
-

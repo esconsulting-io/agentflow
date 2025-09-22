@@ -8,4 +8,4 @@ For SQL/data tasks:
 - Use summaries when possible; call `read_file(uuid)` only if full data is necessary.
 - UUID format: `550e8400-e29b-41d4-a716-446655440000`.
 - Minimize token usage by avoiding unnecessary data loads.
-</data_analysis_workflow>""" 
+</data_analysis_workflow>"""

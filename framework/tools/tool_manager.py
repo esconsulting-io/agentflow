@@ -1,13 +1,14 @@
 # agent-server/framework/tools/tool_manager.py
 
 from __future__ import annotations
-from collections.abc import Callable
-from typing import Any, Optional
+
+from typing import Any
+
+from config.error_handling import ToolError
+from framework.logging.enhanced_logger import get_logger
 
 # Framework imports
 from .tool import Tool
-from framework.logging.enhanced_logger import get_logger
-from config.error_handling import ToolError
 
 logger = get_logger()
 
@@ -23,14 +24,13 @@ class ToolManager:
             agent_name: The name of the agent this manager belongs to (for logging).
         """
         self._tools_by_id: dict[str, Tool] = {}  # Primary storage by ID
-        self._tools_by_name: dict[str, Tool] = {}  # Secondary index by name for backward compatibility
+        self._tools_by_name: dict[str, Tool] = (
+            {}
+        )  # Secondary index by name for backward compatibility
         self.agent_name = agent_name
         self.logger = logger
 
-    def register_tool(
-        self,
-        tool_instance: Tool
-    ):
+    def register_tool(self, tool_instance: Tool):
         """
         Registers a pre-instantiated Tool instance for the agent.
         Uniqueness check should be performed by the caller (e.g., BaseAgent).
@@ -44,22 +44,22 @@ class ToolManager:
         try:
             # Store by ID (primary storage)
             self._tools_by_id[tool_id] = tool_instance
-            
+
             # Store by name (secondary index - may overwrite if same name)
             # This maintains backward compatibility for name-based lookups
             self._tools_by_name[tool_name] = tool_instance
-            
+
             self.logger.debug(
                 f"Tool '{tool_name}' (ID: {tool_id}, Role: {tool_instance.role}) registered with agent '{self.agent_name}'. Schema: {tool_instance.args_schema.__name__ if tool_instance.args_schema else 'None'}",
                 agent=self.agent_name,
-                tool=tool_name
+                tool=tool_name,
             )
         except Exception as e:
             self.logger.error(
                 f"Failed to register tool '{tool_name}' with agent '{self.agent_name}': {e}",
                 exc_info=True,
                 agent=self.agent_name,
-                tool=tool_name
+                tool=tool_name,
             )
             # Don't re-raise storage errors - just log them for safer registration
 
@@ -91,10 +91,10 @@ class ToolManager:
                     "group": tool.group,
                     "tags": tool.tags or [],
                     "icon": tool.icon,
-                    "icon_variant": getattr(tool, 'icon_variant', None),
-                    "icon_color": getattr(tool, 'icon_color', None),
-                    "animation_type": getattr(tool, 'animation_type', None),
-                    "examples": getattr(tool, 'examples', [])
+                    "icon_variant": getattr(tool, "icon_variant", None),
+                    "icon_color": getattr(tool, "icon_color", None),
+                    "animation_type": getattr(tool, "animation_type", None),
+                    "examples": getattr(tool, "examples", []),
                 }
                 for tool in self._tools_by_id.values()
             ]
@@ -108,19 +108,20 @@ class ToolManager:
     def list_agents(self, format: str = "internal") -> list[Any]:
         """Lists available sub-agents from the agent registry."""
         from main import agent_registry
-        
+
         # Get all agents except the current one
         sub_agents = [
-            agent for agent_id, agent in agent_registry.list_all()
+            agent
+            for agent_id, agent in agent_registry.list_all()
             if agent.name != self.agent_name
         ]
-        
+
         if format == "internal":
             return [
                 {
                     "name": agent.name,
-                    "description": getattr(agent, 'description', None),
-                    "icon": getattr(agent, 'icon', None),
+                    "description": getattr(agent, "description", None),
+                    "icon": getattr(agent, "icon", None),
                     "tool_count": len(agent.tool_manager.list_tools()),
                 }
                 for agent in sub_agents
@@ -130,25 +131,25 @@ class ToolManager:
         else:
             raise ValueError(f"Unsupported format for list_agents: {format}")
 
-    def get_tool(self, tool_name: str) -> Optional[Tool]:
+    def get_tool(self, tool_name: str) -> Tool | None:
         """Retrieves a registered tool instance by name."""
         return self._tools_by_name.get(tool_name)
-    
-    def get_tool_by_id(self, tool_id: str) -> Optional[Tool]:
+
+    def get_tool_by_id(self, tool_id: str) -> Tool | None:
         """Retrieves a registered tool instance by ID."""
         return self._tools_by_id.get(tool_id)
-    
+
     def has_tool_id(self, tool_id: str) -> bool:
         """Check if a tool with the given ID is already registered."""
         return self.get_tool_by_id(tool_id) is not None
-    
-    def get_tool_by_identifier(self, identifier: str) -> Optional[Tool]:
+
+    def get_tool_by_identifier(self, identifier: str) -> Tool | None:
         """
         Retrieves a tool by either ID or name for backward compatibility.
-        
+
         Args:
             identifier: Either a tool ID (UUID) or tool name
-            
+
         Returns:
             Tool instance if found, None otherwise
         """
@@ -157,7 +158,7 @@ class ToolManager:
             tool = self.get_tool_by_id(identifier)
             if tool:
                 return tool
-        
+
         # Fallback to name lookup
         return self.get_tool(identifier)
 
@@ -168,13 +169,13 @@ class ToolManager:
     def remove_tool(self, tool_name: str) -> bool:
         """
         Removes a registered tool instance by name.
-        
+
         Args:
             tool_name: The name of the tool to remove
-            
+
         Returns:
             True if tool was removed, False if tool was not found
-            
+
         Raises:
             ToolError: If tool removal fails for any reason
         """
@@ -186,7 +187,7 @@ class ToolManager:
                 self.logger.debug(
                     f"Tool '{tool_name}' removed from agent '{self.agent_name}'",
                     agent=self.agent_name,
-                    tool=tool_name
+                    tool=tool_name,
                 )
                 return True
             else:
@@ -194,7 +195,7 @@ class ToolManager:
                     tool_name="tool_manager",
                     message=f"Tool '{tool_name}' not found in agent '{self.agent_name}'",
                     error_type="TOOL_NOT_FOUND",
-                    inputs={"tool_name": tool_name, "agent_name": self.agent_name}
+                    inputs={"tool_name": tool_name, "agent_name": self.agent_name},
                 )
         except Exception as e:
             if isinstance(e, ToolError):
@@ -203,7 +204,7 @@ class ToolManager:
                 tool_name="tool_manager",
                 message=f"Failed to remove tool '{tool_name}': {str(e)}",
                 error_type="EXECUTION_ERROR",
-                inputs={"tool_name": tool_name, "agent_name": self.agent_name}
+                inputs={"tool_name": tool_name, "agent_name": self.agent_name},
             )
 
     @property

@@ -6,81 +6,75 @@ and that sub-agent calls its own tools, all the nested tool events
 are properly streamed to the client for full observability.
 """
 
-import asyncio
 import pytest
-from typing import List
 
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
+from framework.models.executable import Event, EventType, ExecutionContext
 from framework.tools.tool import Tool
-from framework.models.executable import EventType, Event, ExecutionContext
 from framework.utils.kwargs_utils import build_call_id
 
 
 class TestNestedToolEventStreaming:
     """Test that nested tool events from sub-agents are properly streamed."""
-    
+
     def test_simple_tool(self):
         """Test tool that returns a simple result."""
+
         def simple_math(a: int, b: int) -> str:
             return f"The result of {a} + {b} is {a + b}"
-        
-        tool = Tool(
-            name="simple_math",
-            description="Add two numbers",
-            func=simple_math
-        )
-        
+
+        tool = Tool(name="simple_math", description="Add two numbers", func=simple_math)
+
         assert tool.name == "simple_math"
         assert tool.description == "Add two numbers"
-    
+
     @pytest.mark.asyncio
     async def test_sub_agent_tool_event_streaming(self):
         """Test that sub-agent tool calls generate visible events AND pass results correctly."""
-        
+
         # Create a simple tool for the sub-agent to use
         def math_tool(operation: str, a: int, b: int) -> str:
             """Perform basic math operations."""
             if operation == "add":
                 return f"Result: {a + b}"
-            elif operation == "multiply":  
+            elif operation == "multiply":
                 return f"Result: {a * b}"
             else:
                 return f"Unknown operation: {operation}"
-        
+
         math_tool_instance = Tool(
             name="math_tool",
             description="Perform basic math operations",
-            func=math_tool
+            func=math_tool,
         )
-        
+
         # Create a sub-agent that uses the math tool
         class MathSubAgent(SubAgent):
             def __init__(self):
                 super().__init__(
                     name="MathSubAgent",
-                    description="A sub-agent that performs math operations"
+                    description="A sub-agent that performs math operations",
                 )
                 self.register_tool(math_tool_instance)
-        
+
         # Create master agent
         class MockMasterAgent(Agent):
             def __init__(self):
                 super().__init__(
-                    name="MockMasterAgent", 
-                    description="Test master agent"
+                    name="MockMasterAgent", description="Test master agent"
                 )
-        
+
         # Set up the agents
         master_agent = MockMasterAgent()
         math_sub_agent = MathSubAgent()
-        
+
         # Register sub-agent with master agent
         master_agent.register_sub_agent(math_sub_agent)
-        
+
         # Test: Call the sub-agent and collect all events
-        events: List[Event] = []
-        
+        events: list[Event] = []
+
         # Create execution context
         context = ExecutionContext(
             call_id=build_call_id("test"),
@@ -90,20 +84,20 @@ class TestNestedToolEventStreaming:
             verbose=True,  # Important: verbose=True should show all nested events
             conversation_id="test-conversation",
             message_id="test-message",
-            conversation_history=[]
+            conversation_history=[],
         )
-        
+
         # Execute sub-agent through master agent's tool system
         # This simulates what happens when LLM calls the sub-agent as a tool
         tool_call_args = {
             "message": "Please add 5 and 3",
-            "additional_context": "Use the math_tool for this calculation"
+            "additional_context": "Use the math_tool for this calculation",
         }
-        
+
         # Get the registered sub-agent tool
         sub_agent_tool = master_agent.tool_manager.get_tool("MathSubAgent")
         assert sub_agent_tool is not None, "Sub-agent should be registered as a tool"
-        
+
         # Execute the sub-agent tool and collect all events
         async for event in sub_agent_tool.run(
             input='{"message": "Please add 5 and 3", "additional_context": "Use the math_tool for this calculation"}',
@@ -114,98 +108,127 @@ class TestNestedToolEventStreaming:
             verbose=True,
             conversation_id=context.conversation_id,
             message_id=context.message_id,
-            conversation_history=[]
+            conversation_history=[],
         ):
             events.append(event)
-        
+
         # CRITICAL REGRESSION TEST ASSERTIONS
         # These assertions would have caught the original bugs we fixed
-        
+
         # Test 1: Verify we have events
         assert len(events) > 0, "Should have received events from sub-agent execution"
-        
+
         # Test 2: Check for different event types
         event_types = [event.type for event in events]
-        assert EventType.START in event_types, "Should have START events for sub-agent execution"
+        assert (
+            EventType.START in event_types
+        ), "Should have START events for sub-agent execution"
         assert EventType.DELTA in event_types, "Should have DELTA events with content"
         assert EventType.END in event_types, "Should have END events for completion"
-        
+
         # Test 3: NESTED TOOL EVENTS - This tests the first bug we fixed
         # Before our fix: Only sub-agent events would be visible
         # After our fix: Both sub-agent AND nested tool events should be visible
-        
+
         # Look for events that indicate nested tool execution (multiple START events)
         start_events = [event for event in events if event.type == EventType.START]
-        assert len(start_events) >= 2, f"Should have at least 2 START events (sub-agent + nested tool), got {len(start_events)}"
-        
+        assert (
+            len(start_events) >= 2
+        ), f"Should have at least 2 START events (sub-agent + nested tool), got {len(start_events)}"
+
         # Verify we have nested tool events by checking for tool-specific call IDs or content
         tool_related_events = []
         for event in events:
             event_content_str = str(event.content).lower()
             # Look for tool names, math operations, or other tool-specific indicators
-            if any(indicator in event_content_str for indicator in ['math_tool', 'add', 'result:', 'tool']):
+            if any(
+                indicator in event_content_str
+                for indicator in ["math_tool", "add", "result:", "tool"]
+            ):
                 tool_related_events.append(event)
-        
-        assert len(tool_related_events) > 0, f"Should have tool-related events for nested execution visibility, got {len(tool_related_events)}"
-        
+
+        assert (
+            len(tool_related_events) > 0
+        ), f"Should have tool-related events for nested execution visibility, got {len(tool_related_events)}"
+
         # Test 4: RESULT PASSTHROUGH - This tests the second bug we fixed
         # Before our fix: Sub-agent results wouldn't reach the master agent
         # After our fix: Results should be properly passed through
-        
+
         # Check that we have actual meaningful content in DELTA events
-        delta_events = [event for event in events if event.type == EventType.DELTA and event.content]
+        delta_events = [
+            event for event in events if event.type == EventType.DELTA and event.content
+        ]
         assert len(delta_events) > 0, "Should have DELTA events with content"
-        
+
         # Verify we get a meaningful result that indicates the tool was actually executed
         final_end_event = None
         for event in reversed(events):
             if event.type == EventType.END:
                 final_end_event = event
                 break
-        
+
         assert final_end_event is not None, "Should have a final END event"
-        
+
         # Check that the final result contains expected content (this would have failed before our fix)
         if final_end_event.content and isinstance(final_end_event.content, dict):
-            result = final_end_event.content.get('result', '')
+            result = final_end_event.content.get("result", "")
             if result:
                 result_str = str(result).lower()
                 # Should contain evidence that the math operation was performed
-                math_indicators = ['result', '8', 'add', 'calculation', 'math']
-                has_math_result = any(indicator in result_str for indicator in math_indicators)
-                assert has_math_result, f"Final result should contain evidence of math calculation, got: {result}"
-        
+                math_indicators = ["result", "8", "add", "calculation", "math"]
+                has_math_result = any(
+                    indicator in result_str for indicator in math_indicators
+                )
+                assert (
+                    has_math_result
+                ), f"Final result should contain evidence of math calculation, got: {result}"
+
         # Test 5: EVENT ORDERING - Verify proper hierarchical execution
         # Events should follow a logical order: Sub-agent START → Tool START → Tool END → Sub-agent END
         sub_agent_start_index = None
         sub_agent_end_index = None
-        
+
         for i, event in enumerate(events):
-            if event.type == EventType.START and 'sub_agent_' in event.call_id:
+            if event.type == EventType.START and "sub_agent_" in event.call_id:
                 sub_agent_start_index = i
-            elif event.type == EventType.END and 'sub_agent_' in event.call_id:
+            elif event.type == EventType.END and "sub_agent_" in event.call_id:
                 sub_agent_end_index = i
-        
+
         if sub_agent_start_index is not None and sub_agent_end_index is not None:
-            assert sub_agent_start_index < sub_agent_end_index, "Sub-agent START should come before END"
+            assert (
+                sub_agent_start_index < sub_agent_end_index
+            ), "Sub-agent START should come before END"
             # There should be tool events between sub-agent START and END
             tool_events_in_between = [
-                event for event in events[sub_agent_start_index:sub_agent_end_index + 1]
-                if event.call_id != events[sub_agent_start_index].call_id  # Different from sub-agent call_id
+                event
+                for event in events[sub_agent_start_index : sub_agent_end_index + 1]
+                if event.call_id
+                != events[
+                    sub_agent_start_index
+                ].call_id  # Different from sub-agent call_id
             ]
-            assert len(tool_events_in_between) > 0, "Should have tool events between sub-agent START and END"
-        
+            assert (
+                len(tool_events_in_between) > 0
+            ), "Should have tool events between sub-agent START and END"
+
         # Print events for debugging
         print(f"\n📊 Collected {len(events)} events:")
         for i, event in enumerate(events):
-            print(f"  {i+1}. {event.type} ({event.call_id[:8]}...): {str(event.content)[:100]}")
-        
-        print("✅ Nested tool event streaming AND result passthrough test passed!") 
-        print(f"✅ Key metrics: {len(events)} total events, {len(start_events)} START events, {len(delta_events)} DELTA events")
-        
+            print(
+                f"  {i+1}. {event.type} ({event.call_id[:8]}...): {str(event.content)[:100]}"
+            )
+
+        print("✅ Nested tool event streaming AND result passthrough test passed!")
+        print(
+            f"✅ Key metrics: {len(events)} total events, {len(start_events)} START events, {len(delta_events)} DELTA events"
+        )
+
         # Summary of what this test validates:
         print("\n🎯 This test validates:")
         print("   1. Nested tool events are visible (Issue #1 - Event Streaming)")
-        print("   2. Sub-agent results reach master agent (Issue #2 - Result Passthrough)")
+        print(
+            "   2. Sub-agent results reach master agent (Issue #2 - Result Passthrough)"
+        )
         print("   3. Event ordering follows proper hierarchy")
-        print("   4. Final results contain expected computation results") 
+        print("   4. Final results contain expected computation results")
