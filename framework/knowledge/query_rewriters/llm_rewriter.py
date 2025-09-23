@@ -1,6 +1,6 @@
 from typing import Any
 
-from framework.llm.llm_service import LLMService
+# LLMService imported lazily to avoid circular imports
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.system_prompts import DEFAULT_QUERY_REWRITE_PROMPT
 
@@ -14,7 +14,7 @@ class LLMQueryRewriter(BaseQueryRewriter):
     Uses an LLM to rewrite queries for better retrieval performance.
     """
 
-    def __init__(self, llm_service: LLMService):
+    def __init__(self, llm_service: "LLMService"):
         self.llm_service = llm_service
 
     def _format_history(self, history: list[dict[str, Any]]) -> str:

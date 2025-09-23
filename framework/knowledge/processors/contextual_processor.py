@@ -10,10 +10,10 @@ Based on Anthropic's research: https://www.anthropic.com/news/contextual-retriev
 import asyncio
 import time
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Optional
 
 from framework.knowledge.base import Document
-from framework.llm.llm_service import LLMService
+# LLMService imported lazily to avoid circular imports
 from framework.logging.enhanced_logger import get_logger
 from framework.services.service_registry import ServiceRegistry
 
@@ -65,7 +65,7 @@ Please give a short succinct context to situate this chunk within the overall do
     def __init__(self, config: ContextualConfig | None = None):
         """Initialize the contextual processor."""
         self.config = config or ContextualConfig()
-        self._llm_service: LLMService | None = None
+        self._llm_service: Optional["LLMService"] = None
         self._document_cache: dict[str, str] = {}  # Simple in-memory cache
         self._context_cache: dict[str, str] = {}  # Cache generated contexts
         self._request_batch_queue: list[dict] = []  # Queue for batching requests
@@ -74,10 +74,11 @@ Please give a short succinct context to situate this chunk within the overall do
         logger.info(f"ContxtProcessor initialized with model: {self.config.model}")
 
     @property
-    def llm_service(self) -> LLMService:
+    def llm_service(self) -> "LLMService":
         """Get LLM service, creating if needed."""
         if self._llm_service is None:
             try:
+                from framework.llm.llm_service import LLMService  # Lazy import to avoid circular dependency
                 self._llm_service = ServiceRegistry.get("llm_service", LLMService)
             except ValueError:
                 logger.error("LLM service not available for contextual processing")

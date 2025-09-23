@@ -11,9 +11,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from pydantic import BaseModel  # type: ignore
 
-# Re-export chunking interfaces
-# Backward-compat chunking re-exports. Prefer `framework.knowledge.chunking`.
-from framework.knowledge.chunking import BaseChunker, ChunkingStrategy  # type: ignore
+# NOTE: Chunking interfaces moved to framework.knowledge.chunking to avoid circular imports
+# Import directly from framework.knowledge.chunking instead
 
 from .document import (
     ContentType,
@@ -44,7 +43,7 @@ class ChunkingResult(BaseModel):  # minimal fallback for type stability
     avg_chunk_size: float
     semantic_coherence_score: float | None = None
     boundary_quality_score: float | None = None
-    strategy_used: ChunkingStrategy
+    strategy_used: Any  # ChunkingStrategy - imported locally to avoid circular deps
     processing_time_ms: float
     warnings: list[str] = []  # type: ignore
     errors: list[str] = []  # type: ignore
@@ -171,8 +170,6 @@ __all__ = [
     "ProcessingStage",
     "ProcessingError",
     "CompositeProcessor",
-    "BaseChunker",
-    "ChunkingStrategy",
     "ChunkingResult",
     "BaseContentExtractor",
     "ContentElement",

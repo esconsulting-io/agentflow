@@ -48,7 +48,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from ..llm.llm_service import LLMService
+# LLMService imported lazily to avoid circular imports
 from ..logging.enhanced_logger import get_logger
 from ..services import ServiceRegistry
 
@@ -638,6 +638,7 @@ class KnowledgeBase:
         """Get the query rewriter, creating if needed."""
         if self._query_rewriter is None and self.enable_query_rewriting:
             try:
+                from ..llm.llm_service import LLMService  # Lazy import to avoid circular dependency
                 llm_service = ServiceRegistry.get("llm_service", LLMService)
                 self._query_rewriter = LLMQueryRewriter(llm_service=llm_service)
             except ValueError:
@@ -1193,6 +1194,7 @@ class KnowledgeBase:
         """
         try:
             # Get LLM service directly from ServiceRegistry
+            from ..llm.llm_service import LLMService  # Lazy import to avoid circular dependency
             llm_service = ServiceRegistry.get("llm_service", LLMService)
 
             # Use LLM to expand the query with related terms
@@ -1245,6 +1247,7 @@ class KnowledgeBase:
         """
         try:
             # Get LLM service directly from ServiceRegistry
+            from ..llm.llm_service import LLMService  # Lazy import to avoid circular dependency
             llm_service = ServiceRegistry.get("llm_service", LLMService)
 
             # Generate hypothetical document that would answer the query

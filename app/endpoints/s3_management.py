@@ -425,6 +425,141 @@ async def get_s3_download_url(
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@router.post("/import-attachments")
+async def import_s3_attachments_to_metadata():
+    """Import S3 attachment files into the local metadata system."""
+    try:
+        if not ServiceRegistry.has("s3_service"):
+            raise HTTPException(status_code=503, detail="S3 service not available")
+
+        s3_service = ServiceRegistry.get("s3_service")
+
+        # List all attachment files in S3
+        s3_files = await s3_service.list_files(prefix="attachments/", max_keys=1000)
+
+        # Load existing metadata
+        all_metadata = load_metadata()
+        existing_attachments = all_metadata.get("attachments", {})
+
+        imported_count = 0
+        skipped_count = 0
+        errors = []
+
+        for s3_file in s3_files:
+            try:
+                s3_key = s3_file["key"]
+
+                # Skip files that are already in metadata
+                # Check by s3_key
+                existing_by_s3_key = None
+                for file_id, metadata in existing_attachments.items():
+                    if metadata.get("s3_key") == s3_key:
+                        existing_by_s3_key = file_id
+                        break
+
+                if existing_by_s3_key:
+                    skipped_count += 1
+                    continue
+
+                # Get detailed metadata from S3
+                file_metadata = await s3_service.get_file_metadata(s3_key)
+                s3_metadata = file_metadata.get("metadata", {})
+
+                # Parse S3 key to extract information
+                # Format: attachments/{agent_id}/{conversation_id}/{file_id}_{original_name}
+                # or attachments/{agent_id}_{conversation_id}/{file_id}_{original_name}
+                key_parts = s3_key.split("/")
+                if len(key_parts) < 3:
+                    errors.append(f"Invalid S3 key format: {s3_key}")
+                    continue
+
+                # Extract path components
+                path_components = key_parts[1:]  # Skip 'attachments/'
+
+                # Try to determine agent_id, conversation_id, and filename
+                if len(path_components) >= 3:
+                    # Format: attachments/universal/{conversation_id}/{file_info}
+                    agent_id = path_components[0]
+                    conversation_id = path_components[1]
+                    file_info = path_components[2]
+                elif len(path_components) >= 2:
+                    # Format: attachments/{agent_id}_{conversation_id}/{file_info}
+                    combined_id = path_components[0]
+                    if "_" in combined_id:
+                        agent_id, conversation_id = combined_id.split("_", 1)
+                    else:
+                        agent_id = combined_id
+                        conversation_id = "unknown"
+                    file_info = path_components[1]
+                else:
+                    # Fallback
+                    agent_id = "unknown"
+                    conversation_id = "unknown"
+                    file_info = path_components[-1] if path_components else "unknown"
+
+                # Parse file_info (file_id_original_name)
+                if "_" in file_info:
+                    file_id, original_name = file_info.split("_", 1)
+                else:
+                    file_id = f"s3_import_{len(existing_attachments)}"
+                    original_name = file_info
+
+                # Determine file type from extension
+                from pathlib import Path
+                file_ext = Path(original_name).suffix.lower()
+                if file_ext:
+                    file_type = file_ext[1:]  # Remove leading dot
+                else:
+                    file_type = "unknown"
+
+                # Create attachment metadata entry
+                attachment_metadata = {
+                    "file_id": file_id,
+                    "original_name": original_name,
+                    "file_type": file_type,
+                    "file_size": s3_file["size"],
+                    "agent_id": agent_id,
+                    "conversation_id": conversation_id,
+                    "uploaded_at": s3_file["last_modified"],
+                    "estimated_tokens": 0,  # Will be calculated when first accessed
+                    "summary": s3_metadata.get("summary", f"S3 imported file: {original_name}"),
+                    "file_path": None,  # No local file path for S3-only files
+                    "s3_key": s3_key,
+                    "s3_imported": True,
+                    "s3_metadata": s3_metadata,
+                }
+
+                # Add to metadata
+                existing_attachments[file_id] = attachment_metadata
+                imported_count += 1
+
+                logger.info(f"Imported S3 attachment: {s3_key} -> {file_id}")
+
+            except Exception as e:
+                error_msg = f"Failed to import {s3_file['key']}: {str(e)}"
+                errors.append(error_msg)
+                logger.error(error_msg)
+
+        # Save updated metadata
+        if imported_count > 0:
+            save_metadata(all_metadata)
+
+        logger.info(f"S3 import completed: {imported_count} imported, {skipped_count} skipped, {len(errors)} errors")
+
+        return {
+            "message": "S3 attachment import completed",
+            "imported_count": imported_count,
+            "skipped_count": skipped_count,
+            "error_count": len(errors),
+            "errors": errors[:10],  # Show first 10 errors
+            "total_s3_files": len(s3_files),
+        }
+
+    except Exception as e:
+        logger.error(f"Error during S3 attachment import: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 @router.post("/cleanup-temp")
 async def cleanup_temp_files(
     older_than_hours: int = Query(

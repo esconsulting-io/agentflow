@@ -10,7 +10,7 @@ from .agents.sub_agent import SubAgent
 
 # Import decorators
 from .decorators import agent, register_agent, tool
-from .llm.llm_service import LLMService
+# LLMService imported lazily to avoid circular imports
 
 # Import model classes
 from .models.core_models import ToolRequest, ToolResponse
@@ -37,7 +37,6 @@ __all__ = [
     # 'BaseTool',  # Temporarily disabled - using new Tool class
     "ToolManager",
     # Services
-    "LLMService",
     "ServiceRegistry",
     # Decorators
     "agent",

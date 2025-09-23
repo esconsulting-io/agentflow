@@ -35,7 +35,7 @@ from config.settings import (
     DEFAULT_TOOL_TIMEOUT,
 )
 
-from ..llm.llm_service import LLMService, OpenAICompletionService
+# LLMService imported lazily to avoid circular imports
 from ..llm.retry_manager import RetryManager
 from ..logging.enhanced_logger import get_logger
 from ..models.agent_models import AgentConfig
@@ -378,7 +378,7 @@ class Agent(Executable):
         return ToolManager(agent_name=self.name)
 
     @cached_property
-    def llm_service(self) -> LLMService:
+    def llm_service(self) -> "LLMService":
         """Get LLM service, lazy-loaded with auto-initialization."""
         # Check if explicitly provided in constructor
         if self._llm_service is not None:
@@ -386,12 +386,13 @@ class Agent(Executable):
 
         # Try to get from registry first
         try:
+            from ..llm.llm_service import LLMService  # Lazy import to avoid circular dependency
             return ServiceRegistry.get("llm_service", LLMService)
         except ValueError:
             # Service not found - auto-initialize it
             return self._auto_initialize_llm_service()
 
-    def _auto_initialize_llm_service(self) -> LLMService:
+    def _auto_initialize_llm_service(self) -> "LLMService":
         """Auto-initialize LLM service if not already available."""
         import os
 
@@ -419,6 +420,7 @@ class Agent(Executable):
         if self._llm_service is not None:
             return True
         try:
+            from ..llm.llm_service import LLMService  # Lazy import to avoid circular dependency
             ServiceRegistry.get("llm_service", LLMService)
             return True
         except ValueError:

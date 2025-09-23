@@ -1,7 +1,8 @@
 import asyncio
 import time
+from typing import Optional
 
-from framework.llm.llm_service import LLMService
+# LLMService imported lazily to avoid circular imports
 from framework.logging.enhanced_logger import get_logger
 from framework.services.service_registry import ServiceRegistry
 from framework.utils.timeout_utils import get_timeout
@@ -52,7 +53,7 @@ Output (newline-separated, exactly {num_queries} lines):"""
 
     def __init__(
         self,
-        llm_service: LLMService | None = None,
+        llm_service: Optional["LLMService"] = None,
         config: QueryProcessorConfig | None = None,
     ):
         """
@@ -90,6 +91,7 @@ Output (newline-separated, exactly {num_queries} lines):"""
         self.llm_service = llm_service
         if not self.llm_service:
             try:
+                from framework.llm.llm_service import LLMService  # Lazy import to avoid circular dependency
                 self.llm_service = ServiceRegistry.get("llm_service", LLMService)
             except Exception as e:
                 logger.error(f"Failed to get LLM service from registry: {e}")
