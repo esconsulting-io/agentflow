@@ -538,21 +538,42 @@ async def download_attachment(
 
         # Try S3 if local file not found
         s3_key = metadata.get("s3_key")
-        if s3_key and ServiceRegistry.has("s3_service"):
+        if s3_key:
             try:
-                s3_service = ServiceRegistry.get("s3_service")
-                # Generate presigned URL for direct download
-                presigned_url = s3_service.generate_presigned_url(
-                    s3_key, expiration=300
-                )  # 5 minutes
-                from fastapi.responses import RedirectResponse
-
+                # Try to get registered S3 service first
+                if ServiceRegistry.has("s3_service"):
+                    s3_service = ServiceRegistry.get("s3_service")
+                else:
+                    # Try to create S3 service on-demand if we have S3 metadata
+                    from framework.services.s3_service import get_s3_service
+                    s3_service = get_s3_service()
+                
+                # Get file content directly from S3
+                file_content = await s3_service.download_file(s3_key, return_content=True)
+                
+                # Determine appropriate media type for inline rendering
+                import mimetypes
+                mime, _ = mimetypes.guess_type(metadata["original_name"])
+                media_type = mime or "application/octet-stream"
+                
+                from fastapi.responses import Response
+                
                 logger.info(
-                    f"Redirecting download for attachment {file_id} to S3: {s3_key}"
+                    f"Serving download for attachment {file_id} from S3: {s3_key}"
                 )
-                return RedirectResponse(url=presigned_url)
+                
+                # Create response with file content and proper headers
+                response = Response(
+                    content=file_content,
+                    media_type=media_type,
+                    headers={
+                        "Content-Disposition": f"inline; filename=\"{metadata['original_name']}\"",
+                        "Cache-Control": "public, max-age=3600"  # Cache for 1 hour
+                    }
+                )
+                return response
             except Exception as e:
-                logger.error(f"Error generating S3 download URL: {e}")
+                logger.error(f"Error serving file from S3: {e}")
 
         raise HTTPException(
             status_code=404, detail="Original file not found in local storage or S3"
@@ -926,21 +947,42 @@ async def download_universal_attachment(
 
         # Try S3 if local file not found
         s3_key = metadata.get("s3_key")
-        if s3_key and ServiceRegistry.has("s3_service"):
+        if s3_key:
             try:
-                s3_service = ServiceRegistry.get("s3_service")
-                # Generate presigned URL for direct download
-                presigned_url = s3_service.generate_presigned_url(
-                    s3_key, expiration=300
-                )  # 5 minutes
-                from fastapi.responses import RedirectResponse
-
+                # Try to get registered S3 service first
+                if ServiceRegistry.has("s3_service"):
+                    s3_service = ServiceRegistry.get("s3_service")
+                else:
+                    # Try to create S3 service on-demand if we have S3 metadata
+                    from framework.services.s3_service import get_s3_service
+                    s3_service = get_s3_service()
+                
+                # Get file content directly from S3
+                file_content = await s3_service.download_file(s3_key, return_content=True)
+                
+                # Determine appropriate media type for inline rendering
+                import mimetypes
+                mime, _ = mimetypes.guess_type(metadata["original_name"])
+                media_type = mime or "application/octet-stream"
+                
+                from fastapi.responses import Response
+                
                 logger.info(
-                    f"Redirecting universal download for attachment {file_id} to S3: {s3_key}"
+                    f"Serving universal download for attachment {file_id} from S3: {s3_key}"
                 )
-                return RedirectResponse(url=presigned_url)
+                
+                # Create response with file content and proper headers
+                response = Response(
+                    content=file_content,
+                    media_type=media_type,
+                    headers={
+                        "Content-Disposition": f"inline; filename=\"{metadata['original_name']}\"",
+                        "Cache-Control": "public, max-age=3600"  # Cache for 1 hour
+                    }
+                )
+                return response
             except Exception as e:
-                logger.error(f"Error generating S3 download URL: {e}")
+                logger.error(f"Error serving file from S3: {e}")
 
         raise HTTPException(
             status_code=404, detail="Original file not found in local storage or S3"

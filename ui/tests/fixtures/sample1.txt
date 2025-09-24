@@ -1,2 +1,0 @@
-Hello AgentFlow.
-This is a small text file for preview testing.

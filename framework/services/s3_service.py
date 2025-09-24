@@ -33,26 +33,38 @@ class S3Service:
 
     def __init__(self):
         """Initialize S3 service with environment configuration."""
-        self.bucket_name = os.getenv("BUCKET")
+        self.bucket_name = os.getenv("BUCKET", "syncly-dev-syncly-pipeline")
         self.aws_access_key_id = os.getenv("AWS_ACCESS_KEY_ID")
         self.aws_secret_access_key = os.getenv("AWS_SECRET_ACCESS_KEY")
         self.aws_region = os.getenv("AWS_REGION", "us-east-1")
 
-        if not all(
-            [self.bucket_name, self.aws_access_key_id, self.aws_secret_access_key]
-        ):
+        # Check if we have explicit credentials, otherwise use default AWS credential chain
+        if not self.bucket_name:
             raise ValueError(
-                "Missing S3 configuration. Please set BUCKET, AWS_ACCESS_KEY_ID, "
-                "and AWS_SECRET_ACCESS_KEY environment variables."
+                "Missing S3 bucket configuration. Please set BUCKET environment variable."
             )
+        
+        # If credentials are provided explicitly, use them
+        if self.aws_access_key_id and self.aws_secret_access_key:
+            use_explicit_credentials = True
+        else:
+            use_explicit_credentials = False
+            logger.info("Using default AWS credential chain for S3 access")
 
         # Initialize S3 client
-        self.s3_client = boto3.client(
-            "s3",
-            aws_access_key_id=self.aws_access_key_id,
-            aws_secret_access_key=self.aws_secret_access_key,
-            region_name=self.aws_region,
-        )
+        if use_explicit_credentials:
+            self.s3_client = boto3.client(
+                "s3",
+                aws_access_key_id=self.aws_access_key_id,
+                aws_secret_access_key=self.aws_secret_access_key,
+                region_name=self.aws_region,
+            )
+        else:
+            # Use default AWS credential chain (env vars, ~/.aws/, IAM roles, etc.)
+            self.s3_client = boto3.client(
+                "s3",
+                region_name=self.aws_region,
+            )
 
         # Test connection
         self._test_connection()
@@ -196,19 +208,31 @@ class S3Service:
             raise
 
     async def download_file(
-        self, s3_key: str, local_file_path: str | None = None
-    ) -> str:
+        self, s3_key: str, local_file_path: str | None = None, return_content: bool = False
+    ) -> str | bytes:
         """
         Download a file from S3.
 
         Args:
             s3_key: S3 key of file to download
             local_file_path: Optional local path to save file. If None, creates temp file.
+            return_content: If True, returns file content as bytes instead of file path.
 
         Returns:
-            Path to downloaded local file
+            Path to downloaded local file OR file content as bytes (if return_content=True)
         """
         try:
+            # If return_content is True, get the file content directly
+            if return_content:
+                def get_object_sync():
+                    response = self.s3_client.get_object(Bucket=self.bucket_name, Key=s3_key)
+                    return response['Body'].read()
+
+                content = await asyncio.to_thread(get_object_sync)
+                logger.info(f"Retrieved file content from S3: {s3_key}")
+                return content
+            
+            # Otherwise, download to file (existing behavior)
             # Create local path if not provided
             if local_file_path is None:
                 # Create temp file with original extension
