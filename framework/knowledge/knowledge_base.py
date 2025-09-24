@@ -50,7 +50,7 @@ from typing import Any, Optional
 
 # LLMService imported lazily to avoid circular imports
 from ..logging.enhanced_logger import get_logger
-from ..services import ServiceRegistry
+from framework.services import ServiceRegistry
 
 # Import knowledge base components
 from .base import BaseKnowledgeSource, BaseVectorDB
@@ -114,10 +114,9 @@ class KnowledgeBase:
         chunk_size: int = 500,
         chunk_overlap: int = 50,
         chunking_strategy: str | None = None,
-        # Search defaults - Updated based on RAG evaluation results (September 2025)
-        search_type: str = "hybrid",  # Changed from "semantic" for better performance
-        top_k: int = 10,  # Increased from 5 for better recall
-        similarity_threshold: float = 0.3,  # Kept at 0.3 (matches evaluation success)
+        search_type: str = "hybrid",  
+        top_k: int = 10, 
+        similarity_threshold: float = 0.1,
         # Vector database configuration
         vector_db_type: str = "faiss",
         collection_name: str | None = None,
@@ -636,13 +635,17 @@ class KnowledgeBase:
     @property
     def query_rewriter(self):
         """Get the query rewriter, creating if needed."""
-        if self._query_rewriter is None and self.enable_query_rewriting:
+        # For API requests, create query rewriter on demand if LLM service is available
+        if self._query_rewriter is None:
             try:
-                from ..llm.llm_service import LLMService  # Lazy import to avoid circular dependency
-                llm_service = ServiceRegistry.get("llm_service", LLMService)
+                # Use same ServiceRegistry access pattern as other working features
+                llm_service = ServiceRegistry.get("llm_service")
+                from .query_rewriters.llm_rewriter import LLMQueryRewriter
                 self._query_rewriter = LLMQueryRewriter(llm_service=llm_service)
+                logger.debug("Query rewriter created on demand")
             except ValueError:
-                logger.warning("LLM service not available for query rewriting")
+                logger.debug("LLM service not available for query rewriting")
+                return None
         return self._query_rewriter
 
     @property
@@ -1125,65 +1128,40 @@ class KnowledgeBase:
             },
         )
 
-        # Execute search using the orchestrator
-        async with self._init_lock:
-            if not self._search_orchestrator:
-                # Fallback: initialize if not already done
-                await self.initialize()
-            # Ensure orchestrator exists even if KB was pre-initialized without it
-            if not self._search_orchestrator:
-                self._search_orchestrator = SearchOrchestrator(self)
-
-        response = await self._search_orchestrator.search(request)
+        # Use SearchOrchestrator for proper advanced feature support
+        from .search_orchestrator import SearchOrchestrator
+        
+        orchestrator = SearchOrchestrator(self)
+        response = await orchestrator.search(request)
+        
+        # Extract documents from response
+        final_documents = response.results
 
         # Apply Maximal Marginal Relevance for diversity control if enabled
-        if enable_mmr and response.results:
+        if enable_mmr and final_documents:
             try:
                 from framework.knowledge.mixins.result_fusion import (
                     apply_maximal_marginal_relevance,
                 )
 
                 # Get query embedding for MMR calculation
-                query_embedding = None
-                if hasattr(self, "_embedder") and self._embedder:
-                    try:
-                        query_embedding = await self._embedder.embed_texts([query])
-                        if query_embedding:
-                            query_embedding = query_embedding[0]
-                    except Exception as e:
-                        logger.warning(f"Failed to get query embedding for MMR: {e}")
-
+                query_embedding = await self.embedder.embed_query(query)
                 if query_embedding:
                     # Convert Document results to (Document, score) tuples
-                    results_with_scores = [
-                        (doc, getattr(doc, "score", 1.0)) for doc in response.results
-                    ]
-
-                    # Apply MMR
-                    mmr_results = await apply_maximal_marginal_relevance(
-                        results_with_scores,
+                    document_score_tuples = [(doc, doc.metadata.get('score', 1.0)) for doc in final_documents]
+                    
+                    # Apply MMR and return the documents
+                    mmr_results = apply_maximal_marginal_relevance(
+                        document_score_tuples,
                         query_embedding,
+                        top_k=len(final_documents),
                         lambda_param=mmr_lambda,
-                        top_k=top_k,
                     )
-
-                    # Convert back to Document objects with updated scores
-                    response.results = [doc for doc, _ in mmr_results]
-
-                    logger.debug(
-                        f"Applied MMR with lambda={mmr_lambda}, reduced to {len(response.results)} results"
-                    )
-                else:
-                    logger.warning(
-                        "Could not get query embedding for MMR, skipping diversity control"
-                    )
-
+                    return mmr_results
             except Exception as e:
-                logger.warning(
-                    f"MMR processing failed: {e}, continuing with original results"
-                )
-
-        return response.results
+                logger.warning(f"MMR processing failed: {e}")
+        
+        return final_documents
 
     async def _expand_query(self, query: str) -> str:
         """
@@ -1193,9 +1171,9 @@ class KnowledgeBase:
         and selecting the most comprehensive one.
         """
         try:
-            # Get LLM service directly from ServiceRegistry
-            from ..llm.llm_service import LLMService  # Lazy import to avoid circular dependency
-            llm_service = ServiceRegistry.get("llm_service", LLMService)
+            # Use same ServiceRegistry access pattern as working LLM endpoint
+            llm_service = ServiceRegistry.get("llm_service")
+            logger.debug(f"Query expansion: LLM service found, expanding '{query}'")
 
             # Use LLM to expand the query with related terms
             expansion_prompt = f"""
@@ -1206,10 +1184,12 @@ class KnowledgeBase:
             
             Expanded query:"""
 
+            from config.settings import DEFAULT_AGENT_LLM_MODEL
+            
             completion = await llm_service.create_chat_completion(
                 messages=[{"role": "user", "content": expansion_prompt}],
-                model="gpt-4o-mini",
-                temperature=0.3,
+                model=DEFAULT_AGENT_LLM_MODEL,
+                temperature=1.0,
                 stream=False,
             )
 
@@ -1246,9 +1226,8 @@ class KnowledgeBase:
         Generate a hypothetical answer to the query and use it to improve retrieval.
         """
         try:
-            # Get LLM service directly from ServiceRegistry
-            from ..llm.llm_service import LLMService  # Lazy import to avoid circular dependency
-            llm_service = ServiceRegistry.get("llm_service", LLMService)
+            # Use same ServiceRegistry access pattern as working LLM endpoint
+            llm_service = ServiceRegistry.get("llm_service")
 
             # Generate hypothetical document that would answer the query
             hyde_prompt = f"""
@@ -1260,9 +1239,11 @@ class KnowledgeBase:
             
             Hypothetical passage:"""
 
+            from config.settings import DEFAULT_AGENT_LLM_MODEL
+            
             completion = await llm_service.create_chat_completion(
                 messages=[{"role": "user", "content": hyde_prompt}],
-                model="gpt-4o-mini",
+                model=DEFAULT_AGENT_LLM_MODEL,
                 temperature=0.3,
                 stream=False,
             )

@@ -9,11 +9,9 @@ BaseContentExtractor.
 import pytest
 
 from framework.knowledge.base import (
-    BaseChunker,
     BaseContentExtractor,
     BaseDocumentProcessor,
     ChunkingResult,
-    ChunkingStrategy,
     ContentElement,
     ContentType,
     Document,
@@ -25,6 +23,10 @@ from framework.knowledge.base import (
     ProcessingInfo,
     ProcessingResult,
     ProcessingStage,
+)
+from framework.knowledge.chunking import (
+    BaseChunker,
+    ChunkingStrategy,
 )
 
 

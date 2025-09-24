@@ -3,6 +3,7 @@ from typing import Any
 # LLMService imported lazily to avoid circular imports
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.system_prompts import DEFAULT_QUERY_REWRITE_PROMPT
+from framework.llm.llm_service import LLMService
 
 from ..base import BaseQueryRewriter
 
@@ -41,10 +42,12 @@ class LLMQueryRewriter(BaseQueryRewriter):
         )
 
         try:
-            # Use a simple, fast chat-completion model for this task
+            # Use default model from settings
+            from config.settings import DEFAULT_AGENT_LLM_MODEL
+            
             completion = await self.llm_service.create_chat_completion(
                 messages=[{"role": "user", "content": prompt}],
-                model="gpt-4o-mini",
+                model=DEFAULT_AGENT_LLM_MODEL,
                 temperature=0.0,
                 max_tokens=100,
                 stream=False,

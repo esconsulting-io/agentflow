@@ -1,9 +1,19 @@
+# Fix OpenMP library conflict that can cause segfaults when using FAISS + sentence-transformers
+# This must be set before importing torch-based libraries
+import os
+os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
+
 try:
     from sentence_transformers import SentenceTransformer  # type: ignore
 except Exception:
     SentenceTransformer = None  # Fallback handled in __init__
 from framework.knowledge.base import BaseEmbedder
 from framework.utils.timeout_utils import run_with_timeout
+
+# Global cache for SentenceTransformer models to avoid re-downloading
+import threading
+_MODEL_CACHE = {}
+_MODEL_CACHE_LOCK = threading.Lock()
 
 
 class SentenceTransformerEmbedder(BaseEmbedder):
@@ -30,9 +40,21 @@ class SentenceTransformerEmbedder(BaseEmbedder):
         """
         if self.model is not None:
             return
+        
+        # Thread-safe cache check
+        with _MODEL_CACHE_LOCK:
+            if self.model_name in _MODEL_CACHE:
+                self.model = _MODEL_CACHE[self.model_name]
+                return
+            
         try:
             if SentenceTransformer is not None:
+                # Load model (this is the slow part on first use)
                 self.model = SentenceTransformer(self.model_name)  # type: ignore[call-arg]
+                
+                # Cache it globally with thread safety
+                with _MODEL_CACHE_LOCK:
+                    _MODEL_CACHE[self.model_name] = self.model
         except Exception:
             self.model = None
         if self.model is None:
@@ -118,19 +140,19 @@ class SentenceTransformerEmbedder(BaseEmbedder):
                 except Exception:
                     return "sentence-transformers::unknown"
 
-            def __call__(self, texts):
-                if isinstance(texts, list):
+            def __call__(self, input):
+                if isinstance(input, list):
                     try:
-                        return [list(map(float, self._encoder.model.encode(t, convert_to_numpy=False))) for t in texts]  # type: ignore
+                        return [list(map(float, self._encoder.model.encode(t, convert_to_numpy=False))) for t in input]  # type: ignore
                     except Exception:
                         # Fallback if model not available
                         return [
                             [0.0] * (self._encoder.get_embedding_dimension() or 384)
-                            for _ in texts
+                            for _ in input
                         ]
                 else:
                     try:
-                        vec = self._encoder.model.encode(texts, convert_to_numpy=False)  # type: ignore
+                        vec = self._encoder.model.encode(input, convert_to_numpy=False)  # type: ignore
                         return list(map(float, vec))
                     except Exception:
                         return [0.0] * (self._encoder.get_embedding_dimension() or 384)

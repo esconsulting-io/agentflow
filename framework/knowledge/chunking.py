@@ -40,7 +40,7 @@ except ImportError:
 
 import hashlib
 
-from framework.knowledge.base import Document
+from framework.knowledge.base.document import Document
 from framework.knowledge.metadata_extractor import DocumentMetadata, metadata_extractor
 
 logger = logging.getLogger(__name__)
@@ -555,12 +555,42 @@ class SemanticChunker(BaseChunker):
         self.embedder = embedder or _LocalHashEmbeddings()
 
         try:
-            self.semantic_splitter = SemanticChunker(
-                embeddings=self.embedder,
-                buffer_size=config.semantic_buffer_size,
-                breakpoint_threshold_type="percentile",
-                breakpoint_threshold_amount=config.semantic_similarity_threshold * 100,
-            )
+            # Try different SemanticChunker API parameter combinations
+            semantic_splitter_created = False
+            
+            # Try 1: Current API with embeddings parameter
+            if not semantic_splitter_created:
+                try:
+                    self.semantic_splitter = SemanticChunker(embeddings=self.embedder)
+                    semantic_splitter_created = True
+                    logger.debug("SemanticChunker created with embeddings parameter")
+                except TypeError:
+                    pass
+            
+            # Try 2: Alternative parameter name
+            if not semantic_splitter_created:
+                try:
+                    self.semantic_splitter = SemanticChunker(embedder=self.embedder)
+                    semantic_splitter_created = True
+                    logger.debug("SemanticChunker created with embedder parameter")
+                except TypeError:
+                    pass
+            
+            # Try 3: Check if it needs a different embeddings interface
+            if not semantic_splitter_created:
+                try:
+                    # Create OpenAI embeddings wrapper if available
+                    if OPENAI_EMBEDDINGS_AVAILABLE:
+                        from langchain_openai import OpenAIEmbeddings
+                        openai_embeddings = OpenAIEmbeddings()
+                        self.semantic_splitter = SemanticChunker(embeddings=openai_embeddings)
+                        semantic_splitter_created = True
+                        logger.debug("SemanticChunker created with OpenAI embeddings")
+                except (TypeError, ImportError):
+                    pass
+            
+            if not semantic_splitter_created:
+                raise ValueError("Could not create SemanticChunker with any supported API")
         except Exception as e:
             logger.error(f"Failed to initialize semantic chunker: {e}")
             logger.warning("Falling back to recursive chunking")
@@ -1056,3 +1086,11 @@ def get_document_type_config(
         )
 
     return base_config
+
+
+__all__ = [
+    "ChunkingConfig",
+    "ChunkingStrategy", 
+    "DocumentSplitter",
+    "get_chunking_config",
+]

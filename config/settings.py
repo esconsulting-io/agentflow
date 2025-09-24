@@ -3,8 +3,13 @@ Application configuration.
 Constants are defined BEFORE imports to avoid circular dependencies.
 """
 
+import os
 from pathlib import Path
 from typing import Any
+
+# Fix OpenMP library conflict that can cause segfaults with FAISS + sentence-transformers
+# Set this as early as possible in the application lifecycle
+os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
 
 # ============ CORE LLM DEFAULTS ============
 # Using LiteLLM format for multi-provider support
@@ -122,15 +127,16 @@ GLOBAL_KNOWLEDGE_BASES: list[dict[str, Any]] = [
         "source_paths": [
             str(_AGENTFLOW_ROOT / "knowledge_bases/customer_success_playbook.txt"),
         ],
-        "vector_db_type": "faiss",
+        "vector_db_type": "chroma",
         "collection_name": "playbook_collection",
         "search_type": "hybrid",
-        "similarity_threshold": 0.30,
+        "similarity_threshold": 0.1,
         "top_k": 10,
         "chunk_size": 500,
         "chunk_overlap": 50,
         "enable_reranking": True,
         "enable_query_rewriting": False,
+        "enable_contextual_retrieval": False,
         "reranker_model": "ms-marco-TinyBERT-L-2-v2",
         "reranker_top_n": 5,
         "tags": ["playbook", "procedures"],
@@ -146,15 +152,16 @@ GLOBAL_KNOWLEDGE_BASES: list[dict[str, Any]] = [
         "source_paths": [
             str(_AGENTFLOW_ROOT / "knowledge_bases/mariana_tek_product_guide.txt"),
         ],
-        "vector_db_type": "faiss",
+        "vector_db_type": "chroma",
         "collection_name": "mariana_tek_collection",
         "search_type": "hybrid",
-        "similarity_threshold": 0.30,
+        "similarity_threshold": 0.1,
         "top_k": 10,
         "chunk_size": 500,
         "chunk_overlap": 50,
         "enable_reranking": True,
         "enable_query_rewriting": False,
+        "enable_contextual_retrieval": False,
         "reranker_model": "ms-marco-TinyBERT-L-2-v2",
         "reranker_top_n": 5,
         "tags": ["mariana_tek", "product", "xplor", "fitness", "software"],

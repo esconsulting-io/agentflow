@@ -15,11 +15,12 @@ provides regression protection for future changes.
 
 import asyncio
 import os
+import re
 import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, List, Dict
 
 import pytest
 
@@ -36,6 +37,315 @@ except ImportError:
 # Framework imports
 from framework.knowledge.base import DocumentMetadata
 from framework.knowledge.knowledge_base import Document, KnowledgeBase
+
+
+def validate_search_result_relevance(query: str, results: List[Document],
+                                   expected_relevance_score: float = 0.5) -> Dict[str, Any]:
+    """
+    Validate search result relevance and quality.
+
+    Args:
+        query: Search query
+        results: Search results (Document objects)
+        expected_relevance_score: Minimum expected relevance score
+
+    Returns:
+        Dict with search relevance metrics
+    """
+    issues = []
+    relevance_score = 0.0
+    result_quality = 0.0
+    ranking_consistency = 0.0
+
+    if not results:
+        return {
+            'overall_quality': 'fail',
+            'issues': ['No search results to validate'],
+            'relevance_score': 0.0,
+            'result_quality': 0.0,
+            'ranking_consistency': 0.0
+        }
+
+    query_lower = query.lower()
+    query_terms = set(query_lower.split())
+
+    # Calculate relevance for each result
+    relevant_results = 0
+    total_content_words = 0
+
+    for result in results:
+        if hasattr(result, 'content') and result.content:
+            content_lower = result.content.lower()
+            content_terms = set(content_lower.split())
+
+            # Calculate term overlap
+            term_overlap = len(query_terms.intersection(content_terms))
+            overlap_ratio = term_overlap / len(query_terms) if query_terms else 0
+
+            # Calculate semantic relevance (partial matches)
+            semantic_matches = 0
+            for query_term in query_terms:
+                if any(query_term in word for word in content_terms):
+                    semantic_matches += 1
+
+            semantic_ratio = semantic_matches / len(query_terms) if query_terms else 0
+
+            # Combined relevance score
+            result_relevance = (overlap_ratio + semantic_ratio) / 2
+
+            if result_relevance >= expected_relevance_score:
+                relevant_results += 1
+
+            total_content_words += len(content_terms)
+
+        # Check result quality (proper Document structure)
+        quality_score = 0
+        if hasattr(result, 'content') and result.content:
+            quality_score += 0.4
+        if hasattr(result, 'metadata') and isinstance(result.metadata, DocumentMetadata):
+            quality_score += 0.4
+        if hasattr(result, 'id') and result.id:
+            quality_score += 0.2
+
+        result_quality += quality_score
+
+    relevance_score = relevant_results / len(results) if results else 0
+    result_quality = result_quality / len(results) if results else 0
+
+    # Check ranking consistency (better matches should come first)
+    if len(results) > 1:
+        ranking_violations = 0
+
+        for i in range(len(results) - 1):
+            current = results[i]
+            next_result = results[i + 1]
+
+            # Simple ranking check: if both have content, check term frequency
+            if (hasattr(current, 'content') and hasattr(next_result, 'content') and
+                current.content and next_result.content):
+
+                current_terms = len(query_terms.intersection(set(current.content.lower().split())))
+                next_terms = len(query_terms.intersection(set(next_result.content.lower().split())))
+
+                if current_terms < next_terms:
+                    ranking_violations += 1
+
+        ranking_consistency = 1.0 - (ranking_violations / (len(results) - 1))
+
+    if relevance_score < expected_relevance_score:
+        issues.append(f"Only {relevance_score:.2f} of results meet relevance threshold {expected_relevance_score}")
+
+    # Overall assessment
+    overall_score = (relevance_score + result_quality + ranking_consistency) / 3
+
+    if overall_score >= 0.8 and len(issues) == 0:
+        overall_quality = 'excellent'
+    elif overall_score >= 0.6 and len(issues) <= 1:
+        overall_quality = 'good'
+    elif overall_score >= 0.4:
+        overall_quality = 'acceptable'
+    else:
+        overall_quality = 'fail'
+
+    return {
+        'relevance_score': round(relevance_score, 3),
+        'result_quality': round(result_quality, 3),
+        'ranking_consistency': round(ranking_consistency, 3),
+        'overall_accuracy': round(overall_score, 3),
+        'overall_quality': overall_quality,
+        'issues': issues,
+        'results_count': len(results),
+        'relevant_results': relevant_results
+    }
+
+
+def validate_metadata_accuracy(results: List[Document], expected_metadata_fields: List[str]) -> Dict[str, Any]:
+    """
+    Validate metadata accuracy and completeness in search results.
+
+    Args:
+        results: Search results with metadata
+        expected_metadata_fields: Fields that should be present in metadata
+
+    Returns:
+        Dict with metadata accuracy metrics
+    """
+    issues = []
+    completeness_score = 0.0
+    accuracy_score = 0.0
+    consistency_score = 0.0
+
+    if not results:
+        return {
+            'overall_quality': 'fail',
+            'issues': ['No results to validate metadata'],
+            'completeness_score': 0.0,
+            'accuracy_score': 0.0,
+            'consistency_score': 0.0
+        }
+
+    total_fields_checked = 0
+    fields_present = 0
+    accuracy_checks = 0
+    consistency_violations = 0
+
+    for result in results:
+        if not hasattr(result, 'metadata') or not isinstance(result.metadata, DocumentMetadata):
+            issues.append(f"Result missing proper DocumentMetadata: {type(result.metadata)}")
+            continue
+
+        metadata = result.metadata
+
+        # Check field completeness
+        for field in expected_metadata_fields:
+            total_fields_checked += 1
+            if hasattr(metadata, field):
+                field_value = getattr(metadata, field)
+                if field_value is not None and field_value != "":
+                    fields_present += 1
+                else:
+                    issues.append(f"Metadata field '{field}' is empty/null")
+            else:
+                issues.append(f"Metadata missing field '{field}'")
+
+        # Check field accuracy (basic validation)
+        accuracy_checks += 1
+
+        # Validate source_file exists and is reasonable
+        if hasattr(metadata, 'source_file'):
+            source_file = metadata.source_file
+            if source_file:
+                if not isinstance(source_file, str):
+                    issues.append(f"source_file should be string, got {type(source_file)}")
+                elif len(source_file) < 3:
+                    issues.append(f"source_file too short: '{source_file}'")
+
+        # Validate chunk_id format
+        if hasattr(metadata, 'chunk_id'):
+            chunk_id = metadata.chunk_id
+            if chunk_id:
+                if not isinstance(chunk_id, (str, int)):
+                    issues.append(f"chunk_id should be string or int, got {type(chunk_id)}")
+
+        # Validate word_count is reasonable
+        if hasattr(metadata, 'word_count'):
+            word_count = metadata.word_count
+            if isinstance(word_count, int):
+                if word_count < 0:
+                    issues.append(f"word_count cannot be negative: {word_count}")
+                elif word_count > 10000:  # Very long chunks might indicate issues
+                    issues.append(f"word_count suspiciously high: {word_count}")
+
+    # Check metadata consistency across results
+    if len(results) > 1:
+        first_metadata = results[0].metadata if hasattr(results[0], 'metadata') else None
+
+        for result in results[1:]:
+            if hasattr(result, 'metadata'):
+                current_metadata = result.metadata
+
+                # Check that certain fields are consistent (e.g., same source file structure)
+                if (hasattr(first_metadata, 'source_file') and hasattr(current_metadata, 'source_file') and
+                    first_metadata.source_file and current_metadata.source_file):
+
+                    # Both should have similar file extensions or structure
+                    first_ext = Path(first_metadata.source_file).suffix
+                    current_ext = Path(current_metadata.source_file).suffix
+
+                    if first_ext != current_ext:
+                        consistency_violations += 1
+                        issues.append(f"Inconsistent file extensions: {first_ext} vs {current_ext}")
+
+    completeness_score = fields_present / total_fields_checked if total_fields_checked > 0 else 1.0
+    accuracy_score = 1.0 - (len([issue for issue in issues if 'should be' in issue or 'cannot be' in issue or 'too' in issue]) / max(1, accuracy_checks))
+    consistency_score = 1.0 - (consistency_violations / max(1, len(results)))
+
+    # Overall assessment
+    overall_score = (completeness_score + accuracy_score + consistency_score) / 3
+
+    if overall_score >= 0.8 and len(issues) == 0:
+        overall_quality = 'excellent'
+    elif overall_score >= 0.6 and len(issues) <= 2:
+        overall_quality = 'good'
+    elif overall_score >= 0.4:
+        overall_quality = 'acceptable'
+    else:
+        overall_quality = 'fail'
+
+    return {
+        'completeness_score': round(completeness_score, 3),
+        'accuracy_score': round(accuracy_score, 3),
+        'consistency_score': round(consistency_score, 3),
+        'overall_accuracy': round(overall_score, 3),
+        'overall_quality': overall_quality,
+        'issues': issues[:10],  # Limit issue reporting
+        'fields_checked': total_fields_checked,
+        'fields_present': fields_present
+    }
+
+
+def validate_knowledge_base_performance(execution_times: Dict[str, float],
+                                      performance_thresholds: Dict[str, float]) -> Dict[str, Any]:
+    """
+    Validate knowledge base performance against thresholds.
+
+    Args:
+        execution_times: Dictionary of operation execution times
+        performance_thresholds: Maximum allowed times for operations
+
+    Returns:
+        Dict with performance validation metrics
+    """
+    issues = []
+    performance_score = 0.0
+    regression_indicators = 0
+    total_operations = len(execution_times)
+
+    if not execution_times:
+        return {
+            'overall_quality': 'fail',
+            'issues': ['No performance data to validate'],
+            'performance_score': 0.0,
+            'regression_indicators': 0,
+            'total_operations': 0
+        }
+
+    operations_within_threshold = 0
+
+    for operation, exec_time in execution_times.items():
+        threshold = performance_thresholds.get(operation, 10.0)  # Default 10 seconds
+
+        if exec_time <= threshold:
+            operations_within_threshold += 1
+        else:
+            issues.append(f"Performance regression: {operation} took {exec_time:.3f}s (threshold: {threshold:.3f}s)")
+            regression_indicators += 1
+
+        # Check for unreasonably slow operations
+        if exec_time > 60:  # More than 1 minute
+            issues.append(f"Excessively slow operation: {operation} took {exec_time:.3f}s")
+            regression_indicators += 1
+
+    performance_score = operations_within_threshold / total_operations if total_operations > 0 else 1.0
+
+    # Overall assessment
+    if performance_score >= 0.9 and regression_indicators == 0:
+        overall_quality = 'excellent'
+    elif performance_score >= 0.7 and regression_indicators <= 1:
+        overall_quality = 'good'
+    elif performance_score >= 0.5:
+        overall_quality = 'acceptable'
+    else:
+        overall_quality = 'fail'
+
+    return {
+        'performance_score': round(performance_score, 3),
+        'regression_indicators': regression_indicators,
+        'total_operations': total_operations,
+        'operations_within_threshold': operations_within_threshold,
+        'overall_quality': overall_quality,
+        'issues': issues
+    }
 
 
 @dataclass
@@ -251,6 +561,62 @@ class KnowledgeFrameworkTester:
                 ), "Result metadata not DocumentMetadata instance"
 
             context.knowledge_bases["search_test"] = kb
+
+            # COMPREHENSIVE ACCURACY VALIDATION
+            # Validate search result relevance across all search types
+            semantic_relevance = validate_search_result_relevance(
+                query="machine learning algorithms",
+                results=semantic_results,
+                expected_relevance_score=0.6
+            )
+
+            keyword_relevance = validate_search_result_relevance(
+                query="artificial intelligence",
+                results=keyword_results,
+                expected_relevance_score=0.5
+            )
+
+            hybrid_relevance = validate_search_result_relevance(
+                query="neural networks",
+                results=hybrid_results,
+                expected_relevance_score=0.5
+            )
+
+            print(f"📊 Search Relevance Accuracy:")
+            print(f"   Semantic Search - Relevance: {semantic_relevance['relevance_score']:.3f}, Quality: {semantic_relevance['overall_quality']}")
+            print(f"   Keyword Search - Relevance: {keyword_relevance['relevance_score']:.3f}, Quality: {keyword_relevance['overall_quality']}")
+            print(f"   Hybrid Search - Relevance: {hybrid_relevance['relevance_score']:.3f}, Quality: {hybrid_relevance['overall_quality']}")
+
+            # Validate metadata accuracy
+            expected_metadata_fields = ['source_file', 'chunk_id', 'word_count']
+            metadata_accuracy = validate_metadata_accuracy(
+                results=hybrid_results,  # Use hybrid results as representative sample
+                expected_metadata_fields=expected_metadata_fields
+            )
+
+            print(f"📊 Metadata Accuracy:")
+            print(f"   Completeness: {metadata_accuracy['completeness_score']:.3f}")
+            print(f"   Field Accuracy: {metadata_accuracy['accuracy_score']:.3f}")
+            print(f"   Consistency: {metadata_accuracy['consistency_score']:.3f}")
+            print(f"   Overall Quality: {metadata_accuracy['overall_quality'].upper()}")
+
+            # STRICT ACCURACY REQUIREMENTS
+            assert semantic_relevance['relevance_score'] >= 0.4, f"Semantic search relevance too low: {semantic_relevance['relevance_score']:.3f}"
+            assert keyword_relevance['relevance_score'] >= 0.3, f"Keyword search relevance too low: {keyword_relevance['relevance_score']:.3f}"
+            assert hybrid_relevance['result_quality'] >= 0.8, f"Search result quality too low: {hybrid_relevance['result_quality']:.3f}"
+
+            assert metadata_accuracy['completeness_score'] >= 0.7, f"Metadata completeness too low: {metadata_accuracy['completeness_score']:.3f}"
+            assert metadata_accuracy['accuracy_score'] >= 0.8, f"Metadata accuracy too low: {metadata_accuracy['accuracy_score']:.3f}"
+
+            # SUCCESS CRITERIA: Must pass all accuracy thresholds
+            assert semantic_relevance['overall_quality'] in ['good', 'excellent'], \
+                   f"Semantic search accuracy failed: {semantic_relevance['overall_quality']}"
+            assert keyword_relevance['overall_quality'] in ['good', 'excellent'], \
+                   f"Keyword search accuracy failed: {keyword_relevance['overall_quality']}"
+            assert hybrid_relevance['overall_quality'] in ['good', 'excellent'], \
+                   f"Hybrid search accuracy failed: {hybrid_relevance['overall_quality']}"
+            assert metadata_accuracy['overall_quality'] in ['good', 'excellent'], \
+                   f"Metadata accuracy failed: {metadata_accuracy['overall_quality']}"
 
             duration = time.time() - start_time
             context.add_execution_time("test_search_functionality", duration)

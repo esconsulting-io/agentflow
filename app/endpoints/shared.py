@@ -56,6 +56,8 @@ class ToolInfo(BaseModel):
 
 class BaseAgentRequest(BaseModel):
     """Clean request model with file attachment support."""
+    
+    model_config = {"protected_namespaces": ()}
 
     message: str
     conversation_id: str  # Required for conversation tracking
@@ -183,6 +185,8 @@ class ToolRegistrationRequest(BaseModel):
 
 class ToolGenerationRequest(BaseModel):
     """Request model to generate tool function code via LLM."""
+    
+    model_config = {"protected_namespaces": ()}
 
     specification: str
     # Optional structured inputs definition from UI

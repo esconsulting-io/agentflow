@@ -8,6 +8,8 @@ that the fix ensures proper streaming termination.
 import asyncio
 import time
 
+import pytest
+
 from framework.agents.agent import Agent
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import RetrievalResult
@@ -18,6 +20,7 @@ logger = get_logger()
 class TestRetrievalStreamingFix:
     """Test cases for retrieval tool streaming behavior."""
 
+    @pytest.mark.asyncio
     async def test_retrieval_tool_streams_properly_direct_call(self):
         """Test that retrieval tool streaming completes properly with direct call."""
         # Import the retrieval tool directly
@@ -78,6 +81,7 @@ class TestRetrievalStreamingFix:
             f"✅ Direct retrieval tool streaming test passed - found {len(result.results)} results"
         )
 
+    @pytest.mark.asyncio
     async def test_retrieval_tool_error_handling(self):
         """Test that retrieval tool handles errors gracefully without hanging streams."""
         agent = Agent(name="TestAgent")
@@ -119,6 +123,7 @@ class TestRetrievalStreamingFix:
 
         logger.info("✅ Retrieval tool error handling test passed")
 
+    @pytest.mark.asyncio
     async def test_retrieval_tool_timeout_protection(self):
         """Test that retrieval tool timeout protection works."""
         agent = Agent(name="TestAgent")

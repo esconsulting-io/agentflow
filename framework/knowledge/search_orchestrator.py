@@ -7,8 +7,13 @@ smaller, focused components that each handle a specific responsibility.
 
 import asyncio
 import time
+from typing import TYPE_CHECKING
 
 from framework.knowledge.base import Document
+
+if TYPE_CHECKING:
+    from framework.knowledge.knowledge_base import KnowledgeBase
+    from framework.knowledge.search_models import SearchType
 from framework.knowledge.exceptions import SearchError, log_and_handle_error
 from framework.knowledge.search_models import (
     ProcessedQuery,
@@ -17,6 +22,7 @@ from framework.knowledge.search_models import (
     SearchResult,
 )
 from framework.logging.enhanced_logger import get_logger
+from framework.services import ServiceRegistry
 
 logger = get_logger()
 
@@ -377,27 +383,31 @@ class SearchExecutor:
         if "field_alphas" not in add and getattr(self.kb, "default_field_alphas", None):
             add["field_alphas"] = self.kb.default_field_alphas
 
-        return await self.kb.vector_db.search(
-            query_embedding=query_embedding,
-            top_k=top_k,
-            threshold=threshold,
-            query=query,
-            search_type=search_type.value,
-            context_window=(
-                request.neighboring_chunks_count
-                if request.enable_surrounding_chunks
-                else 0
+        import asyncio as _asyncio
+        return await _asyncio.wait_for(
+            self.kb.vector_db.search(
+                query_embedding=query_embedding,
+                top_k=top_k,
+                threshold=threshold,
+                query=query,
+                search_type=search_type.value,
+                context_window=(
+                    request.neighboring_chunks_count
+                    if request.enable_surrounding_chunks
+                    else 0
+                ),
+                metadata_filters=enhanced_filters,
+                filters_sql=filters_sql,
+                alpha=add.get("alpha"),
+                rrf_k=add.get("rrf_k"),
+                freshness_boost=add.get("freshness_boost"),
+                freshness_half_life_days=add.get("freshness_half_life_days"),
+                title_alpha=add.get("title_alpha"),
+                query_title_embedding=add.get("query_title_embedding"),
+                field_alphas=add.get("field_alphas"),
+                query_field_embeddings=add.get("query_field_embeddings"),
             ),
-            metadata_filters=enhanced_filters,
-            filters_sql=filters_sql,
-            alpha=add.get("alpha"),
-            rrf_k=add.get("rrf_k"),
-            freshness_boost=add.get("freshness_boost"),
-            freshness_half_life_days=add.get("freshness_half_life_days"),
-            title_alpha=add.get("title_alpha"),
-            query_title_embedding=add.get("query_title_embedding"),
-            field_alphas=add.get("field_alphas"),
-            query_field_embeddings=add.get("query_field_embeddings"),
+            timeout=30.0,  # Increased from 8.0 to allow for slower operations
         )
 
 

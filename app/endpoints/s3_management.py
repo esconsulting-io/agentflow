@@ -25,7 +25,7 @@ from framework.services import ServiceRegistry
 logger = get_logger()
 
 # Create router
-router = APIRouter(prefix="/s3", tags=["s3-management"])
+router = APIRouter(prefix="/api/s3", tags=["s3-management"])
 
 
 class S3FileInfo(BaseModel):

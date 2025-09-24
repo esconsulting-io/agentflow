@@ -13,7 +13,7 @@ from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/tracked-data-points", tags=["tracked-data-points"])
+router = APIRouter(prefix="/api/tracked-data-points", tags=["tracked-data-points"])
 
 
 # Response Models

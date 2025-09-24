@@ -88,6 +88,7 @@ class TestAgentToolManagement:
 
         # Fix: Create real Tool instance instead of Mock
         @tool(name="test_tool")
+        @pytest.mark.asyncio
         async def test_function():
             """A test tool."""
             return "test_result"
@@ -111,7 +112,8 @@ class TestAgentToolManagement:
         for i in range(3):
 
             @tool(name=f"test_tool_{i}")
-            async def test_function():
+            @pytest.mark.asyncio
+        async def test_function():
                 return f"result_{i}"
 
             tool_instance = create_unique_tool_copy(test_function)
@@ -195,6 +197,7 @@ class TestAgentEventSystem:
         agent.register_tool(tool_instance)
 
         # Test that tool execution generates events
+        @pytest.mark.asyncio
         async def test_event_streaming():
             events = []
             async for event in agent.call_tool("event_test_tool", {}):
@@ -213,6 +216,7 @@ class TestAgentEventSystem:
         agent = Agent(name="TestAgent")
 
         # Test basic agent run functionality (which should emit events)
+        @pytest.mark.asyncio
         async def test_execution():
             events = []
             try:

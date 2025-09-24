@@ -99,12 +99,35 @@ if parent_dir not in sys.path:
 # Import unified test utilities
 from pathlib import Path
 
-from framework.services import ServiceRegistry
-from tests.utils.unified_test_utils import (
-    TestAssertions,
-    TestDataBuilders,
-    TestServiceFactory,
-)
+# Lazy import to avoid loading framework during pytest collection
+def _get_service_registry():
+    try:
+        from framework.services import ServiceRegistry
+        return ServiceRegistry
+    except ImportError:
+        return None
+
+def _get_test_utils():
+    try:
+        from tests.utils.unified_test_utils import (
+            TestAssertions,
+            TestDataBuilders,
+            TestServiceFactory,
+        )
+        return TestAssertions, TestDataBuilders, TestServiceFactory
+    except ImportError:
+        return None, None, None
+
+# Only import if not causing issues
+try:
+    ServiceRegistry = _get_service_registry()
+    TestAssertions, TestDataBuilders, TestServiceFactory = _get_test_utils()
+except Exception:
+    # If imports fail, create dummy objects
+    ServiceRegistry = None
+    TestAssertions = None
+    TestDataBuilders = None
+    TestServiceFactory = None
 
 
 @pytest.fixture(scope="function", autouse=True)
@@ -118,7 +141,8 @@ def clean_test_environment():
     yield
 
     # Clean up after test
-    TestServiceFactory.cleanup_test_environment()
+    if TestServiceFactory is not None:
+        TestServiceFactory.cleanup_test_environment()
 
 
 @pytest.fixture(scope="function")
@@ -141,7 +165,7 @@ def mock_llm_service():
     This fixture creates and registers a mock LLM service that simulates
     realistic response patterns without requiring actual API calls.
     """
-    services = TestServiceFactory.setup_minimal_test_environment()
+    services = TestServiceFactory.setup_minimal_test_environment() if TestServiceFactory else None
     yield services["llm_service"]
     # Cleanup handled by autouse fixture
 
@@ -153,7 +177,7 @@ def full_test_environment():
 
     Use this for integration tests that need multiple services.
     """
-    services = TestServiceFactory.setup_clean_test_environment()
+    services = TestServiceFactory.setup_clean_test_environment() if TestServiceFactory else None
     yield services
     # Cleanup handled by autouse fixture
 
@@ -161,13 +185,13 @@ def full_test_environment():
 @pytest.fixture(scope="function")
 def test_data_builder():
     """Provides access to standardized test data builders."""
-    return TestDataBuilders
+    return TestDataBuilders if TestDataBuilders else None
 
 
 @pytest.fixture(scope="function")
 def test_assertions():
     """Provides access to standardized test assertions."""
-    return TestAssertions
+    return TestAssertions if TestAssertions else None
 
 
 @pytest.fixture(scope="function")
@@ -177,9 +201,12 @@ def mock_agent():
 
     Use this for tests that need a basic agent setup.
     """
-    agent = TestServiceFactory.create_test_agent(
-        name="TestAgent", enable_planning=False, enable_reasoning=False
-    )
+    if TestServiceFactory:
+        agent = TestServiceFactory.create_test_agent(
+            name="TestAgent", enable_planning=False, enable_reasoning=False
+        )
+    else:
+        agent = None
     yield agent
     # Cleanup handled by autouse fixture
 
@@ -371,7 +398,8 @@ def pytest_runtest_setup(item):
 def pytest_runtest_teardown(item, nextitem):
     """Teardown for each test run."""
     # Ensure complete cleanup between tests
-    TestServiceFactory.cleanup_test_environment()
+    if TestServiceFactory is not None:
+        TestServiceFactory.cleanup_test_environment()
 
 
 # Test session management

@@ -13,6 +13,8 @@ import asyncio
 import os
 import sys
 
+import pytest
+
 # Add the project root to the Python path
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -20,6 +22,7 @@ from tools.internal.plan_update import update_plan
 from tools.internal.planning import _plan_store, planning
 
 
+@pytest.mark.asyncio
 async def test_plan_workflow():
     """Test the complete plan creation and update workflow."""
     print("🧪 Testing Plan Management Workflow")

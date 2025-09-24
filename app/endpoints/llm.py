@@ -20,7 +20,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.services import ServiceRegistry
 from framework.utils.sse import create_sse_response
 
-router = APIRouter(prefix="/llm", tags=["llm"])
+router = APIRouter(prefix="/api/llm", tags=["llm"])
 logger = get_logger()
 
 

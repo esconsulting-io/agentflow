@@ -11,6 +11,8 @@ This module implements the integration testing standards defined in:
 """
 
 import asyncio
+import re
+from typing import Dict, Any, List
 
 import pytest
 
@@ -23,6 +25,353 @@ from framework.knowledge.chunking import (
 # Framework imports
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.metadata_extractor import metadata_extractor
+
+
+def validate_chunking_quality(chunks: List, original_content: str,
+                            expected_chunk_count: int = None) -> Dict[str, Any]:
+    """
+    Validate chunking quality and coherence.
+
+    Args:
+        chunks: List of chunk objects with content and metadata
+        original_content: Original document content
+        expected_chunk_count: Expected number of chunks (optional)
+
+    Returns:
+        Dict with chunking quality metrics
+    """
+    issues = []
+    content_coverage = 0.0
+    chunk_coherence = 0.0
+    metadata_completeness = 0.0
+
+    if not chunks:
+        return {
+            'overall_quality': 'fail',
+            'issues': ['No chunks generated'],
+            'content_coverage': 0.0,
+            'chunk_coherence': 0.0,
+            'metadata_completeness': 0.0
+        }
+
+    # Check content coverage (how much of original content is preserved)
+    total_chunk_content = ' '.join(chunk.content for chunk in chunks)
+    original_words = set(original_content.lower().split())
+    chunk_words = set(total_chunk_content.lower().split())
+
+    if original_words:
+        coverage = len(chunk_words.intersection(original_words)) / len(original_words)
+        content_coverage = coverage
+
+        if coverage < 0.8:
+            issues.append(f"Only {coverage:.2f} of original content preserved in chunks")
+
+    # Check chunk count expectations
+    if expected_chunk_count and abs(len(chunks) - expected_chunk_count) > 2:
+        issues.append(f"Expected ~{expected_chunk_count} chunks, got {len(chunks)}")
+
+    # Validate chunk coherence and structure
+    coherence_issues = 0
+    for i, chunk in enumerate(chunks):
+        content = chunk.content.strip()
+
+        # Check for empty or very short chunks
+        if len(content) < 10:
+            coherence_issues += 1
+            issues.append(f"Chunk {i} is too short ({len(content)} chars)")
+
+        # Check for incomplete sentences (chunks shouldn't break mid-sentence)
+        if content and not (content.endswith('.') or content.endswith('?') or content.endswith('!')):
+            # Allow if it's the last chunk or contains complete sentences
+            if i < len(chunks) - 1:  # Not the last chunk
+                sentences = re.split(r'[.!?]+', content)
+                if len([s.strip() for s in sentences if s.strip()]) < 1:
+                    coherence_issues += 1
+                    issues.append(f"Chunk {i} appears to break mid-sentence")
+
+        # Check for reasonable chunk length (not too long)
+        if len(content) > 2000:
+            coherence_issues += 1
+            issues.append(f"Chunk {i} is too long ({len(content)} chars)")
+
+    chunk_coherence = 1.0 - (coherence_issues / max(1, len(chunks)))
+
+    # Check metadata completeness
+    metadata_issues = 0
+    required_metadata_fields = ['chunk_id', 'source_file']
+
+    for i, chunk in enumerate(chunks):
+        if hasattr(chunk, 'metadata'):
+            metadata = chunk.metadata or {}
+            missing_fields = [field for field in required_metadata_fields if field not in metadata]
+            if missing_fields:
+                metadata_issues += 1
+                issues.append(f"Chunk {i} missing metadata fields: {missing_fields}")
+
+            # Check for reasonable metadata values
+            if 'chunk_id' in metadata and not isinstance(metadata['chunk_id'], (str, int)):
+                metadata_issues += 1
+                issues.append(f"Chunk {i} has invalid chunk_id type")
+        else:
+            metadata_issues += 1
+            issues.append(f"Chunk {i} has no metadata attribute")
+
+    metadata_completeness = 1.0 - (metadata_issues / max(1, len(chunks)))
+
+    # Overall assessment
+    overall_score = (content_coverage + chunk_coherence + metadata_completeness) / 3
+
+    if overall_score >= 0.8 and len(issues) == 0:
+        overall_quality = 'excellent'
+    elif overall_score >= 0.6 and len(issues) <= 2:
+        overall_quality = 'good'
+    elif overall_score >= 0.4:
+        overall_quality = 'acceptable'
+    else:
+        overall_quality = 'fail'
+
+    return {
+        'content_coverage': round(content_coverage, 3),
+        'chunk_coherence': round(chunk_coherence, 3),
+        'metadata_completeness': round(metadata_completeness, 3),
+        'overall_accuracy': round(overall_score, 3),
+        'overall_quality': overall_quality,
+        'issues': issues,
+        'chunks_generated': len(chunks)
+    }
+
+
+def validate_search_result_accuracy(query: str, results: List, original_chunks: List,
+                                  expected_relevance: float = 0.5) -> Dict[str, Any]:
+    """
+    Validate search result accuracy and relevance.
+
+    Args:
+        query: Search query
+        results: Search result chunks
+        original_chunks: All available chunks for comparison
+        expected_relevance: Minimum expected relevance score
+
+    Returns:
+        Dict with search accuracy metrics
+    """
+    issues = []
+    result_relevance = 0.0
+    result_completeness = 0.0
+    ranking_quality = 0.0
+
+    if not original_chunks:
+        return {
+            'overall_quality': 'fail',
+            'issues': ['No original chunks to search against'],
+            'result_relevance': 0.0,
+            'result_completeness': 0.0,
+            'ranking_quality': 0.0
+        }
+
+    query_lower = query.lower()
+    query_terms = set(query_lower.split())
+
+    # Calculate relevance of returned results
+    if results:
+        relevant_results = 0
+        total_result_content = 0
+
+        for result in results:
+            content = result.content.lower() if hasattr(result, 'content') else str(result).lower()
+            content_terms = set(content.split())
+            overlap = len(query_terms.intersection(content_terms))
+
+            total_result_content += len(content.split())
+
+            # Consider result relevant if it shares terms with query
+            if overlap > 0:
+                relevant_results += 1
+
+        result_relevance = relevant_results / len(results)
+
+        if result_relevance < expected_relevance:
+            issues.append(f"Only {result_relevance:.2f} of results are relevant to query '{query}'")
+
+    # Check result completeness (should find relevant content if it exists)
+    relevant_chunks_in_corpus = sum(1 for chunk in original_chunks
+                                   if query_lower in (chunk.content.lower() if hasattr(chunk, 'content')
+                                                    else str(chunk).lower()))
+
+    if relevant_chunks_in_corpus > 0 and not results:
+        issues.append("Query should have found results but returned none")
+        result_completeness = 0.0
+    elif relevant_chunks_in_corpus > 0:
+        # At least some relevant chunks should be found
+        found_relevant = sum(1 for result in results
+                           if query_lower in (result.content.lower() if hasattr(result, 'content')
+                                            else str(result).lower()))
+        result_completeness = min(1.0, found_relevant / relevant_chunks_in_corpus)
+    else:
+        result_completeness = 1.0  # No relevant content to find
+
+    # Check ranking quality (more relevant results should come first)
+    if len(results) > 1:
+        ranking_score = 0
+        for i, result in enumerate(results):
+            content = result.content.lower() if hasattr(result, 'content') else str(result).lower()
+            relevance_score = len(query_terms.intersection(set(content.split()))) / len(query_terms)
+
+            # Higher relevance should generally come first (with some tolerance)
+            if i < len(results) - 1:
+                next_result = results[i + 1]
+                next_content = next_result.content.lower() if hasattr(next_result, 'content') else str(next_result).lower()
+                next_relevance = len(query_terms.intersection(set(next_content.split()))) / len(query_terms)
+
+                if relevance_score >= next_relevance:  # Allow equal relevance
+                    ranking_score += 1
+
+        ranking_quality = ranking_score / (len(results) - 1) if len(results) > 1 else 1.0
+
+    # Overall assessment
+    overall_score = (result_relevance + result_completeness + ranking_quality) / 3
+
+    if overall_score >= 0.8 and len(issues) == 0:
+        overall_quality = 'excellent'
+    elif overall_score >= 0.6 and len(issues) <= 1:
+        overall_quality = 'good'
+    elif overall_score >= 0.4:
+        overall_quality = 'acceptable'
+    else:
+        overall_quality = 'fail'
+
+    return {
+        'result_relevance': round(result_relevance, 3),
+        'result_completeness': round(result_completeness, 3),
+        'ranking_quality': round(ranking_quality, 3),
+        'overall_accuracy': round(overall_score, 3),
+        'overall_quality': overall_quality,
+        'issues': issues,
+        'query': query,
+        'results_returned': len(results),
+        'relevant_chunks_available': relevant_chunks_in_corpus
+    }
+
+
+def validate_metadata_extraction_accuracy(metadata: Dict, content: str,
+                                        expected_fields: List[str]) -> Dict[str, Any]:
+    """
+    Validate metadata extraction accuracy and completeness.
+
+    Args:
+        metadata: Extracted metadata
+        content: Original content
+        expected_fields: Fields that should be extracted
+
+    Returns:
+        Dict with metadata extraction accuracy metrics
+    """
+    issues = []
+    field_completeness = 0.0
+    field_accuracy = 0.0
+    content_relevance = 0.0
+
+    if not metadata:
+        return {
+            'overall_quality': 'fail',
+            'issues': ['No metadata extracted'],
+            'field_completeness': 0.0,
+            'field_accuracy': 0.0,
+            'content_relevance': 0.0
+        }
+
+    # Check field completeness
+    found_fields = [field for field in expected_fields if field in metadata]
+    field_completeness = len(found_fields) / len(expected_fields) if expected_fields else 1.0
+
+    if field_completeness < 0.7:
+        missing = [field for field in expected_fields if field not in metadata]
+        issues.append(f"Missing expected metadata fields: {missing}")
+
+    # Validate specific field accuracies
+    accuracy_issues = 0
+
+    # Check headers extraction
+    if 'headers' in metadata:
+        headers = metadata['headers']
+        if isinstance(headers, list):
+            # Count actual headers in content
+            actual_headers = re.findall(r'^#{1,6}\s+(.+)$', content, re.MULTILINE)
+            actual_headers = [h.strip() for h in actual_headers if h.strip()]
+
+            if len(headers) != len(actual_headers):
+                accuracy_issues += 1
+                issues.append(f"Header count mismatch: extracted {len(headers)}, found {len(actual_headers)}")
+
+            # Check header content accuracy
+            content_headers = set(h.lower() for h in actual_headers)
+            extracted_headers = set(h.lower() for h in headers if isinstance(h, str))
+
+            overlap = len(content_headers.intersection(extracted_headers))
+            if overlap < len(content_headers) * 0.8:  # Should extract at least 80% of headers
+                accuracy_issues += 1
+                issues.append(f"Header extraction accuracy low: {overlap}/{len(content_headers)} correct")
+
+    # Check word count accuracy
+    if 'word_count' in metadata:
+        actual_words = len(content.split())
+        extracted_words = metadata['word_count']
+
+        if abs(actual_words - extracted_words) > max(5, actual_words * 0.1):  # Allow 10% variance or 5 words
+            accuracy_issues += 1
+            issues.append(f"Word count inaccurate: extracted {extracted_words}, actual {actual_words}")
+
+    # Check content length accuracy
+    if 'content_length' in metadata:
+        actual_length = len(content)
+        extracted_length = metadata['content_length']
+
+        if abs(actual_length - extracted_length) > 10:  # Allow small variance for formatting
+            accuracy_issues += 1
+            issues.append(f"Content length inaccurate: extracted {extracted_length}, actual {actual_length}")
+
+    field_accuracy = 1.0 - (accuracy_issues / max(1, len(expected_fields)))
+
+    # Check content relevance (metadata should relate to actual content)
+    content_relevance_issues = 0
+
+    if 'summary' in metadata:
+        summary = metadata['summary'].lower() if isinstance(metadata['summary'], str) else str(metadata['summary']).lower()
+        content_lower = content.lower()
+
+        # Summary should contain key terms from content
+        content_words = set(content_lower.split()[:50])  # First 50 words
+        summary_words = set(summary.split())
+
+        overlap = len(content_words.intersection(summary_words))
+        if overlap < max(3, len(content_words) * 0.1):  # At least 3 words or 10% overlap
+            content_relevance_issues += 1
+            issues.append("Summary doesn't reflect document content well")
+
+    content_relevance = 1.0 - (content_relevance_issues / max(1, len([k for k in metadata.keys() if k in ['summary', 'description', 'title']])))
+
+    # Overall assessment
+    overall_score = (field_completeness + field_accuracy + content_relevance) / 3
+
+    if overall_score >= 0.8 and len(issues) == 0:
+        overall_quality = 'excellent'
+    elif overall_score >= 0.6 and len(issues) <= 2:
+        overall_quality = 'good'
+    elif overall_score >= 0.4:
+        overall_quality = 'acceptable'
+    else:
+        overall_quality = 'fail'
+
+    return {
+        'field_completeness': round(field_completeness, 3),
+        'field_accuracy': round(field_accuracy, 3),
+        'content_relevance': round(content_relevance, 3),
+        'overall_accuracy': round(overall_score, 3),
+        'overall_quality': overall_quality,
+        'issues': issues,
+        'fields_found': len(found_fields),
+        'fields_expected': len(expected_fields)
+    }
 
 
 class TestData:
@@ -253,6 +602,54 @@ class TestDataFlowIntegration(IntegrationTestBase):
         # Verify metadata preservation in results
         for chunk in matching_chunks:
             self.assert_basic_chunk_metadata(chunk)
+
+        # COMPREHENSIVE ACCURACY VALIDATION
+        # Validate chunking quality
+        chunking_accuracy = validate_chunking_quality(
+            chunks=chunks,
+            original_content=content,
+            expected_chunk_count=None  # Let it be determined by content and config
+        )
+
+        print(f"📊 Chunking Quality:")
+        print(f"   Content Coverage: {chunking_accuracy['content_coverage']:.3f}")
+        print(f"   Chunk Coherence: {chunking_accuracy['chunk_coherence']:.3f}")
+        print(f"   Metadata Completeness: {chunking_accuracy['metadata_completeness']:.3f}")
+        print(f"   Overall Quality: {chunking_accuracy['overall_quality'].upper()}")
+
+        if chunking_accuracy['issues']:
+            print(f"   Issues: {', '.join(chunking_accuracy['issues'])}")
+
+        # Validate search result accuracy
+        search_accuracy = validate_search_result_accuracy(
+            query=query,
+            results=matching_chunks,
+            original_chunks=chunks,
+            expected_relevance=0.8  # Query "introduction" should be highly relevant
+        )
+
+        print(f"📊 Search Result Accuracy:")
+        print(f"   Result Relevance: {search_accuracy['result_relevance']:.3f}")
+        print(f"   Result Completeness: {search_accuracy['result_completeness']:.3f}")
+        print(f"   Ranking Quality: {search_accuracy['ranking_quality']:.3f}")
+        print(f"   Overall Quality: {search_accuracy['overall_quality'].upper()}")
+
+        if search_accuracy['issues']:
+            print(f"   Issues: {', '.join(search_accuracy['issues'])}")
+
+        # STRICT ACCURACY REQUIREMENTS
+        assert chunking_accuracy['content_coverage'] >= 0.8, f"Content coverage too low: {chunking_accuracy['content_coverage']:.3f}"
+        assert chunking_accuracy['chunk_coherence'] >= 0.7, f"Chunk coherence too low: {chunking_accuracy['chunk_coherence']:.3f}"
+        assert chunking_accuracy['metadata_completeness'] >= 0.9, f"Metadata completeness too low: {chunking_accuracy['metadata_completeness']:.3f}"
+
+        assert search_accuracy['result_relevance'] >= 0.8, f"Search relevance too low: {search_accuracy['result_relevance']:.3f}"
+        assert search_accuracy['result_completeness'] >= 0.7, f"Search completeness too low: {search_accuracy['result_completeness']:.3f}"
+
+        # SUCCESS CRITERIA: Must pass all accuracy thresholds
+        assert chunking_accuracy['overall_quality'] in ['good', 'excellent'], \
+               f"Chunking accuracy failed: {chunking_accuracy['overall_quality']}"
+        assert search_accuracy['overall_quality'] in ['good', 'excellent'], \
+               f"Search accuracy failed: {search_accuracy['overall_quality']}"
 
 
 class TestComponentContracts(IntegrationTestBase):

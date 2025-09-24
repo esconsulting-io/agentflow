@@ -16,6 +16,7 @@ from framework.knowledge.base import Document
 # LLMService imported lazily to avoid circular imports
 from framework.logging.enhanced_logger import get_logger
 from framework.services.service_registry import ServiceRegistry
+from framework.llm.llm_service import LLMService
 
 logger = get_logger()
 
@@ -78,13 +79,13 @@ Please give a short succinct context to situate this chunk within the overall do
         """Get LLM service, creating if needed."""
         if self._llm_service is None:
             try:
-                from framework.llm.llm_service import LLMService  # Lazy import to avoid circular dependency
-                self._llm_service = ServiceRegistry.get("llm_service", LLMService)
-            except ValueError:
-                logger.error("LLM service not available for contextual processing")
+                # Use same ServiceRegistry access pattern as working features
+                self._llm_service = ServiceRegistry.get("llm_service")
+            except ValueError as e:
+                logger.error(f"LLM service not available for contextual processing: {e}")
                 raise RuntimeError(
                     "LLM service not available for contextual processing"
-                )
+                ) from e
         return self._llm_service
 
     async def process_document(

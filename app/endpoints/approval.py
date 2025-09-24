@@ -23,7 +23,7 @@ from framework.services.approval_manager import get_approval_manager
 logger = get_logger()
 
 # Create router
-router = APIRouter(prefix="/api/v1/approvals", tags=["approvals"])
+router = APIRouter(prefix="/api/approvals", tags=["approvals"])
 
 
 # === Request/Response Models ===

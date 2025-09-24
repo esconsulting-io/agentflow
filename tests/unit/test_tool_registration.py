@@ -68,6 +68,7 @@ class TestToolDecorator:
 
         tool_instance = executable_function.get()
 
+        @pytest.mark.asyncio
         async def test_run():
             events = []
             async for event in tool_instance.run(input='{"value": 5}', stream=True):
@@ -228,6 +229,7 @@ class TestAgentToolRegistration:
         agent.register_tool(tool_instance)
 
         # Test tool execution through agent
+        @pytest.mark.asyncio
         async def test_agent_execution():
             events = []
             async for event in agent.call_tool(
@@ -367,6 +369,7 @@ class TestToolIntegration:
         agent.register_tool(tool_instance)
 
         # Test different operations
+        @pytest.mark.asyncio
         async def test_double():
             events = []
             async for event in agent.call_tool(
@@ -375,6 +378,7 @@ class TestToolIntegration:
                 events.append(event)
             return events
 
+        @pytest.mark.asyncio
         async def test_square():
             events = []
             async for event in agent.call_tool(
@@ -404,6 +408,7 @@ class TestToolIntegration:
         agent.register_tool(tool_instance)
 
         # Test successful execution
+        @pytest.mark.asyncio
         async def test_success():
             events = []
             async for event in agent.call_tool(
@@ -413,6 +418,7 @@ class TestToolIntegration:
             return events
 
         # Test error handling
+        @pytest.mark.asyncio
         async def test_error():
             events = []
             try:
@@ -449,6 +455,7 @@ class TestToolIntegration:
         agent.register_tool(tool_instance)
 
         # Test with valid parameters
+        @pytest.mark.asyncio
         async def test_valid():
             events = []
             async for event in agent.call_tool(
@@ -459,6 +466,7 @@ class TestToolIntegration:
             return events
 
         # Test with missing required parameter
+        @pytest.mark.asyncio
         async def test_missing():
             events = []
             try:

@@ -775,6 +775,62 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
         where_sql = compile_node(filters)
         return where_sql, params
 
+    async def get_stats(self) -> dict[str, Any]:
+        """
+        Get database statistics.
+
+        Returns:
+            Dictionary with database statistics
+        """
+        try:
+            await self._ensure_pool()
+            async with self._pool.acquire() as conn:
+                # Get document count for this KB
+                doc_count = await conn.fetchval(
+                    f"SELECT COUNT(*) FROM {self.table_name} WHERE kb_id = $1", 
+                    self.kb_id
+                )
+                
+                # Get table info
+                table_info = await conn.fetchrow(
+                    """
+                    SELECT 
+                        schemaname, 
+                        tablename,
+                        pg_size_pretty(pg_total_relation_size(schemaname||'.'||tablename)) as size
+                    FROM pg_tables 
+                    WHERE tablename = $1
+                    """, 
+                    self.table_name
+                )
+                
+                pgvector_stats = {
+                    "total_documents": doc_count,
+                    "kb_id": self.kb_id,
+                    "table_name": self.table_name,
+                    "embedding_dimension": self.embedding_dim,
+                    "additional_vector_fields": self.additional_vector_fields,
+                }
+                
+                if table_info:
+                    pgvector_stats.update({
+                        "table_size": table_info["size"],
+                        "schema": table_info["schemaname"],
+                    })
+                
+        except Exception as e:
+            logger.warning(f"Failed to get PGVector stats: {e}")
+            pgvector_stats = {
+                "total_documents": 0,
+                "kb_id": self.kb_id,
+                "table_name": self.table_name,
+                "error": str(e),
+            }
+
+        bm25_stats = self.get_bm25_stats()
+        
+        return {"database_type": "PGVector", **pgvector_stats, **bm25_stats}
+
     async def close(self) -> None:
         """
         Clean up database connection pool and unregister from resource manager.

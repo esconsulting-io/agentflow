@@ -31,9 +31,7 @@ async def search_knowledge_bases(
     kb_filter: list[str] | None = None,  # Optional list of KB IDs to search
     agent_name: str | None = None,
     # New options
-    dynamic_threshold_percentile: (
-        float | None
-    ) = None,  # 0-100; when set, derive threshold per query
+    dynamic_threshold_percentile: float | None = None,  # 0-100; when set, derive threshold per query
     mmr_lambda: float = 0.5,  # Diversification strength for MMR
     # passthroughs accepted by vector backends/endpoints
     filters_sql: str | None = None,
@@ -76,6 +74,41 @@ async def search_knowledge_bases(
     start_time = time.time()
 
     try:
+        # Ensure we only return JSON-serializable structures
+        def _to_jsonable(value):
+            try:
+                # Primitives and None are fine
+                if value is None or isinstance(value, (str, int, float, bool)):
+                    return value
+                # Dict-like
+                if isinstance(value, dict):
+                    return {str(_to_jsonable(k)): _to_jsonable(v) for k, v in value.items()}
+                # Sequences and sets
+                if isinstance(value, (list, tuple, set)):
+                    return [_to_jsonable(v) for v in value]
+                # Pydantic models
+                if hasattr(value, "model_dump"):
+                    return _to_jsonable(value.model_dump())
+                if hasattr(value, "dict"):
+                    try:
+                        return _to_jsonable(value.dict())
+                    except Exception:
+                        pass
+                # Numpy scalars/arrays (optional)
+                try:
+                    import numpy as _np  # type: ignore
+
+                    if isinstance(value, (_np.floating, _np.integer)):
+                        return value.item()
+                    if isinstance(value, _np.ndarray):
+                        return value.tolist()
+                except Exception:
+                    pass
+                # Fallback to string
+                return str(value)
+            except Exception:
+                return None
+
         # Get all available knowledge bases
         all_kbs = KnowledgeBase.list()
 
@@ -139,35 +172,58 @@ async def search_knowledge_bases(
         per_kb_timings: list[dict[str, Any]] = []
 
         # Concurrency: search all KBs in parallel with per-KB timeouts
-        KB_SEARCH_TIMEOUT_SEC = 20
+        # Increased timeout to allow for embedder initialization (model download can take 5+ minutes)
+        KB_SEARCH_TIMEOUT_SEC = 120
 
         async def search_single_kb(kb) -> tuple[str, list, float]:
             try:
                 _t0 = time.time()
-                coro = kb.search(
-                    query=query,
-                    top_k=top_k,  # gather ample results; final fusion/MMR will trim
-                    search_type=search_type,
-                    similarity_threshold=similarity_threshold,
-                    enable_query_rewrite=enable_query_rewrite,
-                    enable_query_expansion=enable_query_expansion,
-                    enable_hyde=enable_hyde,
-                    enable_surrounding_chunks=enable_surrounding_chunks,
-                    neighboring_chunks_count=neighboring_chunks_count,
-                    metadata_filters=metadata_filters,
-                    # passthrough tuning knobs
-                    filters_sql=filters_sql,
-                    alpha=alpha,
-                    rrf_k=rrf_k,
-                    freshness_boost=freshness_boost,
-                    freshness_half_life_days=freshness_half_life_days,
-                    title_alpha=title_alpha,
-                    query_title_embedding=query_title_embedding,
-                    field_alphas=field_alphas,
-                    query_field_embeddings=query_field_embeddings,
-                    rerank=rerank,
-                    reranker_model=reranker_model,
-                )
+                # Start with basic parameters and gradually add advanced ones
+                search_kwargs = {
+                    "query": query,
+                    "top_k": top_k,
+                    "search_type": search_type,
+                }
+
+                # Add optional parameters if they are not None
+                if similarity_threshold is not None:
+                    search_kwargs["similarity_threshold"] = similarity_threshold
+                if enable_query_rewrite:
+                    search_kwargs["enable_query_rewrite"] = enable_query_rewrite
+                if enable_query_expansion:
+                    search_kwargs["enable_query_expansion"] = enable_query_expansion
+                if enable_hyde:
+                    search_kwargs["enable_hyde"] = enable_hyde
+                if enable_surrounding_chunks:
+                    search_kwargs["enable_surrounding_chunks"] = enable_surrounding_chunks
+                if neighboring_chunks_count:
+                    search_kwargs["neighboring_chunks_count"] = neighboring_chunks_count
+                if metadata_filters:
+                    search_kwargs["metadata_filters"] = metadata_filters
+                if filters_sql:
+                    search_kwargs["filters_sql"] = filters_sql
+                if alpha is not None:
+                    search_kwargs["alpha"] = alpha
+                if rrf_k is not None:
+                    search_kwargs["rrf_k"] = rrf_k
+                if freshness_boost is not None:
+                    search_kwargs["freshness_boost"] = freshness_boost
+                if freshness_half_life_days is not None:
+                    search_kwargs["freshness_half_life_days"] = freshness_half_life_days
+                if title_alpha is not None:
+                    search_kwargs["title_alpha"] = title_alpha
+                if query_title_embedding is not None:
+                    search_kwargs["query_title_embedding"] = query_title_embedding
+                if field_alphas:
+                    search_kwargs["field_alphas"] = field_alphas
+                if query_field_embeddings:
+                    search_kwargs["query_field_embeddings"] = query_field_embeddings
+                if rerank is not None:
+                    search_kwargs["rerank"] = rerank
+                if reranker_model:
+                    search_kwargs["reranker_model"] = reranker_model
+
+                coro = kb.search(**search_kwargs)
                 results = await asyncio.wait_for(coro, timeout=KB_SEARCH_TIMEOUT_SEC)
                 duration_ms = round((time.time() - _t0) * 1000, 2)
                 return kb.name, results, duration_ms
@@ -190,7 +246,7 @@ async def search_knowledge_bases(
                     {
                         "kb": getattr(kb, "id", getattr(kb, "name", "unknown")),
                         "error": type(e).__name__,
-                        "message": str(e)[:500],
+                        "message": str(e)[:500],  # Truncate to avoid including complex objects
                     }
                 )
                 logger.warning(
@@ -198,7 +254,10 @@ async def search_knowledge_bases(
                 )
                 return kb.name, [], duration_ms
 
-        per_kb = await asyncio.gather(*[search_single_kb(kb) for kb in available_kbs])
+        # Sequential execution
+        per_kb: list[tuple[str, list, float]] = []
+        for kb in available_kbs:
+            per_kb.append(await search_single_kb(kb))
 
         # Cross-KB RRF fusion across per-KB ranked lists
         def rrf_fuse(
@@ -458,7 +517,11 @@ async def search_knowledge_bases(
         # Prepare results in KnowledgeBaseSearchResponse format
         formatted_results = []
         for i, doc in enumerate(final_documents):
-            metadata = getattr(doc, "metadata", {}) or {}
+            raw_metadata = getattr(doc, "metadata", {}) or {}
+            # Sanitize metadata to ensure JSON-safe content
+            metadata = _to_jsonable(raw_metadata)
+            if not isinstance(metadata, dict):
+                metadata = {}
             # Normalize metadata keys
             if "source" in metadata and "search_source" not in metadata:
                 metadata = {**metadata, "search_source": metadata.get("source")}
@@ -476,7 +539,7 @@ async def search_knowledge_bases(
             word_count = len(content.split())
             char_count = len(content)
             chunk_index = metadata.get("chunk_number", metadata.get("chunk_index", i))
-            chunk = {
+            chunk_data = {
                 "id": getattr(doc, "id", f"doc_{i}"),
                 "content": content,
                 "metadata": metadata,
@@ -485,7 +548,8 @@ async def search_knowledge_bases(
                 "char_count": char_count,
                 "word_count": word_count,
             }
-            formatted_results.append({"chunk": chunk, "score": float(score)})
+
+            formatted_results.append({"chunk": chunk_data, "score": float(score)})
 
         # Sort by score desc
         formatted_results.sort(key=lambda x: x["score"], reverse=True)
@@ -723,7 +787,7 @@ async def retrieval(
         logger.info(f"[Retrieval] Calling search_knowledge_bases with query='{query}'")
 
         # Use structured timeout management for retrieval operations
-        from framework.knowledge.utils.timeout_utils import (
+        from framework.knowledge.internals.timeout_utils import (
             TimeoutCategory,
             timeout_manager,
         )
@@ -771,7 +835,7 @@ async def retrieval(
     except asyncio.TimeoutError:
         execution_time = time.time() - start_time
         # Get the timeout value from the manager
-        from framework.knowledge.utils.timeout_utils import (
+        from framework.knowledge.internals.timeout_utils import (
             TimeoutCategory,
             timeout_manager,
         )

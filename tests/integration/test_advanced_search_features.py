@@ -7,13 +7,373 @@ search within results, saved searches, and enhanced result display.
 """
 
 import json
-from typing import Any
+from typing import Any, Dict, List
 
 import pytest
 
 
 class TestAdvancedSearchFeatures:
     """Test advanced search features and UI components."""
+
+    def validate_facet_generation_accuracy(self, search_results: List[Dict],
+                                         facet_configs: List[Dict],
+                                         generated_facets: Dict) -> Dict[str, Any]:
+        """
+        Validate that facet generation is accurate and comprehensive.
+
+        Args:
+            search_results: Original search results
+            facet_configs: Facet configuration definitions
+            generated_facets: Generated facet data
+
+        Returns:
+            Dict with facet generation accuracy metrics
+        """
+        issues = []
+        facet_accuracy = 0.0
+        coverage_score = 0.0
+        correctness_score = 0.0
+
+        total_facets = len(facet_configs)
+        generated_count = len(generated_facets)
+
+        # Check facet coverage (all configured facets generated)
+        coverage_score = generated_count / total_facets if total_facets > 0 else 1.0
+        if coverage_score < 1.0:
+            issues.append(f"Missing {total_facets - generated_count} configured facets")
+
+        # Validate each generated facet
+        correct_facets = 0
+        for config in facet_configs:
+            facet_key = config['key']
+            if facet_key not in generated_facets:
+                issues.append(f"Missing facet: {facet_key}")
+                continue
+
+            facet = generated_facets[facet_key]
+            config_type = config.get('type', 'unknown')
+            facet_type = facet.get('type', 'unknown')
+
+            # Validate facet type matches configuration
+            if config_type != facet_type:
+                issues.append(f"Facet {facet_key} type mismatch: config={config_type}, generated={facet_type}")
+                continue
+
+            # Validate facet content based on type
+            if config_type == 'multiselect':
+                options = facet.get('options', [])
+                if not options:
+                    issues.append(f"Multiselect facet {facet_key} has no options")
+                    continue
+
+                # Validate options are derived from actual data
+                actual_values = set()
+                for result in search_results:
+                    value = self._extract_nested_value(result, facet_key)
+                    if value is not None:
+                        actual_values.add(str(value))
+
+                generated_values = set(str(opt.get('value', '')) for opt in options)
+                if not generated_values.issubset(actual_values):
+                    issues.append(f"Facet {facet_key} contains values not in search results")
+                    continue
+
+            elif config_type == 'boolean':
+                # Boolean facets should have true/false options
+                options = facet.get('options', [])
+                if len(options) != 2:
+                    issues.append(f"Boolean facet {facet_key} should have 2 options, got {len(options)}")
+                    continue
+
+                option_values = [opt.get('value') for opt in options]
+                if not ({True, False} <= set(option_values)):
+                    issues.append(f"Boolean facet {facet_key} missing true/false options")
+                    continue
+
+            elif config_type == 'range':
+                range_data = facet.get('range', {})
+                if 'min' not in range_data or 'max' not in range_data:
+                    issues.append(f"Range facet {facet_key} missing min/max")
+                    continue
+
+                # Validate range covers actual data
+                actual_values = []
+                for result in search_results:
+                    value = self._extract_nested_value(result, facet_key)
+                    if isinstance(value, (int, float)):
+                        actual_values.append(value)
+
+                if actual_values:
+                    actual_min, actual_max = min(actual_values), max(actual_values)
+                    facet_min, facet_max = range_data['min'], range_data['max']
+
+                    if facet_min > actual_min or facet_max < actual_max:
+                        issues.append(f"Range facet {facet_key} doesn't cover actual data range")
+                        continue
+
+            correct_facets += 1
+
+        # Calculate correctness score
+        correctness_score = correct_facets / total_facets if total_facets > 0 else 1.0
+
+        # Overall accuracy combines coverage and correctness
+        facet_accuracy = (coverage_score + correctness_score) / 2
+
+        if facet_accuracy >= 0.9 and len(issues) == 0:
+            overall_quality = 'excellent'
+        elif facet_accuracy >= 0.7 and len(issues) <= 2:
+            overall_quality = 'good'
+        elif facet_accuracy >= 0.5:
+            overall_quality = 'acceptable'
+        else:
+            overall_quality = 'fail'
+
+        return {
+            'facet_accuracy': round(facet_accuracy, 3),
+            'coverage_score': round(coverage_score, 3),
+            'correctness_score': round(correctness_score, 3),
+            'total_configured_facets': total_facets,
+            'generated_facets': generated_count,
+            'correct_facets': correct_facets,
+            'overall_quality': overall_quality,
+            'issues': issues
+        }
+
+    def validate_faceted_filtering_accuracy(self, original_results: List[Dict],
+                                          filtered_results: List[Dict],
+                                          filter_criteria: Dict) -> Dict[str, Any]:
+        """
+        Validate that faceted filtering improves result relevance.
+
+        Args:
+            original_results: Results before filtering
+            filtered_results: Results after filtering
+            filter_criteria: Applied filter criteria
+
+        Returns:
+            Dict with filtering accuracy metrics
+        """
+        issues = []
+        filtering_accuracy = 0.0
+        relevance_improvement = 0.0
+
+        # Basic filtering validation
+        if len(filtered_results) > len(original_results):
+            issues.append("Filtering increased result count (should decrease or stay same)")
+            return {'overall_quality': 'fail', 'issues': issues}
+
+        # Validate filtering logic for each criterion
+        correct_filters = 0
+        total_filters = len(filter_criteria)
+
+        for filter_key, filter_value in filter_criteria.items():
+            filter_matches = 0
+            for result in filtered_results:
+                actual_value = self._extract_nested_value(result, filter_key)
+                if self._matches_filter(actual_value, filter_value, filter_key):
+                    filter_matches += 1
+
+            if filter_matches == len(filtered_results):
+                correct_filters += 1
+            else:
+                issues.append(f"Filter {filter_key}={filter_value} not correctly applied")
+
+        filtering_accuracy = correct_filters / total_filters if total_filters > 0 else 1.0
+
+        # Assess relevance improvement (filtered results should be more relevant)
+        if original_results and filtered_results:
+            # Simple relevance proxy: filtered results should have higher avg score
+            original_avg_score = sum(r.get('score', 0) for r in original_results) / len(original_results)
+            filtered_avg_score = sum(r.get('score', 0) for r in filtered_results) / len(filtered_results)
+
+            if filtered_avg_score > original_avg_score:
+                relevance_improvement = min(1.0, (filtered_avg_score - original_avg_score) / original_avg_score)
+            else:
+                relevance_improvement = 0.0  # No improvement or worse
+
+        overall_score = (filtering_accuracy + relevance_improvement) / 2
+
+        if overall_score >= 0.8 and len(issues) == 0:
+            overall_quality = 'excellent'
+        elif overall_score >= 0.6 and len(issues) <= 1:
+            overall_quality = 'good'
+        elif overall_score >= 0.4:
+            overall_quality = 'acceptable'
+        else:
+            overall_quality = 'fail'
+
+        return {
+            'filtering_accuracy': round(filtering_accuracy, 3),
+            'relevance_improvement': round(relevance_improvement, 3),
+            'overall_accuracy': round(overall_score, 3),
+            'original_count': len(original_results),
+            'filtered_count': len(filtered_results),
+            'correct_filters': correct_filters,
+            'total_filters': total_filters,
+            'overall_quality': overall_quality,
+            'issues': issues
+        }
+
+    def validate_search_result_sorting_accuracy(self, results: List[Dict],
+                                              sort_criteria: str) -> Dict[str, Any]:
+        """
+        Validate that search result sorting is accurate.
+
+        Args:
+            results: Search results to validate
+            sort_criteria: Sorting criteria (score, date, etc.)
+
+        Returns:
+            Dict with sorting accuracy metrics
+        """
+        issues = []
+        sorting_accuracy = 1.0  # Assume correct unless proven otherwise
+
+        if not results:
+            return {'overall_quality': 'fail', 'issues': ['No results to sort']}
+
+        if sort_criteria == 'score':
+            # Validate descending score order (higher scores first)
+            scores = [r.get('score', 0) for r in results]
+            is_descending = all(scores[i] >= scores[i+1] for i in range(len(scores)-1))
+
+            if not is_descending:
+                issues.append("Results not sorted by score (descending)")
+                sorting_accuracy = 0.5
+
+        elif sort_criteria == 'date':
+            # Validate descending date order (newer first)
+            dates = []
+            for r in results:
+                date_str = r.get('metadata', {}).get('modified_date', '')
+                # Simple date parsing - in real implementation would use proper date parsing
+                try:
+                    # Assume ISO format, compare lexicographically for simplicity
+                    dates.append(date_str)
+                except:
+                    dates.append('')
+
+            # Check if dates are in descending order
+            is_descending = all(dates[i] >= dates[i+1] for i in range(len(dates)-1) if dates[i] and dates[i+1])
+
+            if not is_descending:
+                issues.append("Results not sorted by date (descending)")
+                sorting_accuracy = 0.5
+
+        if sorting_accuracy >= 0.9 and len(issues) == 0:
+            overall_quality = 'excellent'
+        elif sorting_accuracy >= 0.7:
+            overall_quality = 'good'
+        else:
+            overall_quality = 'fail'
+
+        return {
+            'sorting_accuracy': round(sorting_accuracy, 3),
+            'sort_criteria': sort_criteria,
+            'result_count': len(results),
+            'overall_quality': overall_quality,
+            'issues': issues
+        }
+
+    def _extract_nested_value(self, data: Dict, nested_key: str) -> Any:
+        """Extract nested value from dict using dot notation."""
+        keys = nested_key.split('.')
+        current = data
+
+        for key in keys:
+            if isinstance(current, dict):
+                current = current.get(key)
+            else:
+                return None
+
+        return current
+
+    def _matches_filter(self, actual_value: Any, filter_value: Any, filter_key: str) -> bool:
+        """Check if actual value matches filter criteria."""
+        if filter_key.endswith('.file_extension'):
+            # File extension matching
+            return str(actual_value).lower() == str(filter_value).lower()
+        elif isinstance(filter_value, dict):
+            # Range filter
+            if 'min' in filter_value and 'max' in filter_value:
+                return filter_value['min'] <= actual_value <= filter_value['max']
+        else:
+            # Exact match
+            return actual_value == filter_value
+
+        return False
+
+    def _apply_facet_filters(self, search_results: List[Dict], filters: Dict) -> List[Dict]:
+        """Apply facet filters to search results (mock implementation for testing)."""
+        filtered_results = []
+
+        for result in search_results:
+            include_result = True
+
+            for filter_key, filter_value in filters.items():
+                actual_value = self._extract_nested_value(result, filter_key)
+
+                if not self._matches_filter(actual_value, filter_value, filter_key):
+                    include_result = False
+                    break
+
+            if include_result:
+                filtered_results.append(result)
+
+        return filtered_results
+
+    def _generate_facets_from_data(self, search_results: List[Dict], facet_configs: List[Dict]) -> Dict:
+        """Generate facets from search results data (mock implementation for testing)."""
+        facets = {}
+
+        for config in facet_configs:
+            key = config['key']
+            facet_type = config['type']
+
+            if facet_type == 'multiselect':
+                # Collect unique values for multiselect
+                values = set()
+                for result in search_results:
+                    value = self._extract_nested_value(result, key)
+                    if value is not None:
+                        values.add(str(value))
+
+                facets[key] = {
+                    'type': 'multiselect',
+                    'label': config['label'],
+                    'options': [{'value': v, 'count': 1} for v in sorted(values)]
+                }
+
+            elif facet_type == 'boolean':
+                # Boolean facets for true/false values
+                facets[key] = {
+                    'type': 'boolean',
+                    'label': config['label'],
+                    'options': [
+                        {'value': True, 'count': 1},
+                        {'value': False, 'count': 1}
+                    ]
+                }
+
+            elif facet_type == 'range':
+                # Range facets for numeric values
+                values = []
+                for result in search_results:
+                    value = self._extract_nested_value(result, key)
+                    if isinstance(value, (int, float)):
+                        values.append(value)
+
+                if values:
+                    facets[key] = {
+                        'type': 'range',
+                        'label': config['label'],
+                        'range': {
+                            'min': min(values),
+                            'max': max(values)
+                        }
+                    }
+
+        return facets
 
     @pytest.fixture(autouse=True)
     def setup_logging(self):
@@ -144,6 +504,31 @@ class TestAdvancedSearchFeatures:
         assert "range" in score_facet
         assert score_facet["range"]["min"] <= score_facet["range"]["max"]
 
+        # COMPREHENSIVE ACCURACY VALIDATION
+        facet_accuracy = self.validate_facet_generation_accuracy(
+            search_results=sample_search_results,
+            facet_configs=facet_configs,
+            generated_facets=facets
+        )
+
+        print("📊 Facet Generation Accuracy:")
+        print(f"   Facet Accuracy: {facet_accuracy['facet_accuracy']:.3f}")
+        print(f"   Coverage Score: {facet_accuracy['coverage_score']:.3f}")
+        print(f"   Correctness Score: {facet_accuracy['correctness_score']:.3f}")
+        print(f"   Overall Quality: {facet_accuracy['overall_quality'].upper()}")
+
+        if facet_accuracy['issues']:
+            print(f"   Issues: {', '.join(facet_accuracy['issues'])}")
+
+        # STRICT ACCURACY REQUIREMENTS
+        assert facet_accuracy['facet_accuracy'] >= 0.8, f"Facet generation accuracy too low: {facet_accuracy['facet_accuracy']:.3f}"
+        assert facet_accuracy['coverage_score'] >= 0.9, f"Facet coverage incomplete: {facet_accuracy['coverage_score']:.3f}"
+        assert facet_accuracy['correctness_score'] >= 0.8, f"Facet correctness too low: {facet_accuracy['correctness_score']:.3f}"
+
+        # SUCCESS CRITERIA: Must pass all accuracy thresholds
+        assert facet_accuracy['overall_quality'] in ['good', 'excellent'], \
+               f"Facet generation accuracy failed: {facet_accuracy['overall_quality']}"
+
         print("✅ Facet generation working correctly")
         print(f"   Generated {len(facets)} facets")
         print(f"   File types: {len(file_type_facet['options'])} options")
@@ -195,9 +580,51 @@ class TestAdvancedSearchFeatures:
             assert result["metadata"]["file_extension"] == "pdf"
             assert result["metadata"]["ml_processing_applied"] == True
 
+        # COMPREHENSIVE ACCURACY VALIDATION
+        # Test filtering accuracy for each filter type
+        pdf_accuracy = self.validate_faceted_filtering_accuracy(
+            original_results=sample_search_results,
+            filtered_results=pdf_results,
+            filter_criteria=pdf_filter
+        )
+
+        ai_accuracy = self.validate_faceted_filtering_accuracy(
+            original_results=sample_search_results,
+            filtered_results=ai_results,
+            filter_criteria=ai_filter
+        )
+
+        score_accuracy = self.validate_faceted_filtering_accuracy(
+            original_results=sample_search_results,
+            filtered_results=high_score_results,
+            filter_criteria=high_score_filter
+        )
+
+        combined_accuracy = self.validate_faceted_filtering_accuracy(
+            original_results=sample_search_results,
+            filtered_results=combined_results,
+            filter_criteria=combined_filter
+        )
+
+        print("📊 Faceted Filtering Accuracy:")
+        print(f"   PDF Filter - Accuracy: {pdf_accuracy['filtering_accuracy']:.3f}, Relevance: {pdf_accuracy['relevance_improvement']:.3f}")
+        print(f"   AI Filter - Accuracy: {ai_accuracy['filtering_accuracy']:.3f}, Relevance: {ai_accuracy['relevance_improvement']:.3f}")
+        print(f"   Score Filter - Accuracy: {score_accuracy['filtering_accuracy']:.3f}, Relevance: {score_accuracy['relevance_improvement']:.3f}")
+        print(f"   Combined Filter - Accuracy: {combined_accuracy['filtering_accuracy']:.3f}, Relevance: {combined_accuracy['relevance_improvement']:.3f}")
+
+        # STRICT ACCURACY REQUIREMENTS
+        assert pdf_accuracy['filtering_accuracy'] >= 0.9, f"PDF filtering accuracy too low: {pdf_accuracy['filtering_accuracy']:.3f}"
+        assert ai_accuracy['filtering_accuracy'] >= 0.9, f"AI filtering accuracy too low: {ai_accuracy['filtering_accuracy']:.3f}"
+        assert score_accuracy['filtering_accuracy'] >= 0.9, f"Score filtering accuracy too low: {score_accuracy['filtering_accuracy']:.3f}"
+        assert combined_accuracy['filtering_accuracy'] >= 0.9, f"Combined filtering accuracy too low: {combined_accuracy['filtering_accuracy']:.3f}"
+
+        # Relevance improvement should be positive (filtered results more relevant)
+        assert score_accuracy['relevance_improvement'] >= 0, f"Score filtering didn't improve relevance: {score_accuracy['relevance_improvement']:.3f}"
+
         print("✅ Faceted filtering working correctly")
         print(f"   PDF filter: {len(pdf_results)} results")
         print(f"   AI filter: {len(ai_results)} results")
+        print(f"   High score filter: {len(high_score_results)} results")
         print(f"   Combined filter: {len(combined_results)} results")
 
     def test_search_within_results(self, sample_search_results):

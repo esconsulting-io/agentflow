@@ -1,12 +1,12 @@
 from typing import Any, Literal
 
 from fastapi import HTTPException, Path  # type: ignore
+from fastapi.responses import Response  # type: ignore
 from pydantic import BaseModel, Field, field_validator
 
 from framework.knowledge.knowledge_base import KnowledgeBase
 
 from . import logger, router
-
 
 class SearchRequestModel(BaseModel):
     """Request model for knowledge base search with validation and documentation."""
@@ -214,29 +214,34 @@ async def search_knowledge_base(
             )
 
         # Perform search using validated parameters
-        result = await search_knowledge_bases(
-            query=search_request.query,
-            top_k=search_request.top_k,
-            search_type=search_request.search_type,
-            similarity_threshold=search_request.similarity_threshold,
-            enable_query_rewrite=search_request.enable_query_rewrite,
-            enable_query_expansion=search_request.enable_query_expansion,
-            enable_hyde=search_request.enable_hyde,
-            enable_surrounding_chunks=search_request.enable_surrounding_chunks,
-            neighboring_chunks_count=search_request.neighboring_chunks_count,
-            metadata_filters=search_request.metadata_filters,
-            filters_sql=search_request.filters_sql,
-            alpha=search_request.alpha,
-            rrf_k=search_request.rrf_k,
-            freshness_boost=search_request.freshness_boost,
-            freshness_half_life_days=search_request.freshness_half_life_days,
-            title_alpha=search_request.title_alpha,
-            field_alphas=search_request.field_alphas,
-            rerank=search_request.rerank,
-            reranker_model=search_request.reranker_model,
-            kb_filter=[kb.id],  # Restrict search to this specific KB
-            agent_name=None,
-        )
+        try:
+            result = await search_knowledge_bases(
+                query=search_request.query,
+                top_k=search_request.top_k,
+                search_type=search_request.search_type,
+                similarity_threshold=search_request.similarity_threshold,
+                enable_query_rewrite=search_request.enable_query_rewrite,
+                enable_query_expansion=search_request.enable_query_expansion,
+                enable_hyde=search_request.enable_hyde,
+                enable_surrounding_chunks=search_request.enable_surrounding_chunks,
+                neighboring_chunks_count=search_request.neighboring_chunks_count,
+                metadata_filters=search_request.metadata_filters,
+                filters_sql=search_request.filters_sql,
+                alpha=search_request.alpha,
+                rrf_k=search_request.rrf_k,
+                freshness_boost=search_request.freshness_boost,
+                freshness_half_life_days=search_request.freshness_half_life_days,
+                title_alpha=search_request.title_alpha,
+                field_alphas=search_request.field_alphas,
+                rerank=search_request.rerank,
+                reranker_model=search_request.reranker_model,
+                kb_filter=[kb.id],
+                agent_name=None,
+            )
+
+        except Exception as e:
+            logger.error(f"Search failed for KB '{kb.name}' with error: {e}", exc_info=True)
+            raise
 
         # Log successful search
         total_results = result.get("total_results", 0)

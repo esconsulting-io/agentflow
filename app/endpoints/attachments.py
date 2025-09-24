@@ -566,7 +566,7 @@ async def download_attachment(
 
 
 # Create additional router for universal attachments
-universal_router = APIRouter(prefix="/attachments", tags=["universal-attachments"])
+universal_router = APIRouter(prefix="/api/attachments", tags=["universal-attachments"])
 
 
 # Universal attachment upload (no agent requirement)

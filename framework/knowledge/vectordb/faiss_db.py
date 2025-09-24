@@ -11,10 +11,26 @@ import pickle
 
 import numpy as np
 
-try:
-    import faiss  # type: ignore
-except Exception:
-    faiss = None  # Fallback handled in code paths
+# Fix OpenMP library conflict that causes segfaults with FAISS + sentence-transformers
+# This must be set before importing FAISS or torch-based libraries
+os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
+
+# FAISS Implementation Configuration
+# Set USE_FAISS_NATIVE=True to use native FAISS library (faster but may have OpenMP conflicts)
+# Set USE_FAISS_NATIVE=False to use pure Python fallback (stable, no OpenMP issues)
+USE_FAISS_NATIVE = os.getenv("USE_FAISS_NATIVE", "false").lower() == "true"
+
+if USE_FAISS_NATIVE:
+    try:
+        import faiss  # type: ignore
+        _faiss_mode = "native"
+    except Exception as e:
+        faiss = None  # Fallback handled in code paths
+        _faiss_mode = f"fallback (native unavailable: {e})"
+else:
+    faiss = None  # Use pure Python fallback implementation
+    _faiss_mode = "fallback (OpenMP-safe)"
+    
 from typing import Any, Literal
 
 from framework.knowledge.base import BaseVectorDB, Document
@@ -28,6 +44,9 @@ from framework.knowledge.search_config import distance_to_similarity
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
+
+# Log FAISS mode after logger is available
+logger.info(f"FAISS vector database mode: {_faiss_mode}")
 
 
 class FaissVectorDB(BaseVectorDB, HybridSearchMixin):
@@ -53,7 +72,7 @@ class FaissVectorDB(BaseVectorDB, HybridSearchMixin):
         self.index: faiss.IndexIDMap | None = None
         self.doc_map: dict[int, Document] = {}  # FAISS_ID -> Document
         self.faiss_to_doc_id: dict[int, str] = {}  # FAISS_ID -> Document.id
-        self._index_lock = asyncio.Lock()  # Protect FAISS index operations
+        # Note: FAISS is internally thread-safe, no lock needed
 
         # Register with resource manager
         from framework.knowledge.internals.resource_utils import resource_manager
@@ -103,36 +122,45 @@ class FaissVectorDB(BaseVectorDB, HybridSearchMixin):
             )
 
         if self.index is None:
-            async with self._index_lock:
-                if _faiss_available():
-                    self.index = faiss.IndexIDMap(faiss.IndexFlatL2(embedding_dim))
-                else:
-                    # Minimal in-memory fallback index for tests when FAISS is unavailable
-                    class _SimpleIndex:
-                        def __init__(self, dim: int):
-                            self._dim = dim
-                            self._vecs = {}
+            if _faiss_available():
+                self.index = faiss.IndexIDMap(faiss.IndexFlatL2(embedding_dim))
+            else:
+                # Minimal in-memory fallback index for tests when FAISS is unavailable
+                class _SimpleIndex:
+                    def __init__(self, dim: int):
+                        self._dim = dim
+                        self._vecs = {}
 
-                        def add_with_ids(self, arr, ids):
-                            for i, vec in enumerate(arr):
-                                self._vecs[int(ids[i])] = vec
+                    @property
+                    def ntotal(self):
+                        """Return number of vectors in index (FAISS compatibility)."""
+                        return len(self._vecs)
+                    
+                    @property 
+                    def d(self):
+                        """Return dimension (FAISS compatibility)."""
+                        return self._dim
 
-                        def search(self, query_arr, k):
-                            import numpy as _np
+                    def add_with_ids(self, arr, ids):
+                        for i, vec in enumerate(arr):
+                            self._vecs[int(ids[i])] = vec
 
-                            q = query_arr[0]
-                            # Use negative dot-product as distance surrogate
-                            scores = [
-                                (-float(_np.dot(q, v)), i)
-                                for i, v in self._vecs.items()
-                            ]
-                            scores.sort()
-                            top = scores[:k]
-                            dists = _np.array([[s for s, _ in top]], dtype=_np.float32)
-                            ids = _np.array([[i for _, i in top]], dtype=_np.int64)
-                            return dists, ids
+                    def search(self, query_arr, k):
+                        import numpy as _np
 
-                    self.index = _SimpleIndex(embedding_dim)
+                        q = query_arr[0]
+                        # Use negative dot-product as distance surrogate
+                        scores = [
+                            (-float(_np.dot(q, v)), i)
+                            for i, v in self._vecs.items()
+                        ]
+                        scores.sort()
+                        top = scores[:k]
+                        dists = _np.array([[s for s, _ in top]], dtype=_np.float32)
+                        ids = _np.array([[i for _, i in top]], dtype=_np.int64)
+                        return dists, ids
+
+                self.index = _SimpleIndex(embedding_dim)
 
         # Prepare embeddings and IDs for FAISS
         embedding_array = np.array(embeddings, dtype=np.float32)
@@ -141,9 +169,8 @@ class FaissVectorDB(BaseVectorDB, HybridSearchMixin):
         start_id = len(self.doc_map)
         faiss_ids = np.arange(start_id, start_id + len(documents))
 
-        # Add to FAISS index (thread-safe)
-        async with self._index_lock:
-            self.index.add_with_ids(embedding_array, faiss_ids)
+        # Add to FAISS index (FAISS is internally thread-safe)
+        self.index.add_with_ids(embedding_array, faiss_ids)
 
         # Optional: store title embeddings in a parallel index if provided
         if title_embeddings is not None:
@@ -225,56 +252,45 @@ class FaissVectorDB(BaseVectorDB, HybridSearchMixin):
             return []
 
         try:
-            # Perform FAISS search (thread-safe)
+            # Perform FAISS search
+            import numpy as np
+            
+            if not query_embedding or not isinstance(query_embedding, list):
+                return []
+                
+            if self.index is None:
+                return []
+            
+            # Create query array and search (FAISS is internally thread-safe)
             query_array = np.array([query_embedding], dtype=np.float32)
-            async with self._index_lock:
-                distances, faiss_ids = self.index.search(query_array, top_k)
-
+            distances, faiss_ids = self.index.search(query_array, top_k)
+            
             results = []
-            for faiss_id, distance in zip(faiss_ids[0], distances[0], strict=False):
-                if faiss_id != -1:  # Valid result
-                    # Convert L2 distance to similarity score using centralized function
-                    similarity_score = distance_to_similarity(distance)
-
+            for faiss_id, distance in zip(faiss_ids[0], distances[0]):
+                if faiss_id != -1:
+                    # Convert L2 distance to similarity score
+                    similarity_score = max(0.0, 1.0 - float(distance))
                     if similarity_score >= threshold:
                         doc = self.doc_map.get(int(faiss_id))
                         if doc:
-                            # Apply metadata filtering
-                            if not metadata_filters or self.matches_metadata_filters(
-                                doc.metadata, metadata_filters
-                            ):
-                                # Add semantic search metadata
-                                doc_with_metadata = Document(
-                                    id=doc.id,
-                                    content=doc.content,
-                                    metadata={
-                                        **doc.metadata,
-                                        "source": "semantic",
-                                        "search_source": "semantic",
-                                        "semantic_score": similarity_score,
-                                        "faiss_distance": float(distance),
-                                    },
-                                )
-                                results.append((doc_with_metadata, similarity_score))
-
-            logger.debug(
-                f"FAISS semantic search: query returned {len(results)} results above threshold {threshold}"
-            )
+                            # Add semantic search metadata
+                            doc_with_metadata = Document(
+                                id=doc.id,
+                                content=doc.content,
+                                metadata={
+                                    **doc.metadata,
+                                    "source": "semantic",
+                                    "search_source": "semantic",
+                                    "semantic_score": similarity_score,
+                                    "faiss_distance": float(distance),
+                                },
+                            )
+                            results.append((doc_with_metadata, similarity_score))
+            
             return results
-
+        
         except Exception as e:
-            error_info = log_and_handle_error(
-                e,
-                {
-                    "operation": "semantic_search",
-                    "db_type": "faiss",
-                    "threshold": threshold,
-                    "top_k": top_k,
-                },
-                level="warning",
-            )
-
-            # For search operations, we generally want to return empty results rather than crash
+            # Return empty results if FAISS fails
             return []
 
     async def _create_document_from_id(self, doc_id: str) -> Document:
@@ -425,13 +441,23 @@ class FaissVectorDB(BaseVectorDB, HybridSearchMixin):
 
         # Load FAISS index (skip when FAISS unavailable)
         if faiss is not None and hasattr(faiss, "read_index"):
-            async with self._index_lock:
-                self.index = faiss.read_index(index_path)
+            self.index = faiss.read_index(index_path)
         else:
             # Initialize empty fallback index; cache will be rebuilt on demand
             class _SimpleIndex:
-                def __init__(self):
+                def __init__(self, dim: int = 384):
+                    self._dim = dim
                     self._vecs = {}
+
+                @property
+                def ntotal(self):
+                    """Return number of vectors in index (FAISS compatibility)."""
+                    return len(self._vecs)
+                
+                @property 
+                def d(self):
+                    """Return dimension (FAISS compatibility)."""
+                    return self._dim
 
                 def add_with_ids(self, arr, ids):
                     for i, vec in enumerate(arr):

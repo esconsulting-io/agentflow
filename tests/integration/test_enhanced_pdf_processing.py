@@ -10,7 +10,9 @@ These tests verify the complete PDF processing pipeline:
 """
 
 import os
+import re
 import tempfile
+from typing import Dict, Any, List
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -52,6 +54,170 @@ def enhanced_parser():
 
 class TestHybridStrategy:
     """Test hybrid processing strategy selection."""
+
+    def validate_pdf_content_accuracy(self, extracted_content: str, expected_content: str,
+                                    content_type: str = "text") -> Dict[str, Any]:
+        """
+        Validate PDF content extraction accuracy.
+
+        Args:
+            extracted_content: Content extracted from PDF
+            expected_content: Expected content that should be in PDF
+            content_type: Type of content (text, table, etc.)
+
+        Returns:
+            Dict with accuracy metrics
+        """
+        if not extracted_content or not expected_content:
+            return {
+                'extraction_accuracy': 0.0,
+                'content_preservation': 0.0,
+                'structure_integrity': 0.0,
+                'overall_quality': 'fail',
+                'issues': ['Missing content']
+            }
+
+        issues = []
+        extraction_accuracy = 0.0
+        content_preservation = 0.0
+        structure_integrity = 0.0
+
+        # Check content extraction accuracy
+        expected_lower = expected_content.lower()
+        extracted_lower = extracted_content.lower()
+
+        # Calculate how much of expected content was extracted
+        expected_words = set(expected_lower.split())
+        extracted_words = set(extracted_lower.split())
+
+        if expected_words:
+            common_words = expected_words.intersection(extracted_words)
+            extraction_accuracy = len(common_words) / len(expected_words)
+        else:
+            extraction_accuracy = 1.0  # No expected words to check
+
+        # Check content preservation (no corruption)
+        if len(extracted_content) < len(expected_content) * 0.5:
+            issues.append("Significant content loss")
+            content_preservation = 0.3
+        elif len(extracted_content) > len(expected_content) * 2:
+            issues.append("Excessive content addition")
+            content_preservation = 0.5
+        else:
+            content_preservation = 0.9
+
+        # Check structure integrity based on content type
+        if content_type == "text":
+            # Check for proper sentence structure
+            sentences = re.split(r'[.!?]+', extracted_content.strip())
+            sentences = [s.strip() for s in sentences if s.strip()]
+
+            if len(sentences) < 2:
+                issues.append("Poor sentence structure")
+                structure_integrity = 0.5
+            else:
+                # Check for reasonable sentence lengths
+                avg_sentence_length = sum(len(s.split()) for s in sentences) / len(sentences)
+                if 5 <= avg_sentence_length <= 50:
+                    structure_integrity = 0.9
+                else:
+                    issues.append("Unusual sentence lengths")
+                    structure_integrity = 0.6
+
+        elif content_type == "table":
+            # Check for tabular structure preservation
+            lines = extracted_content.split('\n')
+            if len(lines) < 3:
+                issues.append("Table structure not preserved")
+                structure_integrity = 0.4
+            else:
+                # Check for consistent column structure
+                structure_integrity = 0.8
+
+        # Calculate overall quality
+        overall_score = (extraction_accuracy + content_preservation + structure_integrity) / 3
+
+        if overall_score >= 0.8 and len(issues) == 0:
+            overall_quality = 'excellent'
+        elif overall_score >= 0.6 and len(issues) <= 1:
+            overall_quality = 'good'
+        elif overall_score >= 0.4:
+            overall_quality = 'acceptable'
+        else:
+            overall_quality = 'fail'
+
+        return {
+            'extraction_accuracy': round(extraction_accuracy, 3),
+            'content_preservation': round(content_preservation, 3),
+            'structure_integrity': round(structure_integrity, 3),
+            'overall_accuracy': round(overall_score, 3),
+            'overall_quality': overall_quality,
+            'issues': issues,
+            'content_length_ratio': round(len(extracted_content) / len(expected_content), 2) if expected_content else 0
+        }
+
+    def validate_pdf_processing_components(self, structured_result: Dict) -> Dict[str, Any]:
+        """
+        Validate PDF processing component extraction quality.
+
+        Args:
+            structured_result: Structured result from PDF processing
+
+        Returns:
+            Dict with component validation metrics
+        """
+        components = structured_result.get('components', [])
+        issues = []
+
+        # Check for required component types
+        component_types = [comp.get('type') for comp in components]
+        expected_types = ['text', 'table', 'image']  # Common PDF components
+
+        found_types = set(component_types)
+        expected_set = set(expected_types)
+
+        type_coverage = len(found_types.intersection(expected_set)) / len(expected_set) if expected_set else 1.0
+
+        # Check component content quality
+        valid_components = 0
+        total_components = len(components)
+
+        for comp in components:
+            if 'type' not in comp:
+                issues.append("Component missing type")
+                continue
+
+            if 'content' not in comp or not comp['content'].strip():
+                issues.append(f"{comp.get('type', 'unknown')} component has no content")
+                continue
+
+            # Check content length appropriateness
+            content_length = len(comp['content'])
+            if content_length < 10:
+                issues.append(f"{comp['type']} component content too short")
+            elif content_length > 10000:
+                issues.append(f"{comp['type']} component content too long")
+            else:
+                valid_components += 1
+
+        component_validity = valid_components / total_components if total_components > 0 else 1.0
+
+        # Overall assessment
+        if type_coverage >= 0.7 and component_validity >= 0.8 and len(issues) == 0:
+            overall_quality = 'excellent'
+        elif type_coverage >= 0.5 and component_validity >= 0.6:
+            overall_quality = 'good'
+        else:
+            overall_quality = 'fail'
+
+        return {
+            'type_coverage': round(type_coverage, 3),
+            'component_validity': round(component_validity, 3),
+            'total_components': total_components,
+            'valid_components': valid_components,
+            'overall_quality': overall_quality,
+            'issues': issues[:5]  # Limit reporting
+        }
 
     async def test_single_page_strategy_selection(
         self, enhanced_parser, sample_pdf_single_page
@@ -249,6 +415,42 @@ class TestCompleteIntegration:
             assert (
                 "vision_api" in result["content"]["structured"]["processing_strategy"]
             )
+
+            # COMPREHENSIVE ACCURACY VALIDATION
+            extracted_text = result["content"]["text"]
+            expected_content = "Processed PDF content"  # From the mock
+
+            content_accuracy = self.validate_pdf_content_accuracy(
+                extracted_content=extracted_text,
+                expected_content=expected_content,
+                content_type="text"
+            )
+
+            print(f"📊 PDF Content Extraction Accuracy:")
+            print(f"   Extraction Accuracy: {content_accuracy['extraction_accuracy']:.3f}")
+            print(f"   Content Preservation: {content_accuracy['content_preservation']:.3f}")
+            print(f"   Structure Integrity: {content_accuracy['structure_integrity']:.3f}")
+            print(f"   Overall Quality: {content_accuracy['overall_quality'].upper()}")
+
+            # Validate processing components
+            structured_result = result["content"]["structured"]
+            component_accuracy = self.validate_pdf_processing_components(structured_result)
+
+            print(f"📊 PDF Component Processing Accuracy:")
+            print(f"   Type Coverage: {component_accuracy['type_coverage']:.3f}")
+            print(f"   Component Validity: {component_accuracy['component_validity']:.3f}")
+            print(f"   Valid Components: {component_accuracy['valid_components']}/{component_accuracy['total_components']}")
+
+            # STRICT ACCURACY REQUIREMENTS
+            assert content_accuracy['extraction_accuracy'] >= 0.7, f"Content extraction accuracy too low: {content_accuracy['extraction_accuracy']:.3f}"
+            assert content_accuracy['content_preservation'] >= 0.6, f"Content preservation too low: {content_accuracy['content_preservation']:.3f}"
+            assert component_accuracy['component_validity'] >= 0.8, f"Component validity too low: {component_accuracy['component_validity']:.3f}"
+
+            # SUCCESS CRITERIA: Must pass all accuracy thresholds
+            assert content_accuracy['overall_quality'] in ['good', 'excellent'], \
+                   f"PDF content accuracy failed: {content_accuracy['overall_quality']}"
+            assert component_accuracy['overall_quality'] in ['good', 'excellent'], \
+                   f"PDF component accuracy failed: {component_accuracy['overall_quality']}"
 
 
 class TestConfigurationValidation:

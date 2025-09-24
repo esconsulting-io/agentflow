@@ -10,7 +10,9 @@ from typing import Any
 
 from pydantic import BaseModel
 
-# Set tokenizers parallelism before any imports that might use tokenizers
+# Set environment variables before any imports that might use OpenMP or tokenizers
+# This prevents OpenMP library conflicts that cause segfaults with FAISS + sentence-transformers
+os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
 # This prevents the warning about forking after parallelism has been used
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
