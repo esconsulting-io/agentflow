@@ -132,7 +132,7 @@ async def planning(
         logger.debug(f"Applying LLM config override to planning: {llm_config_override}")
         llm_config.update(llm_config_override)
 
-    # Add response format for JSON parsing
+    # Add response format for standard JSON parsing (not schema)
     llm_config["response_format"] = {"type": "json_object"}
 
     # Get prompt template
@@ -210,7 +210,7 @@ async def planning(
                         # Create simple PlanStep from step data
                         if isinstance(step_data, str):
                             step = PlanStep(
-                                id=f"step_{i+1}",
+                                id=str(i+1),  # Simple numeric IDs: "1", "2", etc.
                                 content=step_data,
                                 order=i,
                                 created_at=datetime.now(),
@@ -224,7 +224,7 @@ async def planning(
                                 else str(step_data)
                             )
                             step = PlanStep(
-                                id=f"step_{i+1}",
+                                id=str(i+1),  # Simple numeric IDs: "1", "2", etc.
                                 content=content,
                                 order=i,
                                 created_at=datetime.now(),
