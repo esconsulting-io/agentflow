@@ -1,54 +1,58 @@
-from typing import Any, Dict, List, Optional
-import tempfile
 import os as _os
+import tempfile
+from typing import Any
 
-from fastapi import UploadFile, File, Form, HTTPException  # type: ignore
+from fastapi import File, Form, HTTPException, UploadFile  # type: ignore
 from starlette.responses import StreamingResponse  # type: ignore
-from typing import AsyncGenerator as _AsyncGen
 
-from . import router, logger
-from framework.services import ServiceRegistry
+from framework.knowledge.chunking import ChunkingStrategy, get_document_type_config
 from framework.llm.llm_service import LLMService
+from framework.services import ServiceRegistry
 from framework.utils.file_utils import SUPPORTED_FILE_TYPES, save_temp_file
-from framework.knowledge.chunking import get_document_type_config, ChunkingStrategy
+
+from . import logger, router
 
 
-def _strategy_from_str(name: Optional[str]) -> Optional[ChunkingStrategy]:
+def _strategy_from_str(name: str | None) -> ChunkingStrategy | None:
     if not name:
         return None
     name = str(name).lower().strip()
     mapping = {
-        'recursive': ChunkingStrategy.RECURSIVE,
-        'character': ChunkingStrategy.CHARACTER,
-        'semantic': ChunkingStrategy.SEMANTIC,
-        'markdown': ChunkingStrategy.MARKDOWN,
-        'html': ChunkingStrategy.HTML,
-        'code': ChunkingStrategy.CODE,
-        'json': ChunkingStrategy.JSON,
-        'token': ChunkingStrategy.TOKEN,
+        "recursive": ChunkingStrategy.RECURSIVE,
+        "character": ChunkingStrategy.CHARACTER,
+        "semantic": ChunkingStrategy.SEMANTIC,
+        "markdown": ChunkingStrategy.MARKDOWN,
+        "html": ChunkingStrategy.HTML,
+        "code": ChunkingStrategy.CODE,
+        "json": ChunkingStrategy.JSON,
+        "token": ChunkingStrategy.TOKEN,
     }
     return mapping.get(name)
 
 
-async def _materialize_uploads(files: List[UploadFile]) -> List[Dict[str, str]]:
+async def _materialize_uploads(files: list[UploadFile]) -> list[dict[str, str]]:
     """Write uploaded files (and zip contents) to temp files; return list of {path, original_name}."""
-    paths: List[Dict[str, str]] = []
+    paths: list[dict[str, str]] = []
     for f in files:
         try:
             filename = (f.filename or "").lower()
-            if filename.endswith('.zip'):
+            if filename.endswith(".zip"):
                 data = await f.read()
                 if not data:
                     continue
-                tmp_zip = await save_temp_file(data, suffix=".zip", prefix="kb_preview_")
+                tmp_zip = await save_temp_file(
+                    data, suffix=".zip", prefix="kb_preview_"
+                )
                 extract_dir = tempfile.mkdtemp(prefix="kb_preview_")
                 import zipfile
-                with zipfile.ZipFile(tmp_zip, 'r') as zf:
+
+                with zipfile.ZipFile(tmp_zip, "r") as zf:
                     zf.extractall(extract_dir)
                 for root, _, filenames in _os.walk(extract_dir):
                     for fn in filenames:
                         full = _os.path.join(root, fn)
                         from pathlib import Path as _Path
+
                         ext = _Path(full).suffix.lower()
                         if ext not in SUPPORTED_FILE_TYPES:
                             continue
@@ -58,27 +62,36 @@ async def _materialize_uploads(files: List[UploadFile]) -> List[Dict[str, str]]:
                 if not data:
                     continue
                 from pathlib import Path as _Path
-                ext = _Path(filename).suffix or ''
-                tmp = await save_temp_file(data, suffix=ext or '', prefix="kb_preview_")
+
+                ext = _Path(filename).suffix or ""
+                tmp = await save_temp_file(data, suffix=ext or "", prefix="kb_preview_")
                 # Preserve the original upload filename for display
-                paths.append({"path": tmp, "original_name": getattr(f, 'filename', _Path(tmp).name)})
+                paths.append(
+                    {
+                        "path": tmp,
+                        "original_name": getattr(f, "filename", _Path(tmp).name),
+                    }
+                )
         except Exception as e:
-            logger.warning(f"Failed to handle preview upload '{getattr(f, 'filename', 'unknown')}': {e}")
+            logger.warning(
+                f"Failed to handle preview upload '{getattr(f, 'filename', 'unknown')}': {e}"
+            )
     return paths
 
 
 def _source_type_from_ext(path: str) -> str:
     from pathlib import Path as _Path
+
     ext = _Path(path).suffix.lower()
-    if ext == '.pdf':
-        return 'pdf'
-    elif ext in ('.docx', '.doc'):
-        return 'docx'
-    elif ext in ('.pptx', '.ppt'):
-        return 'powerpoint'
-    elif ext in ('.xlsx', '.xls'):
-        return 'excel'
-    return 'file'
+    if ext == ".pdf":
+        return "pdf"
+    elif ext in (".docx", ".doc"):
+        return "docx"
+    elif ext in (".pptx", ".ppt"):
+        return "powerpoint"
+    elif ext in (".xlsx", ".xls"):
+        return "excel"
+    return "file"
 
 
 # Note: SSE streaming support plan (non-breaking):
@@ -86,15 +99,16 @@ def _source_type_from_ext(path: str) -> str:
 # - Keep current JSON behavior for `stream=false` (default). SSE will chunk per-file results as events.
 # - Implementation sketch retained for future enablement; intentionally not wired to avoid breaking clients.
 
+
 @router.post("/preview")
 async def preview_knowledge_base(
-    files: List[UploadFile] = File(...),
+    files: list[UploadFile] = File(...),
     chunk_size: int = Form(500),
     chunk_overlap: int = Form(50),
-    chunking_strategy: Optional[str] = Form(None),
+    chunking_strategy: str | None = Form(None),
     enable_llm_enrichment: bool = Form(False),
-    user_metadata: Optional[str] = Form(None),
-    per_file_metadata: Optional[str] = Form(None),
+    user_metadata: str | None = Form(None),
+    per_file_metadata: str | None = Form(None),
     # Optional preview controls (kept in body as Form for compatibility)
     max_files: int = Form(3),
     max_chunks_per_file: int = Form(5),
@@ -109,22 +123,28 @@ async def preview_knowledge_base(
     """
     try:
         if not files or len(files) == 0:
-            raise HTTPException(status_code=400, detail="At least one file is required for preview")
+            raise HTTPException(
+                status_code=400, detail="At least one file is required for preview"
+            )
 
         # Materialize uploads to temp paths
         paths = await _materialize_uploads(files)
         if not paths:
-            raise HTTPException(status_code=400, detail="No valid files found in upload for preview")
+            raise HTTPException(
+                status_code=400, detail="No valid files found in upload for preview"
+            )
 
         # Parse JSON inputs if provided
-        default_metadata: Optional[Dict[str, Any]] = None
-        per_file_meta: Optional[Dict[str, Dict[str, Any]]] = None
+        default_metadata: dict[str, Any] | None = None
+        per_file_meta: dict[str, dict[str, Any]] | None = None
         try:
             if user_metadata:
                 import json
+
                 default_metadata = json.loads(user_metadata)
             if per_file_metadata:
                 import json
+
                 per_file_meta = json.loads(per_file_metadata)
         except Exception as e:
             raise HTTPException(status_code=400, detail=f"Invalid metadata JSON: {e}")
@@ -135,23 +155,38 @@ async def preview_knowledge_base(
         preview_files = paths[:MAX_FILES]
 
         # Process each file individually using the appropriate source and config
-        results: List[Dict[str, Any]] = []
+        results: list[dict[str, Any]] = []
         metadata_keys = set()
-        field_candidates = set(["title", "section_title", "summary", "description"])  # defaults
+        field_candidates = set(
+            ["title", "section_title", "summary", "description"]
+        )  # defaults
         supported_strategies = [
-            "recursive", "character", "semantic", "markdown", "html", "code", "json", "token"
+            "recursive",
+            "character",
+            "semantic",
+            "markdown",
+            "html",
+            "code",
+            "json",
+            "token",
         ]
-        warnings: List[str] = []
+        warnings: list[str] = []
 
         # Simple server-side guidance
         if chunk_overlap > chunk_size * 0.5:
-            warnings.append("Chunk overlap is high (>50% of size); may cause redundancy.")
+            warnings.append(
+                "Chunk overlap is high (>50% of size); may cause redundancy."
+            )
         if chunk_size > 4000:
-            warnings.append("Chunk size is large; previews may be less responsive and retrieval less precise.")
+            warnings.append(
+                "Chunk size is large; previews may be less responsive and retrieval less precise."
+            )
         if chunk_size < 200 and chunking_strategy not in (None, "token"):
-            warnings.append("Chunk size is very small; may fragment content excessively.")
+            warnings.append(
+                "Chunk size is very small; may fragment content excessively."
+            )
 
-        async def _process_file(file_item: Dict[str, str]) -> Dict[str, Any]:
+        async def _process_file(file_item: dict[str, str]) -> dict[str, Any]:
             file_path = file_item.get("path")
             original_name = file_item.get("original_name")
             source_type = _source_type_from_ext(file_path)
@@ -168,8 +203,9 @@ async def preview_knowledge_base(
                     pass
 
             # Choose source class based on file type
-            if source_type == 'pdf':
+            if source_type == "pdf":
                 from framework.knowledge.sources.pdf import PdfKnowledgeSource
+
                 src = PdfKnowledgeSource(
                     paths=[file_path],
                     chunking_config=chunking_config,
@@ -177,8 +213,9 @@ async def preview_knowledge_base(
                     extra_metadata=default_metadata,
                     per_file_metadata=per_file_meta,
                 )
-            elif source_type == 'docx':
+            elif source_type == "docx":
                 from framework.knowledge.sources.docx import DocxKnowledgeSource
+
                 src = DocxKnowledgeSource(
                     paths=[file_path],
                     chunking_config=chunking_config,
@@ -186,8 +223,9 @@ async def preview_knowledge_base(
                     extra_metadata=default_metadata,
                     per_file_metadata=per_file_meta,
                 )
-            elif source_type == 'powerpoint':
+            elif source_type == "powerpoint":
                 from framework.knowledge.sources.pptx import PowerPointKnowledgeSource
+
                 src = PowerPointKnowledgeSource(
                     paths=[file_path],
                     chunking_config=chunking_config,
@@ -195,8 +233,9 @@ async def preview_knowledge_base(
                     extra_metadata=default_metadata,
                     per_file_metadata=per_file_meta,
                 )
-            elif source_type == 'excel':
+            elif source_type == "excel":
                 from framework.knowledge.sources.xlsx import ExcelKnowledgeSource
+
                 src = ExcelKnowledgeSource(
                     paths=[file_path],
                     chunking_config=chunking_config,
@@ -206,6 +245,7 @@ async def preview_knowledge_base(
                 )
             else:
                 from framework.knowledge.sources.file import FileKnowledgeSource
+
                 src = FileKnowledgeSource(
                     paths=[file_path],
                     chunking_config=chunking_config,
@@ -215,7 +255,7 @@ async def preview_knowledge_base(
                 )
 
             # Load up to MAX_CHUNKS_PER_FILE chunks and collect metrics
-            chunks: List[Dict[str, Any]] = []
+            chunks: list[dict[str, Any]] = []
             per_file_token_total = 0
             per_file_word_total = 0
             per_file_char_total = 0
@@ -229,35 +269,50 @@ async def preview_knowledge_base(
                         if isinstance(doc.metadata, dict):
                             for k, v in doc.metadata.items():
                                 metadata_keys.add(k)
-                                if isinstance(v, (str, int, float)) and v not in (None, ""):
+                                if isinstance(v, (str, int, float)) and v not in (
+                                    None,
+                                    "",
+                                ):
                                     field_candidates.add(k)
                     except Exception:
                         pass
 
                     qm = (doc.metadata or {}).get("chunk_quality") or {}
-                    token_count = qm.get("token_count") or (doc.metadata or {}).get("token_count") or 0
-                    character_count = qm.get("character_count") or (doc.metadata or {}).get("character_count") or 0
+                    token_count = (
+                        qm.get("token_count")
+                        or (doc.metadata or {}).get("token_count")
+                        or 0
+                    )
+                    character_count = (
+                        qm.get("character_count")
+                        or (doc.metadata or {}).get("character_count")
+                        or 0
+                    )
                     word_count = qm.get("word_count") or 0
                     per_file_token_total += int(token_count or 0)
                     per_file_char_total += int(character_count or 0)
                     per_file_word_total += int(word_count or 0)
                     if per_file_estimated_total_chunks is None:
                         try:
-                            per_file_estimated_total_chunks = int((doc.metadata or {}).get("total_chunks"))
+                            per_file_estimated_total_chunks = int(
+                                (doc.metadata or {}).get("total_chunks")
+                            )
                         except Exception:
                             per_file_estimated_total_chunks = None
 
-                    chunks.append({
-                        "id": getattr(doc, 'id', None),
-                        "chunk_index": getattr(doc, 'chunk_index', None),
-                        "content_preview": (doc.content or "")[:400],
-                        "metadata": doc.metadata,
-                        "quality": {
-                            "token_count": token_count,
-                            "character_count": character_count,
-                            "word_count": word_count,
+                    chunks.append(
+                        {
+                            "id": getattr(doc, "id", None),
+                            "chunk_index": getattr(doc, "chunk_index", None),
+                            "content_preview": (doc.content or "")[:400],
+                            "metadata": doc.metadata,
+                            "quality": {
+                                "token_count": token_count,
+                                "character_count": character_count,
+                                "word_count": word_count,
+                            },
                         }
-                    })
+                    )
                     count += 1
                     if count >= MAX_CHUNKS_PER_FILE:
                         break
@@ -265,6 +320,7 @@ async def preview_knowledge_base(
                 logger.warning(f"Preview loading failed for {file_path}: {e}")
 
             from pathlib import Path as _Path
+
             return {
                 "filename": _Path(file_path).name,
                 "original_name": original_name or _Path(file_path).name,
@@ -303,13 +359,18 @@ async def preview_knowledge_base(
                         yield f"event: file\ndata: {_json.dumps(file_result)}\n\n"
 
                     # Build suggestions at the end (same logic as JSON path)
-                    mv_fields = [f for f in ["title", "section_title", "summary", "description"] if f in field_candidates]
+                    mv_fields = [
+                        f
+                        for f in ["title", "section_title", "summary", "description"]
+                        if f in field_candidates
+                    ]
                     if not mv_fields:
                         mv_fields = ["title", "summary"]
                     suggestions = {
                         "user_metadata_keys": sorted(list(metadata_keys))[:20],
                         "multi_vector_fields": mv_fields,
-                        "llm_enrichment_recommended": enable_llm_enrichment or any(k in metadata_keys for k in ("keywords", "llm_summary")),
+                        "llm_enrichment_recommended": enable_llm_enrichment
+                        or any(k in metadata_keys for k in ("keywords", "llm_summary")),
                     }
                     yield f"event: suggestions\ndata: {_json.dumps(suggestions)}\n\n"
 
@@ -341,26 +402,31 @@ async def preview_knowledge_base(
             file_result = await _process_file(file_item)
             results.append(file_result)
 
-        mv_fields = [f for f in ["title", "section_title", "summary", "description"] if f in field_candidates]
+        mv_fields = [
+            f
+            for f in ["title", "section_title", "summary", "description"]
+            if f in field_candidates
+        ]
         if not mv_fields:
             mv_fields = ["title", "summary"]
 
         suggestions = {
             "user_metadata_keys": sorted(list(metadata_keys))[:20],
             "multi_vector_fields": mv_fields,
-            "llm_enrichment_recommended": enable_llm_enrichment or any(k in metadata_keys for k in ("keywords", "llm_summary")),
+            "llm_enrichment_recommended": enable_llm_enrichment
+            or any(k in metadata_keys for k in ("keywords", "llm_summary")),
             "kb_description": None,
             "metadata_suggestions": [],
         }
 
         # Use LLM service to refine suggestions (best‑effort; ignore errors)
         try:
-            llm_service = ServiceRegistry.get('llm_service', LLMService)
+            llm_service = ServiceRegistry.get("llm_service", LLMService)
             # Build a compact prompt from first few chunk previews
             preview_texts = []
             for f in results:
-                for ch in f.get('chunks', [])[:2]:
-                    t = (ch.get('content_preview') or '')
+                for ch in f.get("chunks", [])[:2]:
+                    t = ch.get("content_preview") or ""
                     if t:
                         preview_texts.append(t[:300])
                 if len(preview_texts) >= 4:
@@ -384,40 +450,65 @@ async def preview_knowledge_base(
             )
             content = None
             try:
-                if completion and hasattr(completion, 'choices') and completion.choices:
+                if completion and hasattr(completion, "choices") and completion.choices:
                     content = completion.choices[0].message.content
             except Exception:
                 content = None
             if content:
                 import json
+
                 parsed = json.loads(content)
                 if isinstance(parsed, dict):
-                    if isinstance(parsed.get('recommended_metadata_fields'), list):
-                        suggestions['user_metadata_keys'] = list({*suggestions['user_metadata_keys'], *[str(x) for x in parsed['recommended_metadata_fields']][:10]})[:20]
-                    if isinstance(parsed.get('multi_vector_fields'), list):
-                        suggestions['multi_vector_fields'] = [str(x) for x in parsed['multi_vector_fields']][:4]
-                    if isinstance(parsed.get('enrichment_helpful'), bool):
-                        suggestions['llm_enrichment_recommended'] = bool(parsed['enrichment_helpful'])
+                    if isinstance(parsed.get("recommended_metadata_fields"), list):
+                        suggestions["user_metadata_keys"] = list(
+                            {
+                                *suggestions["user_metadata_keys"],
+                                *[
+                                    str(x)
+                                    for x in parsed["recommended_metadata_fields"]
+                                ][:10],
+                            }
+                        )[:20]
+                    if isinstance(parsed.get("multi_vector_fields"), list):
+                        suggestions["multi_vector_fields"] = [
+                            str(x) for x in parsed["multi_vector_fields"]
+                        ][:4]
+                    if isinstance(parsed.get("enrichment_helpful"), bool):
+                        suggestions["llm_enrichment_recommended"] = bool(
+                            parsed["enrichment_helpful"]
+                        )
                     # Optional description and metadata kv suggestions
-                    if isinstance(parsed.get('kb_description'), str):
-                        suggestions['kb_description'] = parsed['kb_description']
-                    if isinstance(parsed.get('metadata_suggestions'), list):
+                    if isinstance(parsed.get("kb_description"), str):
+                        suggestions["kb_description"] = parsed["kb_description"]
+                    if isinstance(parsed.get("metadata_suggestions"), list):
                         # Expect list of {key,value,confidence?}
                         safe = []
-                        for item in parsed['metadata_suggestions']:
-                            if isinstance(item, dict) and 'key' in item and 'value' in item:
-                                safe.append({
-                                    'key': str(item['key']),
-                                    'value': item['value'],
-                                    'confidence': float(item.get('confidence', 0.0)) if isinstance(item.get('confidence'), (int, float)) else None
-                                })
-                        suggestions['metadata_suggestions'] = safe[:10]
+                        for item in parsed["metadata_suggestions"]:
+                            if (
+                                isinstance(item, dict)
+                                and "key" in item
+                                and "value" in item
+                            ):
+                                safe.append(
+                                    {
+                                        "key": str(item["key"]),
+                                        "value": item["value"],
+                                        "confidence": (
+                                            float(item.get("confidence", 0.0))
+                                            if isinstance(
+                                                item.get("confidence"), (int, float)
+                                            )
+                                            else None
+                                        ),
+                                    }
+                                )
+                        suggestions["metadata_suggestions"] = safe[:10]
         except Exception:
             pass
 
         if flatten:
             # Build table-friendly rows across all files/chunks
-            rows: List[Dict[str, Any]] = []
+            rows: list[dict[str, Any]] = []
             for f in results:
                 fname = f.get("filename")
                 original_name = f.get("original_name")
@@ -426,7 +517,11 @@ async def preview_knowledge_base(
                     md = ch.get("metadata") or {}
                     q = ch.get("quality") or {}
                     # Description priority: llm_summary -> metadata.description -> content_preview
-                    desc = md.get("llm_summary") or md.get("description") or ch.get("content_preview")
+                    desc = (
+                        md.get("llm_summary")
+                        or md.get("description")
+                        or ch.get("content_preview")
+                    )
                     row = {
                         "filename": fname,
                         "original_name": original_name,
@@ -435,7 +530,9 @@ async def preview_knowledge_base(
                         "chunk_id": ch.get("id"),
                         "chunk_index": ch.get("chunk_index"),
                         "description": desc,
-                        "token_count": (q.get("token_count") if isinstance(q, dict) else None),
+                        "token_count": (
+                            q.get("token_count") if isinstance(q, dict) else None
+                        ),
                         "language": md.get("language"),
                         "keywords": md.get("keywords"),
                         "created_date": md.get("created_date"),
@@ -485,7 +582,9 @@ async def preview_knowledge_base(
                 },
                 "metrics": {
                     "total_files_sampled": len(results),
-                    "total_sampled_chunks": sum(len(f.get('chunks', [])) for f in results),
+                    "total_sampled_chunks": sum(
+                        len(f.get("chunks", [])) for f in results
+                    ),
                 },
                 "supported_strategies": supported_strategies,
                 "warnings": warnings,
@@ -496,6 +595,6 @@ async def preview_knowledge_base(
         raise
     except Exception as e:
         logger.error(f"Error generating KB preview: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error generating preview: {str(e)}")
-
-
+        raise HTTPException(
+            status_code=500, detail=f"Error generating preview: {str(e)}"
+        )

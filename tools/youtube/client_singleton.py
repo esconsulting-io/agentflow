@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-import asyncio
 import logging
 import os
-from typing import Any, Dict, List, Optional
+from typing import Any
 
-from dotenv import load_dotenv
 import httpx
+from dotenv import load_dotenv
 
 from framework.base_client import BaseClientSingleton, client
 
@@ -21,7 +20,7 @@ class YouTubeClient:
 
     BASE_URL = "https://www.googleapis.com/youtube/v3"
 
-    def __init__(self, api_key: Optional[str] = None) -> None:
+    def __init__(self, api_key: str | None = None) -> None:
         # Load .env to ensure GOOGLE_API_KEY is available
         try:
             load_dotenv(override=True)
@@ -41,7 +40,9 @@ class YouTubeClient:
         except Exception:
             pass
 
-    async def search_videos(self, query: str, max_results: int = 10, order: str = "relevance") -> Dict[str, Any]:
+    async def search_videos(
+        self, query: str, max_results: int = 10, order: str = "relevance"
+    ) -> dict[str, Any]:
         params = {
             "part": "snippet",
             "q": query,
@@ -56,7 +57,7 @@ class YouTubeClient:
 
         # Normalize to a compact list the tools can return directly
         items = data.get("items", [])
-        results: List[Dict[str, Any]] = []
+        results: list[dict[str, Any]] = []
         for it in items:
             vid = ((it or {}).get("id") or {}).get("videoId")
             snip = (it or {}).get("snippet") or {}
@@ -74,7 +75,7 @@ class YouTubeClient:
                 )
         return {"results": results}
 
-    async def list_videos(self, video_ids: List[str]) -> Dict[str, Any]:
+    async def list_videos(self, video_ids: list[str]) -> dict[str, Any]:
         if not video_ids:
             return {"videos": []}
         ids_csv = ",".join([v for v in video_ids if v])
@@ -88,7 +89,7 @@ class YouTubeClient:
         data = r.json()
 
         items = data.get("items", [])
-        videos: List[Dict[str, Any]] = []
+        videos: list[dict[str, Any]] = []
         for it in items:
             vid = it.get("id")
             snip = it.get("snippet", {})
@@ -125,12 +126,10 @@ class YouTubeClientSingleton(BaseClientSingleton[YouTubeClient]):
             self._instance = None
 
 
-async def get_youtube_client() -> Optional[YouTubeClient]:
+async def get_youtube_client() -> YouTubeClient | None:
     from framework.base_client import get_client
 
     return await get_client("youtube")
 
 
 __all__ = ["get_youtube_client", "YouTubeClient"]
-
-

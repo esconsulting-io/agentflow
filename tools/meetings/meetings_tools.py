@@ -1,17 +1,14 @@
 from __future__ import annotations
 
-import json
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from pydantic import BaseModel, Field
 
-from framework.decorators import tool
-from framework.base_client import depends_on_client
-from framework.logging.enhanced_logger import get_logger
 from config.error_handling import ToolError
-
+from framework.base_client import depends_on_client
+from framework.decorators import tool
+from framework.logging.enhanced_logger import get_logger
 from tools.graphql.client_singleton import get_graphql_client
-
 
 logger = get_logger()
 
@@ -20,85 +17,89 @@ logger = get_logger()
 
 
 class MeetingAttendeeInput(BaseModel):
-    uuid: Optional[str] = None
-    name: Optional[str] = None
-    email: Optional[str] = None
-    hasAttended: Optional[bool] = None
-    responseStatus: Optional[str] = None
-    isInternal: Optional[bool] = None
+    uuid: str | None = None
+    name: str | None = None
+    email: str | None = None
+    hasAttended: bool | None = None
+    responseStatus: str | None = None
+    isInternal: bool | None = None
 
 
 class MeetingRecordInput(BaseModel):
     id: str
-    name: Optional[str] = None
-    type: Optional[str] = None
+    name: str | None = None
+    type: str | None = None
 
 
 class NewMeetingInput(BaseModel):
     name: str = Field(..., description="Meeting name")
-    description: Optional[str] = None
-    meetingGoal: Optional[str] = None
-    meetingLink: Optional[str] = None
-    timezone: str = Field(default="America/New_York", description="Timezone for the meeting")
+    description: str | None = None
+    meetingGoal: str | None = None
+    meetingLink: str | None = None
+    timezone: str = Field(
+        default="America/New_York", description="Timezone for the meeting"
+    )
     startDateTime: str = Field(..., description="ISO datetime for meeting start")
     endDateTime: str = Field(..., description="ISO datetime for meeting end")
-    isRecurring: bool = Field(default=False, description="Whether this is a recurring meeting")
-    recurringSettings: Optional[Dict[str, Any]] = None
-    purposeUuid: Optional[str] = None
-    stage: Optional[str] = None
+    isRecurring: bool = Field(
+        default=False, description="Whether this is a recurring meeting"
+    )
+    recurringSettings: dict[str, Any] | None = None
+    purposeUuid: str | None = None
+    stage: str | None = None
     source: str = Field(default="syncly", description="Source identifier")
-    sourceRecord: Optional[Dict[str, Any]] = None
-    sourceRecordId: Optional[str] = None
+    sourceRecord: dict[str, Any] | None = None
+    sourceRecordId: str | None = None
 
 
 class UpdateMeetingInput(BaseModel):
-    name: Optional[str] = None
-    description: Optional[str] = None
-    meetingGoal: Optional[str] = None
-    meetingLink: Optional[str] = None
-    timezone: Optional[str] = None
-    startDateTime: Optional[str] = None
-    endDateTime: Optional[str] = None
-    isRecurring: Optional[bool] = None
-    recurringSettings: Optional[Dict[str, Any]] = None
-    purposeUuid: Optional[str] = None
-    stage: Optional[str] = None
-    sourceRecord: Optional[Dict[str, Any]] = None
-    sourceRecordId: Optional[str] = None
+    name: str | None = None
+    description: str | None = None
+    meetingGoal: str | None = None
+    meetingLink: str | None = None
+    timezone: str | None = None
+    startDateTime: str | None = None
+    endDateTime: str | None = None
+    isRecurring: bool | None = None
+    recurringSettings: dict[str, Any] | None = None
+    purposeUuid: str | None = None
+    stage: str | None = None
+    sourceRecord: dict[str, Any] | None = None
+    sourceRecordId: str | None = None
 
 
 class MeetingsQueryInput(BaseModel):
-    name: Optional[str] = None
-    purposeUuid: Optional[str] = None
-    purposeUuids: Optional[List[str]] = None
-    rating: Optional[int] = None
-    fullDay: Optional[bool] = None
-    externalOnly: Optional[bool] = None
-    internalOnly: Optional[bool] = None
-    isAttendee: Optional[bool] = None
-    isAccepted: Optional[bool] = None
-    startDateTime: Optional[str] = None
-    endDateTime: Optional[str] = None
-    inverse: Optional[bool] = None
-    attendeeEmail: Optional[str] = None
-    recordId: Optional[str] = None
-    recordIds: Optional[List[str]] = None
-    repIds: Optional[List[str]] = None
+    name: str | None = None
+    purposeUuid: str | None = None
+    purposeUuids: list[str] | None = None
+    rating: int | None = None
+    fullDay: bool | None = None
+    externalOnly: bool | None = None
+    internalOnly: bool | None = None
+    isAttendee: bool | None = None
+    isAccepted: bool | None = None
+    startDateTime: str | None = None
+    endDateTime: str | None = None
+    inverse: bool | None = None
+    attendeeEmail: str | None = None
+    recordId: str | None = None
+    recordIds: list[str] | None = None
+    repIds: list[str] | None = None
     offset: int = Field(default=0, ge=0)
-    responseStatus: Optional[str] = None
+    responseStatus: str | None = None
 
 
 class CalendarSearchInput(BaseModel):
     startDateTime: str = Field(..., description="ISO datetime for search start")
     endDateTime: str = Field(..., description="ISO datetime for search end")
-    purposeUuids: Optional[List[str]] = None
+    purposeUuids: list[str] | None = None
     fullDay: bool = Field(default=False)
     externalOnly: bool = Field(default=False)
     internalOnly: bool = Field(default=False)
-    isAttendee: Optional[bool] = None
-    isAccepted: Optional[bool] = None
+    isAttendee: bool | None = None
+    isAccepted: bool | None = None
     isLinked: bool = Field(default=True)
-    repIds: Optional[List[str]] = None
+    repIds: list[str] | None = None
 
 
 # ---------- GraphQL documents ----------
@@ -693,7 +694,9 @@ async def get_meeting(uuid: str) -> dict[str, Any]:
     client = await get_graphql_client()
     if client is None:
         raise ToolError("GraphQL client not available", tool_name="get_meeting")
-    data = await client.execute("Meeting", MEETING_QUERY, {"uuid": uuid}, profile="default")
+    data = await client.execute(
+        "Meeting", MEETING_QUERY, {"uuid": uuid}, profile="default"
+    )
     return data
 
 
@@ -707,24 +710,24 @@ async def get_meeting(uuid: str) -> dict[str, Any]:
     icon="magnifying_glass",
 )
 async def meetings(
-    name: Optional[str] = None,
-    purposeUuid: Optional[str] = None,
-    purposeUuids: Optional[List[str]] = None,
-    rating: Optional[int] = None,
-    fullDay: Optional[bool] = None,
-    externalOnly: Optional[bool] = None,
-    internalOnly: Optional[bool] = None,
-    isAttendee: Optional[bool] = None,
-    isAccepted: Optional[bool] = None,
-    startDateTime: Optional[str] = None,
-    endDateTime: Optional[str] = None,
-    inverse: Optional[bool] = None,
-    attendeeEmail: Optional[str] = None,
-    recordId: Optional[str] = None,
-    recordIds: Optional[List[str]] = None,
-    repIds: Optional[List[str]] = None,
+    name: str | None = None,
+    purposeUuid: str | None = None,
+    purposeUuids: list[str] | None = None,
+    rating: int | None = None,
+    fullDay: bool | None = None,
+    externalOnly: bool | None = None,
+    internalOnly: bool | None = None,
+    isAttendee: bool | None = None,
+    isAccepted: bool | None = None,
+    startDateTime: str | None = None,
+    endDateTime: str | None = None,
+    inverse: bool | None = None,
+    attendeeEmail: str | None = None,
+    recordId: str | None = None,
+    recordIds: list[str] | None = None,
+    repIds: list[str] | None = None,
     offset: int = 0,
-    responseStatus: Optional[str] = None,
+    responseStatus: str | None = None,
 ) -> dict[str, Any]:
     """Query meetings with various filtering options."""
     client = await get_graphql_client()
@@ -768,7 +771,9 @@ async def meetings(
 
     if client is None:
         raise ToolError("GraphQL client not available", tool_name="meetings")
-    data = await client.execute("Meetings", MEETINGS_QUERY, {"query": query_payload}, profile="default")
+    data = await client.execute(
+        "Meetings", MEETINGS_QUERY, {"query": query_payload}, profile="default"
+    )
     return data
 
 
@@ -784,14 +789,14 @@ async def meetings(
 async def calendar_search(
     startDateTime: str,
     endDateTime: str,
-    purposeUuids: Optional[List[str]] = None,
+    purposeUuids: list[str] | None = None,
     fullDay: bool = False,
     externalOnly: bool = False,
     internalOnly: bool = False,
-    isAttendee: Optional[bool] = None,
-    isAccepted: Optional[bool] = None,
+    isAttendee: bool | None = None,
+    isAccepted: bool | None = None,
     isLinked: bool = True,
-    repIds: Optional[List[str]] = None,
+    repIds: list[str] | None = None,
 ) -> dict[str, Any]:
     """Search meetings within a calendar date range."""
     client = await get_graphql_client()
@@ -816,7 +821,12 @@ async def calendar_search(
 
     if client is None:
         raise ToolError("GraphQL client not available", tool_name="calendar_search")
-    data = await client.execute("CalendarSearch", CALENDAR_SEARCH_QUERY, {"query": query_payload}, profile="default")
+    data = await client.execute(
+        "CalendarSearch",
+        CALENDAR_SEARCH_QUERY,
+        {"query": query_payload},
+        profile="default",
+    )
     return data
 
 
@@ -830,19 +840,19 @@ async def calendar_search(
     icon="queue_list",
 )
 async def paginated_meetings(
-    startDateTime: Optional[str] = None,
-    recordId: Optional[str] = None,
-    endDateTime: Optional[str] = None,
-    purposeUuids: Optional[List[str]] = None,
-    fullDay: Optional[bool] = None,
+    startDateTime: str | None = None,
+    recordId: str | None = None,
+    endDateTime: str | None = None,
+    purposeUuids: list[str] | None = None,
+    fullDay: bool | None = None,
     externalOnly: bool = False,
     internalOnly: bool = False,
-    isAttendee: Optional[bool] = None,
-    isAccepted: Optional[bool] = None,
-    repIds: Optional[List[str]] = None,
-    attendeeEmail: Optional[str] = None,
-    inverse: Optional[bool] = None,
-    responseStatus: Optional[str] = None,
+    isAttendee: bool | None = None,
+    isAccepted: bool | None = None,
+    repIds: list[str] | None = None,
+    attendeeEmail: str | None = None,
+    inverse: bool | None = None,
+    responseStatus: str | None = None,
     offset: int = 0,
 ) -> dict[str, Any]:
     """Get paginated meetings with filtering options."""
@@ -879,7 +889,12 @@ async def paginated_meetings(
 
     if client is None:
         raise ToolError("GraphQL client not available", tool_name="paginated_meetings")
-    data = await client.execute("MeetingsPagination", MEETINGS_PAGINATION_QUERY, {"query": query_payload}, profile="default")
+    data = await client.execute(
+        "MeetingsPagination",
+        MEETINGS_PAGINATION_QUERY,
+        {"query": query_payload},
+        profile="default",
+    )
     return data
 
 
@@ -899,7 +914,12 @@ async def meetings_cadence(recordId: str, purposeUuid: str) -> dict[str, Any]:
         raise ToolError("GraphQL client not available", tool_name="meetings_cadence")
 
     input_payload = {"recordId": recordId, "purposeUuid": purposeUuid}
-    data = await client.execute("MeetingsCadence", MEETINGS_CADENCE_QUERY, {"input": input_payload}, profile="default")
+    data = await client.execute(
+        "MeetingsCadence",
+        MEETINGS_CADENCE_QUERY,
+        {"input": input_payload},
+        profile="default",
+    )
     return data
 
 
@@ -916,17 +936,17 @@ async def create_meeting(
     name: str,
     startDateTime: str,
     endDateTime: str,
-    description: Optional[str] = None,
-    meetingGoal: Optional[str] = None,
-    meetingLink: Optional[str] = None,
+    description: str | None = None,
+    meetingGoal: str | None = None,
+    meetingLink: str | None = None,
     timezone: str = "America/New_York",
     isRecurring: bool = False,
-    recurringSettings: Optional[Dict[str, Any]] = None,
-    purposeUuid: Optional[str] = None,
-    stage: Optional[str] = None,
+    recurringSettings: dict[str, Any] | None = None,
+    purposeUuid: str | None = None,
+    stage: str | None = None,
     source: str = "syncly",
-    sourceRecord: Optional[Dict[str, Any]] = None,
-    sourceRecordId: Optional[str] = None,
+    sourceRecord: dict[str, Any] | None = None,
+    sourceRecordId: str | None = None,
 ) -> dict[str, Any]:
     """Create a new meeting."""
     client = await get_graphql_client()
@@ -959,7 +979,9 @@ async def create_meeting(
 
     if client is None:
         raise ToolError("GraphQL client not available", tool_name="create_meeting")
-    data = await client.execute("NewMeeting", NEW_MEETING_MUTATION, {"input": input_payload}, profile="default")
+    data = await client.execute(
+        "NewMeeting", NEW_MEETING_MUTATION, {"input": input_payload}, profile="default"
+    )
     return data
 
 
@@ -974,19 +996,19 @@ async def create_meeting(
 )
 async def update_meeting(
     uuid: str,
-    name: Optional[str] = None,
-    description: Optional[str] = None,
-    meetingGoal: Optional[str] = None,
-    meetingLink: Optional[str] = None,
-    timezone: Optional[str] = None,
-    startDateTime: Optional[str] = None,
-    endDateTime: Optional[str] = None,
-    isRecurring: Optional[bool] = None,
-    recurringSettings: Optional[Dict[str, Any]] = None,
-    purposeUuid: Optional[str] = None,
-    stage: Optional[str] = None,
-    sourceRecord: Optional[Dict[str, Any]] = None,
-    sourceRecordId: Optional[str] = None,
+    name: str | None = None,
+    description: str | None = None,
+    meetingGoal: str | None = None,
+    meetingLink: str | None = None,
+    timezone: str | None = None,
+    startDateTime: str | None = None,
+    endDateTime: str | None = None,
+    isRecurring: bool | None = None,
+    recurringSettings: dict[str, Any] | None = None,
+    purposeUuid: str | None = None,
+    stage: str | None = None,
+    sourceRecord: dict[str, Any] | None = None,
+    sourceRecordId: str | None = None,
 ) -> dict[str, Any]:
     """Update an existing meeting."""
     client = await get_graphql_client()
@@ -1031,7 +1053,12 @@ async def update_meeting(
 
     if client is None:
         raise ToolError("GraphQL client not available", tool_name="update_meeting")
-    data = await client.execute("UpdateMeeting", UPDATE_MEETING_MUTATION, {"uuid": uuid, "input": input_payload}, profile="default")
+    data = await client.execute(
+        "UpdateMeeting",
+        UPDATE_MEETING_MUTATION,
+        {"uuid": uuid, "input": input_payload},
+        profile="default",
+    )
     return data
 
 
@@ -1048,10 +1075,17 @@ async def edit_meeting_next_steps(uuid: str, nextSteps: str) -> dict[str, Any]:
     """Edit the next steps for a meeting."""
     client = await get_graphql_client()
     if client is None:
-        raise ToolError("GraphQL client not available", tool_name="edit_meeting_next_steps")
+        raise ToolError(
+            "GraphQL client not available", tool_name="edit_meeting_next_steps"
+        )
 
     input_payload = {"uuid": uuid, "nextSteps": nextSteps}
-    data = await client.execute("EditMeetingNextSteps", EDIT_MEETING_NEXT_STEPS_MUTATION, {"input": input_payload}, profile="default")
+    data = await client.execute(
+        "EditMeetingNextSteps",
+        EDIT_MEETING_NEXT_STEPS_MUTATION,
+        {"input": input_payload},
+        profile="default",
+    )
     return data
 
 
@@ -1068,10 +1102,10 @@ async def link_meeting_to_record(
     uuid: str,
     recordType: str,
     recordUuid: str,
-    accountUuid: Optional[str] = None,
-    opportunityUuid: Optional[str] = None,
-    leadUuid: Optional[str] = None,
-    meetingUuid: Optional[str] = None,
+    accountUuid: str | None = None,
+    opportunityUuid: str | None = None,
+    leadUuid: str | None = None,
+    meetingUuid: str | None = None,
 ) -> dict[str, Any]:
     """Link a meeting to a CRM record."""
     client = await get_graphql_client()
@@ -1092,8 +1126,15 @@ async def link_meeting_to_record(
         input_payload["meetingUuid"] = meetingUuid
 
     if client is None:
-        raise ToolError("GraphQL client not available", tool_name="link_meeting_to_record")
-    data = await client.execute("LinkMeetingToRecord", LINK_MEETING_TO_RECORD_MUTATION, {"input": input_payload}, profile="default")
+        raise ToolError(
+            "GraphQL client not available", tool_name="link_meeting_to_record"
+        )
+    data = await client.execute(
+        "LinkMeetingToRecord",
+        LINK_MEETING_TO_RECORD_MUTATION,
+        {"input": input_payload},
+        profile="default",
+    )
     return data
 
 
@@ -1110,10 +1151,17 @@ async def unlink_meeting_to_record(uuid: str) -> dict[str, Any]:
     """Unlink a meeting from its associated record."""
     client = await get_graphql_client()
     if client is None:
-        raise ToolError("GraphQL client not available", tool_name="unlink_meeting_to_record")
+        raise ToolError(
+            "GraphQL client not available", tool_name="unlink_meeting_to_record"
+        )
 
     input_payload = {"uuid": uuid}
-    data = await client.execute("UnlinkMeetingToRecord", UNLINK_MEETING_TO_RECORD_MUTATION, {"input": input_payload}, profile="default")
+    data = await client.execute(
+        "UnlinkMeetingToRecord",
+        UNLINK_MEETING_TO_RECORD_MUTATION,
+        {"input": input_payload},
+        profile="default",
+    )
     return data
 
 
@@ -1130,10 +1178,17 @@ async def link_meeting_to_closest_record(uuid: str) -> dict[str, Any]:
     """Link a meeting to its closest matching record."""
     client = await get_graphql_client()
     if client is None:
-        raise ToolError("GraphQL client not available", tool_name="link_meeting_to_closest_record")
+        raise ToolError(
+            "GraphQL client not available", tool_name="link_meeting_to_closest_record"
+        )
 
     input_payload = {"uuid": uuid}
-    data = await client.execute("LinkMeetingToClosestRecord", LINK_MEETING_TO_CLOSEST_RECORD_MUTATION, {"input": input_payload}, profile="default")
+    data = await client.execute(
+        "LinkMeetingToClosestRecord",
+        LINK_MEETING_TO_CLOSEST_RECORD_MUTATION,
+        {"input": input_payload},
+        profile="default",
+    )
     return data
 
 
@@ -1150,10 +1205,17 @@ async def edit_meeting_purpose(uuid: str, purposeUuid: str) -> dict[str, Any]:
     """Edit the purpose of a meeting."""
     client = await get_graphql_client()
     if client is None:
-        raise ToolError("GraphQL client not available", tool_name="edit_meeting_purpose")
+        raise ToolError(
+            "GraphQL client not available", tool_name="edit_meeting_purpose"
+        )
 
     input_payload = {"uuid": uuid, "purposeUuid": purposeUuid}
-    data = await client.execute("EditMeetingPurpose", EDIT_MEETING_PURPOSE_MUTATION, {"input": input_payload}, profile="default")
+    data = await client.execute(
+        "EditMeetingPurpose",
+        EDIT_MEETING_PURPOSE_MUTATION,
+        {"input": input_payload},
+        profile="default",
+    )
     return data
 
 
@@ -1171,5 +1233,7 @@ async def delete_meeting(uuid: str) -> dict[str, Any]:
     client = await get_graphql_client()
     if client is None:
         raise ToolError("GraphQL client not available", tool_name="delete_meeting")
-    data = await client.execute("DeleteMeeting", DELETE_MEETING_MUTATION, {"uuid": uuid}, profile="default")
+    data = await client.execute(
+        "DeleteMeeting", DELETE_MEETING_MUTATION, {"uuid": uuid}, profile="default"
+    )
     return data

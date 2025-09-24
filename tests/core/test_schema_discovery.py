@@ -3,12 +3,11 @@
 Unit test for the describe_kb_metadata tool.
 """
 
-import pytest
-import asyncio
-from typing import List
 
-from framework.knowledge.knowledge_base import KnowledgeBase
+import pytest
+
 from framework.knowledge.base import Document
+from framework.knowledge.knowledge_base import KnowledgeBase
 from tools.internal.retrieval import describe_kb_metadata
 
 
@@ -22,17 +21,25 @@ async def test_describe_kb_metadata_basic(tmp_path):
     )
     await KnowledgeBase.register(kb, auto_initialize=True)
 
-    docs: List[Document] = [
-        Document(id="s1", content="AI roadmap", metadata={"category": "product", "language": "en"}),
-        Document(id="s2", content="Finance report", metadata={"category": "finance", "language": "en"}),
+    docs: list[Document] = [
+        Document(
+            id="s1",
+            content="AI roadmap",
+            metadata={"category": "product", "language": "en"},
+        ),
+        Document(
+            id="s2",
+            content="Finance report",
+            metadata={"category": "finance", "language": "en"},
+        ),
     ]
     embeddings = await kb.embedder.embed_documents([d.content for d in docs])
     await kb.vector_db.add_documents(docs, embeddings)
 
     df = await describe_kb_metadata(kb_ids=[kb.id])
     # Check essential columns exist
-    assert set(["kb_id", "kb_name", "field", "types", "coverage_pct", "example"]).issubset(set(df.columns))
+    assert set(
+        ["kb_id", "kb_name", "field", "types", "coverage_pct", "example"]
+    ).issubset(set(df.columns))
 
     KnowledgeBase.clear()
-
-

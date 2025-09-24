@@ -7,16 +7,14 @@ from the FastAPI application, including OpenAPI specs, static HTML,
 and various documentation formats.
 """
 
-import os
-import sys
 import json
-import asyncio
-import subprocess
+import sys
 from pathlib import Path
-from typing import Dict, Any, Optional
+from typing import Any
 
 # Add parent directory to path
 sys.path.append(str(Path(__file__).parent.parent))
+
 
 def setup_output_directory(output_dir: str = "docs/generated") -> Path:
     """Create output directory for generated documentation."""
@@ -24,7 +22,10 @@ def setup_output_directory(output_dir: str = "docs/generated") -> Path:
     output_path.mkdir(parents=True, exist_ok=True)
     return output_path
 
-def generate_openapi_spec(app_module: str = "main:app", output_path: Path = None) -> Dict[str, Any]:
+
+def generate_openapi_spec(
+    app_module: str = "main:app", output_path: Path = None
+) -> dict[str, Any]:
     """Generate OpenAPI specification from FastAPI app."""
     try:
         # Import the FastAPI app
@@ -35,62 +36,63 @@ def generate_openapi_spec(app_module: str = "main:app", output_path: Path = None
             module_name, app_name = app_module.split(":")
             module = __import__(module_name)
             app = getattr(module, app_name)
-        
+
         # Get OpenAPI schema
         openapi_schema = app.openapi()
-        
+
         # Save to file if output path provided
         if output_path:
             spec_file = output_path / "openapi.json"
-            with open(spec_file, 'w', encoding='utf-8') as f:
+            with open(spec_file, "w", encoding="utf-8") as f:
                 json.dump(openapi_schema, f, indent=2, ensure_ascii=False)
             print(f"✅ OpenAPI spec saved to: {spec_file}")
-        
+
         return openapi_schema
-        
+
     except Exception as e:
         print(f"❌ Error generating OpenAPI spec: {e}")
         return {}
 
-def generate_static_docs(openapi_spec: Dict[str, Any], output_path: Path):
+
+def generate_static_docs(openapi_spec: dict[str, Any], output_path: Path):
     """Generate static HTML documentation files."""
     try:
-        from openapipages import SwaggerUI, ReDoc, Scalar, Elements, RapiDoc
-        
+        from openapipages import Elements, RapiDoc, ReDoc, Scalar, SwaggerUI
+
         # Create static HTML files for each documentation type
         docs_config = {
             "swagger": {
                 "generator": SwaggerUI,
                 "title": "AgentFlow API - Swagger UI",
-                "filename": "swagger.html"
+                "filename": "swagger.html",
             },
             "redoc": {
                 "generator": ReDoc,
                 "title": "AgentFlow API - ReDoc",
-                "filename": "redoc.html"
+                "filename": "redoc.html",
             },
             "scalar": {
                 "generator": Scalar,
                 "title": "AgentFlow API - Scalar",
-                "filename": "scalar.html"
+                "filename": "scalar.html",
             },
             "elements": {
                 "generator": Elements,
                 "title": "AgentFlow API - Elements",
-                "filename": "elements.html"
+                "filename": "elements.html",
             },
             "rapidoc": {
                 "generator": RapiDoc,
                 "title": "AgentFlow API - RapiDoc",
-                "filename": "rapidoc.html"
-            }
+                "filename": "rapidoc.html",
+            },
         }
-        
+
         # Generate each documentation type
         for doc_type, config in docs_config.items():
             try:
                 generator = config["generator"]
-                
+
                 # Create the documentation HTML
                 if doc_type == "swagger":
                     html_content = generator(
@@ -102,8 +104,8 @@ def generate_static_docs(openapi_spec: Dict[str, Any], output_path: Path):
                             "docExpansion": "list",
                             "filter": True,
                             "showExtensions": True,
-                            "tryItOutEnabled": True
-                        }
+                            "tryItOutEnabled": True,
+                        },
                     ).render()
                 elif doc_type == "redoc":
                     html_content = generator(
@@ -112,58 +114,56 @@ def generate_static_docs(openapi_spec: Dict[str, Any], output_path: Path):
                         redoc_options={
                             "hideDownloadButton": False,
                             "expandResponses": "200,201",
-                            "requiredPropsFirst": True
-                        }
+                            "requiredPropsFirst": True,
+                        },
                     ).render()
                 elif doc_type == "scalar":
                     html_content = generator(
                         title=config["title"],
                         openapi_spec=openapi_spec,
-                        scalar_options={
-                            "theme": "default",
-                            "layout": "modern"
-                        }
+                        scalar_options={"theme": "default", "layout": "modern"},
                     ).render()
                 else:
                     html_content = generator(
-                        title=config["title"],
-                        openapi_spec=openapi_spec
+                        title=config["title"], openapi_spec=openapi_spec
                     ).render()
-                
+
                 # Save to file
                 doc_file = output_path / config["filename"]
-                with open(doc_file, 'w', encoding='utf-8') as f:
+                with open(doc_file, "w", encoding="utf-8") as f:
                     f.write(html_content)
-                
+
                 print(f"✅ {config['title']} saved to: {doc_file}")
-                
+
             except Exception as e:
                 print(f"❌ Error generating {doc_type}: {e}")
-        
+
     except ImportError:
         print("❌ openapipages not installed. Install with: pip install openapipages")
 
-def generate_markdown_docs(openapi_spec: Dict[str, Any], output_path: Path):
+
+def generate_markdown_docs(openapi_spec: dict[str, Any], output_path: Path):
     """Generate Markdown documentation from OpenAPI spec."""
     try:
         # Create a comprehensive markdown file
         md_content = generate_api_markdown(openapi_spec)
-        
+
         md_file = output_path / "api_documentation.md"
-        with open(md_file, 'w', encoding='utf-8') as f:
+        with open(md_file, "w", encoding="utf-8") as f:
             f.write(md_content)
-        
+
         print(f"✅ Markdown documentation saved to: {md_file}")
-        
+
     except Exception as e:
         print(f"❌ Error generating Markdown docs: {e}")
 
-def generate_api_markdown(openapi_spec: Dict[str, Any]) -> str:
+
+def generate_api_markdown(openapi_spec: dict[str, Any]) -> str:
     """Generate comprehensive Markdown documentation."""
-    info = openapi_spec.get('info', {})
-    paths = openapi_spec.get('paths', {})
-    components = openapi_spec.get('components', {})
-    
+    info = openapi_spec.get("info", {})
+    paths = openapi_spec.get("paths", {})
+    components = openapi_spec.get("components", {})
+
     md_content = f"""# {info.get('title', 'API Documentation')}
 
 **Version:** {info.get('version', '1.0.0')}
@@ -184,88 +184,92 @@ def generate_api_markdown(openapi_spec: Dict[str, Any]) -> str:
 ## Endpoints
 
 """
-    
+
     # Group endpoints by tags
     endpoints_by_tag = {}
     for path, methods in paths.items():
         for method, details in methods.items():
-            if method.upper() in ['GET', 'POST', 'PUT', 'DELETE', 'PATCH']:
-                tags = details.get('tags', ['default'])
+            if method.upper() in ["GET", "POST", "PUT", "DELETE", "PATCH"]:
+                tags = details.get("tags", ["default"])
                 for tag in tags:
                     if tag not in endpoints_by_tag:
                         endpoints_by_tag[tag] = []
-                    endpoints_by_tag[tag].append({
-                        'path': path,
-                        'method': method.upper(),
-                        'details': details
-                    })
-    
+                    endpoints_by_tag[tag].append(
+                        {"path": path, "method": method.upper(), "details": details}
+                    )
+
     # Generate documentation for each tag
     for tag, endpoints in endpoints_by_tag.items():
         md_content += f"\n### {tag.title()}\n\n"
-        
+
         for endpoint in endpoints:
-            path = endpoint['path']
-            method = endpoint['method']
-            details = endpoint['details']
-            
+            path = endpoint["path"]
+            method = endpoint["method"]
+            details = endpoint["details"]
+
             md_content += f"#### {method} {path}\n\n"
-            
+
             # Description
-            if details.get('summary'):
+            if details.get("summary"):
                 md_content += f"**Summary:** {details['summary']}\n\n"
-            
-            if details.get('description'):
+
+            if details.get("description"):
                 md_content += f"{details['description']}\n\n"
-            
+
             # Parameters
-            if details.get('parameters'):
+            if details.get("parameters"):
                 md_content += "**Parameters:**\n\n"
-                for param in details['parameters']:
-                    required = " (required)" if param.get('required') else ""
+                for param in details["parameters"]:
+                    required = " (required)" if param.get("required") else ""
                     md_content += f"- `{param['name']}` ({param.get('in', 'query')}){required}: {param.get('description', 'No description')}\n"
                 md_content += "\n"
-            
+
             # Request body
-            if details.get('requestBody'):
+            if details.get("requestBody"):
                 md_content += "**Request Body:**\n\n"
-                content = details['requestBody'].get('content', {})
+                content = details["requestBody"].get("content", {})
                 for content_type, schema_info in content.items():
                     md_content += f"Content-Type: `{content_type}`\n\n"
-                    if schema_info.get('schema'):
+                    if schema_info.get("schema"):
                         md_content += "```json\n"
-                        md_content += json.dumps(schema_info['schema'], indent=2)
+                        md_content += json.dumps(schema_info["schema"], indent=2)
                         md_content += "\n```\n\n"
-            
+
             # Responses
-            if details.get('responses'):
+            if details.get("responses"):
                 md_content += "**Responses:**\n\n"
-                for status_code, response_info in details['responses'].items():
-                    description = response_info.get('description', 'No description')
+                for status_code, response_info in details["responses"].items():
+                    description = response_info.get("description", "No description")
                     md_content += f"- `{status_code}`: {description}\n"
                 md_content += "\n"
-            
+
             md_content += "---\n\n"
-    
+
     # Add models section
-    if components.get('schemas'):
+    if components.get("schemas"):
         md_content += "\n## Models\n\n"
-        for model_name, model_schema in components['schemas'].items():
+        for model_name, model_schema in components["schemas"].items():
             md_content += f"### {model_name}\n\n"
-            if model_schema.get('description'):
+            if model_schema.get("description"):
                 md_content += f"{model_schema['description']}\n\n"
-            
-            if model_schema.get('properties'):
+
+            if model_schema.get("properties"):
                 md_content += "**Properties:**\n\n"
-                for prop_name, prop_schema in model_schema['properties'].items():
-                    prop_type = prop_schema.get('type', 'unknown')
-                    prop_desc = prop_schema.get('description', 'No description')
-                    required = " (required)" if prop_name in model_schema.get('required', []) else ""
-                    md_content += f"- `{prop_name}` ({prop_type}){required}: {prop_desc}\n"
+                for prop_name, prop_schema in model_schema["properties"].items():
+                    prop_type = prop_schema.get("type", "unknown")
+                    prop_desc = prop_schema.get("description", "No description")
+                    required = (
+                        " (required)"
+                        if prop_name in model_schema.get("required", [])
+                        else ""
+                    )
+                    md_content += (
+                        f"- `{prop_name}` ({prop_type}){required}: {prop_desc}\n"
+                    )
                 md_content += "\n"
-            
+
             md_content += "---\n\n"
-    
+
     # Add error handling section
     md_content += """
 ## Error Handling
@@ -299,51 +303,53 @@ Rate limiting information will be added here when implemented.
 
 Code examples and SDK information will be added here.
 """
-    
+
     return md_content
 
-def generate_postman_collection(openapi_spec: Dict[str, Any], output_path: Path):
+
+def generate_postman_collection(openapi_spec: dict[str, Any], output_path: Path):
     """Generate Postman collection from OpenAPI spec."""
     try:
         # This would require a library like openapi-to-postman
         # For now, we'll create a basic structure
         collection = {
             "info": {
-                "name": openapi_spec.get('info', {}).get('title', 'API Collection'),
-                "description": openapi_spec.get('info', {}).get('description', ''),
-                "version": openapi_spec.get('info', {}).get('version', '1.0.0')
+                "name": openapi_spec.get("info", {}).get("title", "API Collection"),
+                "description": openapi_spec.get("info", {}).get("description", ""),
+                "version": openapi_spec.get("info", {}).get("version", "1.0.0"),
             },
-            "item": []
+            "item": [],
         }
-        
+
         # Add endpoints to collection
-        paths = openapi_spec.get('paths', {})
+        paths = openapi_spec.get("paths", {})
         for path, methods in paths.items():
             for method, details in methods.items():
-                if method.upper() in ['GET', 'POST', 'PUT', 'DELETE', 'PATCH']:
+                if method.upper() in ["GET", "POST", "PUT", "DELETE", "PATCH"]:
                     item = {
-                        "name": details.get('summary', f"{method.upper()} {path}"),
+                        "name": details.get("summary", f"{method.upper()} {path}"),
                         "request": {
                             "method": method.upper(),
                             "header": [],
                             "url": {
                                 "raw": f"{{{{base_url}}}}{path}",
                                 "host": ["{{base_url}}"],
-                                "path": path.split('/')[1:]
-                            }
-                        }
+                                "path": path.split("/")[1:],
+                            },
+                        },
                     }
                     collection["item"].append(item)
-        
+
         # Save collection
         collection_file = output_path / "postman_collection.json"
-        with open(collection_file, 'w', encoding='utf-8') as f:
+        with open(collection_file, "w", encoding="utf-8") as f:
             json.dump(collection, f, indent=2, ensure_ascii=False)
-        
+
         print(f"✅ Postman collection saved to: {collection_file}")
-        
+
     except Exception as e:
         print(f"❌ Error generating Postman collection: {e}")
+
 
 def create_index_html(output_path: Path):
     """Create an index.html file that links to all documentation."""
@@ -455,48 +461,50 @@ def create_index_html(output_path: Path):
 </body>
 </html>
 """
-    
+
     index_file = output_path / "index.html"
-    with open(index_file, 'w', encoding='utf-8') as f:
+    with open(index_file, "w", encoding="utf-8") as f:
         f.write(index_content)
-    
+
     print(f"✅ Index page saved to: {index_file}")
+
 
 def main():
     """Main function to generate all documentation."""
     print("🚀 Starting AgentFlow API documentation generation...")
-    
+
     # Setup output directory
     output_dir = setup_output_directory()
     print(f"📁 Output directory: {output_dir}")
-    
+
     # Generate OpenAPI specification
     print("\n📋 Generating OpenAPI specification...")
     openapi_spec = generate_openapi_spec(output_path=output_dir)
-    
+
     if not openapi_spec:
         print("❌ Failed to generate OpenAPI spec. Exiting.")
         return
-    
+
     # Generate static HTML documentation
     print("\n🎨 Generating static HTML documentation...")
     generate_static_docs(openapi_spec, output_dir)
-    
+
     # Generate Markdown documentation
     print("\n📝 Generating Markdown documentation...")
     generate_markdown_docs(openapi_spec, output_dir)
-    
+
     # Generate Postman collection
     print("\n📮 Generating Postman collection...")
     generate_postman_collection(openapi_spec, output_dir)
-    
+
     # Create index page
     print("\n🏠 Creating index page...")
     create_index_html(output_dir)
-    
-    print(f"\n✅ Documentation generation complete!")
+
+    print("\n✅ Documentation generation complete!")
     print(f"📂 All files saved to: {output_dir}")
     print(f"🌐 Open {output_dir}/index.html to view all documentation options")
 
+
 if __name__ == "__main__":
-    main() 
+    main()

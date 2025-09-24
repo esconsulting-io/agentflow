@@ -1,5 +1,5 @@
-import asyncio
 import json
+
 import pytest
 
 from framework.agents.agent import Agent
@@ -69,8 +69,14 @@ async def test_sub_agent_wrapper_emits_single_end_and_no_nested_container():
     assert any(e.call_id == "call_123" for e in end_events), "Wrapper END missing"
 
     # No inner sub-agent START/DELTA/END should leak (call_id starting with sub_agent_)
-    leaked = [e for e in events if isinstance(e.call_id, str) and e.call_id.startswith("sub_agent_")]
-    assert len(leaked) == 0, f"Found leaked inner sub-agent events: {[(e.type, e.call_id) for e in leaked]}"
+    leaked = [
+        e
+        for e in events
+        if isinstance(e.call_id, str) and e.call_id.startswith("sub_agent_")
+    ]
+    assert (
+        len(leaked) == 0
+    ), f"Found leaked inner sub-agent events: {[(e.type, e.call_id) for e in leaked]}"
 
     # Nested tool events would appear if present; here we only streamed text so expect at least one DELTA under wrapper or none
     # The wrapper itself does not inject deltas; only inner deltas were suppressed, so DELTA count may be 0.
@@ -109,7 +115,11 @@ async def test_sub_agent_wrapper_emits_deltas_on_wrapper_when_verbose_true():
         events.append(ev)
 
     # Expect at least one DELTA on the wrapper call_id (re-emitted inner deltas)
-    wrapper_deltas = [e for e in events if e.type == EventType.DELTA and e.call_id == "call_wrapper_abc"]
-    assert len(wrapper_deltas) >= 1, "Wrapper should emit DELTA events for inner sub-agent streaming when verbose=true"
-
-
+    wrapper_deltas = [
+        e
+        for e in events
+        if e.type == EventType.DELTA and e.call_id == "call_wrapper_abc"
+    ]
+    assert (
+        len(wrapper_deltas) >= 1
+    ), "Wrapper should emit DELTA events for inner sub-agent streaming when verbose=true"

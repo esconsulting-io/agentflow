@@ -1,29 +1,35 @@
 import asyncio
-import os
-import uuid
 import logging
-from typing import List, AsyncGenerator, Optional
+import os
+from collections.abc import AsyncGenerator
+
 import fitz  # PyMuPDF
-from framework.knowledge.base import BaseKnowledgeSource, Document
-from framework.knowledge.chunking import DocumentSplitter, ChunkingConfig, get_document_type_config
+
 from framework.attachments.enhanced_pdf_parser import enhanced_pdf_parser
+from framework.knowledge.base import BaseKnowledgeSource, Document
+from framework.knowledge.chunking import (
+    ChunkingConfig,
+    DocumentSplitter,
+)
 
 logger = logging.getLogger(__name__)
+
 
 class PdfKnowledgeSource(BaseKnowledgeSource):
     """
     A knowledge source that loads text from PDF files using enhanced chunking strategies.
     """
+
     def __init__(
         self,
-        paths: List[str],
-        chunking_config: Optional[ChunkingConfig] = None,
+        paths: list[str],
+        chunking_config: ChunkingConfig | None = None,
         # Legacy parameters for backward compatibility
         chunk_size: int = 800,
         chunk_overlap: int = 150,
         enable_llm_enrichment: bool = False,
-        extra_metadata: Optional[dict] = None,
-        per_file_metadata: Optional[dict] = None,
+        extra_metadata: dict | None = None,
+        per_file_metadata: dict | None = None,
         # NEW: ML processing parameters
         enable_ml_processing: bool = False,
         enable_layout_detection: bool = True,
@@ -34,21 +40,18 @@ class PdfKnowledgeSource(BaseKnowledgeSource):
         self.enable_llm_enrichment = enable_llm_enrichment
         self.extra_metadata = extra_metadata or {}
         self.per_file_metadata = per_file_metadata or {}
-        
-        # Use provided config or create PDF-specific default
-        if chunking_config:
-            self.chunking_config = chunking_config
-        else:
-            # Create PDF-specific config with legacy parameters
-            self.chunking_config = get_document_type_config('pdf')
-            self.chunking_config.chunk_size = chunk_size
-            self.chunking_config.chunk_overlap = chunk_overlap
-        
+
+        # Use provided config or create default with legacy parameters
+        self.chunking_config = self._configure_chunking(
+            chunking_config, chunk_size, chunk_overlap, "pdf"
+        )
+
         # Create appropriate chunker
         self.chunker = DocumentSplitter.create_chunker(self.chunking_config)
 
     async def _read_pdf(self, file_path: str) -> tuple[str, dict]:
         """Reads a PDF file and returns its text content with metadata."""
+
         def read_sync():
             doc = fitz.open(file_path)
             text_parts = []
@@ -60,16 +63,16 @@ class PdfKnowledgeSource(BaseKnowledgeSource):
                 "creator": doc.metadata.get("creator", ""),
                 "producer": doc.metadata.get("producer", ""),
                 "creation_date": doc.metadata.get("creationDate", ""),
-                "modification_date": doc.metadata.get("modDate", "")
+                "modification_date": doc.metadata.get("modDate", ""),
             }
-            
+
             for page_num in range(len(doc)):
                 page = doc.load_page(page_num)
                 page_text = page.get_text()
                 if page_text.strip():  # Only add non-empty pages
                     # Add page information for better chunking
                     text_parts.append(f"\n\n--- Page {page_num + 1} ---\n\n{page_text}")
-            
+
             doc.close()
             return "\n".join(text_parts), metadata
 
@@ -81,7 +84,7 @@ class PdfKnowledgeSource(BaseKnowledgeSource):
         Reads PDF files from the specified paths, extracts text, chunks using enhanced strategies, and yields Documents.
         """
         for file_path in self.paths:
-            if not os.path.isfile(file_path) or not file_path.lower().endswith('.pdf'):
+            if not os.path.isfile(file_path) or not file_path.lower().endswith(".pdf"):
                 logger.warning(f"Path {file_path} is not a valid PDF file. Skipping.")
                 continue
 
@@ -89,17 +92,19 @@ class PdfKnowledgeSource(BaseKnowledgeSource):
                 # Try enhanced PDF parser (sycamore/vision/fallback) for richer metadata
                 try:
                     parsed = await enhanced_pdf_parser.parse(file_path)
-                    content = parsed.get('text', '') or ''
-                    pdf_metadata = parsed.get('structured', {}) or {}
+                    content = parsed.get("text", "") or ""
+                    pdf_metadata = parsed.get("structured", {}) or {}
                     # Flatten structured metadata for chunking context
-                    if 'page_count' in parsed.get('structured', {}):
-                        pdf_metadata['page_count'] = parsed['structured']['page_count']
+                    if "page_count" in parsed.get("structured", {}):
+                        pdf_metadata["page_count"] = parsed["structured"]["page_count"]
                 except Exception:
                     # Fallback to basic PyMuPDF reader
                     content, pdf_metadata = await self._read_pdf(file_path)
-                
+
                 if not content.strip():
-                    logger.warning(f"No text content found in PDF {file_path}. Skipping.")
+                    logger.warning(
+                        f"No text content found in PDF {file_path}. Skipping."
+                    )
                     continue
 
                 # Get file metadata
@@ -113,12 +118,13 @@ class PdfKnowledgeSource(BaseKnowledgeSource):
                     "last_modified": file_mod_time,
                     "file_size": file_size,
                     "file_extension": ".pdf",
-                    **pdf_metadata  # Include PDF-specific metadata
+                    **pdf_metadata,  # Include PDF-specific metadata
                 }
 
                 # Merge user-supplied metadata (global and per-file)
                 try:
                     from pathlib import Path as _Path
+
                     base = _Path(file_path).name
                     per_file = self.per_file_metadata.get(base, {})
                     if self.extra_metadata:
@@ -133,7 +139,7 @@ class PdfKnowledgeSource(BaseKnowledgeSource):
                     content,
                     file_path,
                     chunking_metadata,
-                    enable_llm_enrichment=self.enable_llm_enrichment
+                    enable_llm_enrichment=self.enable_llm_enrichment,
                 )
 
                 for enhanced_doc in enhanced_chunks:
@@ -143,15 +149,29 @@ class PdfKnowledgeSource(BaseKnowledgeSource):
                         content=enhanced_doc.content,
                         metadata={
                             **enhanced_doc.metadata,
-                            "chunk_quality": enhanced_doc.quality_metrics.dict() if enhanced_doc.quality_metrics else None,
+                            "chunk_quality": (
+                                enhanced_doc.quality_metrics.dict()
+                                if enhanced_doc.quality_metrics
+                                else None
+                            ),
                             "chunking_strategy": self.chunking_config.strategy.value,
-                            "token_count": enhanced_doc.quality_metrics.token_count if enhanced_doc.quality_metrics else None,
-                            "character_count": enhanced_doc.quality_metrics.character_count if enhanced_doc.quality_metrics else None,
-                        }
+                            "token_count": (
+                                enhanced_doc.quality_metrics.token_count
+                                if enhanced_doc.quality_metrics
+                                else None
+                            ),
+                            "character_count": (
+                                enhanced_doc.quality_metrics.character_count
+                                if enhanced_doc.quality_metrics
+                                else None
+                            ),
+                        },
                     )
-                    
-                logger.info(f"Successfully processed PDF {file_path} into {len(enhanced_chunks)} chunks using {self.chunking_config.strategy.value} strategy")
-                
+
+                logger.info(
+                    f"Successfully processed PDF {file_path} into {len(enhanced_chunks)} chunks using {self.chunking_config.strategy.value} strategy"
+                )
+
             except Exception as e:
                 logger.error(f"Error processing PDF file {file_path}: {e}")
-                continue 
+                continue

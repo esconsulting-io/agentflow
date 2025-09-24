@@ -3,12 +3,11 @@ A centralized service for analyzing images with vision-capable LLMs.
 """
 
 import base64
-from typing import Dict, Any
 import mimetypes
 
+from framework.logging.enhanced_logger import get_logger
 from framework.services.service_registry import ServiceRegistry
 from framework.vision.message_formatter import create_vision_message
-from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 
@@ -23,13 +22,12 @@ class VisionAnalyzer:
         except ValueError:
             # LLM service not available (e.g., during testing or before full app startup)
             self.llm_service = None
-            logger.debug("LLM service not available in VisionAnalyzer - vision analysis will be skipped")
+            logger.debug(
+                "LLM service not available in VisionAnalyzer - vision analysis will be skipped"
+            )
 
     async def analyze_image_from_path(
-        self,
-        file_path: str,
-        prompt: str,
-        detail_level: str = "high"
+        self, file_path: str, prompt: str, detail_level: str = "high"
     ) -> str:
         """
         Analyzes an image from a file path using a vision-capable LLM.
@@ -46,7 +44,7 @@ class VisionAnalyzer:
                 image_bytes=image_bytes,
                 prompt=prompt,
                 mime_type=mime_type,
-                detail_level=detail_level
+                detail_level=detail_level,
             )
         except FileNotFoundError:
             logger.error(f"Vision analysis failed: File not found at {file_path}")
@@ -60,7 +58,7 @@ class VisionAnalyzer:
         image_bytes: bytes,
         prompt: str,
         mime_type: str = "image/png",
-        detail_level: str = "high"
+        detail_level: str = "high",
     ) -> str:
         """
         Analyzes an image from byte data using a vision-capable LLM.
@@ -70,28 +68,28 @@ class VisionAnalyzer:
             return "Vision analysis unavailable: LLM service not configured."
 
         try:
-            img_base64 = base64.b64encode(image_bytes).decode('utf-8')
+            img_base64 = base64.b64encode(image_bytes).decode("utf-8")
 
             file_content = {
                 "content": img_base64,
                 "metadata": {
                     "file_type": f".{mime_type.split('/')[-1]}",
-                    "source": "vision_analyzer"
-                }
+                    "source": "vision_analyzer",
+                },
             }
 
             vision_message_content = create_vision_message(
                 text=prompt,
                 file_contents=[file_content],
                 has_vision_model=True,
-                image_detail=detail_level
+                image_detail=detail_level,
             )
 
             response = await self.llm_service.create_chat_completion(
                 messages=[{"role": "user", "content": vision_message_content}],
                 model="gpt-4o",
                 temperature=0.1,
-                stream=False
+                stream=False,
             )
 
             if response.choices and response.choices[0].message.content:
@@ -101,4 +99,4 @@ class VisionAnalyzer:
 
         except Exception as e:
             logger.error(f"Error during vision analysis: {e}")
-            return f"Vision analysis failed: {e}" 
+            return f"Vision analysis failed: {e}"

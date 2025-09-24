@@ -1,11 +1,10 @@
-import json
 import pytest
-from httpx import AsyncClient, ASGITransport
+from httpx import ASGITransport, AsyncClient
 
-from main import app, agent_registry
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
-from framework.models.executable import Event, EventType, ExecutionContext
+from framework.models.executable import Event, ExecutionContext
+from main import agent_registry, app
 
 
 class MinimalSubAgent(SubAgent):
@@ -77,5 +76,3 @@ async def test_tool_run_aggregated_events_returns_events_key():
         assert end is not None
         assert isinstance(end.get("content"), dict)
         assert "result" in end["content"]
-
-

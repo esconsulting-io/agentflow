@@ -5,14 +5,11 @@ This module provides system prompt templates and utilities for generating
 agent prompts with proper context, tools, and examples.
 """
 
-import json
-import uuid
-from typing import Dict, List, Any, Optional, Union, cast
 from datetime import datetime
 from textwrap import dedent
+from typing import Any
 
 from framework.logging.enhanced_logger import get_logger
-from framework.models.enums import ExecutionType
 
 logger = get_logger()
 
@@ -246,9 +243,10 @@ If a task fails:
 # CAPABILITY EXECUTION PROMPTS
 # ============================================================================
 
-DEFAULT_PLANNING_PROMPT = dedent("""\
+DEFAULT_PLANNING_PROMPT = dedent(
+    """\
 <context>
-You are in the planning phase. Your task is to decide whether the request requires a detailed plan with tool use or can be answered directly.
+You assignment is to create a structured plan with concrete steps for the user's request.
 </context>
 
 <instructions>
@@ -260,31 +258,24 @@ Carefully analyze the USER's request. Then:
 You are not executing the plan—only preparing it.
 </instructions>
 
-<goal>
-- Set `requires_plan: true` if any part of the request needs tools, data lookup, or multi-step reasoning.
-- Set `requires_plan: false` only if the answer is immediate, certain, and does not benefit from tool usage.
-- Always reference available tools when deciding.
-</goal>
-
 <format>
 Respond in this JSON format:
 ```json
 {
-  "requires_plan": true,
   "plan_steps": [
-    "Step 1: Use [tool_name] to ...",
-    "Step 2: Analyze results to ...",
-    "Step 3: ..."
-  ],
-  "plan_uuid": "unique-identifier-for-plan-tracking",
-  "answer": "Direct answer if requires_plan is false"
+    "Step 1: [specific action to take]",
+    "Step 2: [next logical step]", 
+    "Step 3: [continue with remaining steps]"
+  ]
 }
 ```
 
-**Plan Steps**: Provide steps as simple strings in an array
-""")
+Always provide at least 2-3 meaningful steps, even for simple requests.
+"""
+)
 
-DEFAULT_REASONING_PROMPT = dedent("""\
+DEFAULT_REASONING_PROMPT = dedent(
+    """\
 <context>
 You are in the reasoning phase. Reflect on the conversation so far, including the USER's original request, prior assistant responses, system messages, and any executed tool calls.
 </context>
@@ -320,9 +311,11 @@ Respond in this JSON format:
   ],
   "conclusions": "[Summary of where we are and what to do next]"
 }
-""")
+"""
+)
 
-DEFAULT_SELF_REFLECTION_PROMPT = dedent("""\
+DEFAULT_SELF_REFLECTION_PROMPT = dedent(
+    """\
 <context>
 Your task is to assess another AI's response based on an original user query and some additional conversation history. Focus on factual accuracy, relevance, and whether the response directly addresses the query.
 </context>
@@ -349,15 +342,19 @@ Provide your assessment as a JSON object with EXACTLY this structure:
 }}
 
 IMPORTANT: Return ONLY the JSON object, no additional text or explanation. If 'adequate' is true, the 'critique' field is optional.
-""")
+"""
+)
 
-DEFAULT_REFINEMENT_PROMPT = dedent("""\
+DEFAULT_REFINEMENT_PROMPT = dedent(
+    """\
 Your previous answer was flagged as inadequate. Can you review the critique and output an improved answer that addresses any concerns.
 
 Critique: {critique}
-""")
+"""
+)
 
-DEFAULT_QUERY_REWRITE_PROMPT = dedent("""\
+DEFAULT_QUERY_REWRITE_PROMPT = dedent(
+    """\
 Given the conversation history and the current user query, rewrite the query to be more specific and standalone for better document retrieval.
 
 Conversation History:
@@ -369,14 +366,16 @@ Current Query:
 Rewrite the query to be self-contained and optimized for searching relevant documents. Include important context from the conversation history if relevant.
 
 Return only the rewritten query, no additional text.
-""")
+"""
+)
 
 # ============================================================================
 # CONTEXT INTEGRATION PROMPTS
 # These prompts frame capability outputs when integrating them into conversation history
 # ============================================================================
 
-DEFAULT_RETRIEVAL_CONTEXT_PROMPT = dedent("""\
+DEFAULT_RETRIEVAL_CONTEXT_PROMPT = dedent(
+    """\
 <knowledge_base_context source="automatic_retrieval" type="background_knowledge">
 Here is relevant background knowledge to help provide context and guide our thinking as we answer the user's question comprehensively:
 
@@ -385,9 +384,11 @@ Here is relevant background knowledge to help provide context and guide our thin
 
 The above examples were automatically retrieved from knowledge bases based on the user's query. They represent the top {doc_count} most similar chunks. If you would like to retrieve more chunks, use your retrieval tool to search the relevant knowledge bases. Please prioritize these sources over any general knowledge since they likely reflect more correct and up-to-date information.
 </knowledge_base_context>
-""")
+"""
+)
 
-DEFAULT_COMBINED_CONTEXT_PROMPT = dedent("""\
+DEFAULT_COMBINED_CONTEXT_PROMPT = dedent(
+    """\
 <combined_context>
 <knowledge_base_context source="automatic_retrieval" type="background_knowledge">
 **Background Knowledge** ({kb_source_count} knowledge bases, {kb_doc_count} documents):
@@ -405,9 +406,11 @@ DEFAULT_COMBINED_CONTEXT_PROMPT = dedent("""\
 
 The background knowledge above was automatically retrieved from knowledge bases based on the user's query, representing the top {kb_doc_count} most similar chunks. The uploaded documents are the user's primary sources. If you need more knowledge base content, use your retrieval tool to search the relevant knowledge bases. For images, use your vision capabilities to analyze them directly. Use both the background knowledge and uploaded documents to provide a comprehensive response. Prioritize the uploaded documents for specific details and the background knowledge for broader context.
 </combined_context>
-""")
+"""
+)
 
-DEFAULT_PLANNING_CONTEXT_PROMPT = dedent("""\
+DEFAULT_PLANNING_CONTEXT_PROMPT = dedent(
+    """\
 Here's a detailed plan to help organize my approach and provide the user with a comprehensive response:
 
 **Initial Assessment**: {thoughts}
@@ -416,9 +419,11 @@ Here's a detailed plan to help organize my approach and provide the user with a 
 {formatted_steps}
 
 I'll follow this systematic approach to ensure I address all aspects of the user's request.
-""")
+"""
+)
 
-DEFAULT_REASONING_CONTEXT_PROMPT = dedent("""\
+DEFAULT_REASONING_CONTEXT_PROMPT = dedent(
+    """\
 Here's my step-by-step reasoning analysis based on our last tool request:
 
 **Analysis Steps**:
@@ -430,94 +435,132 @@ Here's my step-by-step reasoning analysis based on our last tool request:
 **Conclusions**: {conclusions}
 
 This reasoning will guide my approach to selecting the most appropriate next steps and providing the user with the most helpful response.
-""")
+"""
+)
 
-DEFAULT_REFLECTION_CONTEXT_PROMPT = dedent("""\
+DEFAULT_REFLECTION_CONTEXT_PROMPT = dedent(
+    """\
 I've reviewed my previous response and identified areas for improvement:
 
 **Issues Identified**: {critique}
 
 Let me provide you with an enhanced response that addresses these concerns.
-""")
+"""
+)
 
 # ============================================================================
 # FORMATTING HELPER FUNCTIONS
 # ============================================================================
 
-def format_plan_steps(plan_steps: List[str]) -> str:
+
+def format_plan_steps(plan_steps: list[str]) -> str:
     """Format plan steps into a numbered list."""
     if not plan_steps:
         return "No specific steps needed."
-    
+
     return "\n".join([f"{i}. {step}" for i, step in enumerate(plan_steps, 1)])
 
-def format_reasoning_steps(reasoning_steps: List[str]) -> str:
+
+def format_reasoning_steps(reasoning_steps: list[str]) -> str:
     """Format reasoning steps into a numbered list."""
     if not reasoning_steps:
         return "No specific reasoning steps available."
-    
+
     return "\n".join([f"{i}. {step}" for i, step in enumerate(reasoning_steps, 1)])
 
-def format_key_insights(insights: List[str]) -> str:
+
+def format_key_insights(insights: list[str]) -> str:
     """Format key insights into a bulleted list."""
     if not insights:
         return "No specific insights identified."
-    
+
     return "\n".join([f"• {insight}" for insight in insights])
 
-def format_documents(documents: List[Dict[str, Any]], max_preview: int = 200) -> str:
-    """Format document list with metadata tags for source identification."""
+
+def format_documents(documents: list[dict[str, Any]], max_preview: int = 200) -> str:
+    """Format document list with metadata tags for source identification.
+
+    Supports optional attributes per document:
+      - source_file: original file path/name
+      - chunk_index: numeric index of the chunk within the file
+    These are exposed as attributes on the kb_document tag so the model can reference them in inline citations.
+    """
     if not documents:
         return "<kb_content_empty>No relevant documents found.</kb_content_empty>"
-    
+
     formatted_docs = []
     for i, doc in enumerate(documents[:5], 1):  # Top 5 documents
         content = doc.get("content", "")
         source = doc.get("source", "unknown")
-        
+        source_file = doc.get("source_file")
+        chunk_index = doc.get("chunk_index")
+
         # Truncate content if too long
         preview = content[:max_preview] + ("..." if len(content) > max_preview else "")
+        # Build attribute string with optional fields
+        extra_attrs = ""
+        if source_file:
+            # Escape quotes if present
+            safe_sf = str(source_file).replace('"', "'")
+            extra_attrs += f' source_file="{safe_sf}"'
+        if chunk_index is not None:
+            try:
+                ci = int(chunk_index)
+            except Exception:
+                ci = chunk_index
+            extra_attrs += f' chunk_index="{ci}"'
         formatted_docs.append(
-            f'<kb_document index="{i}" source="{source}">'
-            f'{preview}'
-            f'</kb_document>'
+            f'<kb_document index="{i}" source="{source}"{extra_attrs}>'
+            f"{preview}"
+            f"</kb_document>"
         )
-    
+
     return "\n".join(formatted_docs)
 
-def format_file_documents_for_context(file_contents: List[Dict[str, Any]], max_preview: int = 200) -> str:
+
+def format_file_documents_for_context(
+    file_contents: list[dict[str, Any]], max_preview: int = 200
+) -> str:
     """Format file attachments with metadata tags and UUID information for source identification.
-    
+
     Now includes UUID information and structured metadata tags for content delineation.
     """
     if not file_contents:
         return "<file_content_empty>No files provided.</file_content_empty>"
-    
+
     formatted_docs = []
     for i, file_info in enumerate(file_contents, 1):
-        metadata = file_info['metadata']
-        content = file_info['content']
-        filename = metadata['original_name']
-        file_id = metadata.get('file_id', 'unknown')
-        file_type = metadata.get('file_type', 'unknown')
+        metadata = file_info["metadata"]
+        content = file_info["content"]
+        filename = metadata["original_name"]
+        file_id = metadata.get("file_id", "unknown")
+        file_type = metadata.get("file_type", "unknown")
         # If file is still processing or extremely large, prefer summary
-        processing = metadata.get('processing') is True
-        file_text = content.get('text', '') if not processing else metadata.get('summary', 'Processing...')
-        
+        processing = metadata.get("processing") is True
+        file_text = (
+            content.get("text", "")
+            if not processing
+            else metadata.get("summary", "Processing...")
+        )
+
         # Truncate content if too long
-        preview = file_text[:max_preview] + ("..." if len(file_text) > max_preview else "")
+        preview = file_text[:max_preview] + (
+            "..." if len(file_text) > max_preview else ""
+        )
         # Include metadata tags and UUID for LLM reference
         formatted_docs.append(
             f'<file_document index="{i}" filename="{filename}" uuid="{file_id}" type="{file_type}">'
-            f'{preview}'
-            f'</file_document>'
+            f"{preview}"
+            f"</file_document>"
         )
-    
+
     return "\n".join(formatted_docs)
+
 
 # ============================================================================
 # UTILITY FUNCTIONS FOR PROMPT CONSTRUCTION
 # ============================================================================
+
 
 def get_current_time_info() -> dict[str, str]:
     """Get current date and time information"""
@@ -530,7 +573,8 @@ def get_current_time_info() -> dict[str, str]:
         "year": now.strftime("%Y"),
         "iso_datetime": now.isoformat(),
     }
-    
+
+
 def format_datetime_section(datetime_info: dict[str, str]) -> str:
     """Formats the datetime information into a string section."""
     if not datetime_info:
@@ -540,6 +584,7 @@ def format_datetime_section(datetime_info: dict[str, str]) -> str:
     for key, value in datetime_info.items():
         section += f"  {key.replace('_', ' ').capitalize()}: {value}\n"
     return section
+
 
 def format_examples(examples: list[dict[str, Any]]) -> str:
     """Format examples for inclusion in the system prompt"""
@@ -576,18 +621,26 @@ def format_examples(examples: list[dict[str, Any]]) -> str:
 
     return examples_text
 
+
 def _format_value_for_prompt(value: Any, indent_level: int = 0) -> str:
     """Helper to format individual values for the context section."""
     indent = "  " * indent_level
     if isinstance(value, dict):
         # For dictionaries, format each key-value pair on a new line, indented
-        return "\n" + "".join(f"{indent}  {k}: {_format_value_for_prompt(v, indent_level + 1).lstrip()}" for k, v in value.items()) # lstrip to handle nested newlines
+        return "\n" + "".join(
+            f"{indent}  {k}: {_format_value_for_prompt(v, indent_level + 1).lstrip()}"
+            for k, v in value.items()
+        )  # lstrip to handle nested newlines
     elif isinstance(value, list):
         # For lists, format each item on a new line with a bullet, indented
-        return "\n" + "".join(f"{indent}  - {_format_value_for_prompt(item, indent_level + 1).lstrip()}" for item in value)
+        return "\n" + "".join(
+            f"{indent}  - {_format_value_for_prompt(item, indent_level + 1).lstrip()}"
+            for item in value
+        )
     else:
         # For simple types, just return the string representation
         return str(value)
+
 
 def format_context_section(context: dict[str, Any]) -> str:
     """Format the context section of the prompt"""
@@ -597,15 +650,16 @@ def format_context_section(context: dict[str, Any]) -> str:
     context_section = "\n\nCONTEXT:\n"
     for key, value in context.items():
         formatted_value = _format_value_for_prompt(value, indent_level=1)
-        if "\n" in formatted_value: # Check if it's a multi-line formatted value
+        if "\n" in formatted_value:  # Check if it's a multi-line formatted value
             context_section += f"  {key}:{formatted_value}\n"
         else:
             context_section += f"  {key}: {formatted_value}\n"
-            
+
     return context_section
 
+
 def format_tools_section(
-    tools_data: Union[List[str], List[Dict[str, Any]]],
+    tools_data: list[str] | list[dict[str, Any]],
     detailed: bool = True,
 ) -> str:
     """
@@ -626,12 +680,14 @@ def format_tools_section(
     """
     if not tools_data:
         return ""
-    
+
     # Ensure tools_data is not empty before accessing its first element
     if not (isinstance(tools_data[0], dict) or isinstance(tools_data[0], str)):
-        logger.warning(f"format_tools_section received unexpected tools_data type: {type(tools_data[0])}. Expected list of dicts or list of strings. Returning empty tool section.")
-        return "" 
-    
+        logger.warning(
+            f"format_tools_section received unexpected tools_data type: {type(tools_data[0])}. Expected list of dicts or list of strings. Returning empty tool section."
+        )
+        return ""
+
     # Initial part of the tools section
     # Using a list of strings and then joining is often more efficient for building strings
     section_parts = [
@@ -641,20 +697,27 @@ def format_tools_section(
         "Do not hallucinate or fabricate tool names or parameters.",
         "Only calls tools when they are necessary. If the USER's task is general or you already know the answer, just respond without calling tools.",
         "Validate arguments against the format before sending the call; if you are unsure, ask for clarification instead of guessing.",
-        "You have access to the following tools:"
+        "You have access to the following tools:",
     ]
 
     if tools_data and isinstance(tools_data[0], dict):
         # Assuming tools_data is List[Dict[str, Any]] (OpenAI tool definitions)
         for tool_def_outer in tools_data:
             # Ensure the outer structure is a dict and contains 'function'
-            if not isinstance(tool_def_outer, dict) or tool_def_outer.get("type") != "function":
-                logger.warning(f"Skipping invalid tool definition (not a function type or not a dict): {tool_def_outer}")
+            if (
+                not isinstance(tool_def_outer, dict)
+                or tool_def_outer.get("type") != "function"
+            ):
+                logger.warning(
+                    f"Skipping invalid tool definition (not a function type or not a dict): {tool_def_outer}"
+                )
                 continue
-            
+
             function_def = tool_def_outer.get("function", {})
-            if not isinstance(function_def, dict): # Ensure function_def is a dict
-                logger.warning(f"Skipping invalid tool function definition (not a dict): {function_def} in {tool_def_outer}")
+            if not isinstance(function_def, dict):  # Ensure function_def is a dict
+                logger.warning(
+                    f"Skipping invalid tool function definition (not a dict): {function_def} in {tool_def_outer}"
+                )
                 continue
 
             name = function_def.get("name", "Unknown Tool")
@@ -666,45 +729,63 @@ def format_tools_section(
                 if isinstance(parameters, dict) and parameters:
                     section_parts.append("    Parameters:")
                     for p_name, p_details in parameters.items():
-                        if not isinstance(p_details, dict): # Ensure p_details is a dict
-                            logger.warning(f"Skipping invalid parameter detail (not a dict): {p_details} for param {p_name} in tool {name}")
+                        if not isinstance(
+                            p_details, dict
+                        ):  # Ensure p_details is a dict
+                            logger.warning(
+                                f"Skipping invalid parameter detail (not a dict): {p_details} for param {p_name} in tool {name}"
+                            )
                             continue
                         p_type = p_details.get("type", "any")
                         p_desc = p_details.get("description", "")
                         # Ensure required is a list before checking
-                        p_required_list = function_def.get("parameters", {}).get("required", [])
-                        is_required = isinstance(p_required_list, list) and p_name in p_required_list
+                        p_required_list = function_def.get("parameters", {}).get(
+                            "required", []
+                        )
+                        is_required = (
+                            isinstance(p_required_list, list)
+                            and p_name in p_required_list
+                        )
                         required_str = " (required)" if is_required else ""
-                        section_parts.append(f"      - {p_name}{required_str} ({p_type}): {p_desc}")
+                        section_parts.append(
+                            f"      - {p_name}{required_str} ({p_type}): {p_desc}"
+                        )
     elif tools_data and isinstance(tools_data[0], str):
         # Assuming tools_data is List[str] (tool names)
         for tool_name in tools_data:
-            if isinstance(tool_name, str): # Ensure it's a string
+            if isinstance(tool_name, str):  # Ensure it's a string
                 section_parts.append(f"- {tool_name}")
             else:
-                logger.warning(f"Skipping invalid tool name (not a string): {tool_name}")
+                logger.warning(
+                    f"Skipping invalid tool name (not a string): {tool_name}"
+                )
     else:
         # This case should ideally be caught by the initial type check,
         # but as a safeguard:
-        logger.warning("format_tools_section reached an unexpected state with tools_data. Returning empty section.")
+        logger.warning(
+            "format_tools_section reached an unexpected state with tools_data. Returning empty section."
+        )
         return ""
 
     # Closing part of the tools section (tool usage guidelines)
-    section_parts.extend([
-        "\nWhen deciding to use a tool:",
-        "1. Understand the user's need and the goal of the current step.",
-        "2. Check if any of your available tools can help achieve this goal.",
-        "3. If a tool is suitable, ensure you have all its *required* parameters from the user's request or conversation history. Do not make up values for required parameters.",
-        "4. If required parameters are missing, ask the user for the necessary information before calling the tool.",
-        "5. For *optional* parameters, only include them if the user explicitly provides them or if they are clearly beneficial and inferable without making assumptions.",
-        "6. Formulate the tool call with the correct arguments.",
-        "7. After the tool executes, use its output to formulate your response to the user."
-    ])
-    section_parts.append("</tooling>") # Close the tooling tag
-    
+    section_parts.extend(
+        [
+            "\nWhen deciding to use a tool:",
+            "1. Understand the user's need and the goal of the current step.",
+            "2. Check if any of your available tools can help achieve this goal.",
+            "3. If a tool is suitable, ensure you have all its *required* parameters from the user's request or conversation history. Do not make up values for required parameters.",
+            "4. If required parameters are missing, ask the user for the necessary information before calling the tool.",
+            "5. For *optional* parameters, only include them if the user explicitly provides them or if they are clearly beneficial and inferable without making assumptions.",
+            "6. Formulate the tool call with the correct arguments.",
+            "7. After the tool executes, use its output to formulate your response to the user.",
+        ]
+    )
+    section_parts.append("</tooling>")  # Close the tooling tag
+
     return "\n".join(section_parts)
 
-def flatten_dict(d, parent_key='', sep='_'):
+
+def flatten_dict(d, parent_key="", sep="_"):
     """Flatten nested dictionary into a single level dictionary."""
     items = []
     for k, v in d.items():
@@ -715,19 +796,18 @@ def flatten_dict(d, parent_key='', sep='_'):
             items.append((new_key, v))
     return dict(items)
 
+
 def format_reasoning_prompt(
-    user_query: str,
-    conversation_history_text: str,
-    reasoning_prompt_template: str
+    user_query: str, conversation_history_text: str, reasoning_prompt_template: str
 ) -> str:
     """
     Format a reasoning prompt with user query and conversation context.
-    
+
     Args:
         user_query: The original user question
         conversation_history_text: Formatted conversation history
         reasoning_prompt_template: The reasoning prompt template to use
-        
+
     Returns:
         Formatted reasoning prompt ready for LLM
     """
@@ -738,24 +818,26 @@ Conversation history:
 
 {reasoning_prompt_template}"""
 
+
 # ============================================================================
 # MAIN SYSTEM PROMPT CONSTRUCTION FUNCTION
 # ============================================================================
 
+
 def create_system_prompt(
     tool_manager: Any,
     *,
-    selected_blocks: List[str],
-    examples: Optional[List[Dict[str, Any]]] = None,
-    custom_instructions: Optional[str] = None,
-    additional_context: Optional[Dict[str, Any]] = None,
-    custom_blocks: Optional[Dict[str, str]] = None,
+    selected_blocks: list[str],
+    examples: list[dict[str, Any]] | None = None,
+    custom_instructions: str | None = None,
+    additional_context: dict[str, Any] | None = None,
+    custom_blocks: dict[str, str] | None = None,
     include_date: bool = True,
     include_tools: bool = True,
 ) -> str:
     """
     Build a system prompt from selected blocks.
-    
+
     Args:
         tool_manager: The ToolManager instance for this agent.
         selected_blocks: List of block IDs to include, in order.
@@ -770,37 +852,46 @@ def create_system_prompt(
         str: The customized system prompt
     """
     from .builder.prompt_builder import PromptBuilder
-    
+
     # Create builder with no defaults
     builder = PromptBuilder("custom")
-    
+
     # Configure builder options
     builder.set_datetime(include_date)
     builder.set_tools(include_tools)
-    
+
     if custom_instructions:
         builder.set_custom_instructions(custom_instructions)
-    
+
     # Add custom blocks if provided
     if custom_blocks:
         from .models.builder_models import PromptBlockCategory
+
         for block_id, content in custom_blocks.items():
             builder.add_block(
                 block_id=block_id,
-                name=block_id.replace('_', ' ').title(),
+                name=block_id.replace("_", " ").title(),
                 category=PromptBlockCategory.CORE,
-                content=content
+                content=content,
             )
 
     # Ensure all selected blocks exist by adding known blocks dynamically
     try:
-        from .models.builder_models import PromptBlockCategory
         # Static content blocks available from blocks module
         from .blocks import (
-            ROLE, BACKGROUND, COMMUNICATION, INSTRUCTIONS, ANSWER_FORMAT,
-            UI_FORMATTING, SALESFORCE_OPERATIONS, DATA_ANALYSIS_WORKFLOW,
-            TOOL_GUIDANCE, ERROR_HANDLING,
+            ANSWER_FORMAT,
+            BACKGROUND,
+            COMMUNICATION,
+            DATA_ANALYSIS_WORKFLOW,
+            ERROR_HANDLING,
+            INSTRUCTIONS,
+            ROLE,
+            SALESFORCE_OPERATIONS,
+            TOOL_GUIDANCE,
+            UI_FORMATTING,
         )
+        from .models.builder_models import PromptBlockCategory
+
         static_block_map = {
             "role": ROLE,
             "background": BACKGROUND,
@@ -828,28 +919,28 @@ def create_system_prompt(
             if block_id in static_block_map:
                 builder.add_block(
                     block_id=block_id,
-                    name=block_id.replace('_', ' ').title(),
+                    name=block_id.replace("_", " ").title(),
                     category=PromptBlockCategory.CORE,
-                    content=static_block_map[block_id]
+                    content=static_block_map[block_id],
                 )
             elif block_id in dynamic_block_map:
                 builder.add_block(
                     block_id=block_id,
-                    name=block_id.replace('_', ' ').title(),
+                    name=block_id.replace("_", " ").title(),
                     category=PromptBlockCategory.CONTEXT,
-                    generator=dynamic_block_map[block_id]
+                    generator=dynamic_block_map[block_id],
                 )
             else:
                 # Fallback: create empty static block to preserve ordering
                 builder.add_block(
                     block_id=block_id,
-                    name=block_id.replace('_', ' ').title(),
+                    name=block_id.replace("_", " ").title(),
                     category=PromptBlockCategory.CORE,
-                    content=""
+                    content="",
                 )
     except Exception:
         pass
-    
+
     # Enable only selected blocks and set their order
     try:
         # Disable all blocks first
@@ -864,25 +955,26 @@ def create_system_prompt(
     result = builder.build(
         tool_manager=tool_manager,
         examples=examples,
-        additional_context=additional_context
+        additional_context=additional_context,
     )
-    
+
     return result.prompt
 
 
 # Legacy compatibility wrappers expected by tests and agents
 
+
 def get_system_prompt(
     *,
     agent_name: str,
     tool_manager: Any,
-    examples: Optional[List[Dict[str, Any]]] = None,
-    custom_instructions: Optional[str] = None,
-    additional_context: Optional[Dict[str, Any]] = None,
+    examples: list[dict[str, Any]] | None = None,
+    custom_instructions: str | None = None,
+    additional_context: dict[str, Any] | None = None,
     include_date: bool = True,
     include_tools: bool = True,
     use_modular_system: bool = True,
-    custom_blocks: Optional[Dict[str, str]] = None,
+    custom_blocks: dict[str, str] | None = None,
     **kwargs,
 ) -> str:
     """Compatibility wrapper used throughout the codebase/tests.
@@ -893,6 +985,7 @@ def get_system_prompt(
     """
     try:
         from .builder.registry import get_agent_default_blocks
+
         selected_blocks = get_agent_default_blocks(agent_name)
         # If legacy path is requested, prefer a minimal subset when available
         if not use_modular_system:
@@ -933,11 +1026,11 @@ def get_modular_system_prompt(
     tool_manager: Any,
     include_date: bool = True,
     include_tools: bool = True,
-    examples: Optional[List[Dict[str, Any]]] = None,
-    custom_instructions: Optional[str] = None,
-    additional_context: Optional[Dict[str, Any]] = None,
-    custom_blocks: Optional[Dict[str, str]] = None,
-    use_agent_defaults: Optional[bool] = None,
+    examples: list[dict[str, Any]] | None = None,
+    custom_instructions: str | None = None,
+    additional_context: dict[str, Any] | None = None,
+    custom_blocks: dict[str, str] | None = None,
+    use_agent_defaults: bool | None = None,
     **kwargs,
 ) -> str:
     """Explicit modular path wrapper retained for backward compatibility."""
@@ -954,84 +1047,95 @@ def get_modular_system_prompt(
         **kwargs,
     )
 
+
 def format_file_attachments(
-    file_contents: List[Dict[str, Any]],
-    user_message: str
+    file_contents: list[dict[str, Any]], user_message: str
 ) -> str:
     """
     Format file attachments into a clean user message with file content.
-    
+
     Args:
         file_contents: List of file content dictionaries from attachment system
         user_message: Original user message/query
-        
+
     Returns:
         Formatted message with file content and user query
     """
     if not file_contents:
         return user_message
-    
+
     # Create filename to document number mapping
     filename_to_doc_num = {}
     for i, file_info in enumerate(file_contents, 1):
-        metadata = file_info['metadata']
-        filename_to_doc_num[metadata['original_name']] = i
-    
+        metadata = file_info["metadata"]
+        filename_to_doc_num[metadata["original_name"]] = i
+
     # Process the user message to replace file references with document numbers
     processed_message = user_message
     for filename, doc_num in filename_to_doc_num.items():
         # Replace @[filename] references with "Document N" to match numbered files
-        processed_message = processed_message.replace(f"@[{filename}]", f"Document {doc_num}")
-    
+        processed_message = processed_message.replace(
+            f"@[{filename}]", f"Document {doc_num}"
+        )
+
     message_parts = ["You have been provided with the following documents:\n"]
-    
+
     # Add each file with clear delimiters
     for i, file_info in enumerate(file_contents, 1):
-        metadata = file_info['metadata']
-        content = file_info['content']
-        processing = metadata.get('processing') is True
-        
+        metadata = file_info["metadata"]
+        content = file_info["content"]
+        processing = metadata.get("processing") is True
+
         # Include UUID in document header for LLM reference
-        file_id = metadata.get('file_id', 'unknown')
-        file_body = content.get('text') if not processing else (metadata.get('summary') or content.get('summary') or 'Processing...')
-        message_parts.extend([
-            f"**Document {i}: {metadata['original_name']} (UUID: {file_id})**",
-            "---",
-            file_body or '',
-            "---",
-            ""  # Empty line between files
-        ])
-    
+        file_id = metadata.get("file_id", "unknown")
+        file_body = (
+            content.get("text")
+            if not processing
+            else (metadata.get("summary") or content.get("summary") or "Processing...")
+        )
+        message_parts.extend(
+            [
+                f"**Document {i}: {metadata['original_name']} (UUID: {file_id})**",
+                "---",
+                file_body or "",
+                "---",
+                "",  # Empty line between files
+            ]
+        )
+
     # Add the user's processed query
-    message_parts.extend([
-        f"User's question: {processed_message}"
-    ])
-    
+    message_parts.extend([f"User's question: {processed_message}"])
+
     return "\n".join(message_parts)
 
 
 def format_single_file_attachment(
-    file_content: Dict[str, Any],
-    user_message: str
+    file_content: dict[str, Any], user_message: str
 ) -> str:
     """
     Format a single file attachment into user message (optimized for single file case).
-    
+
     Args:
         file_content: File content dictionary from attachment system
         user_message: Original user message/query
-        
+
     Returns:
         Formatted message with file content and user query
     """
-    metadata = file_content['metadata']
-    content = file_content['content']
-    processing = metadata.get('processing') is True
-    
+    metadata = file_content["metadata"]
+    content = file_content["content"]
+    processing = metadata.get("processing") is True
+
     # Replace @[filename] references with "Document 1" for consistency
-    processed_message = user_message.replace(f"@[{metadata['original_name']}]", "Document 1")
-    
-    file_body = content.get('text') if not processing else (metadata.get('summary') or content.get('summary') or 'Processing...')
+    processed_message = user_message.replace(
+        f"@[{metadata['original_name']}]", "Document 1"
+    )
+
+    file_body = (
+        content.get("text")
+        if not processing
+        else (metadata.get("summary") or content.get("summary") or "Processing...")
+    )
     return (
         f"You have been provided with the following document:\n\n"
         f"**Document 1: {metadata['original_name']}**\n"
@@ -1042,22 +1146,23 @@ def format_single_file_attachment(
     )
 
 
-def estimate_attachment_tokens(file_contents: List[Dict[str, Any]]) -> int:
+def estimate_attachment_tokens(file_contents: list[dict[str, Any]]) -> int:
     """
     Estimate total tokens for file attachments.
-    
+
     Args:
         file_contents: List of file content dictionaries
-        
+
     Returns:
         Estimated token count
     """
     total_tokens = 0
     for file_info in file_contents:
-        metadata = file_info['metadata']
-        total_tokens += metadata.get('estimated_tokens', 0)
-    
+        metadata = file_info["metadata"]
+        total_tokens += metadata.get("estimated_tokens", 0)
+
     return total_tokens
+
 
 # ============================================================================
 # CONVERSATION MEMORY PROMPTS

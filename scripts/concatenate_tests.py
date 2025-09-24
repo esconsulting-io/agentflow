@@ -4,48 +4,49 @@ Script to concatenate all test files from the agentflow directory.
 This creates a single .txt file containing the entire test suite.
 """
 
-import os
 import sys
 from pathlib import Path
-from typing import List, Set
+
 
 def get_agentflow_root() -> Path:
     """Get the agentflow root directory."""
     script_dir = Path(__file__).parent
     return script_dir.parent
 
+
 def should_skip_file(file_path: Path) -> bool:
     """Determine if a file should be skipped."""
     # Skip files that are too large or not relevant
     skip_patterns = {
-        '__pycache__',
-        '.pyc',
-        '.git',
-        '.pytest_cache',
-        'uploads',
-        '.venv',
-        'node_modules',
-        '.env'
+        "__pycache__",
+        ".pyc",
+        ".git",
+        ".pytest_cache",
+        "uploads",
+        ".venv",
+        "node_modules",
+        ".env",
     }
-    
+
     # Check if any part of the path contains skip patterns
     for part in file_path.parts:
         if any(pattern in part for pattern in skip_patterns):
             return True
-    
+
     # Skip very large files (over 100KB)
     try:
         if file_path.stat().st_size > 100 * 1024:
             return True
     except:
         pass
-    
+
     return False
 
-def get_test_files() -> List[Path]:
+
+def get_test_files() -> list[Path]:
     """Get all test files to concatenate."""
     root = get_agentflow_root()
-    
+
     # Define the test files and directories to include
     test_patterns = [
         # Main test configuration
@@ -53,64 +54,72 @@ def get_test_files() -> List[Path]:
         "tests/conftest.py",
         "tests/README.md",
         "tests/run_tests.py",
-        
         # Core tests
         "tests/core/*.py",
-        
         # API tests
         "tests/api/*.py",
-        
         # Integration tests
         "tests/integration/*.py",
-        
         # Test utilities
         "tests/utils/*.py",
-        
         # Test fixtures (text files only)
         "tests/fixtures/*.txt",
         "tests/fixtures/*.md",
         "tests/fixtures/sample_documents/*.txt",
         "tests/fixtures/sample_documents/*.md",
-        
         # Main test files
         "tests/test_*.py",
     ]
-    
+
     files = []
-    processed_files: Set[str] = set()
-    
+    processed_files: set[str] = set()
+
     for pattern in test_patterns:
-        if '*' in pattern:
+        if "*" in pattern:
             # Handle wildcard patterns
-            if pattern.endswith('*.py'):
-                base_path = root / pattern.replace('*.py', '')
+            if pattern.endswith("*.py"):
+                base_path = root / pattern.replace("*.py", "")
                 if base_path.exists():
-                    for py_file in base_path.glob('*.py'):
-                        if not should_skip_file(py_file) and str(py_file) not in processed_files:
+                    for py_file in base_path.glob("*.py"):
+                        if (
+                            not should_skip_file(py_file)
+                            and str(py_file) not in processed_files
+                        ):
                             files.append(py_file)
                             processed_files.add(str(py_file))
-            elif pattern.endswith('*.txt'):
-                base_path = root / pattern.replace('*.txt', '')
+            elif pattern.endswith("*.txt"):
+                base_path = root / pattern.replace("*.txt", "")
                 if base_path.exists():
-                    for txt_file in base_path.glob('*.txt'):
-                        if not should_skip_file(txt_file) and str(txt_file) not in processed_files:
+                    for txt_file in base_path.glob("*.txt"):
+                        if (
+                            not should_skip_file(txt_file)
+                            and str(txt_file) not in processed_files
+                        ):
                             files.append(txt_file)
                             processed_files.add(str(txt_file))
-            elif pattern.endswith('*.md'):
-                base_path = root / pattern.replace('*.md', '')
+            elif pattern.endswith("*.md"):
+                base_path = root / pattern.replace("*.md", "")
                 if base_path.exists():
-                    for md_file in base_path.glob('*.md'):
-                        if not should_skip_file(md_file) and str(md_file) not in processed_files:
+                    for md_file in base_path.glob("*.md"):
+                        if (
+                            not should_skip_file(md_file)
+                            and str(md_file) not in processed_files
+                        ):
                             files.append(md_file)
                             processed_files.add(str(md_file))
         else:
             # Handle specific files
             file_path = root / pattern
-            if file_path.exists() and not should_skip_file(file_path) and str(file_path) not in processed_files:
+            if (
+                file_path.exists()
+                and not should_skip_file(file_path)
+                and str(file_path) not in processed_files
+            ):
                 files.append(file_path)
                 processed_files.add(str(file_path))
-    
+
     return sorted(files)
+
 
 def create_file_divider(file_path: Path, root: Path) -> str:
     """Create a divider for a file."""
@@ -118,23 +127,26 @@ def create_file_divider(file_path: Path, root: Path) -> str:
     divider = "=" * 80
     return f"\n{divider}\n# FILE: {relative_path}\n{divider}\n\n"
 
+
 def concatenate_files(output_file: str = "agentflow_tests.txt"):
     """Concatenate all test files into a single output file."""
     root = get_agentflow_root()
     files = get_test_files()
-    
+
     output_path = root / output_file
-    
+
     print(f"Concatenating {len(files)} test files...")
     print(f"Output file: {output_path}")
-    
-    with open(output_path, 'w', encoding='utf-8') as outfile:
+
+    with open(output_path, "w", encoding="utf-8") as outfile:
         # Write header
         outfile.write("# AGENTFLOW TEST SUITE CONCATENATION\n")
         outfile.write("# Generated by concatenate_tests.py\n")
         outfile.write(f"# Total files: {len(files)}\n")
-        outfile.write("# This file contains all test files from the agentflow backend\n\n")
-        
+        outfile.write(
+            "# This file contains all test files from the agentflow backend\n\n"
+        )
+
         # Write table of contents
         outfile.write("# TABLE OF CONTENTS\n")
         outfile.write("=" * 50 + "\n")
@@ -142,38 +154,39 @@ def concatenate_files(output_file: str = "agentflow_tests.txt"):
             relative_path = file_path.relative_to(root)
             outfile.write(f"{i:3d}. {relative_path}\n")
         outfile.write("\n")
-        
+
         # Process each file
         for file_path in files:
             try:
                 # Write file divider
                 outfile.write(create_file_divider(file_path, root))
-                
+
                 # Read and write file content
-                with open(file_path, 'r', encoding='utf-8') as infile:
+                with open(file_path, encoding="utf-8") as infile:
                     content = infile.read()
                     outfile.write(content)
-                    
+
                     # Ensure proper spacing between files
-                    if not content.endswith('\n'):
-                        outfile.write('\n')
-                    outfile.write('\n')
-                    
+                    if not content.endswith("\n"):
+                        outfile.write("\n")
+                    outfile.write("\n")
+
                 print(f"✓ Added: {file_path.relative_to(root)}")
-                
+
             except Exception as e:
                 error_msg = f"✗ Error reading {file_path.relative_to(root)}: {e}\n"
                 print(error_msg)
                 outfile.write(f"# ERROR: Could not read file - {e}\n\n")
-    
+
     print(f"\n✅ Successfully created {output_file}")
     print(f"   Location: {output_path}")
     print(f"   Size: {output_path.stat().st_size / 1024:.1f} KB")
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1:
         output_file = sys.argv[1]
     else:
         output_file = "agentflow_tests.txt"
-    
-    concatenate_files(output_file) 
+
+    concatenate_files(output_file)

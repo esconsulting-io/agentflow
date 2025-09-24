@@ -8,11 +8,11 @@ from config.settings import (
 )
 
 # Legacy imports for backwards compatibility
-from .startup import initialize_app, create_services
+from .startup import create_services, initialize_app
 
 __all__ = [
     "initialize_app",
-    "create_services", 
+    "create_services",
     "settings",
     "MASTER_AGENT_NAME",
     "llm_service",

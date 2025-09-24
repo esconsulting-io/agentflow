@@ -10,13 +10,14 @@ import json
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Optional
 
 import pandas as pd
 
-from .rag_evaluator import RAGEvaluator, EvaluationResult, BenchmarkResults
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.logging.enhanced_logger import get_logger
+
+from .rag_evaluator import BenchmarkResults, EvaluationResult, RAGEvaluator
 
 logger = get_logger()
 
@@ -29,15 +30,15 @@ class NQOpenBenchmarkRunner:
     def __init__(
         self,
         dataset_file: str = "datasets/nq_open/nq_open_dev.jsonl",
-        evaluator: Optional[RAGEvaluator] = None,
+        evaluator: RAGEvaluator | None = None,
         evaluation_model: str = "openai/gpt-4o-mini",
-        max_questions: Optional[int] = None,
+        max_questions: int | None = None,
     ):
         self.dataset_file = Path(dataset_file)
         self.evaluator = evaluator or RAGEvaluator(evaluation_model=evaluation_model)
         self.max_questions = max_questions
         self._progress_callback = None
-        self.questions_df: Optional[pd.DataFrame] = None
+        self.questions_df: pd.DataFrame | None = None
         self.load_dataset()
 
     def set_progress_callback(self, callback):
@@ -51,8 +52,8 @@ class NQOpenBenchmarkRunner:
             )
 
         logger.info(f"Loading NQ-Open dataset from {self.dataset_file}")
-        records: List[Dict[str, Any]] = []
-        with open(self.dataset_file, "r", encoding="utf-8") as f:
+        records: list[dict[str, Any]] = []
+        with open(self.dataset_file, encoding="utf-8") as f:
             for line in f:
                 try:
                     obj = json.loads(line)
@@ -62,11 +63,13 @@ class NQOpenBenchmarkRunner:
                         continue
                     # Normalize gold answer: choose first answer as canonical for EM; keep list for metrics
                     gold_answer = answers[0] if answers else ""
-                    records.append({
-                        "Prompt": question,
-                        "Answer": gold_answer,
-                        "all_answers": answers,
-                    })
+                    records.append(
+                        {
+                            "Prompt": question,
+                            "Answer": gold_answer,
+                            "all_answers": answers,
+                        }
+                    )
                 except json.JSONDecodeError:
                     continue
 
@@ -78,7 +81,7 @@ class NQOpenBenchmarkRunner:
 
     async def run_evaluation(
         self,
-        kb_search_config: Optional[Dict[str, Any]] = None,
+        kb_search_config: dict[str, Any] | None = None,
         parallel_workers: int = 3,
         save_results: bool = True,
         results_dir: str = "evaluation_results",
@@ -129,14 +132,16 @@ class NQOpenBenchmarkRunner:
                             processed_count += 1
                             current = processed_count
                         try:
-                            await self._progress_callback(current, len(self.questions_df))
+                            await self._progress_callback(
+                                current, len(self.questions_df)
+                            )
                         except Exception:
                             pass
 
         tasks = [evaluate_row(i, row) for i, row in self.questions_df.iterrows()]
         evaluation_results = await asyncio.gather(*tasks, return_exceptions=True)
 
-        valid_results: List[EvaluationResult] = []
+        valid_results: list[EvaluationResult] = []
         failed_count = 0
         for i, result in enumerate(evaluation_results):
             if isinstance(result, Exception):
@@ -168,7 +173,9 @@ class NQOpenBenchmarkRunner:
             else:
                 valid_results.append(result)
 
-        logger.info(f"Completed NQ-Open evaluation: {len(valid_results)} total, {failed_count} failed")
+        logger.info(
+            f"Completed NQ-Open evaluation: {len(valid_results)} total, {failed_count} failed"
+        )
 
         evaluation_config = {
             "dataset_file": str(self.dataset_file),
@@ -179,7 +186,9 @@ class NQOpenBenchmarkRunner:
             "evaluation_time": start_time.isoformat(),
         }
 
-        benchmark_results = self.evaluator.aggregate_results(valid_results, evaluation_config)
+        benchmark_results = self.evaluator.aggregate_results(
+            valid_results, evaluation_config
+        )
 
         if save_results:
             await self.save_results(benchmark_results, Path(results_dir))
@@ -225,11 +234,9 @@ class NQOpenBenchmarkRunner:
             except (TypeError, ValueError):
                 return str(obj)
 
-        detailed_data = [make_json_serializable(asdict(result)) for result in results.individual_results]
+        detailed_data = [
+            make_json_serializable(asdict(result))
+            for result in results.individual_results
+        ]
         with open(detailed_file, "w") as f:
             json.dump(detailed_data, f, indent=2)
-
-
-
-
-

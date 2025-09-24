@@ -1,35 +1,37 @@
 """
 File utilities for knowledge base operations.
 
-Extracted from KnowledgeBaseService to follow .cursorrules principle of 
+Extracted from KnowledgeBaseService to follow .cursorrules principle of
 simplicity over extensibility - removing unnecessary service layer abstraction.
 """
 
 import os
 import uuid
-import mimetypes
-from typing import List, Dict, Any, Optional
-from pathlib import Path
 from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
 
 try:
-    from fastapi import UploadFile, HTTPException  # type: ignore
+    from fastapi import HTTPException, UploadFile  # type: ignore
 except ImportError:
     # Graceful fallback for environments without FastAPI
     class UploadFile:
         def __init__(self, filename: str = "", content_type: str = ""):
             self.filename = filename
             self.content_type = content_type
+
         async def read(self) -> bytes:
             return b""
+
         async def seek(self, position: int) -> None:
             pass
-    
+
     class HTTPException(Exception):
         def __init__(self, status_code: int, detail: str):
             self.status_code = status_code
             self.detail = detail
             super().__init__(detail)
+
 
 from framework.logging.enhanced_logger import get_logger
 from framework.services import ServiceRegistry
@@ -41,35 +43,55 @@ MAX_FILE_SIZE = 100 * 1024 * 1024  # 100MB per file
 MAX_TOTAL_SIZE = 500 * 1024 * 1024  # 500MB total per KB
 SUPPORTED_FILE_TYPES = {
     # Text formats
-    '.txt', '.md', '.markdown', '.rtf',
+    ".txt",
+    ".md",
+    ".markdown",
+    ".rtf",
     # Office documents
-    '.pdf', '.docx', '.doc', '.pptx', '.ppt', '.xlsx', '.xls',
+    ".pdf",
+    ".docx",
+    ".doc",
+    ".pptx",
+    ".ppt",
+    ".xlsx",
+    ".xls",
     # Web content
-    '.html', '.htm', '.xml',
-    # Data formats  
-    '.csv', '.tsv', '.json',
+    ".html",
+    ".htm",
+    ".xml",
+    # Data formats
+    ".csv",
+    ".tsv",
+    ".json",
     # Other formats
-    '.epub', '.msg', '.eml',
+    ".epub",
+    ".msg",
+    ".eml",
     # Image files with vision analysis support
-    '.jpg', '.jpeg', '.png', '.webp'
+    ".jpg",
+    ".jpeg",
+    ".png",
+    ".webp",
 }
 
 
-async def get_file_metadata(file_path: str) -> Dict[str, Any]:
+async def get_file_metadata(file_path: str) -> dict[str, Any]:
     """Get metadata for a specific file."""
     try:
         path = Path(file_path)
         if path.exists():
             stat = path.stat()
-            
+
             result = {
                 "filename": path.name,
                 "filepath": str(path),
                 "size_bytes": stat.st_size,
                 "size_mb": round(stat.st_size / (1024 * 1024), 2),
-                "file_type": path.suffix.lstrip('.') or "unknown",
-                "last_modified": datetime.fromtimestamp(stat.st_mtime, timezone.utc).isoformat(),
-                "processing_status": "processed"
+                "file_type": path.suffix.lstrip(".") or "unknown",
+                "last_modified": datetime.fromtimestamp(
+                    stat.st_mtime, timezone.utc
+                ).isoformat(),
+                "processing_status": "processed",
             }
             return result
         else:
@@ -79,9 +101,9 @@ async def get_file_metadata(file_path: str) -> Dict[str, Any]:
                 "filepath": file_path,
                 "size_bytes": 0,
                 "size_mb": 0.0,
-                "file_type": Path(file_path).suffix.lstrip('.') or "unknown",
+                "file_type": Path(file_path).suffix.lstrip(".") or "unknown",
                 "last_modified": datetime.now(timezone.utc).isoformat(),
-                "processing_status": "missing"
+                "processing_status": "missing",
             }
             return result
     except Exception as e:
@@ -94,76 +116,78 @@ async def get_file_metadata(file_path: str) -> Dict[str, Any]:
             "file_type": "unknown",
             "last_modified": datetime.now(timezone.utc).isoformat(),
             "processing_status": "error",
-            "error": str(e)
+            "error": str(e),
         }
 
 
-async def validate_uploaded_files(files: List[UploadFile]) -> None:
+async def validate_uploaded_files(files: list[UploadFile]) -> None:
     """Comprehensive file validation with security checks."""
     if not files:
         raise HTTPException(status_code=400, detail="No files provided")
-    
+
     total_size = 0
-    
+
     for file in files:
         # Validate individual file
         file_validation = await validate_single_file(file)
         total_size += file_validation["size"]
-    
+
     # Check total size limit
     if total_size > MAX_TOTAL_SIZE:
         size_mb = total_size / (1024 * 1024)
         limit_mb = MAX_TOTAL_SIZE / (1024 * 1024)
         raise HTTPException(
             status_code=413,
-            detail=f"Total file size ({size_mb:.1f}MB) exceeds limit ({limit_mb:.1f}MB)"
+            detail=f"Total file size ({size_mb:.1f}MB) exceeds limit ({limit_mb:.1f}MB)",
         )
-    
-    logger.info(f"Validated {len(files)} files, total size: {total_size / (1024 * 1024):.1f}MB")
+
+    logger.info(
+        f"Validated {len(files)} files, total size: {total_size / (1024 * 1024):.1f}MB"
+    )
 
 
-async def validate_single_file(file: UploadFile) -> Dict[str, Any]:
+async def validate_single_file(file: UploadFile) -> dict[str, Any]:
     """Validate a single uploaded file."""
     # Check file size
     file_content = await file.read()
     file_size = len(file_content)
     await file.seek(0)  # Reset file pointer
-    
+
     if file_size > MAX_FILE_SIZE:
         size_mb = file_size / (1024 * 1024)
         limit_mb = MAX_FILE_SIZE / (1024 * 1024)
         raise HTTPException(
             status_code=413,
-            detail=f"File '{file.filename}' ({size_mb:.1f}MB) exceeds size limit ({limit_mb:.1f}MB)"
+            detail=f"File '{file.filename}' ({size_mb:.1f}MB) exceeds size limit ({limit_mb:.1f}MB)",
         )
-    
+
     # Validate filename
     if not file.filename or file.filename.strip() == "":
         raise HTTPException(status_code=400, detail="File must have a valid filename")
-    
+
     # Check for dangerous filenames
-    dangerous_patterns = ['..', '/', '\\', ':', '*', '?', '"', '<', '>', '|']
+    dangerous_patterns = ["..", "/", "\\", ":", "*", "?", '"', "<", ">", "|"]
     if any(pattern in file.filename for pattern in dangerous_patterns):
         raise HTTPException(
             status_code=400,
-            detail=f"Filename '{file.filename}' contains invalid characters"
+            detail=f"Filename '{file.filename}' contains invalid characters",
         )
-    
+
     # Validate file extension
     file_ext = Path(file.filename).suffix.lower()
     if file_ext not in SUPPORTED_FILE_TYPES:
-        supported = ', '.join(sorted(SUPPORTED_FILE_TYPES))
+        supported = ", ".join(sorted(SUPPORTED_FILE_TYPES))
         raise HTTPException(
             status_code=415,
-            detail=f"File type '{file_ext}' not supported. Supported types: {supported}"
+            detail=f"File type '{file_ext}' not supported. Supported types: {supported}",
         )
-    
+
     return {
         "filename": file.filename,
         "size": file_size,
         "type": file_ext,
         "mime_type": file.content_type,
-        "validation_status": "passed"
+        "validation_status": "passed",
     }
 
 
@@ -173,33 +197,33 @@ async def save_uploaded_file(file: UploadFile, kb_dir: Path) -> Path:
     file_id = uuid.uuid4().hex[:8]
     filename = f"{file_id}_{file.filename}"
     file_path = kb_dir / filename
-    
+
     # Save file
     content = await file.read()
     with open(file_path, "wb") as f:
         f.write(content)
-    
+
     logger.debug(f"Saved uploaded file: {file_path}")
     return file_path
 
 
-async def save_uploaded_files(files: List[UploadFile], kb_name: str) -> List[str]:
+async def save_uploaded_files(files: list[UploadFile], kb_name: str) -> list[str]:
     """Save uploaded files and return their paths."""
     # Create directory for this KB
     upload_dir = Path("uploads/knowledge_bases")
     upload_dir.mkdir(parents=True, exist_ok=True)
     kb_dir = upload_dir / kb_name
     kb_dir.mkdir(parents=True, exist_ok=True)
-    
+
     saved_files = []
-    
+
     for file in files:
         file_path = await save_uploaded_file(file, kb_dir)
-        
+
         # Upload to S3 if available
-        if ServiceRegistry.has('s3_service'):
+        if ServiceRegistry.has("s3_service"):
             try:
-                s3_service = ServiceRegistry.get('s3_service')
+                s3_service = ServiceRegistry.get("s3_service")
                 s3_key = await s3_service.upload_file(
                     str(file_path),
                     "knowledge_bases",
@@ -208,15 +232,15 @@ async def save_uploaded_files(files: List[UploadFile], kb_name: str) -> List[str
                     metadata={
                         "kb_name": kb_name,
                         "original_name": file.filename,
-                        "file_type": "knowledge_base_source"
-                    }
+                        "file_type": "knowledge_base_source",
+                    },
                 )
                 logger.info(f"Uploaded knowledge base file to S3: {s3_key}")
             except Exception as e:
                 logger.warning(f"Failed to upload knowledge base file to S3: {e}")
-        
+
         saved_files.append(str(file_path))
-    
+
     return saved_files
 
 
@@ -225,6 +249,7 @@ async def save_temp_file(content: bytes, suffix: str = "", prefix: str = "kb_") 
     This helper is used by tests that expect a function to materialize temp files.
     """
     import tempfile
+
     fd, path = tempfile.mkstemp(suffix=suffix, prefix=prefix)
     try:
         with os.fdopen(fd, "wb") as f:
@@ -239,18 +264,18 @@ async def save_temp_file(content: bytes, suffix: str = "", prefix: str = "kb_") 
     return path
 
 
-def determine_source_type(file_paths: List[str]) -> str:
+def determine_source_type(file_paths: list[str]) -> str:
     """Determine the appropriate source type based on file extensions."""
     extensions = [Path(path).suffix.lower() for path in file_paths]
-    
+
     # Priority: PDF > Office documents > generic file
-    if any(ext == '.pdf' for ext in extensions):
+    if any(ext == ".pdf" for ext in extensions):
         return "pdf"
-    elif any(ext in ['.docx', '.doc'] for ext in extensions):
+    elif any(ext in [".docx", ".doc"] for ext in extensions):
         return "docx"
-    elif any(ext in ['.pptx', '.ppt'] for ext in extensions):
+    elif any(ext in [".pptx", ".ppt"] for ext in extensions):
         return "powerpoint"
-    elif any(ext in ['.xlsx', '.xls'] for ext in extensions):
+    elif any(ext in [".xlsx", ".xls"] for ext in extensions):
         return "excel"
     else:
         return "file"
@@ -264,24 +289,25 @@ async def cleanup_kb_data(kb_name: str) -> None:
         kb_dir = upload_dir / kb_name
         if kb_dir.exists():
             import shutil
+
             shutil.rmtree(kb_dir)
-        
+
         # Clean up S3 files if available
-        if ServiceRegistry.has('s3_service'):
+        if ServiceRegistry.has("s3_service"):
             try:
-                s3_service = ServiceRegistry.get('s3_service')
+                s3_service = ServiceRegistry.get("s3_service")
                 prefix = f"knowledge_bases/{kb_name}/"
-                
+
                 # List and delete all files with this prefix
                 files = await s3_service.list_files(prefix=prefix)
                 for file_info in files:
-                    await s3_service.delete_file(file_info['key'])
-                
+                    await s3_service.delete_file(file_info["key"])
+
                 logger.info(f"Cleaned up {len(files)} S3 files for KB '{kb_name}'")
             except Exception as e:
                 logger.warning(f"Error cleaning up S3 files for KB '{kb_name}': {e}")
-        
+
         logger.debug(f"Cleaned up data for KB '{kb_name}'")
-        
+
     except Exception as e:
-        logger.warning(f"Error cleaning up data for KB '{kb_name}': {e}") 
+        logger.warning(f"Error cleaning up data for KB '{kb_name}': {e}")

@@ -37,11 +37,7 @@ with open('data/input.json', 'r') as f:
 print(obj['a'] + obj['b'])
 """,
         workspace_dir=str(tmp_path),
-        files={"data/input.json": "{\"a\": 2, \"b\": 3}"}
+        files={"data/input.json": '{"a": 2, "b": 3}'},
     )
     assert resp["status"] == "success"
     assert "5" in (resp.get("stdout") or "")
-
-
-
-

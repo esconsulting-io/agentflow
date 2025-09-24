@@ -1,14 +1,15 @@
 """Simple calculator tool for basic math operations."""
 
-import math
 import logging
+import math
 from typing import Literal
-from config.error_handling import ToolError
-from framework.decorators import tool
+
 from config.settings import MASTER_AGENT_NAME
+from framework.decorators import tool
 
 # Setup logger for this module
 logger = logging.getLogger(__name__)
+
 
 @tool(
     agent=MASTER_AGENT_NAME,
@@ -20,9 +21,7 @@ logger = logging.getLogger(__name__)
     require_approval=True,
 )
 async def calculator(
-    number1: float,
-    number2: float,
-    operator: Literal["+", "-", "*", "/", "^", "sqrt"]
+    number1: float, number2: float, operator: Literal["+", "-", "*", "/", "^", "sqrt"]
 ) -> str:
     """Performs basic calculations with two numbers.
 
@@ -41,10 +40,14 @@ async def calculator(
             logger.info(f"Calculator: Adding {number1} and {number2} to get {result}")
         elif operator == "-":
             result = number1 - number2
-            logger.info(f"Calculator: Subtracting {number2} from {number1} to get {result}")
+            logger.info(
+                f"Calculator: Subtracting {number2} from {number1} to get {result}"
+            )
         elif operator == "*":
             result = number1 * number2
-            logger.info(f"Calculator: Multiplying {number1} and {number2} to get {result}")
+            logger.info(
+                f"Calculator: Multiplying {number1} and {number2} to get {result}"
+            )
         elif operator == "/":
             if number2 == 0:
                 logger.error("Calculator: Attempt to divide by zero")
@@ -52,14 +55,20 @@ async def calculator(
             result = number1 / number2
             logger.info(f"Calculator: Dividing {number1} by {number2} to get {result}")
         elif operator == "^":
-            result = number1 ** number2
-            logger.info(f"Calculator: Raising {number1} to the power of {number2} to get {result}")
+            result = number1**number2
+            logger.info(
+                f"Calculator: Raising {number1} to the power of {number2} to get {result}"
+            )
         elif operator == "sqrt":
             if number1 < 0:
-                logger.error("Calculator: Attempt to calculate square root of negative number")
+                logger.error(
+                    "Calculator: Attempt to calculate square root of negative number"
+                )
                 return "Error: Cannot take square root of negative number"
             result = math.sqrt(number1)
-            logger.info(f"Calculator: Calculating square root of {number1} to get {result}")
+            logger.info(
+                f"Calculator: Calculating square root of {number1} to get {result}"
+            )
         else:
             logger.error(f"Calculator: Unsupported operator '{operator}'")
             return f"Error: Unsupported operator '{operator}'"

@@ -7,48 +7,42 @@ This module provides the core framework for building AI agents, tools, and workf
 # from .agents.base_agent import BaseAgent  # Temporarily disabled - using new Agent class
 from .agents.agent import Agent
 from .agents.sub_agent import SubAgent
-from .tools.tool import Tool
-from .tools.tool_manager import ToolManager
-from .models.executable import Executable, Event, EventType, ExecutionContext
-from .models.enums import ExecutionType
-from .llm.llm_service import LLMService
-from .services import ServiceRegistry
 
 # Import decorators
 from .decorators import agent, register_agent, tool
+# LLMService imported lazily to avoid circular imports
 
 # Import model classes
 from .models.core_models import ToolRequest, ToolResponse
+from .models.enums import ExecutionType
+from .models.executable import Event, EventType, Executable, ExecutionContext
+from .services import ServiceRegistry
+from .tools.tool import Tool
+from .tools.tool_manager import ToolManager
 
 # Define what gets imported with `from framework import *`
 __all__ = [
     # Core classes
-    'Executable',
-    'Event',
-    'EventType', 
-    'ExecutionContext',
-    'ExecutionType',
-    
+    "Executable",
+    "Event",
+    "EventType",
+    "ExecutionContext",
+    "ExecutionType",
     # Agent classes
-    'Agent',
-    'SubAgent',
+    "Agent",
+    "SubAgent",
     # 'BaseAgent',  # Temporarily disabled - using new Agent class
-    
     # Tool classes
-    'Tool',
+    "Tool",
     # 'BaseTool',  # Temporarily disabled - using new Tool class
-    'ToolManager',
-    
+    "ToolManager",
     # Services
-    'LLMService',
-    'ServiceRegistry',
-    
+    "ServiceRegistry",
     # Decorators
-    'agent',
-    'register_agent',
-    'tool',
-    
+    "agent",
+    "register_agent",
+    "tool",
     # Models
-    'ToolRequest',
-    'ToolResponse',
+    "ToolRequest",
+    "ToolResponse",
 ]

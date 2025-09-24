@@ -6,16 +6,16 @@ to create system prompts for different agent types.
 
 Blocks are organized by category:
 - core: Fundamental agent identity and background blocks
-- capabilities: Feature-specific instruction blocks 
+- capabilities: Feature-specific instruction blocks
 - execution: Specialized prompts for planning, reasoning, etc.
 - context: Dynamic content blocks for context injection
 - personas: Industry and role-specific persona blocks
 """
 
-from .core import *
 from .capabilities import *
-from .execution import *
 from .context import *
+from .core import *
+from .execution import *
 
 __all__ = [
     # Core blocks
@@ -24,7 +24,6 @@ __all__ = [
     "COMMUNICATION",
     "INSTRUCTIONS",
     "ANSWER_FORMAT",
-    
     # Capability blocks
     "UI_FORMATTING",
     "UI_STRATEGY",
@@ -37,17 +36,12 @@ __all__ = [
     "STRUCTURED_OUTPUT_ENFORCEMENT",
     "get_structured_output_enforcement",
     "SOURCE_ATTRIBUTION",
-    
     # Execution blocks
     "PLANNING_PROMPT",
-    "REASONING_PROMPT", 
+    "REASONING_PROMPT",
     "REFLECTION_PROMPT",
-    
-    
     # Context blocks
     "get_datetime_context",
     "get_examples_context",
     "get_custom_context",
-    
-    
-] 
+]

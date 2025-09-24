@@ -1,11 +1,11 @@
-import asyncio
 import json
+
 import pytest
 
 from framework.decorators import tool
-from framework.tools.tool import Tool
-from framework.models.executable import ExecutionContext, EventType
+from framework.models.executable import EventType, ExecutionContext
 from framework.services.approval_manager import get_approval_manager
+from framework.tools.tool import Tool
 
 
 @tool(require_approval=True)
@@ -37,8 +37,11 @@ async def test_tool_emits_approval_required_and_waits():
     # Approve via approval manager
     mgr = get_approval_manager()
     # Fallback to internal futures if test path used
-    if hasattr(mgr, "response_futures") and req_id in getattr(mgr, "response_futures", {}):
+    if hasattr(mgr, "response_futures") and req_id in getattr(
+        mgr, "response_futures", {}
+    ):
         from framework.models.approval_models import ApprovalStatus
+
         await mgr.respond_to_approval(req_id, status=ApprovalStatus.APPROVED, approver_id="tester")  # type: ignore
     else:
         # If respond API differs, simulate approved result by setting future

@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-from typing import Any, Dict, List
+from typing import Any
 
-from framework.decorators.tool import tool
 from framework.base_client import depends_on_client
+from framework.decorators.tool import tool
 
 from .client_singleton import get_youtube_client
 
@@ -17,7 +17,9 @@ from .client_singleton import get_youtube_client
     group="YouTube",
 )
 @depends_on_client("youtube")
-async def youtube_search_videos(query: str, max_results: int = 10, order: str = "relevance") -> Dict[str, Any]:
+async def youtube_search_videos(
+    query: str, max_results: int = 10, order: str = "relevance"
+) -> dict[str, Any]:
     """Search YouTube for videos.
 
     Args:
@@ -43,7 +45,7 @@ async def youtube_search_videos(query: str, max_results: int = 10, order: str = 
     group="YouTube",
 )
 @depends_on_client("youtube")
-async def youtube_list_videos(video_ids: List[str]) -> Dict[str, Any]:
+async def youtube_list_videos(video_ids: list[str]) -> dict[str, Any]:
     """Get details for specific YouTube video IDs.
 
     Args:
@@ -56,5 +58,3 @@ async def youtube_list_videos(video_ids: List[str]) -> Dict[str, Any]:
     if client is None:
         raise RuntimeError("YouTube client is not available")
     return await client.list_videos(video_ids=video_ids)
-
-

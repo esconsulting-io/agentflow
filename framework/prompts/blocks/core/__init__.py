@@ -1,10 +1,10 @@
 """Core prompt blocks for fundamental agent identity and behavior."""
 
-from .role import ROLE
+from .answer_format import ANSWER_FORMAT
 from .background import BACKGROUND
 from .communication import COMMUNICATION
 from .instructions import INSTRUCTIONS
-from .answer_format import ANSWER_FORMAT
+from .role import ROLE
 
 __all__ = [
     "ROLE",
@@ -12,4 +12,4 @@ __all__ = [
     "COMMUNICATION",
     "INSTRUCTIONS",
     "ANSWER_FORMAT",
-] 
+]

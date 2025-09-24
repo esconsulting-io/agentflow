@@ -147,4 +147,4 @@ Best regards</body>
 <cc>manager@company.com</cc>
 <attachments>q4_budget.xlsx, meeting_notes.pdf</attachments>
 </email_draft>
-</ui_formatting>""" 
+</ui_formatting>"""

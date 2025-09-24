@@ -6,64 +6,86 @@ bases used across the knowledge system.
 """
 
 from abc import ABC, abstractmethod
-from typing import AsyncGenerator, List, Dict, Any, Tuple, Optional
+from collections.abc import AsyncGenerator
+from typing import Any, Dict, List, Optional, Tuple
+
+from pydantic import BaseModel  # type: ignore
+
+# NOTE: Chunking interfaces moved to framework.knowledge.chunking to avoid circular imports
+# Import directly from framework.knowledge.chunking instead
+
+from .document import (
+    ContentType,
+    DocumentMetadata,
+    LayoutElement,
+    ProcessingInfo,
+)
 
 # Re-export the enhanced document model and related types
 from .document import (
     Document as Document,
-    LayoutElement,
-    ContentType,
-    DocumentMetadata,
-    ProcessingInfo,
 )
 
 # Re-export processing interfaces
 from .processor import (
     BaseDocumentProcessor,
+    CompositeProcessor,
+    ProcessingError,
     ProcessingResult,
     ProcessingStage,
-    ProcessingError,
-    CompositeProcessor,
 )
 
-# Re-export chunking interfaces
-# Backward-compat chunking re-exports. Prefer `framework.knowledge.chunking`.
-try:
-    from .chunker import (
-        BaseChunker,
-        ChunkingStrategy,
-        ChunkingResult,
-    )
-except Exception:
-    # Fallback to new consolidated module if legacy is removed
-    from framework.knowledge.chunking import BaseChunker, ChunkingStrategy  # type: ignore
-    from pydantic import BaseModel  # type: ignore
-    from typing import List, Optional
 
-    class ChunkingResult(BaseModel):  # minimal fallback for type stability
-        chunks: List[Document]
-        original_length: int
-        total_chunks: int
-        avg_chunk_size: float
-        semantic_coherence_score: Optional[float] = None
-        boundary_quality_score: Optional[float] = None
-        strategy_used: ChunkingStrategy
-        processing_time_ms: float
-        warnings: List[str] = []  # type: ignore
-        errors: List[str] = []    # type: ignore
+class ChunkingResult(BaseModel):  # minimal fallback for type stability
+    chunks: list[Document]
+    original_length: int
+    total_chunks: int
+    avg_chunk_size: float
+    semantic_coherence_score: float | None = None
+    boundary_quality_score: float | None = None
+    strategy_used: Any  # ChunkingStrategy - imported locally to avoid circular deps
+    processing_time_ms: float
+    warnings: list[str] = []  # type: ignore
+    errors: list[str] = []  # type: ignore
+
 
 # Re-export content extractor interfaces
 from .extractor import (
     BaseContentExtractor,
     ContentElement,
-    ExtractionResult,
     ExtractionQuality,
+    ExtractionResult,
 )
+
 
 class BaseKnowledgeSource(ABC):
     @abstractmethod
     async def load(self) -> AsyncGenerator[Document, None]:
         pass
+
+    def _configure_chunking(
+        self,
+        chunking_config: Any | None,
+        chunk_size: int,
+        chunk_overlap: int,
+        document_type: str,
+    ) -> Any:
+        """
+        Helper method to configure chunking with legacy parameter support.
+
+        This eliminates code duplication across all source implementations.
+        """
+        if chunking_config:
+            return chunking_config
+        else:
+            # Import here to avoid circular imports
+            from framework.knowledge.chunking import get_document_type_config
+
+            config = get_document_type_config(document_type)
+            config.chunk_size = chunk_size
+            config.chunk_overlap = chunk_overlap
+            return config
+
 
 class BaseEmbedder(ABC):
     async def initialize(self) -> None:
@@ -71,33 +93,43 @@ class BaseEmbedder(ABC):
         Default is a no-op for embedders that initialize lazily.
         """
         return None
+
     @abstractmethod
-    async def embed_documents(self, documents: List[str]) -> List[List[float]]:
+    async def embed_documents(self, documents: list[str]) -> list[list[float]]:
         pass
 
     @abstractmethod
-    async def embed_query(self, query: str) -> List[float]:
+    async def embed_query(self, query: str) -> list[float]:
         pass
 
-    def get_chroma_embedding_function(self) -> Optional[Any]:
+    def get_chroma_embedding_function(self) -> Any | None:
         return None
-    def get_embedding_dimension(self) -> Optional[int]:
+
+    def get_embedding_dimension(self) -> int | None:
         """Return embedding dimensionality if known, else None."""
         return None
+
 
 class BaseVectorDB(ABC):
     @abstractmethod
     async def add_documents(
         self,
-        documents: List[Document],
-        embeddings: List[List[float]],
-        title_embeddings: Optional[List[List[float]]] = None,
-        additional_field_embeddings: Optional[Dict[str, List[List[float]]]] = None,
+        documents: list[Document],
+        embeddings: list[list[float]],
+        title_embeddings: list[list[float]] | None = None,
+        additional_field_embeddings: dict[str, list[list[float]]] | None = None,
     ):
         pass
 
     @abstractmethod
-    async def search(self, query_embedding: List[float], top_k: int, threshold: float, query: Optional[str] = None, **kwargs) -> List[Tuple[Document, float]]:
+    async def search(
+        self,
+        query_embedding: list[float],
+        top_k: int,
+        threshold: float,
+        query: str | None = None,
+        **kwargs,
+    ) -> list[tuple[Document, float]]:
         pass
 
     @abstractmethod
@@ -112,15 +144,20 @@ class BaseVectorDB(ABC):
     def index_exists(self, path: str) -> bool:
         pass
 
+
 class BaseReranker(ABC):
     @abstractmethod
-    async def rerank(self, query: str, documents: List[Document]) -> List[Document]:
+    async def rerank(self, query: str, documents: list[Document]) -> list[Document]:
         pass
+
 
 class BaseQueryRewriter(ABC):
     @abstractmethod
-    async def rewrite(self, query: str, history: Optional[List[Dict[str, Any]]] = None) -> str:
+    async def rewrite(
+        self, query: str, history: list[dict[str, Any]] | None = None
+    ) -> str:
         pass
+
 
 __all__ = [
     "Document",
@@ -133,16 +170,14 @@ __all__ = [
     "ProcessingStage",
     "ProcessingError",
     "CompositeProcessor",
-    "BaseChunker",
-    "ChunkingStrategy",
     "ChunkingResult",
     "BaseContentExtractor",
     "ContentElement",
     "ExtractionResult",
     "ExtractionQuality",
-    "BaseKnowledgeSource", 
-    "BaseEmbedder", 
-    "BaseVectorDB", 
-    "BaseReranker", 
-    "BaseQueryRewriter"
+    "BaseKnowledgeSource",
+    "BaseEmbedder",
+    "BaseVectorDB",
+    "BaseReranker",
+    "BaseQueryRewriter",
 ]

@@ -2,13 +2,14 @@ import json
 import logging
 from typing import Any
 
+from pydantic import BaseModel
+
+from config.settings import MASTER_AGENT_NAME
+from framework import tool
+
 # Remove direct import to prevent circular imports
 # from core import llm_service_instance, master_agent
 # Import LLMService type hint
-from framework.llm.llm_service import LLMService
-from framework import tool
-from pydantic import BaseModel
-from config.settings import MASTER_AGENT_NAME
 
 logger = logging.getLogger(__name__)
 
@@ -27,9 +28,7 @@ class StructuredDataInput(BaseModel):
     group="Data Processing",
 )
 async def convert_text_to_structured_data(
-    llm_service: Any,
-    input_text: str,
-    description_of_fields_and_attributes: str
+    llm_service: Any, input_text: str, description_of_fields_and_attributes: str
 ) -> dict[str, Any]:
     """
     Analyzes the input text and uses an LLM to convert it to a JSON structure. The attributes of the

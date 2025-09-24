@@ -5,28 +5,30 @@ Each parser converts a file into structured text content that can be
 injected into LLM context. Parsers follow a common async protocol.
 """
 
-import os
 import json
-from typing import Dict, Any, Protocol, runtime_checkable
+import os
 from pathlib import Path
+from typing import Any, Protocol, runtime_checkable
 
-from framework.models.enums import FileType
 from framework.logging.enhanced_logger import get_logger
+from framework.models.enums import FileType
 
 logger = get_logger()
+
 
 # Simple fallback PDF parser when enhanced parser dependencies are missing
 class BasicPDFParser:
     """Basic PDF parser fallback when PyMuPDF is not available."""
-    
-    async def parse(self, file_path: str) -> Dict[str, Any]:
+
+    async def parse(self, file_path: str) -> dict[str, Any]:
         filename = os.path.basename(file_path)
         message = f"PDF file '{filename}' detected, but enhanced PDF parsing is not available. Install PyMuPDF (pip install PyMuPDF) for full PDF text extraction."
         return {
             "text": message,
             "structured": {"filename": filename},
-            "summary": f"PDF file: {filename} (parsing unavailable)"
+            "summary": f"PDF file: {filename} (parsing unavailable)",
         }
+
 
 # Try to import enhanced PDF parser, fall back to basic parser if dependencies missing
 try:
@@ -47,7 +49,7 @@ MAX_TEXT_LENGTH = 100_000
 class FileParser(Protocol):
     """Protocol defining the interface for a file parser."""
 
-    async def parse(self, file_path: str) -> Dict[str, Any]:
+    async def parse(self, file_path: str) -> dict[str, Any]:
         """Parse file content and return structured data."""
         ...
 
@@ -55,131 +57,158 @@ class FileParser(Protocol):
 class TextParser:
     """Parser for plain text files."""
 
-    async def parse(self, file_path: str) -> Dict[str, Any]:
+    async def parse(self, file_path: str) -> dict[str, Any]:
         try:
-            with open(file_path, 'r', encoding='utf-8') as f:
+            with open(file_path, encoding="utf-8") as f:
                 content = f.read()
-            
+
             if len(content) > MAX_TEXT_LENGTH:
                 content = content[:MAX_TEXT_LENGTH] + "\n[... content truncated ...]"
-            
+
             word_count = len(content.split())
-            
+
             return {
                 "text": content,
                 "structured": None,
-                "summary": f"Text file with {word_count:,} words"
+                "summary": f"Text file with {word_count:,} words",
             }
         except Exception as e:
             logger.error(f"Error parsing text file {file_path}: {e}")
-            return {"text": f"Error reading text file: {str(e)}", "structured": None, "summary": "Error reading text file"}
+            return {
+                "text": f"Error reading text file: {str(e)}",
+                "structured": None,
+                "summary": "Error reading text file",
+            }
 
 
 class CSVParser:
     """Parser for CSV files."""
-    
-    async def parse(self, file_path: str) -> Dict[str, Any]:
+
+    async def parse(self, file_path: str) -> dict[str, Any]:
         try:
             import pandas as pd
+
             df = pd.read_csv(file_path)
             schema = {col: str(dtype) for col, dtype in df.dtypes.items()}
             preview_df = df.head(MAX_PREVIEW_ROWS)
             markdown_table = preview_df.to_markdown(index=False, tablefmt="grid")
-            
+
             text_parts = [
                 f"CSV File: {os.path.basename(file_path)}",
                 f"Rows: {len(df):,}, Columns: {len(df.columns)}",
                 "Schema:",
                 *[f"- {col}: {dtype}" for col, dtype in schema.items()],
                 "\nPreview:",
-                markdown_table
+                markdown_table,
             ]
-            
+
             text = "\n".join(text_parts)
-            
+
             return {
                 "text": text,
-                "structured": {"schema": schema, "row_count": len(df), "column_count": len(df.columns)},
-                "summary": f"CSV with {len(df):,} rows, {len(df.columns)} columns"
+                "structured": {
+                    "schema": schema,
+                    "row_count": len(df),
+                    "column_count": len(df.columns),
+                },
+                "summary": f"CSV with {len(df):,} rows, {len(df.columns)} columns",
             }
         except Exception as e:
             logger.error(f"Error parsing CSV file {file_path}: {e}")
-            return {"text": f"Error reading CSV file: {str(e)}", "structured": None, "summary": "Error reading CSV file"}
+            return {
+                "text": f"Error reading CSV file: {str(e)}",
+                "structured": None,
+                "summary": "Error reading CSV file",
+            }
 
 
 class JSONParser:
     """Parser for JSON files."""
-    
-    async def parse(self, file_path: str) -> Dict[str, Any]:
+
+    async def parse(self, file_path: str) -> dict[str, Any]:
         try:
-            with open(file_path, 'r', encoding='utf-8') as f:
+            with open(file_path, encoding="utf-8") as f:
                 data = json.load(f)
-            
+
             formatted_json = json.dumps(data, indent=2, ensure_ascii=False)
             if len(formatted_json) > MAX_TEXT_LENGTH:
-                formatted_json = formatted_json[:MAX_TEXT_LENGTH] + "\n[... content truncated ...]"
-            
+                formatted_json = (
+                    formatted_json[:MAX_TEXT_LENGTH] + "\n[... content truncated ...]"
+                )
+
             text = f"JSON File: {os.path.basename(file_path)}\n\n{formatted_json}"
-            
-            return {
-                "text": text,
-                "structured": {"data": data},
-                "summary": "JSON file"
-            }
+
+            return {"text": text, "structured": {"data": data}, "summary": "JSON file"}
         except Exception as e:
             logger.error(f"Error parsing JSON file {file_path}: {e}")
-            return {"text": f"Error reading JSON file: {str(e)}", "structured": None, "summary": "Error reading JSON file"}
+            return {
+                "text": f"Error reading JSON file: {str(e)}",
+                "structured": None,
+                "summary": "Error reading JSON file",
+            }
 
 
 class DocxParser:
     """Parser for DOCX files."""
-    
-    async def parse(self, file_path: str) -> Dict[str, Any]:
+
+    async def parse(self, file_path: str) -> dict[str, Any]:
         try:
             import docx
+
             doc = docx.Document(file_path)
             text = "\n".join([p.text for p in doc.paragraphs if p.text.strip()])
-            
+
             if len(text) > MAX_TEXT_LENGTH:
                 text = text[:MAX_TEXT_LENGTH] + "\n[... content truncated ...]"
 
             return {
                 "text": text,
                 "structured": {"paragraph_count": len(doc.paragraphs)},
-                "summary": f"DOCX with {len(doc.paragraphs)} paragraphs"
+                "summary": f"DOCX with {len(doc.paragraphs)} paragraphs",
             }
         except Exception as e:
             logger.error(f"Error parsing DOCX file {file_path}: {e}")
-            return {"text": f"Error reading DOCX file: {str(e)}", "structured": None, "summary": "Error reading DOCX file"}
+            return {
+                "text": f"Error reading DOCX file: {str(e)}",
+                "structured": None,
+                "summary": "Error reading DOCX file",
+            }
 
 
 class ExcelParser:
     """Parser for Excel (XLSX) files."""
-    
-    async def parse(self, file_path: str) -> Dict[str, Any]:
+
+    async def parse(self, file_path: str) -> dict[str, Any]:
         try:
             import pandas as pd
+
             excel_file = pd.ExcelFile(file_path)
             text_parts = [f"Excel File: {os.path.basename(file_path)}"]
-            
+
             for sheet_name in excel_file.sheet_names[:3]:  # Limit to 3 sheets
                 df = pd.read_excel(excel_file, sheet_name=sheet_name)
                 text_parts.append(f"\n--- Sheet: {sheet_name} ---")
                 text_parts.append(df.head(MAX_PREVIEW_ROWS).to_string())
-            
+
             if len(excel_file.sheet_names) > 3:
-                text_parts.append(f"\n[... {len(excel_file.sheet_names) - 3} more sheets ...]")
-            
+                text_parts.append(
+                    f"\n[... {len(excel_file.sheet_names) - 3} more sheets ...]"
+                )
+
             text = "\n".join(text_parts)
 
             return {
                 "text": text,
                 "structured": {"sheets": excel_file.sheet_names},
-                "summary": f"Excel file with {len(excel_file.sheet_names)} sheets"
+                "summary": f"Excel file with {len(excel_file.sheet_names)} sheets",
             }
         except Exception as e:
             logger.error(f"Error parsing Excel file {file_path}: {e}")
-            return {"text": f"Error reading Excel file: {str(e)}", "structured": None, "summary": "Error reading Excel file"}
+            return {
+                "text": f"Error reading Excel file: {str(e)}",
+                "structured": None,
+                "summary": "Error reading Excel file",
+            }
 
 
 class ImageParser:
@@ -188,16 +217,22 @@ class ImageParser:
     def __init__(self):
         self.vision_analyzer = VisionAnalyzer()
 
-    async def parse(self, file_path: str) -> Dict[str, Any]:
+    async def parse(self, file_path: str) -> dict[str, Any]:
         file_name = os.path.basename(file_path)
         parsed_data = self._parse_metadata_only(file_path, file_name)
-        
+
         # Only attempt vision analysis if VisionAnalyzer is properly configured
         try:
             analysis_prompt = "Analyze this image and provide a detailed description, including any text, objects, or scenes you can identify."
-            vision_summary = await self.vision_analyzer.analyze_image_from_path(file_path, prompt=analysis_prompt)
-            
-            if vision_summary and "Vision analysis failed" not in vision_summary and "unavailable" not in vision_summary:
+            vision_summary = await self.vision_analyzer.analyze_image_from_path(
+                file_path, prompt=analysis_prompt
+            )
+
+            if (
+                vision_summary
+                and "Vision analysis failed" not in vision_summary
+                and "unavailable" not in vision_summary
+            ):
                 parsed_data["text"] = vision_summary
                 parsed_data["summary"] = f"Image analysis: {vision_summary[:100]}..."
                 parsed_data["structured"]["vision_analysis"] = vision_summary
@@ -206,18 +241,23 @@ class ImageParser:
 
         return parsed_data
 
-    def _parse_metadata_only(self, file_path: str, file_name: str) -> Dict[str, Any]:
+    def _parse_metadata_only(self, file_path: str, file_name: str) -> dict[str, Any]:
         """Extract only metadata for an image file."""
         try:
             from PIL import Image
+
             with Image.open(file_path) as img:
                 width, height = img.size
                 format_name = img.format or "unknown"
                 summary = f"Image: {file_name} ({width}x{height}, {format_name})"
                 return {
                     "text": summary,
-                    "structured": {"width": width, "height": height, "format": format_name},
-                    "summary": summary
+                    "structured": {
+                        "width": width,
+                        "height": height,
+                        "format": format_name,
+                    },
+                    "summary": summary,
                 }
         except Exception as e:
             logger.warning(f"Could not read image metadata for {file_name}: {e}")
@@ -226,7 +266,7 @@ class ImageParser:
 
 
 # Parser Registry
-PARSER_REGISTRY: Dict[FileType, FileParser] = {
+PARSER_REGISTRY: dict[FileType, FileParser] = {
     FileType.TXT: TextParser(),
     FileType.PDF: enhanced_pdf_parser,
     FileType.CSV: CSVParser(),
@@ -243,8 +283,8 @@ PARSER_REGISTRY: Dict[FileType, FileParser] = {
 def get_parser(file_path: str) -> FileParser:
     """Get appropriate parser for a file based on its extension."""
     ext = Path(file_path).suffix.lower()
-    
+
     if not FileType.is_supported(ext):
         raise ValueError(f"Unsupported file type: {ext}")
-    
-    return PARSER_REGISTRY[FileType(ext)] 
+
+    return PARSER_REGISTRY[FileType(ext)]

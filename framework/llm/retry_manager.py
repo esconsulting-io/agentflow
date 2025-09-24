@@ -31,7 +31,7 @@ Usage:
         strategy=RetryStrategy.EXPONENTIAL_BACKOFF,
         max_retries=3
     )
-    
+
     # Execute function with retry
     result = await RetryManager.execute_with_retry(
         my_async_function,
@@ -41,31 +41,35 @@ Usage:
 """
 
 import asyncio
-import logging
-from typing import Any, Callable, List, Optional, Type, TypeVar, Dict, Awaitable
-from functools import wraps
 import inspect
+import logging
+from collections.abc import Awaitable, Callable
+from functools import wraps
+from typing import Any, TypeVar
 
+import httpx
+
+# Common retry exceptions
+from openai import APIConnectionError, APITimeoutError, RateLimitError
 from tenacity import (
     RetryError,
-    retry as tenacity_retry,
     retry_if_exception_type,
     stop_after_attempt,
     wait_exponential,
     wait_fixed,
 )
+from tenacity import (
+    retry as tenacity_retry,
+)
 
+from config.error_handling import ToolNotFoundError, ToolRetryFailedError
 from framework.models.core_models import RetryStrategy
-from config.error_handling import ToolRetryFailedError, ToolNotFoundError
-
-# Common retry exceptions
-from openai import APIConnectionError, APITimeoutError, RateLimitError
-import httpx
 
 logger = logging.getLogger(__name__)
 
 # Type variable for generic return type
-T = TypeVar('T')
+T = TypeVar("T")
+
 
 class RetryManager:
     """
@@ -79,12 +83,12 @@ class RetryManager:
         max_retries: int = 3,
         retry_delay: float = 0.5,
         backoff_factor: float = 2.0,
-        retry_on_exceptions: List[Type[Exception]] = None,
-        max_retry_time: Optional[float] = None,
-    ) -> Dict[str, Any]:
+        retry_on_exceptions: list[type[Exception]] = None,
+        max_retry_time: float | None = None,
+    ) -> dict[str, Any]:
         """
         Create a standardized retry configuration dictionary.
-        
+
         Args:
             strategy: The retry strategy to use (none, fixed, exponential)
             max_retries: Maximum number of retry attempts
@@ -92,21 +96,21 @@ class RetryManager:
             backoff_factor: Multiplier for exponential backoff
             retry_on_exceptions: List of exception types to retry on
             max_retry_time: Maximum time to spend on retries
-            
+
         Returns:
             Dictionary with retry configuration including tenacity decorator
-            
+
         Raises:
             ValueError: If an invalid configuration is provided
         """
         retry_enabled = strategy != RetryStrategy.NONE
-        
+
         # Validate configuration - if retry is enabled, max_retries cannot be None
         if retry_enabled and max_retries is None:
             raise ValueError("max_retries cannot be None when retry is enabled")
-        
+
         max_attempts = max_retries + 1 if retry_enabled else 1
-        
+
         retry_config = {
             "retry_enabled": retry_enabled,
             "max_attempts": max_attempts,
@@ -116,7 +120,7 @@ class RetryManager:
             "max_retry_time": max_retry_time,
             "stop": stop_after_attempt(max_attempts),
         }
-        
+
         # Configure retry conditions only if retries are enabled
         if retry_enabled:
             # Set up wait strategy based on configuration
@@ -124,24 +128,32 @@ class RetryManager:
                 retry_config["wait"] = wait_exponential(
                     multiplier=backoff_factor,
                     min=retry_delay,
-                    max=max_retry_time or 60.0
+                    max=max_retry_time or 60.0,
                 )
             else:  # Fixed delay
                 retry_config["wait"] = wait_fixed(retry_delay)
-            
+
             # Set up exception types to retry on
             if retry_on_exceptions:
-                retry_config["retry"] = retry_if_exception_type(tuple(retry_on_exceptions))
+                retry_config["retry"] = retry_if_exception_type(
+                    tuple(retry_on_exceptions)
+                )
             else:
                 # Default transient errors
                 default_retry_exceptions = (
-                    APIConnectionError, APITimeoutError, RateLimitError,
-                    httpx.TimeoutException, httpx.NetworkError,
-                    asyncio.TimeoutError, IOError
+                    APIConnectionError,
+                    APITimeoutError,
+                    RateLimitError,
+                    httpx.TimeoutException,
+                    httpx.NetworkError,
+                    asyncio.TimeoutError,
+                    IOError,
                 )
-                retry_config["retry"] = retry_if_exception_type(default_retry_exceptions)
+                retry_config["retry"] = retry_if_exception_type(
+                    default_retry_exceptions
+                )
                 retry_config["retry_on_exceptions"] = default_retry_exceptions
-            
+
             # Create tenacity decorator
             retry_decorator = tenacity_retry(
                 stop=retry_config["stop"],
@@ -153,28 +165,28 @@ class RetryManager:
         else:
             retry_config["retry"] = None
             retry_config["retry_decorator"] = None
-            
+
         return retry_config
-    
+
     @staticmethod
     async def execute_with_retry(
         func: Callable[..., Awaitable[T]],
-        retry_config: Dict[str, Any],
+        retry_config: dict[str, Any],
         *args: Any,
-        **kwargs: Any
+        **kwargs: Any,
     ) -> T:
         """
         Execute an async function with configured retry logic.
-        
+
         Args:
             func: The async function to execute with retry
             retry_config: Configuration dictionary from configure_retry
             *args: Positional arguments to pass to the function
             **kwargs: Keyword arguments to pass to the function
-            
+
         Returns:
             The result of the function, preserving its original return type
-            
+
         Raises:
             ToolRetryFailedError: If all retry attempts fail
             Exception: Any unhandled exception from the function
@@ -182,32 +194,33 @@ class RetryManager:
         if not retry_config["retry_enabled"] or not retry_config["retry_decorator"]:
             # Execute without retry
             return await func(*args, **kwargs)
-        
+
         # Execute with retry
         try:
+
             @retry_config["retry_decorator"]
             async def retry_wrapper():
                 return await func(*args, **kwargs)
-                
+
             return await retry_wrapper()
-            
+
         except RetryError as e:
             # Extract information about the failed attempts
             last_exception = e.last_attempt.exception() if e.last_attempt else None
             attempts = e.last_attempt.attempt_number if e.last_attempt else 0
-            
+
             # Create a dedicated ToolRetryFailedError
             retry_error = ToolRetryFailedError(
                 message=f"Operation failed after {attempts} attempt(s)",
                 attempts=attempts,
-                last_exception=last_exception
+                last_exception=last_exception,
             )
-            
+
             logger.error(
                 f"Operation failed after {attempts} attempts. Last error: {last_exception}",
-                exc_info=False
+                exc_info=False,
             )
-            
+
             raise retry_error from e
 
 
@@ -216,16 +229,16 @@ def retry(
     max_retries: int = None,
     retry_delay: float = None,
     backoff_factor: float = None,
-    retry_on_exceptions: Optional[List[Type[Exception]]] = None,
-    max_retry_time: Optional[float] = None,
+    retry_on_exceptions: list[type[Exception]] | None = None,
+    max_retry_time: float | None = None,
 ):
     """
     Universal retry decorator that auto-detects tool vs explicit configuration.
-    
+
     Auto-detects tool configuration if:
     - Function has parameters named 'tool_name' and the first parameter suggests it's a method
     - No explicit retry parameters are provided to the decorator
-    
+
     Args:
         strategy: The retry strategy to use (explicit mode)
         max_retries: Maximum number of retry attempts (explicit mode)
@@ -233,47 +246,58 @@ def retry(
         backoff_factor: Multiplier for exponential backoff (explicit mode)
         retry_on_exceptions: List of exception types to retry on (explicit mode)
         max_retry_time: Maximum time to spend on retries (explicit mode)
-        
+
     Returns:
         Decorator function
     """
+
     def decorator(func: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
         # Auto-detect if this should use tool configuration
         sig = inspect.signature(func)
         param_names = list(sig.parameters.keys())
-        
+
         # Check if this looks like a tool call method:
         # - Has 'tool_name' parameter
         # - First parameter suggests it's a method (typically 'self')
         # - No explicit retry parameters provided to decorator
         use_tool_config = (
-            len(param_names) >= 2 and 
-            'tool_name' in param_names and
-            param_names[0] in ('self', 'cls') and
-            all(param is None for param in [strategy, max_retries, retry_delay, backoff_factor, retry_on_exceptions, max_retry_time])
+            len(param_names) >= 2
+            and "tool_name" in param_names
+            and param_names[0] in ("self", "cls")
+            and all(
+                param is None
+                for param in [
+                    strategy,
+                    max_retries,
+                    retry_delay,
+                    backoff_factor,
+                    retry_on_exceptions,
+                    max_retry_time,
+                ]
+            )
         )
-        
+
         @wraps(func)
         async def wrapper(*args, **kwargs):
             if use_tool_config:
                 # Extract retry configuration from tool instance
                 self = args[0]
-                
+
                 # Try to get tool_name from args[1] first (positional), then from kwargs
                 tool_name = None
                 if len(args) > 1:
                     tool_name = args[1]
-                elif 'tool_name' in kwargs:
-                    tool_name = kwargs['tool_name']
+                elif "tool_name" in kwargs:
+                    tool_name = kwargs["tool_name"]
                 else:
                     raise ValueError("tool_name not found in function arguments")
-                
+
                 # Try to get tool_instance from args[2] first (positional), then from kwargs
                 tool_instance = None
                 if len(args) > 2:
                     tool_instance = args[2]
-                elif 'tool_instance' in kwargs:
-                    tool_instance = kwargs['tool_instance']
+                elif "tool_instance" in kwargs:
+                    tool_instance = kwargs["tool_instance"]
                 else:
                     # Fallback: get tool instance from tool manager
                     tool_instance = self.tool_manager.get_tool(tool_name)
@@ -282,7 +306,7 @@ def retry(
                             message=f"Tool '{tool_name}' is not registered with agent '{self.name}'.",
                             tool_name=tool_name,
                         )
-                
+
                 # Extract retry configuration from tool instance
                 retry_params = {
                     "strategy": tool_instance.retry_strategy or RetryStrategy.NONE,
@@ -292,17 +316,19 @@ def retry(
                     "retry_on_exceptions": tool_instance.retry_on_exceptions,
                     "max_retry_time": tool_instance.max_retry_time,
                 }
-                
+
                 # Filter out None values
-                active_retry_params = {k: v for k, v in retry_params.items() if v is not None}
-                
+                active_retry_params = {
+                    k: v for k, v in retry_params.items() if v is not None
+                }
+
                 # Configure retry using RetryManager
                 retry_config = RetryManager.configure_retry(**active_retry_params)
-                
+
                 # Create wrapper function for RetryManager.execute_with_retry
                 async def execute_function():
                     return await func(*args, **kwargs)
-                
+
             else:
                 # Use provided parameters
                 retry_params = {}
@@ -318,7 +344,7 @@ def retry(
                     retry_params["retry_on_exceptions"] = retry_on_exceptions
                 if max_retry_time is not None:
                     retry_params["max_retry_time"] = max_retry_time
-                
+
                 # Set defaults if nothing provided
                 if not retry_params:
                     retry_params = {
@@ -327,17 +353,17 @@ def retry(
                         "retry_delay": 0.5,
                         "backoff_factor": 2.0,
                     }
-                
+
                 retry_config = RetryManager.configure_retry(**retry_params)
-                
+
                 async def execute_function():
                     return await func(*args, **kwargs)
-            
+
             # Execute with retry
             return await RetryManager.execute_with_retry(execute_function, retry_config)
-        
+
         return wrapper
-    
+
     return decorator
 
 

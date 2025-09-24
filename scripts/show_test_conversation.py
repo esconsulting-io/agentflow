@@ -11,8 +11,8 @@ if PROJECT_ROOT not in sys.path:
 
 from framework.agents.agent import Agent
 from framework.models.executable import ExecutionContext
-from framework.utils.kwargs_utils import build_call_id
 from framework.services import ServiceRegistry
+from framework.utils.kwargs_utils import build_call_id
 
 # Import the deterministic FakeWordAgent from the new tests
 from tests.integration.test_sub_agent_memory_master import FakeWordAgent
@@ -32,34 +32,46 @@ async def run_tool_calls(master: Agent, sub: FakeWordAgent) -> None:
     )
 
     print("\n=== Tool call #1 events ===")
-    tool_calls = [{
-        "id": "tc1",
-        "type": "function",
-        "function": {
-            "name": sub.name,
-            "arguments": json.dumps({
-                "message": "What is the word of the day?",
-                "additional_context": ""
-            })
+    tool_calls = [
+        {
+            "id": "tc1",
+            "type": "function",
+            "function": {
+                "name": sub.name,
+                "arguments": json.dumps(
+                    {
+                        "message": "What is the word of the day?",
+                        "additional_context": "",
+                    }
+                ),
+            },
         }
-    }]
-    async for e in master._execute_tool_calls(tool_calls, context, content="Delegating to sub-agent"):
+    ]
+    async for e in master._execute_tool_calls(
+        tool_calls, context, content="Delegating to sub-agent"
+    ):
         print(f"{e.type}: {e.content}")
 
     print("\n=== Tool call #2 events ===")
     context.message_id = "m2"
-    tool_calls_2 = [{
-        "id": "tc2",
-        "type": "function",
-        "function": {
-            "name": sub.name,
-            "arguments": json.dumps({
-                "message": "Please tell me the word of the day.",
-                "additional_context": ""
-            })
+    tool_calls_2 = [
+        {
+            "id": "tc2",
+            "type": "function",
+            "function": {
+                "name": sub.name,
+                "arguments": json.dumps(
+                    {
+                        "message": "Please tell me the word of the day.",
+                        "additional_context": "",
+                    }
+                ),
+            },
         }
-    }]
-    async for e in master._execute_tool_calls(tool_calls_2, context, content="Delegating again"):
+    ]
+    async for e in master._execute_tool_calls(
+        tool_calls_2, context, content="Delegating again"
+    ):
         print(f"{e.type}: {e.content}")
 
     # Show stored messages for this thread
@@ -86,12 +98,16 @@ async def run_direct_calls(master: Agent, sub: FakeWordAgent) -> None:
     )
 
     print("\n=== Direct call #1 events ===")
-    async for e in master.call_sub_agent(sub.name, "What is the word of the day?", context):
+    async for e in master.call_sub_agent(
+        sub.name, "What is the word of the day?", context
+    ):
         print(f"{e.type}: {e.content}")
 
     print("\n=== Direct call #2 events ===")
     context.message_id = "m2"
-    async for e in master.call_sub_agent(sub.name, "Please tell me the word of the day.", context):
+    async for e in master.call_sub_agent(
+        sub.name, "Please tell me the word of the day.", context
+    ):
         print(f"{e.type}: {e.content}")
 
     # Show stored messages for this thread
@@ -107,8 +123,10 @@ async def run_direct_calls(master: Agent, sub: FakeWordAgent) -> None:
 async def main():
     # Ensure an llm_service exists so Agent._do passes preflight checks
     if not ServiceRegistry.has("llm_service"):
+
         class _DummyLLM:  # minimal stub
             pass
+
         ServiceRegistry.register("llm_service", _DummyLLM())
 
     master = Agent(name="MasterShow")
@@ -121,5 +139,3 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
-
-

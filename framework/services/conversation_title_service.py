@@ -1,27 +1,23 @@
 """Conversation title generation service for in-memory conversations."""
 
-from typing import Optional, Dict, Any, List
-from framework.services.service_registry import ServiceRegistry
 from framework.llm.llm_service import LLMService
 from framework.logging.enhanced_logger import get_logger
+from framework.services.service_registry import ServiceRegistry
 
 logger = get_logger()
 
 
 class ConversationTitleService:
     """Service for generating conversation titles from user messages."""
-    
-    def __init__(self, llm_service: Optional[LLMService] = None):
+
+    def __init__(self, llm_service: LLMService | None = None):
         self.llm_service = llm_service
         # In-memory storage for conversation titles
-        self._conversation_titles: Dict[str, str] = {}
-    
+        self._conversation_titles: dict[str, str] = {}
+
     async def generate_title(
-        self, 
-        message: str, 
-        conversation_id: str,
-        max_length: int = 50
-    ) -> Optional[str]:
+        self, message: str, conversation_id: str, max_length: int = 50
+    ) -> str | None:
         """Generate a concise title for a conversation based on the first user message.
 
         Args:
@@ -32,7 +28,7 @@ class ConversationTitleService:
         Returns:
             A concise title for the conversation, or None if generation fails.
         """
-        if not message or message.strip() == '':
+        if not message or message.strip() == "":
             return None
 
         # Check if title already exists
@@ -41,7 +37,7 @@ class ConversationTitleService:
 
         # Truncate very long messages to avoid excessive token usage
         if len(message) > 1000:
-            truncated_message = message[:1000] + '...(truncated)'
+            truncated_message = message[:1000] + "...(truncated)"
         else:
             truncated_message = message
 
@@ -49,26 +45,32 @@ class ConversationTitleService:
             # Get LLM service if not provided
             if not self.llm_service:
                 try:
-                    self.llm_service = ServiceRegistry.get('llm_service', LLMService)
-                    logger.debug(f"Retrieved LLM service from registry for title generation")
+                    self.llm_service = ServiceRegistry.get("llm_service", LLMService)
+                    logger.debug(
+                        "Retrieved LLM service from registry for title generation"
+                    )
                 except ValueError as registry_error:
-                    logger.warning(f"LLM service not found in ServiceRegistry: {registry_error}")
+                    logger.warning(
+                        f"LLM service not found in ServiceRegistry: {registry_error}"
+                    )
                     # Try to auto-initialize like Agent does
                     self.llm_service = self._auto_initialize_llm_service()
 
             # Create a simple prompt for the LLM to generate a title
             messages = [
                 {
-                    'role': 'system',
-                    'content': 'You are a helpful assistant that generates concise, descriptive titles for conversations with AI agents. Given a user message (which may be truncated), generate a concise, descriptive title for the conversation. Return only the title, with no additional text, quotes, or explanations.',
+                    "role": "system",
+                    "content": "You are a helpful assistant that generates concise, descriptive titles for conversations with AI agents. Given a user message (which may be truncated), generate a concise, descriptive title for the conversation. Return only the title, with no additional text, quotes, or explanations.",
                 },
                 {
-                    'role': 'user',
-                    'content': f'Generate a title (maximum {max_length} characters) for a conversation that starts with this message:\n\n{truncated_message}',
+                    "role": "user",
+                    "content": f"Generate a title (maximum {max_length} characters) for a conversation that starts with this message:\n\n{truncated_message}",
                 },
             ]
 
-            logger.debug(f"Generating title for conversation {conversation_id} using message: {truncated_message[:100]}...")
+            logger.debug(
+                f"Generating title for conversation {conversation_id} using message: {truncated_message[:100]}..."
+            )
 
             # Use your existing LLM service
             response = await self.llm_service.create_chat_completion(
@@ -77,11 +79,11 @@ class ConversationTitleService:
                 temperature=0.3,  # Lower temperature for more consistent titles
                 stream=False,
                 tools=None,
-                tool_choice="auto"
+                tool_choice="auto",
             )
-            
+
             # Extract title from response
-            if hasattr(response, 'choices') and response.choices:
+            if hasattr(response, "choices") and response.choices:
                 title = response.choices[0].message.content.strip()
             else:
                 # Handle different response formats
@@ -89,7 +91,7 @@ class ConversationTitleService:
 
             # Ensure the title isn't too long
             if len(title) > max_length:
-                title = title[:max_length - 3] + '...'
+                title = title[: max_length - 3] + "..."
 
             # Store in memory
             self._conversation_titles[conversation_id] = title
@@ -97,46 +99,53 @@ class ConversationTitleService:
             return title
 
         except Exception as e:
-            logger.error(f'Error generating conversation title for {conversation_id}: {e}', exc_info=True)
+            logger.error(
+                f"Error generating conversation title for {conversation_id}: {e}",
+                exc_info=True,
+            )
             # Generate fallback title
             fallback_title = self.get_fallback_title(message, max_length)
             self._conversation_titles[conversation_id] = fallback_title
-            logger.info(f"Using fallback title for conversation {conversation_id}: {fallback_title}")
+            logger.info(
+                f"Using fallback title for conversation {conversation_id}: {fallback_title}"
+            )
             return fallback_title
 
     def _auto_initialize_llm_service(self) -> LLMService:
         """Auto-initialize LLM service if not already available."""
-        from openai import AsyncOpenAI
-        from framework.llm.llm_service import OpenAICompletionService
         import os
-        
+
+        from openai import AsyncOpenAI
+
+        from framework.llm.llm_service import OpenAICompletionService
+
         # Check if API key is available
-        api_key = os.getenv('OPENAI_API_KEY')
+        api_key = os.getenv("OPENAI_API_KEY")
         if not api_key:
             raise RuntimeError(
                 "Cannot auto-initialize LLM service for title generation: "
                 "OpenAI API key not configured. Please set OPENAI_API_KEY in your .env file."
             )
-        
+
         # Create OpenAI client and service
         openai_client = AsyncOpenAI(api_key=api_key)
         llm_service = OpenAICompletionService(client=openai_client)
-        
+
         # Register it in ServiceRegistry for future use
-        ServiceRegistry.register('llm_service', llm_service)
+        ServiceRegistry.register("llm_service", llm_service)
         logger.info("Auto-initialized and registered LLM service for title generation")
-        
+
         return llm_service
 
     def get_fallback_title(self, message: str, max_length: int = 50) -> str:
         """Generate a fallback title when LLM generation fails."""
         message = message.strip()
-        title = message[:max_length - 3] if len(message) > max_length - 3 else message
+        title = message[: max_length - 3] if len(message) > max_length - 3 else message
         if len(message) > max_length - 3:
-            title += '...'
+            title += "..."
         return title or "New Conversation"
 
-    def get_title(self, conversation_id: str) -> Optional[str]:
+    def get_title(self, conversation_id: str) -> str | None:
         """Get the title for a conversation."""
         return self._conversation_titles.get(conversation_id)
 
@@ -144,7 +153,7 @@ class ConversationTitleService:
         """Manually set a title for a conversation."""
         self._conversation_titles[conversation_id] = title
 
-    def get_all_titles(self) -> Dict[str, str]:
+    def get_all_titles(self) -> dict[str, str]:
         """Get all conversation titles."""
         return self._conversation_titles.copy()
 

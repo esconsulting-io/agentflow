@@ -26,7 +26,6 @@ planning("Set up React development environment with all necessary tools and depe
 
 Response would include:
 {
-  "requires_plan": true,
   "plan_steps": [
     "Install Node.js and npm",
     "Install create-react-app globally",
@@ -74,7 +73,6 @@ planning("Migrate existing JavaScript application to React framework")
 
 Response:
 {
-  "requires_plan": true,
   "plan_steps": [
     "Analyze existing JavaScript codebase structure",
     "Identify components that can be converted to React",

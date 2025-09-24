@@ -5,60 +5,71 @@ This configuration provides consistent, reusable fixtures for all tests
 while eliminating duplicate setup code across the test suite.
 """
 
-import pytest
-import asyncio
 import os
 import sys
 import time
 import types
-import importlib.util as _importlib_util
-import warnings
 
 # Pre-stub heavy optional modules so core tests can run without extra deps
 # Provide a proper module with an 'open' attribute so patch('fitz.open') works
 import types as _types_mod
+import warnings
+
+import pytest
+
+
 class _Doc:
     def __init__(self, pages=1):
         self.page_count = pages
+
     def load_page(self, idx):
         class _Page:
             def get_pixmap(self, matrix=None):
                 class _PM:
                     def tobytes(self, fmt="png"):
                         return b"img"
+
                 return _PM()
+
             def get_text(self):
                 return "sample text"
+
         return _Page()
+
     def close(self):
         pass
 
-_fitz_mod = _types_mod.ModuleType('fitz')
-setattr(_fitz_mod, 'open', lambda *args, **kwargs: _Doc(1))
-setattr(_fitz_mod, 'Matrix', lambda *args, **kwargs: None)
-sys.modules['fitz'] = _fitz_mod  # PyMuPDF stub
+
+_fitz_mod = _types_mod.ModuleType("fitz")
+_fitz_mod.open = lambda *args, **kwargs: _Doc(1)
+_fitz_mod.Matrix = lambda *args, **kwargs: None
+sys.modules["fitz"] = _fitz_mod  # PyMuPDF stub
 # Only stub aiohttp when import fails, and ensure a proper module-like object
 try:
     import aiohttp  # noqa: F401
 except Exception:
     import types as _types
-    _aiohttp_stub = _types.ModuleType('aiohttp')
-    sys.modules['aiohttp'] = _aiohttp_stub
-sys.modules.setdefault('sentence_transformers', types.SimpleNamespace(SentenceTransformer=object))
-sys.modules.setdefault('bs4', types.SimpleNamespace(BeautifulSoup=object))
-sys.modules.setdefault('framework.knowledge.sources.url', types.SimpleNamespace(UrlKnowledgeSource=object))
-sys.modules.setdefault('docx', types.SimpleNamespace())
-sys.modules.setdefault('faiss', types.SimpleNamespace())
+
+    _aiohttp_stub = _types.ModuleType("aiohttp")
+    sys.modules["aiohttp"] = _aiohttp_stub
+sys.modules.setdefault(
+    "sentence_transformers", types.SimpleNamespace(SentenceTransformer=object)
+)
+sys.modules.setdefault("bs4", types.SimpleNamespace(BeautifulSoup=object))
+sys.modules.setdefault(
+    "framework.knowledge.sources.url", types.SimpleNamespace(UrlKnowledgeSource=object)
+)
+sys.modules.setdefault("docx", types.SimpleNamespace())
+sys.modules.setdefault("faiss", types.SimpleNamespace())
 # Proper chromadb package stub with utils submodule (must be a module, not a SimpleNamespace)
 import types as _types_pkg_top
-_chromadb_pkg = _types_pkg_top.ModuleType('chromadb')
-_chromadb_utils_pkg = _types_pkg_top.ModuleType('chromadb.utils')
-setattr(_chromadb_utils_pkg, 'embedding_functions', _types_pkg_top.SimpleNamespace())
-setattr(_chromadb_pkg, 'utils', _chromadb_utils_pkg)
-sys.modules['chromadb'] = _chromadb_pkg
-sys.modules['chromadb.utils'] = _chromadb_utils_pkg
-from typing import Dict, Any, List, Optional
-from unittest.mock import Mock
+
+_chromadb_pkg = _types_pkg_top.ModuleType("chromadb")
+_chromadb_utils_pkg = _types_pkg_top.ModuleType("chromadb.utils")
+_chromadb_utils_pkg.embedding_functions = _types_pkg_top.SimpleNamespace()
+_chromadb_pkg.utils = _chromadb_utils_pkg
+sys.modules["chromadb"] = _chromadb_pkg
+sys.modules["chromadb.utils"] = _chromadb_utils_pkg
 
 # Suppress noisy DeprecationWarnings from SWIG types seen in CI
 warnings.filterwarnings(
@@ -86,31 +97,59 @@ if parent_dir not in sys.path:
     sys.path.insert(0, parent_dir)
 
 # Import unified test utilities
-from tests.utils.unified_test_utils import TestServiceFactory, TestDataBuilders, TestAssertions
-from framework.services import ServiceRegistry
-from tests.utils.mock_services import MockLLMService
 from pathlib import Path
+
+# Lazy import to avoid loading framework during pytest collection
+def _get_service_registry():
+    try:
+        from framework.services import ServiceRegistry
+        return ServiceRegistry
+    except ImportError:
+        return None
+
+def _get_test_utils():
+    try:
+        from tests.utils.unified_test_utils import (
+            TestAssertions,
+            TestDataBuilders,
+            TestServiceFactory,
+        )
+        return TestAssertions, TestDataBuilders, TestServiceFactory
+    except ImportError:
+        return None, None, None
+
+# Only import if not causing issues
+try:
+    ServiceRegistry = _get_service_registry()
+    TestAssertions, TestDataBuilders, TestServiceFactory = _get_test_utils()
+except Exception:
+    # If imports fail, create dummy objects
+    ServiceRegistry = None
+    TestAssertions = None
+    TestDataBuilders = None
+    TestServiceFactory = None
 
 
 @pytest.fixture(scope="function", autouse=True)
 def clean_test_environment():
     """
     Automatically clean test environment before and after each test.
-    
+
     This fixture runs automatically for every test and ensures complete
     isolation by cleaning up any services or registries.
     """
     yield
-    
+
     # Clean up after test
-    TestServiceFactory.cleanup_test_environment()
+    if TestServiceFactory is not None:
+        TestServiceFactory.cleanup_test_environment()
 
 
 @pytest.fixture(scope="function")
 def isolated_service_registry():
     """
     Provides a completely isolated service registry for each test.
-    
+
     Use this when you need to ensure no services are registered initially.
     """
     # Registry is already clean from autouse fixture
@@ -122,12 +161,12 @@ def isolated_service_registry():
 def mock_llm_service():
     """
     Provides a standard mock LLM service with realistic behavior.
-    
+
     This fixture creates and registers a mock LLM service that simulates
     realistic response patterns without requiring actual API calls.
     """
-    services = TestServiceFactory.setup_minimal_test_environment()
-    yield services['llm_service']
+    services = TestServiceFactory.setup_minimal_test_environment() if TestServiceFactory else None
+    yield services["llm_service"]
     # Cleanup handled by autouse fixture
 
 
@@ -135,10 +174,10 @@ def mock_llm_service():
 def full_test_environment():
     """
     Provides a complete test environment with all standard services.
-    
+
     Use this for integration tests that need multiple services.
     """
-    services = TestServiceFactory.setup_clean_test_environment()
+    services = TestServiceFactory.setup_clean_test_environment() if TestServiceFactory else None
     yield services
     # Cleanup handled by autouse fixture
 
@@ -146,27 +185,28 @@ def full_test_environment():
 @pytest.fixture(scope="function")
 def test_data_builder():
     """Provides access to standardized test data builders."""
-    return TestDataBuilders
+    return TestDataBuilders if TestDataBuilders else None
 
 
 @pytest.fixture(scope="function")
 def test_assertions():
     """Provides access to standardized test assertions."""
-    return TestAssertions
+    return TestAssertions if TestAssertions else None
 
 
 @pytest.fixture(scope="function")
 def mock_agent():
     """
     Provides a standard test agent with mock services.
-    
+
     Use this for tests that need a basic agent setup.
     """
-    agent = TestServiceFactory.create_test_agent(
-        name="TestAgent",
-        enable_planning=False,
-        enable_reasoning=False
-    )
+    if TestServiceFactory:
+        agent = TestServiceFactory.create_test_agent(
+            name="TestAgent", enable_planning=False, enable_reasoning=False
+        )
+    else:
+        agent = None
     yield agent
     # Cleanup handled by autouse fixture
 
@@ -175,40 +215,41 @@ def mock_agent():
 def enhanced_mock_llm_service():
     """
     Provides an enhanced mock LLM service with advanced response patterns.
-    
+
     This fixture creates a more sophisticated mock that can handle
     complex interactions and streaming responses.
     """
     from tests.utils.enhanced_mock_service import EnhancedMockLLMService
+
     enhanced_service = EnhancedMockLLMService()
     ServiceRegistry.register("llm_service", enhanced_service)
     yield enhanced_service
     # Cleanup handled by autouse fixture
 
 
-@pytest.fixture(scope="function") 
+@pytest.fixture(scope="function")
 def agent_with_tools():
     """
     Provides a test agent pre-configured with common tools.
-    
+
     Use this for tests that need an agent with tools already registered.
     """
     from framework.agents.agent import Agent
     from framework.registry import global_tool_registry
-    
+
     agent = Agent(
         name="AgentWithTools",
         description="Test agent with tools pre-registered",
         enable_planning=True,
-        enable_reasoning=True
+        enable_reasoning=True,
     )
-    
+
     # Register common tools
     all_tools = global_tool_registry.list_all_tools()
     for tool in all_tools[:5]:  # Register first 5 tools for testing
         if not agent.tool_manager.has_tool_id(tool.id):
             agent.tool_manager.register_tool(tool)
-    
+
     yield agent
     # Cleanup handled by autouse fixture
 
@@ -217,22 +258,23 @@ def agent_with_tools():
 def ensure_tools_loaded():
     """
     Ensures that global tool registry has tools loaded.
-    
+
     Use this for tests that depend on tools being available in the global registry.
     """
     from framework.registry import global_tool_registry
     from framework.services.tool_loader import load_tools_from_modules
-    
+
     # Ensure tools are loaded
     load_tools_from_modules()
-    
+
     # Verify tools are available
     tools = global_tool_registry.list_all_tools()
     if not tools:
         # Load basic test tools if none available
         from tools.basic.calculator import calculator
+
         global_tool_registry.register_tool(calculator._tool)
-    
+
     yield True
     # Cleanup handled by autouse fixture
 
@@ -241,11 +283,11 @@ def ensure_tools_loaded():
 def event_collector():
     """
     Provides an event collector for capturing and analyzing agent events.
-    
+
     Use this for tests that need to capture and validate event streams.
     """
     collected_events = []
-    
+
     async def collect_events(event_stream):
         """Collect events from an async generator."""
         events = []
@@ -253,14 +295,14 @@ def event_collector():
             events.append(event)
             collected_events.append(event)
         return events
-    
+
     collector = {
         "events": collected_events,
         "collect": collect_events,
         "clear": lambda: collected_events.clear(),
-        "count": lambda: len(collected_events)
+        "count": lambda: len(collected_events),
     }
-    
+
     yield collector
     # Cleanup handled by autouse fixture
 
@@ -269,27 +311,23 @@ def event_collector():
 def error_tracker():
     """
     Provides an error tracker for testing error conditions.
-    
+
     Use this for tests that need to track and validate errors.
     """
     import time
-    
+
     errors = []
-    
+
     def track_error(error, context=None):
-        errors.append({
-            "error": error,
-            "context": context,
-            "timestamp": time.time()
-        })
-    
+        errors.append({"error": error, "context": context, "timestamp": time.time()})
+
     tracker = {
         "errors": errors,
         "track": track_error,
         "clear": lambda: errors.clear(),
-        "count": lambda: len(errors)
+        "count": lambda: len(errors),
     }
-    
+
     yield tracker
     # Cleanup handled by autouse fixture
 
@@ -300,25 +338,25 @@ def performance_monitor():
     """Monitor test performance and resource usage."""
     start_time = time.time()
     start_memory = _get_memory_usage()
-    
+
     monitor_data = {
         "start_time": start_time,
         "start_memory": start_memory,
-        "peak_memory": start_memory
+        "peak_memory": start_memory,
     }
-    
+
     yield monitor_data
-    
+
     end_time = time.time()
     end_memory = _get_memory_usage()
-    
+
     duration = end_time - start_time
     memory_delta = end_memory - start_memory
-    
+
     # Log performance data for slow tests
     if duration > 1.0:  # Tests taking longer than 1 second
         print(f"\n⚠️  Slow test detected: {duration:.2f}s")
-    
+
     if memory_delta > 10 * 1024 * 1024:  # Memory increase > 10MB
         print(f"\n⚠️  High memory usage: +{memory_delta / 1024 / 1024:.1f}MB")
 
@@ -327,6 +365,7 @@ def _get_memory_usage():
     """Get current memory usage (simplified)."""
     try:
         import psutil
+
         process = psutil.Process(os.getpid())
         return process.memory_info().rss
     except ImportError:
@@ -337,21 +376,13 @@ def _get_memory_usage():
 def pytest_configure(config):
     """Configure pytest settings."""
     # Add custom markers
-    config.addinivalue_line(
-        "markers", "integration: marks tests as integration tests"
-    )
-    config.addinivalue_line(
-        "markers", "slow: marks tests as slow running"
-    )
+    config.addinivalue_line("markers", "integration: marks tests as integration tests")
+    config.addinivalue_line("markers", "slow: marks tests as slow running")
     config.addinivalue_line(
         "markers", "requires_llm: marks tests that need real LLM service"
     )
-    config.addinivalue_line(
-        "markers", "unit: marks tests as unit tests"
-    )
-    config.addinivalue_line(
-        "markers", "performance: marks tests as performance tests"
-    )
+    config.addinivalue_line("markers", "unit: marks tests as unit tests")
+    config.addinivalue_line("markers", "performance: marks tests as performance tests")
     # Register custom marks used in repo to avoid PytestUnknownMarkWarning
     config.addinivalue_line("markers", "sub_agents: custom mark for sub-agent tests")
     config.addinivalue_line("markers", "streaming: custom mark for streaming tests")
@@ -367,7 +398,8 @@ def pytest_runtest_setup(item):
 def pytest_runtest_teardown(item, nextitem):
     """Teardown for each test run."""
     # Ensure complete cleanup between tests
-    TestServiceFactory.cleanup_test_environment()
+    if TestServiceFactory is not None:
+        TestServiceFactory.cleanup_test_environment()
 
 
 # Test session management
@@ -387,24 +419,25 @@ def pytest_sessionfinish(session, exitstatus):
     print("🏁 Test suite completed")
 
 
-@pytest.fixture(scope="function") 
+@pytest.fixture(scope="function")
 async def multi_kb_fixture():
     """
     Creates multiple knowledge bases for testing multi-KB functionality.
     Returns a dict with 'tech', 'business', and 'product' KBs.
     """
-    from framework.knowledge.knowledge_base import KnowledgeBase
-    from pathlib import Path
-    import tempfile
     import os
-    
+    import tempfile
+
+    from framework.knowledge.knowledge_base import KnowledgeBase
+
     # Create temporary test content files
     temp_dir = tempfile.mkdtemp()
-    
+
     # Tech KB content - longer content to meet chunking requirements
     tech_file = os.path.join(temp_dir, "tech.txt")
     with open(tech_file, "w") as f:
-        f.write("""
+        f.write(
+            """
 Python is a powerful programming language that was created by Guido van Rossum in 1991. 
 It is known for its simple syntax and readability, making it an excellent choice for beginners and experienced developers alike.
 Python supports multiple programming paradigms including procedural, object-oriented, and functional programming.
@@ -420,12 +453,14 @@ RESTful APIs are commonly used in web development to enable communication betwee
 Deep learning is a machine learning technique that teaches computers to do what comes naturally to humans: learn by example. 
 It is inspired by the structure and function of the brain, specifically the interconnected neurons.
 Neural networks are computing systems that are inspired by biological neural networks and are made up of nodes or neurons that are connected together.
-        """.strip())
-    
+        """.strip()
+        )
+
     # Business KB content - longer content to meet chunking requirements
     business_file = os.path.join(temp_dir, "business.txt")
     with open(business_file, "w") as f:
-        f.write("""
+        f.write(
+            """
 Sales revenue is important for growth and business sustainability. Companies must focus on generating consistent revenue streams through effective sales strategies.
 Customer satisfaction drives retention and repeat business. Satisfied customers are more likely to become brand ambassadors and refer new customers.
 Marketing campaigns increase brand awareness and help companies reach their target audiences effectively.
@@ -437,12 +472,14 @@ Customer onboarding is a crucial part of the customer success process, helping n
 Business development focuses on identifying new opportunities, building strategic partnerships, and expanding market reach.
 Effective business development requires understanding market trends, competitor analysis, and customer needs assessment.
 Strategic planning and execution are essential components of successful business development initiatives.
-        """.strip())
-    
+        """.strip()
+        )
+
     # Product KB content - longer content to meet chunking requirements
-    product_file = os.path.join(temp_dir, "product.txt") 
+    product_file = os.path.join(temp_dir, "product.txt")
     with open(product_file, "w") as f:
-        f.write("""
+        f.write(
+            """
 Product features enhance user experience and provide value to customers. Well-designed features solve real user problems and improve overall satisfaction.
 Quality assurance ensures reliability and maintains high standards throughout the product development lifecycle.
 Product roadmap guides development priorities and helps teams focus on the most important features and improvements.
@@ -454,52 +491,50 @@ User research and feedback collection are critical components of effective produ
 Product analytics provide insights into user behavior, feature usage, and overall product performance.
 Data-driven product decisions lead to better outcomes and more successful products.
 A/B testing and experimentation help validate hypotheses and optimize product features for maximum impact.
-        """.strip())
-    
+        """.strip()
+        )
+
     # Create knowledge bases
     tech_kb = KnowledgeBase(
         name="test_tech_kb",
         description="Technology knowledge base",
         source_paths=[tech_file],
-        tags=["tech", "test"]
+        tags=["tech", "test"],
     )
-    
+
     business_kb = KnowledgeBase(
-        name="test_business_kb", 
+        name="test_business_kb",
         description="Business knowledge base",
         source_paths=[business_file],
-        tags=["business", "test"]
+        tags=["business", "test"],
     )
-    
+
     product_kb = KnowledgeBase(
         name="test_product_kb",
-        description="Product knowledge base", 
+        description="Product knowledge base",
         source_paths=[product_file],
-        tags=["product", "test"]
+        tags=["product", "test"],
     )
-    
-    # Register and initialize the knowledge bases  
+
+    # Register and initialize the knowledge bases
     await KnowledgeBase.register(tech_kb, auto_initialize=True)
     await KnowledgeBase.register(business_kb, auto_initialize=True)
     await KnowledgeBase.register(product_kb, auto_initialize=True)
-    
-    kbs = {
-        "tech": tech_kb,
-        "business": business_kb,
-        "product": product_kb
-    }
-    
+
+    kbs = {"tech": tech_kb, "business": business_kb, "product": product_kb}
+
     yield kbs
-    
+
     # Cleanup - remove from global registry
     try:
         KnowledgeBase.clear()  # Clear all registered KBs
     except:
         pass
-    
+
     # Remove temp files
     try:
         import shutil
+
         shutil.rmtree(temp_dir)
     except:
         pass
@@ -511,103 +546,107 @@ async def test_kbs():
     Creates knowledge bases with different search types for testing search features.
     Returns a dict with 'semantic', 'keyword', and 'hybrid' KBs.
     """
-    from framework.knowledge.knowledge_base import KnowledgeBase
-    import tempfile
     import os
-    
+    import tempfile
+
+    from framework.knowledge.knowledge_base import KnowledgeBase
+
     # Create temporary test content files with different content types
     temp_dir = tempfile.mkdtemp()
-    
+
     # Technical content for semantic search testing
     semantic_file = os.path.join(temp_dir, "semantic.txt")
     with open(semantic_file, "w") as f:
-        f.write("""
+        f.write(
+            """
         Machine learning algorithms analyze data patterns to make predictions. 
         Artificial intelligence encompasses various techniques including neural networks and deep learning.
         Natural language processing enables computers to understand human language.
         Computer vision allows machines to interpret visual information from images.
         API authentication ensures secure access to application programming interfaces.
-        """)
-    
-    # Technical keywords content for keyword search testing  
+        """
+        )
+
+    # Technical keywords content for keyword search testing
     keyword_file = os.path.join(temp_dir, "keyword.txt")
     with open(keyword_file, "w") as f:
-        f.write("""
+        f.write(
+            """
         API authentication bearer token authorization
         Error handling HTTP status codes 404 500 200
         Customer support email contact help desk
         Database query SQL SELECT INSERT UPDATE DELETE
         Cache memory storage Redis MongoDB PostgreSQL
-        """)
-    
+        """
+        )
+
     # Mixed content for hybrid search testing
     hybrid_file = os.path.join(temp_dir, "hybrid.txt")
     with open(hybrid_file, "w") as f:
-        f.write("""
+        f.write(
+            """
         Machine learning API implementation requires proper authentication and error handling.
         Customer support automation uses natural language processing for intelligent responses.
         Database optimization involves query performance tuning and cache management strategies.
         Authentication error handling should return appropriate HTTP status codes.
         API documentation must include examples of successful and error responses.
-        """)
-    
+        """
+        )
+
     # Create knowledge bases with different search type defaults
     semantic_kb = KnowledgeBase(
         name="test_semantic_kb",
         description="Semantic search knowledge base",
         source_paths=[semantic_file],
         search_type="semantic",
-        tags=["semantic", "test"]
+        tags=["semantic", "test"],
     )
-    
+
     keyword_kb = KnowledgeBase(
         name="test_keyword_kb",
-        description="Keyword search knowledge base", 
+        description="Keyword search knowledge base",
         source_paths=[keyword_file],
         search_type="keyword",
-        tags=["keyword", "test"]
+        tags=["keyword", "test"],
     )
-    
+
     hybrid_kb = KnowledgeBase(
         name="test_hybrid_kb",
         description="Hybrid search knowledge base",
         source_paths=[hybrid_file],
-        search_type="hybrid", 
-        tags=["hybrid", "test"]
+        search_type="hybrid",
+        tags=["hybrid", "test"],
     )
-    
+
     # Initialize the knowledge bases
     await semantic_kb.initialize()
     await keyword_kb.initialize()
     await hybrid_kb.initialize()
-    
-    test_kbs = {
-        "semantic": semantic_kb,
-        "keyword": keyword_kb,
-        "hybrid": hybrid_kb
-    }
-    
+
+    test_kbs = {"semantic": semantic_kb, "keyword": keyword_kb, "hybrid": hybrid_kb}
+
     yield test_kbs
-    
+
     # Cleanup
     try:
         import shutil
+
         shutil.rmtree(temp_dir)
     except:
         pass
 
 
-@pytest.fixture(scope="function")  
+@pytest.fixture(scope="function")
 def results():
     """
     Provides a SearchResultsTracker for search feature tests.
     """
     import logging
     import time
-    
+
     class SearchResultsTracker:
         """Track search test results with logging and performance monitoring"""
-        
+
         def __init__(self, logger=None):
             self.passed = 0
             self.failed = 0
@@ -616,12 +655,12 @@ def results():
             self.current_section = ""
             self.search_times = []
             self.logger = logger or logging.getLogger("search_test")
-        
+
         def start_section(self, section_name: str):
             """Start a new test section."""
             self.current_section = section_name
             self.logger.info(f"🔍 {section_name}")
-        
+
         def test_passed(self, test_name: str, duration: float = None):
             """Record a passed test."""
             self.passed += 1
@@ -629,50 +668,52 @@ def results():
             if duration is not None:
                 message += f" ({duration:.3f}s)"
             self.logger.info(message)
-        
+
         def test_failed(self, test_name: str, error: str):
             """Record a failed test."""
             self.failed += 1
-            self.errors.append({"test": test_name, "error": error, "section": self.current_section})
+            self.errors.append(
+                {"test": test_name, "error": error, "section": self.current_section}
+            )
             self.logger.error(f"❌ {test_name}: {error}")
-        
+
         def record_search_time(self, search_name: str, duration: float):
             """Record search timing data."""
             self.search_times.append({"name": search_name, "duration": duration})
             self.logger.debug(f"⏱️  {search_name}: {duration:.3f}s")
-    
+
     # Get a logger for the test
     logger = logging.getLogger("search_features_test")
-    
+
     return SearchResultsTracker(logger)
 
 
 def create_unique_tool_copy(tool_function):
     """
     Create a unique copy of a tool with a new ID for testing.
-    
+
     This prevents 'Duplicate tool ID' errors when the same tool is used
     across multiple tests or registrations.
-    
+
     Args:
         tool_function: A function decorated with @tool
-        
+
     Returns:
         A deep copy of the tool with a unique ID
     """
     import copy
     import uuid
-    
+
     # Get the original tool instance
     original_tool = tool_function._tool
-    
+
     # Create a deep copy with unique ID
     tool_copy = copy.deepcopy(original_tool)
     tool_copy._id = str(uuid.uuid4())
-    
+
     # Make the name unique too to avoid conflicts
     tool_copy.name = f"{tool_copy.name}_{id(tool_copy)}"
-    
+
     return tool_copy
 
 
@@ -680,15 +721,15 @@ def create_unique_tool_copy(tool_function):
 def sample_files():
     """
     Provides sample file paths for knowledge base testing.
-    
+
     Returns list of absolute paths to sample documents that exist.
     """
     # Sample files for testing
     sample_file_names = ["sample1.txt", "sample2.md", "sample3.txt"]
-    
+
     # Get test fixtures directory
     test_files_dir = Path(__file__).parent / "fixtures" / "sample_documents"
-    
+
     file_paths = []
     for filename in sample_file_names:
         file_path = test_files_dir / filename
@@ -696,10 +737,10 @@ def sample_files():
             file_paths.append(str(file_path.absolute()))
         else:
             pytest.fail(f"Required sample file not found: {file_path}")
-    
+
     if not file_paths:
         pytest.fail("No sample files found for testing")
-    
+
     return file_paths
 
 
@@ -707,26 +748,26 @@ def sample_files():
 async def kb_search(sample_files):
     """
     Provides an initialized KnowledgeBase for search and metadata testing.
-    
+
     Returns a KnowledgeBase instance configured for testing.
     """
     # Import here to avoid circular imports
     from framework.knowledge.knowledge_base import KnowledgeBase
-    
+
     kb = KnowledgeBase(
         name="test_search_final",
-        description="Test search functionality", 
+        description="Test search functionality",
         source_paths=sample_files,
         search_type="semantic",
         top_k=3,
-        similarity_threshold=0.3
+        similarity_threshold=0.3,
     )
-    
+
     # Initialize the knowledge base
     await kb.initialize()
-    
+
     yield kb
-    
+
     # Cleanup after test
     try:
         KnowledgeBase.clear()
@@ -741,9 +782,12 @@ def pytest_collection_modifyitems(config, items):
         # Auto-mark integration tests
         if "integration" in str(item.fspath):
             item.add_marker(pytest.mark.integration)
-        
+
         # Auto-mark slow tests based on patterns
-        if any(pattern in item.name.lower() for pattern in ["comprehensive", "full", "end_to_end"]):
+        if any(
+            pattern in item.name.lower()
+            for pattern in ["comprehensive", "full", "end_to_end"]
+        ):
             item.add_marker(pytest.mark.slow)
 
 
@@ -751,19 +795,23 @@ def pytest_collection_modifyitems(config, items):
 try:
     import aiohttp as _aiohttp_real  # noqa: F401
 except Exception:
+
     class _StubClientSession:
         def __init__(self, *args, **kwargs):
             pass
+
         async def request(self, *args, **kwargs):
             raise RuntimeError("aiohttp is not installed in test environment")
-    aiohttp_stub = sys.modules.setdefault('aiohttp', _types_mod.ModuleType('aiohttp'))
-    setattr(aiohttp_stub, 'ClientSession', _StubClientSession)
+
+    aiohttp_stub = sys.modules.setdefault("aiohttp", _types_mod.ModuleType("aiohttp"))
+    aiohttp_stub.ClientSession = _StubClientSession
 
 # Proper chromadb package stub with utils submodule
 import types as _types_pkg
-chromadb_pkg = _types_pkg.ModuleType('chromadb')
-chromadb_utils_pkg = _types_pkg.ModuleType('chromadb.utils')
-setattr(chromadb_utils_pkg, 'embedding_functions', _types_pkg.SimpleNamespace())
-setattr(chromadb_pkg, 'utils', chromadb_utils_pkg)
-sys.modules['chromadb'] = chromadb_pkg
-sys.modules['chromadb.utils'] = chromadb_utils_pkg
+
+chromadb_pkg = _types_pkg.ModuleType("chromadb")
+chromadb_utils_pkg = _types_pkg.ModuleType("chromadb.utils")
+chromadb_utils_pkg.embedding_functions = _types_pkg.SimpleNamespace()
+chromadb_pkg.utils = chromadb_utils_pkg
+sys.modules["chromadb"] = chromadb_pkg
+sys.modules["chromadb.utils"] = chromadb_utils_pkg

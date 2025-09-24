@@ -1,18 +1,19 @@
 from __future__ import annotations
 
-from typing import Any, Dict, Optional
 import base64
 import os
 import uuid
 from pathlib import Path
+from typing import Any
 
-from framework.decorators import tool
-from framework.base_client import depends_on_client
-from config.settings import MASTER_AGENT_NAME
 from config.error_handling import ToolError
+from config.settings import MASTER_AGENT_NAME
+from framework.attachments.ingestion import ingest_file
+from framework.base_client import depends_on_client
+from framework.decorators import tool
 
 from .client_singleton import get_gdrive_client
-from framework.attachments.ingestion import ingest_file
+
 
 @depends_on_client("gdrive")
 @tool(
@@ -23,7 +24,9 @@ from framework.attachments.ingestion import ingest_file
     group="Google Drive",
     icon="google_drive",
 )
-async def list_gdrive_files(q: Optional[str] = None, page_size: int = 50, drive_id: Optional[str] = None) -> Dict[str, Any]:
+async def list_gdrive_files(
+    q: str | None = None, page_size: int = 50, drive_id: str | None = None
+) -> dict[str, Any]:
     """
     List Google Drive files using the Drive v3 `q` parameter.
 
@@ -59,10 +62,10 @@ async def list_gdrive_files(q: Optional[str] = None, page_size: int = 50, drive_
 async def upload_gdrive_file(
     name: str,
     mime_type: str,
-    parent_id: Optional[str] = None,
-    content_path: Optional[str] = None,
-    content_base64: Optional[str] = None,
-) -> Dict[str, Any]:
+    parent_id: str | None = None,
+    content_path: str | None = None,
+    content_base64: str | None = None,
+) -> dict[str, Any]:
     """
     Upload a file to Google Drive using either a local path or base64 content.
 
@@ -101,10 +104,10 @@ async def upload_gdrive_file(
 )
 async def download_gdrive_file(
     file_id: str,
-    dest_path: Optional[str] = None,
+    dest_path: str | None = None,
     as_base64_if_small: bool = True,
     size_limit_mb: int = 10,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Download a Drive file by ID.
 
@@ -139,7 +142,7 @@ async def download_gdrive_file(
     group="Google Drive",
     icon="google_drive",
 )
-async def delete_gdrive_file(file_id: str, permanently: bool = False) -> Dict[str, Any]:
+async def delete_gdrive_file(file_id: str, permanently: bool = False) -> dict[str, Any]:
     """
     Delete or trash a file by ID.
 
@@ -166,14 +169,14 @@ async def delete_gdrive_file(file_id: str, permanently: bool = False) -> Dict[st
 async def export_gdrive_file(
     file_id: str,
     export_format: str,
-    dest_path: Optional[str] = None,
+    dest_path: str | None = None,
     as_base64_if_small: bool = True,
     size_limit_mb: int = 10,
     ingest_to_s3: bool = True,
-    agent_id: Optional[str] = None,
-    conversation_id: Optional[str] = None,
-    filename: Optional[str] = None,
-) -> Dict[str, Any]:
+    agent_id: str | None = None,
+    conversation_id: str | None = None,
+    filename: str | None = None,
+) -> dict[str, Any]:
     """
     Export a Google Doc/Sheet/Slide to pdf, docx, txt, or csv (Sheets only).
 
@@ -199,14 +202,14 @@ async def export_gdrive_file(
         as_base64_if_small=as_base64_if_small,
         size_limit_mb=size_limit_mb,
     )
-    
+
     # If not ingesting to S3, return the export result directly
     if not ingest_to_s3:
         return result
-    
+
     # Ingest the exported file into attachments (uploads to S3 and returns a file_id)
     # Determine local path to ingest
-    local_path: Optional[str] = None
+    local_path: str | None = None
     if isinstance(result, dict) and result.get("saved_to"):
         local_path = result["saved_to"]
     elif isinstance(result, dict) and result.get("content_base64"):
@@ -215,8 +218,13 @@ async def export_gdrive_file(
         ext_map = {"pdf": ".pdf", "docx": ".docx", "txt": ".txt", "csv": ".csv"}
         ext = ext_map.get(export_format.lower(), "")
         # Build a safe filename
-        exported_name = filename or (result.get("file", {}).get("name") or f"export_{file_id}")
-        safe_name = "".join(c for c in exported_name if c not in "\\/:*?\"<>|\n\r\t").strip() or f"export_{file_id}"
+        exported_name = filename or (
+            result.get("file", {}).get("name") or f"export_{file_id}"
+        )
+        safe_name = (
+            "".join(c for c in exported_name if c not in '\\/:*?"<>|\n\r\t').strip()
+            or f"export_{file_id}"
+        )
         temp_dir = Path("uploads/temp")
         temp_dir.mkdir(parents=True, exist_ok=True)
         temp_path = temp_dir / f"{uuid.uuid4().hex}_{safe_name}{ext}"
@@ -227,17 +235,19 @@ async def export_gdrive_file(
     else:
         # No content returned; cannot ingest
         return result
-    
+
     # Prepare ingest metadata
-    exported_name = filename or (result.get("file", {}).get("name") or f"export_{file_id}")
+    exported_name = filename or (
+        result.get("file", {}).get("name") or f"export_{file_id}"
+    )
     ext_map = {"pdf": ".pdf", "docx": ".docx", "txt": ".txt", "csv": ".csv"}
     ext = ext_map.get(export_format.lower(), "")
     original_filename = f"{exported_name}{ext}"
-    
+
     # Fallbacks for agent/conversation to ensure we can ingest
     use_agent_id = agent_id or "universal"
     use_conversation_id = conversation_id or "exports"
-    
+
     try:
         ingested = await ingest_file(
             file_path=local_path,
@@ -255,11 +265,16 @@ async def export_gdrive_file(
     finally:
         # Clean up temp file if we created one
         try:
-            if isinstance(result, dict) and result.get("content_base64") and local_path and os.path.exists(local_path):
+            if (
+                isinstance(result, dict)
+                and result.get("content_base64")
+                and local_path
+                and os.path.exists(local_path)
+            ):
                 os.remove(local_path)
         except Exception:
             pass
-    
+
     # Return attachment info so the LLM can call read_file with the attachment_id
     return {
         "file": result.get("file"),
@@ -269,5 +284,3 @@ async def export_gdrive_file(
         "original_filename": original_filename,
         "drive_web_view_url": (result.get("file", {}) or {}).get("webViewLink"),
     }
-
-

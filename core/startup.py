@@ -1,48 +1,46 @@
 """
 Application startup and service initialization.
 """
-import asyncio
+
 import importlib
 import os
 import pkgutil
-from typing import Dict, Any, Set
+from typing import Any
+
 from openai import AsyncOpenAI
 
 # Set tokenizers parallelism before any imports that might use tokenizers
 # This prevents the warning about forking after parallelism has been used
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
+from agents.master_agent import MasterAgent
+from config.settings import MASTER_AGENT_NAME, settings
 from framework.llm.llm_service import OpenAICompletionService
+from framework.logging.enhanced_logger import get_logger
 from framework.services import ServiceRegistry
-from framework.models.enums import ExecutionType
 from framework.services.in_memory_conversation_store import InMemoryConversationStore
 
-from agents.master_agent import MasterAgent
-
-from config.settings import settings, MASTER_AGENT_NAME
-
-from framework.logging.enhanced_logger import get_logger
 logger = get_logger()
 
 # Track loaded packages to prevent duplicate loading
-_loaded_packages: Set[str] = set()
+_loaded_packages: set[str] = set()
 
 
-async def create_services() -> Dict[str, Any]:
+async def create_services() -> dict[str, Any]:
     """Create and register core services with support for multiple LLM providers."""
-    
+
     # Get LLM provider configuration
     llm_provider = os.getenv("LLM_PROVIDER", "openai").lower()
     logger.info(f"Initializing LLM provider: {llm_provider}")
-    
+
     if llm_provider == "litellm":
         await _create_litellm_service()
     else:
         await _create_openai_service()
-    
+
     # Register in-memory ConversationStore (swappable for DB later)
     try:
-        ServiceRegistry.register('conversation_store', InMemoryConversationStore())
+        ServiceRegistry.register("conversation_store", InMemoryConversationStore())
         logger.info("ConversationStore (in-memory) registered in ServiceRegistry.")
     except Exception as e:
         logger.warning(f"Failed to register ConversationStore: {e}")
@@ -50,47 +48,55 @@ async def create_services() -> Dict[str, Any]:
     # Initialize S3 service if credentials are available
     try:
         from framework.services.s3_service import get_s3_service
+
         s3_service = get_s3_service()
-        ServiceRegistry.register('s3_service', s3_service)
+        ServiceRegistry.register("s3_service", s3_service)
         logger.info("S3Service successfully initialized and registered.")
     except Exception as e:
-        logger.warning(f"S3Service not available: {e}. File operations will use local storage only.")
+        logger.warning(
+            f"S3Service not available: {e}. File operations will use local storage only."
+        )
         s3_service = None
-    
+
     # Create master agent with minimal setup
     master_agent = MasterAgent(name=MASTER_AGENT_NAME)
-    
+
     logger.debug(f"MasterAgent '{MASTER_AGENT_NAME}' instance created.")
-    
+
     services = {
-        "llm_service": ServiceRegistry.get('llm_service'),
-        "master_agent": master_agent
+        "llm_service": ServiceRegistry.get("llm_service"),
+        "master_agent": master_agent,
     }
-    
+
     # Add S3 service if available
     if s3_service:
         services["s3_service"] = s3_service
-    
+
     return services
 
 
 def _ensure_restricted_python_default():
     """Ensure sandbox uses RestrictedPython by default for stability."""
     import os as _os
+
     _os.environ.setdefault("AGENTFLOW_DISABLE_WASM", "true")
 
 
 async def _create_openai_service():
     """Create and register OpenAI service."""
     if not settings or not settings.OPENAI_API_KEY:
-        logger.error("OpenAI API key not configured. Application cannot start LLM services.")
-        raise ValueError("OpenAI API key not configured. Please set OPENAI_API_KEY environment variable.")
-    
+        logger.error(
+            "OpenAI API key not configured. Application cannot start LLM services."
+        )
+        raise ValueError(
+            "OpenAI API key not configured. Please set OPENAI_API_KEY environment variable."
+        )
+
     logger.debug("Creating OpenAI LLM service.")
     openai_client = AsyncOpenAI(api_key=settings.OPENAI_API_KEY)
     llm_service = OpenAICompletionService(client=openai_client)
-    
-    ServiceRegistry.register('llm_service', llm_service)
+
+    ServiceRegistry.register("llm_service", llm_service)
     logger.info("OpenAI LLM service registered in ServiceRegistry.")
     _ensure_restricted_python_default()
 
@@ -101,35 +107,41 @@ async def _create_litellm_service():
         from framework.llm.litellm_service import LiteLLMService
     except ImportError:
         logger.error("LiteLLM not installed. Run: pip install litellm")
-        raise ValueError("LiteLLM not installed. Please install with: pip install litellm")
-    
+        raise ValueError(
+            "LiteLLM not installed. Please install with: pip install litellm"
+        )
+
     # Get LiteLLM configuration - default model from config, overrides from environment
     from config.settings import DEFAULT_AGENT_LLM_MODEL
-    
+
     default_model = DEFAULT_AGENT_LLM_MODEL  # Use config file default (openai/gpt-4o)
-    
+
     # Optional environment overrides for fallbacks and settings
     fallback_models = os.getenv("LITELLM_FALLBACK_MODELS", "").strip()
-    fallback_list = [model.strip() for model in fallback_models.split(",") if model.strip()] if fallback_models else []
-    
+    fallback_list = (
+        [model.strip() for model in fallback_models.split(",") if model.strip()]
+        if fallback_models
+        else []
+    )
+
     enable_fallbacks = os.getenv("LITELLM_ENABLE_FALLBACKS", "true").lower() == "true"
     request_timeout = int(os.getenv("LITELLM_TIMEOUT", "60"))
-    
+
     logger.debug(f"Creating LiteLLM service with model: {default_model}")
     if fallback_list:
         logger.debug(f"Fallback models: {fallback_list}")
-    
+
     # Validate required API keys based on the models being used
     _validate_litellm_api_keys(default_model, fallback_list)
-    
+
     llm_service = LiteLLMService(
         default_model=default_model,
         fallback_models=fallback_list,
         enable_fallbacks=enable_fallbacks,
-        request_timeout=request_timeout
+        request_timeout=request_timeout,
     )
-    
-    ServiceRegistry.register('llm_service', llm_service)
+
+    ServiceRegistry.register("llm_service", llm_service)
     logger.info(f"LiteLLM service registered with model: {default_model}")
     _ensure_restricted_python_default()
 
@@ -138,10 +150,10 @@ def _validate_litellm_api_keys(default_model: str, fallback_models: list):
     """Validate that required API keys are set for the configured models."""
     all_models = [default_model] + fallback_models
     required_keys = set()
-    
+
     for model in all_models:
         provider = model.split("/")[0].lower()
-        
+
         if provider == "openai":
             required_keys.add(("OPENAI_API_KEY", "OpenAI"))
         elif provider == "anthropic":
@@ -167,16 +179,18 @@ def _validate_litellm_api_keys(default_model: str, fallback_models: list):
         elif provider == "ollama":
             # Ollama typically runs locally without API key
             pass
-        
+
         # Add more providers as needed
-    
+
     missing_keys = []
     for key, provider_name in required_keys:
         if not os.getenv(key):
             missing_keys.append(f"{key} (for {provider_name})")
-    
+
     if missing_keys:
-        logger.warning(f"Missing API keys for LiteLLM providers: {', '.join(missing_keys)}")
+        logger.warning(
+            f"Missing API keys for LiteLLM providers: {', '.join(missing_keys)}"
+        )
         logger.warning("Some models may not work without proper API keys.")
 
 
@@ -213,7 +227,9 @@ def ensure_package_loaded(package_name: str, recursive: bool = True) -> None:
         recursive: Whether to recursively load subpackages
     """
     if package_name in _loaded_packages:
-        logger.debug(f"Package '{package_name}' already loaded, skipping to prevent duplicates")
+        logger.debug(
+            f"Package '{package_name}' already loaded, skipping to prevent duplicates"
+        )
         return
 
     logger.debug(f"Loading package '{package_name}' for the first time")
@@ -225,12 +241,16 @@ def load_modules(package_name: str, recursive: bool = True) -> None:
     """Load all modules from a package to trigger decorators."""
     try:
         package = importlib.import_module(package_name)
-        if not hasattr(package, '__path__'):
-            logger.debug(f"Skipping {package_name} as it's not a package (no __path__).")
+        if not hasattr(package, "__path__"):
+            logger.debug(
+                f"Skipping {package_name} as it's not a package (no __path__)."
+            )
             return
 
         package_path = package.__path__[0]
-        logger.debug(f"Loading modules from package: {package_name} (Path: {package_path})")
+        logger.debug(
+            f"Loading modules from package: {package_name} (Path: {package_path})"
+        )
 
         # Load direct modules
         count_loaded = 0
@@ -241,12 +261,14 @@ def load_modules(package_name: str, recursive: bool = True) -> None:
                 full_name = f"{package_name}.{name}"
                 importlib.import_module(full_name)
                 logger.debug(f"Successfully imported module: {full_name}")
-                count_loaded +=1
+                count_loaded += 1
 
                 if is_pkg and recursive:
                     load_modules(full_name, recursive=True)
             except Exception as e:
-                logger.warning(f"Failed to load module {package_name}.{name}: {e}", exc_info=False)
+                logger.warning(
+                    f"Failed to load module {package_name}.{name}: {e}", exc_info=False
+                )
         if count_loaded > 0:
             logger.info(f"Loaded {count_loaded} module(s) from {package_name}.")
         else:
@@ -255,33 +277,69 @@ def load_modules(package_name: str, recursive: bool = True) -> None:
     except ImportError:
         logger.warning(f"Package {package_name} not found for module loading.")
     except Exception as e:
-        logger.error(f"Error loading modules from package {package_name}: {e}", exc_info=True)
+        logger.error(
+            f"Error loading modules from package {package_name}: {e}", exc_info=True
+        )
 
 
-async def _reload_agent_tools(services: Dict[str, Any]) -> None:
+async def _reload_agent_tools(services: dict[str, Any]) -> None:
     """Reload tools for agents that may have been created before tools were loaded."""
     try:
         master_agent = services.get("master_agent")
-        if master_agent and hasattr(master_agent, 'reload_tools_from_registry'):
+        if master_agent and hasattr(master_agent, "reload_tools_from_registry"):
             new_tools = master_agent.reload_tools_from_registry()
             if new_tools > 0:
                 logger.info(f"Reloaded {new_tools} tools for MasterAgent")
 
         # Also reload tools for any sub-agents
-        if master_agent and hasattr(master_agent, 'list_sub_agents'):
+        if master_agent and hasattr(master_agent, "list_sub_agents"):
             # Get sub-agent objects, not just names
             sub_agent_objects = master_agent.get_sub_agents()
             for sub_agent in sub_agent_objects:
-                if hasattr(sub_agent, 'reload_tools_from_registry'):
+                if hasattr(sub_agent, "reload_tools_from_registry"):
                     new_tools = sub_agent.reload_tools_from_registry()
                     if new_tools > 0:
-                        logger.info(f"Reloaded {new_tools} tools for sub-agent {sub_agent.name}")
+                        logger.info(
+                            f"Reloaded {new_tools} tools for sub-agent {sub_agent.name}"
+                        )
 
     except Exception as e:
         logger.warning(f"Error reloading agent tools: {e}")
 
 
-async def startup_sequence() -> Dict[str, Any]:
+async def _warm_agent_caches(services: dict[str, Any]) -> None:
+    """Warm up expensive cached properties to eliminate first-request delays."""
+    try:
+        master_agent = services.get("master_agent")
+        if master_agent:
+            logger.info("🔥 Warming agent caches...")
+            
+            # Force system prompt cache population
+            _ = master_agent.system_prompt
+            logger.debug(f"Warmed system prompt cache for {master_agent.name}")
+            
+            # Force tool definitions cache population
+            _ = master_agent.get_tool_definitions
+            logger.debug(f"Warmed tool definitions cache for {master_agent.name}")
+
+            # Warm caches for all sub-agents too
+            sub_agent_objects = master_agent.get_sub_agents()
+            for sub_agent in sub_agent_objects:
+                try:
+                    _ = sub_agent.system_prompt
+                    _ = sub_agent.get_tool_definitions
+                    logger.debug(f"Warmed caches for sub-agent {sub_agent.name}")
+                except Exception as e:
+                    logger.warning(f"Failed to warm cache for sub-agent {sub_agent.name}: {e}")
+            
+            cache_count = 1 + len(sub_agent_objects)  # master + sub-agents
+            logger.info(f"✅ Warmed caches for {cache_count} agent(s) - first requests will now be fast!")
+
+    except Exception as e:
+        logger.warning(f"Error warming agent caches: {e}")
+
+
+async def startup_sequence() -> dict[str, Any]:
     """Complete startup sequence for the application."""
     logger.info("🚀 Starting AgentFlow application...")
 
@@ -295,6 +353,9 @@ async def startup_sequence() -> Dict[str, Any]:
     # Reload tools for agents that may have been created before tools were loaded
     await _reload_agent_tools(services)
 
+    # Warm up agent caches to eliminate first-request delays
+    await _warm_agent_caches(services)
+
     logger.info("✅ AgentFlow startup completed successfully!")
     return services
 
@@ -302,21 +363,23 @@ async def startup_sequence() -> Dict[str, Any]:
 # Optional: Function to switch LLM provider at runtime
 async def switch_llm_provider(provider: str, **kwargs):
     """Switch LLM provider at runtime (useful for testing)."""
-    current_service = ServiceRegistry.get('llm_service', raise_if_missing=False)
+    current_service = ServiceRegistry.get("llm_service", raise_if_missing=False)
     if current_service:
         logger.info(f"Switching from current LLM service to: {provider}")
-    
+
     if provider.lower() == "openai":
         await _create_openai_service()
     elif provider.lower() == "litellm":
         await _create_litellm_service()
     else:
         raise ValueError(f"Unsupported LLM provider: {provider}")
-    
+
     logger.info(f"Successfully switched to {provider} LLM service")
 
 
-def process_deferred_registrations(services: Dict[str, Any], agent_registry, skip_sub_agent_registration: bool = False) -> None:
+def process_deferred_registrations(
+    services: dict[str, Any], agent_registry, skip_sub_agent_registration: bool = False
+) -> None:
     """
     Process deferred registrations and initialize all agents.
 
@@ -333,7 +396,9 @@ def process_deferred_registrations(services: Dict[str, Any], agent_registry, ski
     """
     master_agent = services.get("master_agent")
     if not master_agent:
-        logger.error("Master agent not found in services, skipping registration process")
+        logger.error(
+            "Master agent not found in services, skipping registration process"
+        )
         return
 
     logger.info("Processing deferred registrations...")
@@ -347,6 +412,7 @@ def process_deferred_registrations(services: Dict[str, Any], agent_registry, ski
     if not skip_sub_agent_registration:
         logger.info("Processing sub-agent auto-registrations...")
         from framework.registry import process_pending_sub_agent_registrations
+
         process_pending_sub_agent_registrations(agent_registry)
     else:
         logger.debug("Skipping sub-agent auto-registration (already processed)")
@@ -371,9 +437,13 @@ def process_deferred_registrations(services: Dict[str, Any], agent_registry, ski
                 if not master_agent.tool_manager.has_tool_id(tool.id):
                     master_agent.tool_manager.register_tool(tool)
                     tools_registered += 1
-                    logger.debug(f"Registered tool '{tool.name}' (ID: {tool.id}) with MasterAgent")
+                    logger.debug(
+                        f"Registered tool '{tool.name}' (ID: {tool.id}) with MasterAgent"
+                    )
             except Exception as e:
-                logger.warning(f"Failed to register tool '{tool.name}' with MasterAgent: {e}")
+                logger.warning(
+                    f"Failed to register tool '{tool.name}' with MasterAgent: {e}"
+                )
         else:
             # Tool targeted to specific agents
             for agent_name in target_agents:
@@ -388,11 +458,17 @@ def process_deferred_registrations(services: Dict[str, Any], agent_registry, ski
                         if not target_agent.tool_manager.has_tool_id(tool.id):
                             target_agent.tool_manager.register_tool(tool)
                             tools_registered += 1
-                            logger.debug(f"Registered tool '{tool.name}' (ID: {tool.id}) with agent '{agent_name}'")
+                            logger.debug(
+                                f"Registered tool '{tool.name}' (ID: {tool.id}) with agent '{agent_name}'"
+                            )
                     except Exception as e:
-                        logger.warning(f"Failed to register tool '{tool.name}' with agent '{agent_name}': {e}")
+                        logger.warning(
+                            f"Failed to register tool '{tool.name}' with agent '{agent_name}': {e}"
+                        )
                 else:
-                    logger.warning(f"Target agent '{agent_name}' not found for tool '{tool.name}'")
+                    logger.warning(
+                        f"Target agent '{agent_name}' not found for tool '{tool.name}'"
+                    )
 
     logger.info(f"Registered {tools_registered} tool instances with agents")
 
@@ -400,17 +476,17 @@ def process_deferred_registrations(services: Dict[str, Any], agent_registry, ski
     # Log final tool counts for master agent
     tool_count = len(master_agent.tool_manager.list_tools())
     logger.info(f"Master agent '{MASTER_AGENT_NAME}' has {tool_count} tools.")
-    
+
     # Log final sub-agent counts for master agent
     sub_agent_count = len(master_agent.list_sub_agents())
     logger.info(f"Master agent '{MASTER_AGENT_NAME}' has {sub_agent_count} sub-agents.")
-    
+
     # Log global registry statistics
     registry_stats = global_tool_registry.get_stats()
     logger.info(f"Global tool registry stats: {registry_stats}")
 
 
-async def initialize_app() -> Dict[str, Any]:
+async def initialize_app() -> dict[str, Any]:
     """Initialize the application."""
     logger.info("Application startup: Initializing core services and components...")
 
@@ -421,17 +497,24 @@ async def initialize_app() -> Dict[str, Any]:
 
     # Process deferred registrations including sub-agent registration
     from main import AgentRegistry
+
     agent_registry = AgentRegistry()
     # Register the master agent with the registry
     if services.get("master_agent"):
         agent_registry.register(services["master_agent"])
-    process_deferred_registrations(services, agent_registry, skip_sub_agent_registration=False)
+    process_deferred_registrations(
+        services, agent_registry, skip_sub_agent_registration=False
+    )
 
     # Reload tools for agents AFTER sub-agents are registered
     await _reload_agent_tools(services)
 
+    # Warm up agent caches to eliminate first-request delays
+    await _warm_agent_caches(services)
+
     # Update config module with instances
     import config.settings as core_config
+
     # Set the config globals
     core_config.llm_service = services["llm_service"]
     core_config.master_agent = services["master_agent"]
@@ -440,7 +523,13 @@ async def initialize_app() -> Dict[str, Any]:
     return services
 
 
-def complete_initialization(services: Dict[str, Any], agent_registry, skip_sub_agent_registration: bool = False) -> None:
+def complete_initialization(
+    services: dict[str, Any], agent_registry, skip_sub_agent_registration: bool = False
+) -> None:
     """Complete the initialization by processing deferred registrations."""
     # Process deferred registrations, skipping sub-agent registration if already done
-    process_deferred_registrations(services, agent_registry, skip_sub_agent_registration=skip_sub_agent_registration)
+    process_deferred_registrations(
+        services,
+        agent_registry,
+        skip_sub_agent_registration=skip_sub_agent_registration,
+    )

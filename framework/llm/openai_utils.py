@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any
 from uuid import uuid4
 
 from pydantic import BaseModel, Field, ValidationError, create_model
@@ -22,7 +22,7 @@ def convert_to_openai_messages(messages: list[dict]) -> list[dict]:
             role = msg.get("role")
             content = msg.get("content")
             tool_calls = msg.get("tool_calls")
-            tool_call_id = msg.get("tool_call_id") 
+            tool_call_id = msg.get("tool_call_id")
             name = msg.get("name")
         else:  # Assume Pydantic model with attributes
             role = getattr(msg, "role", None)
@@ -30,7 +30,7 @@ def convert_to_openai_messages(messages: list[dict]) -> list[dict]:
             tool_calls = getattr(msg, "tool_calls", None)
             tool_call_id = getattr(msg, "tool_call_id", None)
             name = getattr(msg, "name", None)
-            
+
         # Filter roles for OpenAI compatibility
         if role in ["user", "assistant", "tool", "system"]:
             openai_msg = {
@@ -57,13 +57,13 @@ def convert_to_openai_messages(messages: list[dict]) -> list[dict]:
     return openai_messages
 
 
-def parse_tool_calls(tool_calls: Optional[List[Dict]]) -> Dict[str, Dict[str, str]]:
+def parse_tool_calls(tool_calls: list[dict] | None) -> dict[str, dict[str, str]]:
     """
     Parse tool calls from LLM response into a format suitable for concurrent execution.
-    
+
     Args:
         tool_calls: List of tool call dictionaries from LLM response, or None
-        
+
     Returns:
         Dictionary mapping tool_call_id to tool call details:
         {
@@ -76,19 +76,19 @@ def parse_tool_calls(tool_calls: Optional[List[Dict]]) -> Dict[str, Dict[str, st
     """
     if not tool_calls:
         return {}
-        
+
     result = {}
     for tool_call in tool_calls:
         tool_call_id = tool_call.get("id")
         if not tool_call_id:
             continue
-            
+
         function = tool_call.get("function", {})
         result[tool_call_id] = {
             "name": function.get("name", ""),
-            "arguments": function.get("arguments", "{}")
+            "arguments": function.get("arguments", "{}"),
         }
-    
+
     return result
 
 

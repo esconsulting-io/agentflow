@@ -1,7 +1,7 @@
 import asyncio
 
-from framework.tools.tool import Tool
 from framework.models.executable import EventType
+from framework.tools.tool import Tool
 
 
 async def _gen_steps(steps: int = 3):
@@ -17,7 +17,11 @@ def async_tool_func(steps: int = 3):
 
 def test_async_generator_tool_stream():
     """Tool returning async generator should stream each yielded chunk as DELTA events."""
-    tool = Tool(name="async_stream_tool", description="Test async generator", func=async_tool_func)
+    tool = Tool(
+        name="async_stream_tool",
+        description="Test async generator",
+        func=async_tool_func,
+    )
 
     async def collect_events():
         events = []
@@ -33,4 +37,4 @@ def test_async_generator_tool_stream():
     assert any(e.type == EventType.START for e in events)
     assert len(delta_events) == 3
     # Check content of first delta
-    assert delta_events[0].content == {"step": 0} 
+    assert delta_events[0].content == {"step": 0}

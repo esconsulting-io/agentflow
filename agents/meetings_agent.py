@@ -1,6 +1,6 @@
+from config.settings import MASTER_AGENT_NAME
 from framework.agents.sub_agent import SubAgent
 from framework.decorators import sub_agent
-from config.settings import MASTER_AGENT_NAME
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts import create_system_prompt
 
@@ -16,6 +16,7 @@ MEETINGS_CUSTOM_INSTRUCTIONS = """When answering questions about meetings:
 - Ask a clarifying question only when a required field is missing to proceed.
 - Return concise, scannable results with name, time, attendees, and key details.
 """
+
 
 @sub_agent(
     name="MeetingsAgent",
@@ -70,4 +71,3 @@ class MeetingsAgent(SubAgent):
             include_date=True,
             include_tools=True,
         )
-

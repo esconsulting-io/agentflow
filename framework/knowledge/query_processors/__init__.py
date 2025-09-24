@@ -1,9 +1,9 @@
-from .base import BaseQueryProcessor, QueryProcessorResult, QueryProcessorConfig
+from .base import BaseQueryProcessor, QueryProcessorConfig, QueryProcessorResult
 from .multi_query import MultiQueryProcessor
 from .pipeline import QueryPipeline
 
 __all__ = [
-    "BaseQueryProcessor", 
+    "BaseQueryProcessor",
     "QueryProcessorResult",
     "QueryProcessorConfig",
     "MultiQueryProcessor",

@@ -589,6 +589,26 @@ cd agentflow-ui
 npm test
 ```
 
+## 📋 **Knowledge Framework Development Guide**
+
+For detailed development practices and quality standards for the Knowledge Base system, see:
+- **[DEVELOPMENT_GUIDE.md](DEVELOPMENT_GUIDE.md)** - Complete development workflow, testing standards, and quality assurance practices
+- **[framework/knowledge/README.md](agentflow/framework/knowledge/README.md)** - Knowledge framework architecture and data flow documentation
+- **[framework/knowledge/REVIEW_FRAMEWORK.md](agentflow/framework/knowledge/REVIEW_FRAMEWORK.md)** - Systematic code review tools and checklists
+
+### **Quick Quality Checks**
+```bash
+# Run complete integration test suite
+cd agentflow/framework/knowledge
+python tools/integration_test_runner.py --all
+
+# Verify data contracts
+python tools/contract_verifier.py --all
+
+# Inspect component data structures
+python tools/data_inspector.py --component [component_name]
+```
+
 ## 📚 **API Reference**
 
 ### Core Endpoints

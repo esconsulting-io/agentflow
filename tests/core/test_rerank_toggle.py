@@ -3,18 +3,19 @@
 Test toggling reranking via additional_params and retrieval tool arguments.
 """
 
-import pytest
-import asyncio
-from typing import List
 
-from framework.knowledge.knowledge_base import KnowledgeBase
+import pytest
+
 from framework.knowledge.base import Document
+from framework.knowledge.knowledge_base import KnowledgeBase
 
 
 @pytest.mark.asyncio
 async def test_rerank_toggle(tmp_path):
     # Provide a minimal dummy source path to satisfy KB initialization
-    import tempfile, os
+    import os
+    import tempfile
+
     tmpdir = tempfile.mkdtemp()
     src_file = os.path.join(tmpdir, "doc.txt")
     with open(src_file, "w", encoding="utf-8") as f:
@@ -28,7 +29,7 @@ async def test_rerank_toggle(tmp_path):
     )
     await KnowledgeBase.register(kb, auto_initialize=True)
 
-    docs: List[Document] = [
+    docs: list[Document] = [
         Document(id="r1", content="alpha beta gamma", metadata={}),
         Document(id="r2", content="gamma beta alpha", metadata={}),
     ]
@@ -46,5 +47,3 @@ async def test_rerank_toggle(tmp_path):
     assert len(res) == 2
 
     KnowledgeBase.clear()
-
-

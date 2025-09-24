@@ -7,6 +7,7 @@ when PG credentials are provided. Skipped if PG isn't configured.
 """
 
 import os
+
 import pytest
 
 
@@ -19,13 +20,16 @@ def _pg_available() -> bool:
 
 @pytest.mark.asyncio
 @pytest.mark.integration
-@pytest.mark.skipif(not _pg_available(), reason="PG not configured; set PG_DSN or PG_* env vars to enable")
+@pytest.mark.skipif(
+    not _pg_available(),
+    reason="PG not configured; set PG_DSN or PG_* env vars to enable",
+)
 async def test_pgvector_semantic_executes_without_placeholder_error(tmp_path):
-    from framework.knowledge.knowledge_base import KnowledgeBase
     from framework.knowledge.base import Document
+    from framework.knowledge.knowledge_base import KnowledgeBase
 
     kb = KnowledgeBase(
-        name=f"test_pg_exec",
+        name="test_pg_exec",
         description="PG exec test",
         source_paths=[],
         vector_db_type="pgvector",
@@ -35,8 +39,14 @@ async def test_pgvector_semantic_executes_without_placeholder_error(tmp_path):
 
     # Insert minimal docs directly
     docs = [
-        Document(id="p1", content="Quarterly revenue increased", metadata={"category": "finance"}),
-        Document(id="p2", content="Product launch roadmap", metadata={"category": "product"}),
+        Document(
+            id="p1",
+            content="Quarterly revenue increased",
+            metadata={"category": "finance"},
+        ),
+        Document(
+            id="p2", content="Product launch roadmap", metadata={"category": "product"}
+        ),
     ]
     embs = await kb.embedder.embed_documents([d.content for d in docs])
     await kb.vector_db.add_documents(docs, embs)
@@ -51,5 +61,3 @@ async def test_pgvector_semantic_executes_without_placeholder_error(tmp_path):
         top_k=5,
     )
     assert isinstance(res, list)
-
-

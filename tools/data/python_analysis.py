@@ -6,24 +6,30 @@ Leverages the existing WASM/RestrictedPython infrastructure for safety.
 """
 
 import json
-import tempfile
-import os
-from typing import Dict, Any, Optional, List
-import pandas as pd
+from typing import Any
 
-from framework.decorators import tool
-from framework.tools.tool import SecureExecutor
-from framework.logging.enhanced_logger import get_logger
-from .load_data import get_duckdb_connection
 from config.settings import MASTER_AGENT_NAME
+from framework.decorators import tool
+from framework.logging.enhanced_logger import get_logger
+from framework.tools.tool import SecureExecutor
+
+from .load_data import get_duckdb_connection
 
 logger = get_logger()
 
 # Security settings
 MAX_EXECUTION_TIME = 30  # seconds
 ALLOWED_IMPORTS = [
-    'pandas', 'numpy', 'math', 'statistics', 'datetime', 'json',
-    'matplotlib.pyplot', 'seaborn', 'plotly.express', 'plotly.graph_objects'
+    "pandas",
+    "numpy",
+    "math",
+    "statistics",
+    "datetime",
+    "json",
+    "matplotlib.pyplot",
+    "seaborn",
+    "plotly.express",
+    "plotly.graph_objects",
 ]
 
 
@@ -36,21 +42,19 @@ ALLOWED_IMPORTS = [
     icon="python_brand",
 )
 def python_analysis(
-    code: str,
-    table_name: Optional[str] = None,
-    output_file: Optional[str] = None
-) -> Dict[str, Any]:
+    code: str, table_name: str | None = None, output_file: str | None = None
+) -> dict[str, Any]:
     """
     Execute Python code for data analysis in a secure environment.
-    
+
     Args:
         code: Python code to execute (must be valid Python)
         table_name: Name of DuckDB table to load as 'df' variable (optional)
         output_file: Name for output file if saving results (optional)
-        
+
     Returns:
         Dictionary with execution results, output, and any generated files
-        
+
     Examples:
         >>> python_analysis('''
         ... import pandas as pd
@@ -62,7 +66,7 @@ def python_analysis(
             "output": "...",
             "result": {...}
         }
-        
+
         >>> python_analysis('''
         ... import matplotlib.pyplot as plt
         ... plt.figure(figsize=(10, 6))
@@ -74,115 +78,131 @@ def python_analysis(
     try:
         # Enhanced security validation with comprehensive checks
         import re
-        
+
         # Remove comments and strings to avoid false positives
-        code_clean = re.sub(r'#.*?$', '', code, flags=re.MULTILINE)  # Remove comments
-        code_clean = re.sub(r'(["\']).*?\1', '', code_clean)  # Remove string literals
+        code_clean = re.sub(r"#.*?$", "", code, flags=re.MULTILINE)  # Remove comments
+        code_clean = re.sub(r'(["\']).*?\1', "", code_clean)  # Remove string literals
         code_clean = code_clean.lower()
-        
+
         # Comprehensive dangerous patterns - using regex for better detection
         dangerous_patterns = [
-            r'\bimport\s+os\b',
-            r'\bimport\s+sys\b', 
-            r'\bimport\s+subprocess\b',
-            r'\bfrom\s+os\b',
-            r'\bfrom\s+sys\b',
-            r'\bfrom\s+subprocess\b',
-            r'\bexec\s*\(',
-            r'\beval\s*\(',
-            r'\b__import__\s*\(',
-            r'\bopen\s*\(',
-            r'\bfile\s*\(',
-            r'\bgetattr\s*\(',
-            r'\bsetattr\s*\(',
-            r'\bdelattr\s*\(',
-            r'\b__builtins__\b',
-            r'\b__globals__\b',
-            r'\b__locals__\b',
-            r'\bcompile\s*\(',
-            r'\bbreakpoint\s*\(',
-            r'\bexit\s*\(',
-            r'\bquit\s*\(',
+            r"\bimport\s+os\b",
+            r"\bimport\s+sys\b",
+            r"\bimport\s+subprocess\b",
+            r"\bfrom\s+os\b",
+            r"\bfrom\s+sys\b",
+            r"\bfrom\s+subprocess\b",
+            r"\bexec\s*\(",
+            r"\beval\s*\(",
+            r"\b__import__\s*\(",
+            r"\bopen\s*\(",
+            r"\bfile\s*\(",
+            r"\bgetattr\s*\(",
+            r"\bsetattr\s*\(",
+            r"\bdelattr\s*\(",
+            r"\b__builtins__\b",
+            r"\b__globals__\b",
+            r"\b__locals__\b",
+            r"\bcompile\s*\(",
+            r"\bbreakpoint\s*\(",
+            r"\bexit\s*\(",
+            r"\bquit\s*\(",
         ]
-        
+
         # Check for dangerous patterns
         for pattern in dangerous_patterns:
             if re.search(pattern, code_clean):
                 # Allow specific safe imports
-                safe_imports = ['import pandas', 'import numpy', 'import matplotlib', 
-                              'import seaborn', 'import plotly', 'import sklearn',
-                              'import scipy', 'from pandas', 'from numpy', 
-                              'from matplotlib', 'from seaborn', 'from plotly',
-                              'from sklearn', 'from scipy']
-                
-                is_safe_import = any(safe_import in code.lower() for safe_import in safe_imports)
+                safe_imports = [
+                    "import pandas",
+                    "import numpy",
+                    "import matplotlib",
+                    "import seaborn",
+                    "import plotly",
+                    "import sklearn",
+                    "import scipy",
+                    "from pandas",
+                    "from numpy",
+                    "from matplotlib",
+                    "from seaborn",
+                    "from plotly",
+                    "from sklearn",
+                    "from scipy",
+                ]
+
+                is_safe_import = any(
+                    safe_import in code.lower() for safe_import in safe_imports
+                )
                 if not is_safe_import:
                     return {
                         "status": "error",
-                        "message": f"Potentially unsafe code detected. Only safe data analysis libraries (pandas, numpy, matplotlib, seaborn, plotly, sklearn, scipy) are allowed.",
+                        "message": "Potentially unsafe code detected. Only safe data analysis libraries (pandas, numpy, matplotlib, seaborn, plotly, sklearn, scipy) are allowed.",
                         "output": "",
-                        "result": None
+                        "result": None,
                     }
-        
+
         # Additional checks for obfuscation attempts
-        if '+' in code and any(keyword in code.lower() for keyword in ['import', 'exec', 'eval', 'open']):
+        if "+" in code and any(
+            keyword in code.lower() for keyword in ["import", "exec", "eval", "open"]
+        ):
             return {
-                "status": "error", 
+                "status": "error",
                 "message": "String concatenation with potentially dangerous keywords is not allowed.",
                 "output": "",
-                "result": None
+                "result": None,
             }
-        
+
         # Prepare execution environment
         execution_code = _prepare_python_execution_code(code, table_name, output_file)
-        
+
         # Create secure executor - prefer RestrictedPython for pandas support
         executor = SecureExecutor(timeout=MAX_EXECUTION_TIME)
         try:
             executor._use_wasm = False  # Force RestrictedPython when available
         except Exception:
             pass
-        
+
         # Inject shared DuckDB connection for table access
         injected_globals = {
             "conn": get_duckdb_connection(),
         }
 
         # Execute code securely
-        logger.info(f"Executing Python analysis code{'with table ' + table_name if table_name else ''}")
-        
-        # Inject globals into the execution code - skip conn as it can't be serialized
-        globals_code = "\n".join([f"{k} = {repr(v)}" for k, v in injected_globals.items() if k != "conn"])
-        
-        full_code = globals_code + "\n\n" + execution_code
-        
-        result = executor.execute_securely(
-            code=full_code,
-            function_name="execute_analysis", 
-            args=(),
-            kwargs={}
+        logger.info(
+            f"Executing Python analysis code{'with table ' + table_name if table_name else ''}"
         )
-        
+
+        # Inject globals into the execution code - skip conn as it can't be serialized
+        globals_code = "\n".join(
+            [f"{k} = {repr(v)}" for k, v in injected_globals.items() if k != "conn"]
+        )
+
+        full_code = globals_code + "\n\n" + execution_code
+
+        result = executor.execute_securely(
+            code=full_code, function_name="execute_analysis", args=(), kwargs={}
+        )
+
         if not result.success:
             return {
                 "status": "error",
                 "message": f"Python execution failed: {result.error}",
                 "output": result.output,
                 "result": None,
-                "execution_time": result.execution_time
+                "execution_time": result.execution_time,
             }
-        
+
         # Try to parse the last line as JSON result
         final_result = None
         raw_output = (result.output or "").strip()
-        output_lines = raw_output.split('\n') if raw_output else []
+        output_lines = raw_output.split("\n") if raw_output else []
         if output_lines:
             # Parse last JSON blob (SecureExecutor already prints json.dumps(result))
             try:
                 final_result = json.loads(output_lines[-1])
             except (json.JSONDecodeError, ValueError):
                 final_result = None
-        
+
         # If the returned object indicates error, reflect that in status
         if isinstance(final_result, dict) and final_result.get("error"):
             return {
@@ -193,17 +213,21 @@ def python_analysis(
                 "execution_time": result.execution_time,
                 "table_used": table_name,
             }
-        
+
         # Build success payload
         payload = {
             "status": "success",
-            "output": "\n".join([l for l in output_lines[:-1]]) if len(output_lines) > 1 else "",
+            "output": (
+                "\n".join([l for l in output_lines[:-1]])
+                if len(output_lines) > 1
+                else ""
+            ),
             "result": final_result,
             "execution_time": result.execution_time,
             "table_used": table_name,
             "message": f"Python analysis completed successfully in {result.execution_time:.3f}s",
             # Back-compat: surface printable confirmation for tests expecting stdout markers
-            "stdout": "\n".join(output_lines[:-1]) if len(output_lines) > 1 else ""
+            "stdout": "\n".join(output_lines[:-1]) if len(output_lines) > 1 else "",
         }
 
         # If user code printed explicit success markers, include them in output for tests
@@ -212,9 +236,9 @@ def python_analysis(
                 # Append a confirmation line to output to satisfy legacy tests
                 extra = "Analysis completed successfully!"
                 payload["output"] = (payload["output"] + "\n" + extra).strip()
-        
+
         return payload
-        
+
     except Exception as e:
         logger.error(f"Error in python_analysis: {e}")
         return {
@@ -222,11 +246,13 @@ def python_analysis(
             "message": f"Analysis execution failed: {str(e)}",
             "output": "",
             "result": None,
-            "execution_time": 0
+            "execution_time": 0,
         }
 
 
-def _prepare_python_execution_code(code: str, table_name: Optional[str], output_file: Optional[str]) -> str:
+def _prepare_python_execution_code(
+    code: str, table_name: str | None, output_file: str | None
+) -> str:
     """
     Prepare Python code for secure execution with proper setup.
     """
@@ -247,7 +273,7 @@ def execute_analysis():
         output_data = {}
         
 """
-    
+
     # Add table loading if specified
     if table_name:
         setup_code += f"""
@@ -265,11 +291,11 @@ def execute_analysis():
             return {{"error": f"Could not load table '{table_name}': {{str(e)}}"}}
         
 """
-    
+
     # Add user code (indented)
-    user_code_lines = code.strip().split('\n')
-    indented_user_code = '\n'.join('        ' + line for line in user_code_lines)
-    
+    user_code_lines = code.strip().split("\n")
+    indented_user_code = "\n".join("        " + line for line in user_code_lines)
+
     setup_code += f"""
         # User analysis code
 {indented_user_code}
@@ -308,7 +334,7 @@ result = execute_analysis()
 import json
 print(json.dumps(result))
 """
-    
+
     return setup_code
 
 
@@ -318,24 +344,22 @@ print(json.dumps(result))
     description="Generate comprehensive statistical analysis of a dataset using Python.",
     tags=["data", "statistics", "python", "analysis"],
     group="data_analysis",
-    icon="python_brand"
+    icon="python_brand",
 )
 def python_stats(
-    table_name: str,
-    columns: Optional[List[str]] = None,
-    include_correlations: bool = True
-) -> Dict[str, Any]:
+    table_name: str, columns: list[str] | None = None, include_correlations: bool = True
+) -> dict[str, Any]:
     """
     Generate comprehensive statistical analysis of a dataset.
-    
+
     Args:
         table_name: Name of the table to analyze
         columns: Specific columns to analyze (default: all numeric columns)
         include_correlations: Whether to include correlation analysis
-        
+
     Returns:
         Dictionary with comprehensive statistical analysis
-        
+
     Examples:
         >>> python_stats("data_1", columns=["price", "quantity"])
         {
@@ -343,7 +367,7 @@ def python_stats(
             "correlations": {...}
         }
     """
-    
+
     # Build analysis code
     if columns:
         columns_filter = f"[{', '.join(repr(col) for col in columns)}]"
@@ -364,7 +388,7 @@ if df is not None:
 else:
     df_analysis = df
 """
-    
+
     analysis_code += """
 # Generate comprehensive statistics
 if df_analysis is not None and not df_analysis.empty:
@@ -387,7 +411,7 @@ if df_analysis is not None and not df_analysis.empty:
         'total_cells': len(df_analysis) * len(df_analysis.columns)
     }
 """
-    
+
     if include_correlations:
         analysis_code += """
     # Correlation analysis (only for numeric columns)
@@ -397,7 +421,7 @@ if df_analysis is not None and not df_analysis.empty:
     else:
         stats_result['correlations'] = "Not enough numeric columns for correlation analysis"
 """
-    
+
     analysis_code += """
     # Ensure correlations key present for downstream consumers
     if 'correlations' not in stats_result:
@@ -414,11 +438,8 @@ if df_analysis is not None and not df_analysis.empty:
 else:
     result = {"error": "No data available for analysis"}
 """
-    
-    resp = python_analysis(
-        code=analysis_code,
-        table_name=table_name
-    )
+
+    resp = python_analysis(code=analysis_code, table_name=table_name)
     try:
         if isinstance(resp, dict) and resp.get("status") == "success":
             inner = resp.get("result")

@@ -1,5 +1,3 @@
-from typing import List
-
 import pytest
 from fastapi.testclient import TestClient
 
@@ -13,5 +11,3 @@ async def test_kb_router_list_endpoint_smoke():
     assert resp.status_code == 200
     data = resp.json()
     assert isinstance(data, list)
-
-

@@ -10,16 +10,19 @@ Run this to validate the living plan functionality.
 """
 
 import asyncio
-import sys
 import os
+import sys
+
+import pytest
 
 # Add the project root to the Python path
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from tools.internal.planning import planning, _plan_store
 from tools.internal.plan_update import update_plan
+from tools.internal.planning import _plan_store, planning
 
 
+@pytest.mark.asyncio
 async def test_plan_workflow():
     """Test the complete plan creation and update workflow."""
     print("🧪 Testing Plan Management Workflow")
@@ -67,7 +70,7 @@ async def test_plan_workflow():
     async for chunk in update_plan(
         plan_uuid=plan_uuid,
         operation="add_step",
-        step_content="Install TypeScript and configure tsconfig.json"
+        step_content="Install TypeScript and configure tsconfig.json",
     ):
         update_chunks.append(chunk)
 
@@ -92,9 +95,7 @@ async def test_plan_workflow():
 
     update_chunks = []
     async for chunk in update_plan(
-        plan_uuid=plan_uuid,
-        operation="complete_step",
-        step_id=first_step_id
+        plan_uuid=plan_uuid, operation="complete_step", step_id=first_step_id
     ):
         update_chunks.append(chunk)
 
@@ -128,7 +129,11 @@ async def test_plan_workflow():
     print(f"   Steps: {len(final_plan.steps)}")
     print("   Step Status:")
     for step in final_plan.steps:
-        status_icon = "✅" if step.status.value == "completed" else "⏳" if step.status.value == "in_progress" else "⬜"
+        status_icon = (
+            "✅"
+            if step.status.value == "completed"
+            else "⏳" if step.status.value == "in_progress" else "⬜"
+        )
         print(f"     {status_icon} {step.content}")
 
 

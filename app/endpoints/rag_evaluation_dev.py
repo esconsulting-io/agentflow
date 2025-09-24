@@ -6,31 +6,32 @@ Supports configurable question counts, parallelism, and KB settings.
 """
 
 import asyncio
-import logging
-import json
-import os
-from typing import Dict, List, Optional, Any
-from pathlib import Path
-from datetime import datetime
 import dataclasses
+import json
+import logging
+import os
+from datetime import datetime
+from pathlib import Path
+from typing import Any
 
-from fastapi import APIRouter, HTTPException, BackgroundTasks
+from fastapi import APIRouter, BackgroundTasks, HTTPException
 from pydantic import BaseModel
 
 from framework.knowledge.knowledge_base import KnowledgeBase
-from tests.evaluation.frames_benchmark import FramesBenchmarkRunner
-from tests.evaluation.rag_evaluator import RAGEvaluator
 from framework.logging.enhanced_logger import get_logger
 from framework.services import ServiceRegistry
+from tests.evaluation.frames_benchmark import FramesBenchmarkRunner
+from tests.evaluation.rag_evaluator import RAGEvaluator
 
 logger = get_logger()
 router = APIRouter(prefix="/api/rag-evaluation-dev", tags=["rag-evaluation-dev"])
+
 
 # Request/Response Models
 class KBConfigRequest(BaseModel):
     chunk_size: int = 1000
     chunk_overlap: int = 50
-    chunking_strategy: Optional[str] = None
+    chunking_strategy: str | None = None
     search_type: str = "hybrid"
     enable_reranking: bool = False
     enable_query_rewriting: bool = False
@@ -41,14 +42,15 @@ class KBConfigRequest(BaseModel):
     enable_surrounding_chunks: bool = False
     neighboring_chunks_count: int = 0
     # Advanced hybrid/fusion params
-    alpha: Optional[float] = None
-    rrf_k: Optional[float] = None
-    freshness_boost: Optional[float] = None
-    freshness_half_life_days: Optional[float] = None
-    reranker_model: Optional[str] = None
+    alpha: float | None = None
+    rrf_k: float | None = None
+    freshness_boost: float | None = None
+    freshness_half_life_days: float | None = None
+    reranker_model: str | None = None
     # Processor controls
-    enable_query_processors: Optional[bool] = None
-    multi_query_enabled: Optional[bool] = True
+    enable_query_processors: bool | None = None
+    multi_query_enabled: bool | None = True
+
 
 class EvaluationRequest(BaseModel):
     question_count: int = 10
@@ -58,6 +60,7 @@ class EvaluationRequest(BaseModel):
     benchmark_file: str = "frames_benchmark_87_questions.tsv"
     benchmark: str = "nq_open"  # options: nq_open, frames
     async_mode: bool = True
+
 
 class QuestionResult(BaseModel):
     question_id: str
@@ -69,21 +72,23 @@ class QuestionResult(BaseModel):
     context_relevance: float
     context_sufficiency: float
     answer_faithfulness: float
-    reasoning_types: List[str]
-    retrieved_context: List[Dict[str, Any]]
+    reasoning_types: list[str]
+    retrieved_context: list[dict[str, Any]]
     evaluation_time: float
 
+
 class EvaluationResponse(BaseModel):
-    results: Dict[str, Any]
-    detailed_results: List[QuestionResult]
+    results: dict[str, Any]
+    detailed_results: list[QuestionResult]
     evaluation_id: str
     timestamp: str
     duration: float
 
+
 # Global state for tracking evaluations
-active_evaluations: Dict[str, Dict[str, Any]] = {}
+active_evaluations: dict[str, dict[str, Any]] = {}
 # Simple in-process KB cache to avoid repeated rebuilds across evaluations
-_kb_cache: Dict[str, KnowledgeBase] = {}
+_kb_cache: dict[str, KnowledgeBase] = {}
 
 # Local persistence directory for evaluation artifacts
 _RESULTS_DIR = Path("evaluation_results")
@@ -91,9 +96,10 @@ _RESULTS_DIR.mkdir(parents=True, exist_ok=True)
 
 # In-process evaluation queue & workers (configurable concurrency)
 _queue_maxsize: int = 8
-_evaluation_queue: Optional[asyncio.Queue] = None
-_worker_tasks: List[asyncio.Task] = []
+_evaluation_queue: asyncio.Queue | None = None
+_worker_tasks: list[asyncio.Task] = []
 _worker_started: bool = False
+
 
 async def _evaluation_worker_loop():
     global _evaluation_queue
@@ -119,13 +125,15 @@ async def _evaluation_worker_loop():
             # Keep the worker alive on unexpected errors
             continue
 
+
 async def start_evaluation_worker():
     global _evaluation_queue, _worker_tasks, _worker_started
     # Ensure S3 service is registered so artifacts always persist
     try:
-        if not ServiceRegistry.has('s3_service'):
+        if not ServiceRegistry.has("s3_service"):
             from framework.services.s3_service import get_s3_service
-            ServiceRegistry.register('s3_service', get_s3_service())
+
+            ServiceRegistry.register("s3_service", get_s3_service())
     except Exception:
         # Non-fatal: proceed without S3 if unavailable
         pass
@@ -140,6 +148,7 @@ async def start_evaluation_worker():
         for _ in range(worker_count):
             _worker_tasks.append(asyncio.create_task(_evaluation_worker_loop()))
         _worker_started = True
+
 
 async def stop_evaluation_worker():
     global _evaluation_queue, _worker_tasks, _worker_started
@@ -163,12 +172,12 @@ async def stop_evaluation_worker():
 
 async def _persist_evaluation_artifacts(
     evaluation_id: str,
-    summary_results: Dict[str, Any],
-    detailed_results: List[Dict[str, Any]],
-    manifest: Optional[Dict[str, Any]] = None,
-    diagnostics: Optional[Dict[str, Any]] = None,
-    questions: Optional[List[Dict[str, Any]]] = None,
-) -> Dict[str, Any]:
+    summary_results: dict[str, Any],
+    detailed_results: list[dict[str, Any]],
+    manifest: dict[str, Any] | None = None,
+    diagnostics: dict[str, Any] | None = None,
+    questions: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     """Persist evaluation results locally and to S3 if configured.
 
     Returns a dict with local paths and optional S3 keys.
@@ -198,6 +207,7 @@ async def _persist_evaluation_artifacts(
         try:
             # Dates
             import datetime as _dt
+
             if isinstance(o, (_dt.datetime, _dt.date)):
                 return o.isoformat()
         except Exception:
@@ -212,22 +222,30 @@ async def _persist_evaluation_artifacts(
 
     try:
         with open(summary_path, "w", encoding="utf-8") as f:
-            json.dump(summary_results, f, ensure_ascii=False, indent=2, default=_json_default)
+            json.dump(
+                summary_results, f, ensure_ascii=False, indent=2, default=_json_default
+            )
         with open(detailed_path, "w", encoding="utf-8") as f:
             json.dump(detailed_results, f, ensure_ascii=False, default=_json_default)
         if manifest is not None:
             with open(manifest_path, "w", encoding="utf-8") as f:
-                json.dump(manifest, f, ensure_ascii=False, indent=2, default=_json_default)
+                json.dump(
+                    manifest, f, ensure_ascii=False, indent=2, default=_json_default
+                )
         if diagnostics is not None:
             with open(diagnostics_path, "w", encoding="utf-8") as f:
-                json.dump(diagnostics, f, ensure_ascii=False, indent=2, default=_json_default)
+                json.dump(
+                    diagnostics, f, ensure_ascii=False, indent=2, default=_json_default
+                )
         if questions is not None:
             with open(questions_path, "w", encoding="utf-8") as f:
-                json.dump(questions, f, ensure_ascii=False, indent=2, default=_json_default)
+                json.dump(
+                    questions, f, ensure_ascii=False, indent=2, default=_json_default
+                )
     except Exception as e:
         logger.warning(f"Failed to write local evaluation artifacts: {e}")
 
-    artifact_info: Dict[str, Any] = {
+    artifact_info: dict[str, Any] = {
         "local": {
             "summary": str(summary_path),
             "detailed": str(detailed_path),
@@ -238,9 +256,9 @@ async def _persist_evaluation_artifacts(
     }
 
     # Optional S3 upload
-    if ServiceRegistry.has('s3_service'):
+    if ServiceRegistry.has("s3_service"):
         try:
-            s3_service = ServiceRegistry.get('s3_service')
+            s3_service = ServiceRegistry.get("s3_service")
             base_parts = ("rag_evaluations", evaluation_id)
             s3_key_summary = await s3_service.upload_file(
                 str(summary_path),
@@ -282,7 +300,10 @@ async def _persist_evaluation_artifacts(
                     "query_results",
                     *base_parts,
                     "diagnostics.json",
-                    metadata={"evaluation_id": evaluation_id, "artifact": "diagnostics"},
+                    metadata={
+                        "evaluation_id": evaluation_id,
+                        "artifact": "diagnostics",
+                    },
                     content_type="application/json",
                 )
             if questions_path.exists():
@@ -312,19 +333,19 @@ async def _sync_nq_open_corpus_from_s3(out_dir: Path) -> int:
 
     Returns number of files downloaded.
     """
-    if not ServiceRegistry.has('s3_service'):
+    if not ServiceRegistry.has("s3_service"):
         return 0
     try:
-        s3_service = ServiceRegistry.get('s3_service')
+        s3_service = ServiceRegistry.get("s3_service")
         prefix = "knowledge_bases/nq_open/corpus/"
         files = await s3_service.list_files(prefix=prefix, max_keys=10000)
         out_dir.mkdir(parents=True, exist_ok=True)
         downloaded = 0
         for obj in files:
-            key = obj.get('key') or obj.get('Key')
-            if not key or not key.endswith('.txt'):
+            key = obj.get("key") or obj.get("Key")
+            if not key or not key.endswith(".txt"):
                 continue
-            local_name = key.split('/')[-1]
+            local_name = key.split("/")[-1]
             local_path = out_dir / local_name
             if local_path.exists():
                 continue
@@ -341,10 +362,10 @@ async def _sync_nq_open_corpus_to_s3(out_dir: Path) -> int:
 
     Returns number of files uploaded.
     """
-    if not ServiceRegistry.has('s3_service'):
+    if not ServiceRegistry.has("s3_service"):
         return 0
     try:
-        s3_service = ServiceRegistry.get('s3_service')
+        s3_service = ServiceRegistry.get("s3_service")
         uploaded = 0
         for p in sorted(out_dir.glob("*.txt")):
             try:
@@ -368,21 +389,22 @@ async def _sync_nq_open_corpus_to_s3(out_dir: Path) -> int:
         logger.warning(f"Failed S3 corpus upload: {e}")
         return 0
 
+
 async def _sync_frames_corpus_from_s3(out_dir: Path) -> int:
     """Download any missing FRAMES corpus .txt files from S3 into out_dir."""
-    if not ServiceRegistry.has('s3_service'):
+    if not ServiceRegistry.has("s3_service"):
         return 0
     try:
-        s3_service = ServiceRegistry.get('s3_service')
+        s3_service = ServiceRegistry.get("s3_service")
         prefix = "knowledge_bases/frames/corpus/"
         files = await s3_service.list_files(prefix=prefix, max_keys=10000)
         out_dir.mkdir(parents=True, exist_ok=True)
         downloaded = 0
         for obj in files:
-            key = obj.get('key') or obj.get('Key')
-            if not key or not key.endswith('.txt'):
+            key = obj.get("key") or obj.get("Key")
+            if not key or not key.endswith(".txt"):
                 continue
-            local_name = key.split('/')[-1]
+            local_name = key.split("/")[-1]
             local_path = out_dir / local_name
             if local_path.exists():
                 continue
@@ -396,10 +418,10 @@ async def _sync_frames_corpus_from_s3(out_dir: Path) -> int:
 
 async def _sync_frames_corpus_to_s3(out_dir: Path) -> int:
     """Upload local FRAMES corpus .txt files to S3 under a stable prefix."""
-    if not ServiceRegistry.has('s3_service'):
+    if not ServiceRegistry.has("s3_service"):
         return 0
     try:
-        s3_service = ServiceRegistry.get('s3_service')
+        s3_service = ServiceRegistry.get("s3_service")
         uploaded = 0
         for p in sorted(out_dir.glob("*.txt")):
             try:
@@ -423,7 +445,10 @@ async def _sync_frames_corpus_to_s3(out_dir: Path) -> int:
         logger.warning(f"Failed S3 FRAMES corpus upload: {e}")
         return 0
 
-async def _execute_evaluation_task(evaluation_id: str, request: EvaluationRequest) -> None:
+
+async def _execute_evaluation_task(
+    evaluation_id: str, request: EvaluationRequest
+) -> None:
     """Run evaluation and update active_evaluations with results."""
     try:
         # Mark as running immediately so clients don't sit in 'queued' during KB init
@@ -440,7 +465,9 @@ async def _execute_evaluation_task(evaluation_id: str, request: EvaluationReques
         # Attach a file handler to capture detailed logs per run
         _file_handler = logging.FileHandler(str(run_dir / "run.log"), encoding="utf-8")
         _file_handler.setLevel(logging.INFO)
-        _file_handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+        _file_handler.setFormatter(
+            logging.Formatter("%(asctime)s %(levelname)s %(message)s")
+        )
         try:
             # Attach handler to both root and our module logger so entries are captured
             root_logger = logging.getLogger()
@@ -457,14 +484,19 @@ async def _execute_evaluation_task(evaluation_id: str, request: EvaluationReques
 
         # Helper to persist a lightweight status snapshot to disk for restart-safety
         import json as _json_local
+
         def _write_status_snapshot():
             try:
                 snap = {
                     "evaluation_id": evaluation_id,
                     "status": active_evaluations.get(evaluation_id, {}).get("status"),
-                    "progress": active_evaluations.get(evaluation_id, {}).get("progress"),
+                    "progress": active_evaluations.get(evaluation_id, {}).get(
+                        "progress"
+                    ),
                     "total": active_evaluations.get(evaluation_id, {}).get("total"),
-                    "last_update": active_evaluations.get(evaluation_id, {}).get("last_update"),
+                    "last_update": active_evaluations.get(evaluation_id, {}).get(
+                        "last_update"
+                    ),
                     "error": active_evaluations.get(evaluation_id, {}).get("error"),
                 }
                 with open(run_dir / "status.json", "w", encoding="utf-8") as sf:
@@ -483,7 +515,9 @@ async def _execute_evaluation_task(evaluation_id: str, request: EvaluationReques
         if kb is None:
             # Update status: preparing KB/corpus
             active_evaluations[evaluation_id]["phase"] = "prepare_corpus"
-            active_evaluations[evaluation_id]["last_update"] = datetime.now().isoformat()
+            active_evaluations[evaluation_id][
+                "last_update"
+            ] = datetime.now().isoformat()
             _write_status_snapshot()
             if selected_benchmark == "frames":
                 # Use a stable, deterministic list of all available articles (sorted)
@@ -514,13 +548,22 @@ async def _execute_evaluation_task(evaluation_id: str, request: EvaluationReques
                     collection_name=kb_key,
                     # Optional processor controls
                     enable_query_processors=request.kb_config.enable_query_processors,
-                    query_processor_config={
-                        "multi_query": {"enabled": bool(request.kb_config.multi_query_enabled)}
-                    } if request.kb_config.enable_query_processors is not False else {"multi_query": {"enabled": False}},
+                    query_processor_config=(
+                        {
+                            "multi_query": {
+                                "enabled": bool(request.kb_config.multi_query_enabled)
+                            }
+                        }
+                        if request.kb_config.enable_query_processors is not False
+                        else {"multi_query": {"enabled": False}}
+                    ),
                 )
             else:
                 # NQ-Open: prefer lightweight Wikipedia corpus directory if present
-                from tests.evaluation.nq_open_corpus_builder import ensure_corpus_for_questions
+                from tests.evaluation.nq_open_corpus_builder import (
+                    ensure_corpus_for_questions,
+                )
+
                 ds = "datasets/nq_open/nq_open_dev.jsonl"
                 out_dir = Path("nq_open_wikipedia_corpus/text_corpus")
                 # Pull any existing corpus from S3 first to minimize re-downloading
@@ -529,10 +572,16 @@ async def _execute_evaluation_task(evaluation_id: str, request: EvaluationReques
                 except Exception:
                     pass
                 try:
-                    ensure_corpus_for_questions(ds, str(out_dir), max_questions=request.question_count)
+                    ensure_corpus_for_questions(
+                        ds, str(out_dir), max_questions=request.question_count
+                    )
                 except Exception:
                     pass
-                nq_files = sorted([p for p in out_dir.glob("*.txt")]) if out_dir.exists() else []
+                nq_files = (
+                    sorted([p for p in out_dir.glob("*.txt")])
+                    if out_dir.exists()
+                    else []
+                )
                 # Push any newly-downloaded/created files to S3 for reuse
                 try:
                     await _sync_nq_open_corpus_to_s3(out_dir)
@@ -545,7 +594,8 @@ async def _execute_evaluation_task(evaluation_id: str, request: EvaluationReques
                     vector_db_type="pgvector",
                     chunk_size=min(300, max(100, request.kb_config.chunk_size)),
                     chunk_overlap=request.kb_config.chunk_overlap,
-                    chunking_strategy=request.kb_config.chunking_strategy or "character",
+                    chunking_strategy=request.kb_config.chunking_strategy
+                    or "character",
                     enable_reranking=False,
                     enable_query_rewriting=False,
                     enable_contextual_retrieval=False,
@@ -553,15 +603,23 @@ async def _execute_evaluation_task(evaluation_id: str, request: EvaluationReques
                     collection_name=kb_key,
                     # Optional processor controls
                     enable_query_processors=request.kb_config.enable_query_processors,
-                    query_processor_config={
-                        "multi_query": {"enabled": bool(request.kb_config.multi_query_enabled)}
-                    } if request.kb_config.enable_query_processors is not False else {"multi_query": {"enabled": False}},
+                    query_processor_config=(
+                        {
+                            "multi_query": {
+                                "enabled": bool(request.kb_config.multi_query_enabled)
+                            }
+                        }
+                        if request.kb_config.enable_query_processors is not False
+                        else {"multi_query": {"enabled": False}}
+                    ),
                 )
 
             logger.info(f"Initializing KB (load or build if missing): {kb_key}")
             # Update phase
             active_evaluations[evaluation_id]["phase"] = "initializing_kb"
-            active_evaluations[evaluation_id]["last_update"] = datetime.now().isoformat()
+            active_evaluations[evaluation_id][
+                "last_update"
+            ] = datetime.now().isoformat()
             _write_status_snapshot()
             # Guard KB init with timeout to avoid indefinite hangs
             try:
@@ -569,13 +627,17 @@ async def _execute_evaluation_task(evaluation_id: str, request: EvaluationReques
             except asyncio.TimeoutError:
                 logger.error("KB initialize timed out after 300s")
                 active_evaluations[evaluation_id]["status"] = "failed"
-                active_evaluations[evaluation_id]["error"] = "KB initialize timed out after 300s"
+                active_evaluations[evaluation_id][
+                    "error"
+                ] = "KB initialize timed out after 300s"
                 _write_status_snapshot()
                 return
             # Warm-up readiness search to prime PG pool and BM25
             try:
                 active_evaluations[evaluation_id]["phase"] = "kb_warmup"
-                active_evaluations[evaluation_id]["last_update"] = datetime.now().isoformat()
+                active_evaluations[evaluation_id][
+                    "last_update"
+                ] = datetime.now().isoformat()
                 _write_status_snapshot()
                 await asyncio.wait_for(
                     kb.search(
@@ -593,8 +655,11 @@ async def _execute_evaluation_task(evaluation_id: str, request: EvaluationReques
             # Register KB in global registry so it can be queried via API endpoints
             try:
                 from framework.knowledge.knowledge_base import KnowledgeBase as _KB
+
                 await _KB.register(kb, auto_initialize=False)
-                logger.info(f"Registered KB in global registry: {kb.name} (ID: {kb.id})")
+                logger.info(
+                    f"Registered KB in global registry: {kb.name} (ID: {kb.id})"
+                )
             except Exception as _reg_err:
                 logger.warning(f"Failed to register KB: {_reg_err}")
         else:
@@ -606,7 +671,11 @@ async def _execute_evaluation_task(evaluation_id: str, request: EvaluationReques
         _write_status_snapshot()
 
         # Use a working model instead of GPT-5 for now
-        working_model = "openai/gpt-4o-mini" if request.evaluation_model == "gpt-5" else f"openai/{request.evaluation_model}"
+        working_model = (
+            "openai/gpt-4o-mini"
+            if request.evaluation_model == "gpt-5"
+            else f"openai/{request.evaluation_model}"
+        )
         evaluator = RAGEvaluator(evaluation_model=working_model)
 
         # Route to selected benchmark
@@ -620,6 +689,7 @@ async def _execute_evaluation_task(evaluation_id: str, request: EvaluationReques
             )
         else:
             from tests.evaluation.nq_open_benchmark import NQOpenBenchmarkRunner
+
             # For NQ-Open, corpus was ensured above when building the KB; reuse cached KB
             runner = NQOpenBenchmarkRunner(
                 evaluator=evaluator,
@@ -652,16 +722,18 @@ async def _execute_evaluation_task(evaluation_id: str, request: EvaluationReques
 
         async def progress_callback(current: int, total: int):
             # Always surface progress so 1-question jobs reflect movement
-            active_evaluations[evaluation_id].update({
-                "progress": current,
-                "total": total,
-                "last_update": datetime.now().isoformat(),
-            })
+            active_evaluations[evaluation_id].update(
+                {
+                    "progress": current,
+                    "total": total,
+                    "last_update": datetime.now().isoformat(),
+                }
+            )
             logger.info(f"Evaluation {evaluation_id} progress: {current}/{total}")
             _write_status_snapshot()
 
         # Add progress callback if the runner supports it
-        if hasattr(runner, 'set_progress_callback'):
+        if hasattr(runner, "set_progress_callback"):
             runner.set_progress_callback(progress_callback)
 
         results = await runner.run_evaluation(
@@ -673,50 +745,64 @@ async def _execute_evaluation_task(evaluation_id: str, request: EvaluationReques
         duration = (end_time_dt - start_time).total_seconds()
 
         # Prepare detailed results as serializable dicts
-        detailed_results: List[Dict[str, Any]] = []
+        detailed_results: list[dict[str, Any]] = []
         for result in results.individual_results:
-            detailed_results.append({
-                "question_id": result.question_id,
-                "question": result.question,
-                "gold_answer": result.gold_answer,
-                "predicted_answer": result.predicted_answer,
-                "exact_match": result.exact_match,
-                "answer_correctness": result.answer_correctness,
-                "context_relevance": result.context_relevance,
-                "context_sufficiency": result.context_sufficiency,
-                "answer_faithfulness": result.answer_faithfulness,
-                "reasoning_types": result.reasoning_types,
-                "retrieved_context": result.retrieved_context,
-                "evaluation_time": result.evaluation_time,
-            })
+            detailed_results.append(
+                {
+                    "question_id": result.question_id,
+                    "question": result.question,
+                    "gold_answer": result.gold_answer,
+                    "predicted_answer": result.predicted_answer,
+                    "exact_match": result.exact_match,
+                    "answer_correctness": result.answer_correctness,
+                    "context_relevance": result.context_relevance,
+                    "context_sufficiency": result.context_sufficiency,
+                    "answer_faithfulness": result.answer_faithfulness,
+                    "reasoning_types": result.reasoning_types,
+                    "retrieved_context": result.retrieved_context,
+                    "evaluation_time": result.evaluation_time,
+                }
+            )
 
         # Failure analysis: pick 10 lowest-correctness items
         try:
-            sorted_by_correctness = sorted(results.individual_results, key=lambda r: r.answer_correctness)
+            sorted_by_correctness = sorted(
+                results.individual_results, key=lambda r: r.answer_correctness
+            )
             failures = []
             for r in sorted_by_correctness[:10]:
                 # Extract top-5 snippets with file/source if available
                 snippets = []
                 for ctx in (r.retrieved_context or [])[:5]:
-                    meta = ctx.get('metadata') or {}
-                    source = meta.get('source') or meta.get('source_path') or meta.get('file') or meta.get('document_id') or meta.get('id')
-                    snippets.append({
-                        "source": source or "unknown",
-                        "text": (ctx.get('chunk') or {}).get('content', '')
-                    })
-                failures.append({
-                    "question_id": r.question_id,
-                    "question": r.question,
-                    "gold": r.gold_answer,
-                    "predicted": r.predicted_answer,
-                    "metrics": {
-                        "answer_correctness": r.answer_correctness,
-                        "context_relevance": r.context_relevance,
-                        "context_sufficiency": r.context_sufficiency,
-                        "answer_faithfulness": r.answer_faithfulness,
-                    },
-                    "snippets": snippets
-                })
+                    meta = ctx.get("metadata") or {}
+                    source = (
+                        meta.get("source")
+                        or meta.get("source_path")
+                        or meta.get("file")
+                        or meta.get("document_id")
+                        or meta.get("id")
+                    )
+                    snippets.append(
+                        {
+                            "source": source or "unknown",
+                            "text": (ctx.get("chunk") or {}).get("content", ""),
+                        }
+                    )
+                failures.append(
+                    {
+                        "question_id": r.question_id,
+                        "question": r.question,
+                        "gold": r.gold_answer,
+                        "predicted": r.predicted_answer,
+                        "metrics": {
+                            "answer_correctness": r.answer_correctness,
+                            "context_relevance": r.context_relevance,
+                            "context_sufficiency": r.context_sufficiency,
+                            "answer_faithfulness": r.answer_faithfulness,
+                        },
+                        "snippets": snippets,
+                    }
+                )
         except Exception:
             failures = []
 
@@ -731,36 +817,42 @@ async def _execute_evaluation_task(evaluation_id: str, request: EvaluationReques
                 hit = False
                 if gold:
                     for ctx in retrieved:
-                        text = ((ctx.get('chunk') or {}).get('content') or '').lower()
+                        text = ((ctx.get("chunk") or {}).get("content") or "").lower()
                         if gold and gold in text:
                             hit = True
                             break
                 if hit:
                     hits += 1
-                per_question_diag.append({
-                    "question_id": r.question_id,
-                    "retrieval_hit": hit,
-                    "top_k": kb_search_config.get('top_k'),
-                    "similarity_threshold": kb_search_config.get('similarity_threshold'),
-                })
+                per_question_diag.append(
+                    {
+                        "question_id": r.question_id,
+                        "retrieval_hit": hit,
+                        "top_k": kb_search_config.get("top_k"),
+                        "similarity_threshold": kb_search_config.get(
+                            "similarity_threshold"
+                        ),
+                    }
+                )
             retrieval_hit_rate = hits / total
         except Exception:
             retrieval_hit_rate = None
             per_question_diag = []
 
         kb_manifest = {
-            "sources_count": len(getattr(kb, 'source_paths', []) or []),
-            "chunk_size": getattr(kb, 'chunk_size', None),
-            "vector_db_type": getattr(kb, 'vector_db_type', None),
-            "search_type": kb_search_config.get('search_type'),
-            "top_k": kb_search_config.get('top_k'),
-            "similarity_threshold": kb_search_config.get('similarity_threshold'),
-            "alpha": kb_search_config.get('alpha'),
-            "rrf_k": kb_search_config.get('rrf_k'),
-            "freshness_boost": kb_search_config.get('freshness_boost'),
-            "freshness_half_life_days": kb_search_config.get('freshness_half_life_days'),
-            "rerank": kb_search_config.get('rerank'),
-            "reranker_model": kb_search_config.get('reranker_model'),
+            "sources_count": len(getattr(kb, "source_paths", []) or []),
+            "chunk_size": getattr(kb, "chunk_size", None),
+            "vector_db_type": getattr(kb, "vector_db_type", None),
+            "search_type": kb_search_config.get("search_type"),
+            "top_k": kb_search_config.get("top_k"),
+            "similarity_threshold": kb_search_config.get("similarity_threshold"),
+            "alpha": kb_search_config.get("alpha"),
+            "rrf_k": kb_search_config.get("rrf_k"),
+            "freshness_boost": kb_search_config.get("freshness_boost"),
+            "freshness_half_life_days": kb_search_config.get(
+                "freshness_half_life_days"
+            ),
+            "rerank": kb_search_config.get("rerank"),
+            "reranker_model": kb_search_config.get("reranker_model"),
             "benchmark": getattr(request, "benchmark", "nq_open"),
         }
 
@@ -816,14 +908,16 @@ async def _execute_evaluation_task(evaluation_id: str, request: EvaluationReques
         except Exception:
             artifacts = {"local": {}}
 
-        active_evaluations[evaluation_id].update({
-            "status": "completed",
-            "results": summary_results,
-            "detailed_results": detailed_results,
-            "duration": duration,
-            "end_time": datetime.now().isoformat(),
-            "artifacts": artifacts,
-        })
+        active_evaluations[evaluation_id].update(
+            {
+                "status": "completed",
+                "results": summary_results,
+                "detailed_results": detailed_results,
+                "duration": duration,
+                "end_time": datetime.now().isoformat(),
+                "artifacts": artifacts,
+            }
+        )
         _write_status_snapshot()
     except Exception as e:
         logger.error(f"Evaluation {evaluation_id} failed: {e}")
@@ -831,24 +925,33 @@ async def _execute_evaluation_task(evaluation_id: str, request: EvaluationReques
         active_evaluations[evaluation_id]["error"] = str(e)
         # Persist failure status snapshot
         try:
-            with open((_RESULTS_DIR / f"{evaluation_id}_failed.json"), "w", encoding="utf-8") as f:
+            with open(
+                (_RESULTS_DIR / f"{evaluation_id}_failed.json"), "w", encoding="utf-8"
+            ) as f:
                 import json as _json_local2
-                _json_local2.dump({
-                    "evaluation_id": evaluation_id,
-                    "status": "failed",
-                    "error": str(e),
-                    "timestamp": datetime.now().isoformat()
-                }, f, ensure_ascii=False, indent=2)
+
+                _json_local2.dump(
+                    {
+                        "evaluation_id": evaluation_id,
+                        "status": "failed",
+                        "error": str(e),
+                        "timestamp": datetime.now().isoformat(),
+                    },
+                    f,
+                    ensure_ascii=False,
+                    indent=2,
+                )
         except Exception:
             pass
     finally:
         # Detach file handler to avoid handler leaks in long-running process
         try:
-            if '_file_handler' in locals() and _file_handler:
+            if "_file_handler" in locals() and _file_handler:
                 logging.getLogger().removeHandler(_file_handler)
                 _file_handler.close()
         except Exception:
             pass
+
 
 @router.post("/run-evaluation")
 async def run_evaluation(request: EvaluationRequest, background_tasks: BackgroundTasks):
@@ -856,10 +959,12 @@ async def run_evaluation(request: EvaluationRequest, background_tasks: Backgroun
     Run a configurable RAG evaluation for rapid iteration
     """
     evaluation_id = f"eval_{int(datetime.now().timestamp())}"
-    
+
     try:
-        logger.info(f"Starting evaluation {evaluation_id} with {request.question_count} questions")
-        
+        logger.info(
+            f"Starting evaluation {evaluation_id} with {request.question_count} questions"
+        )
+
         # Store evaluation status
         active_evaluations[evaluation_id] = {
             "status": "starting",
@@ -881,26 +986,37 @@ async def run_evaluation(request: EvaluationRequest, background_tasks: Backgroun
                     await _evaluation_queue.put((evaluation_id, request))  # type: ignore
             except Exception as e:
                 active_evaluations[evaluation_id]["status"] = "failed"
-                active_evaluations[evaluation_id]["error"] = f"Queue submission failed: {e}"
-                raise HTTPException(status_code=503, detail="Evaluation queue is unavailable or full")
-            return {"evaluation_id": evaluation_id, "status": "queued", "timestamp": datetime.now().isoformat()}
+                active_evaluations[evaluation_id][
+                    "error"
+                ] = f"Queue submission failed: {e}"
+                raise HTTPException(
+                    status_code=503, detail="Evaluation queue is unavailable or full"
+                )
+            return {
+                "evaluation_id": evaluation_id,
+                "status": "queued",
+                "timestamp": datetime.now().isoformat(),
+            }
         else:
             # Synchronous execution
             await _execute_evaluation_task(evaluation_id, request)
             data = active_evaluations[evaluation_id]
             return EvaluationResponse(
                 results=data.get("results", {}),
-                detailed_results=[QuestionResult(**qr) for qr in data.get("detailed_results", [])],
+                detailed_results=[
+                    QuestionResult(**qr) for qr in data.get("detailed_results", [])
+                ],
                 evaluation_id=evaluation_id,
                 timestamp=datetime.now().isoformat(),
                 duration=data.get("duration", 0.0),
             )
-        
+
     except Exception as e:
         logger.error(f"Evaluation {evaluation_id} failed: {e}")
         active_evaluations[evaluation_id]["status"] = "failed"
         active_evaluations[evaluation_id]["error"] = str(e)
         raise HTTPException(status_code=500, detail=f"Evaluation failed: {str(e)}")
+
 
 @router.get("/status/{evaluation_id}")
 async def get_evaluation_status(evaluation_id: str):
@@ -909,8 +1025,9 @@ async def get_evaluation_status(evaluation_id: str):
     """
     if evaluation_id not in active_evaluations:
         raise HTTPException(status_code=404, detail="Evaluation not found")
-    
+
     return active_evaluations[evaluation_id]
+
 
 @router.get("/benchmarks")
 async def list_available_benchmarks():
@@ -918,17 +1035,20 @@ async def list_available_benchmarks():
     List available benchmark files
     """
     benchmark_files = []
-    
+
     # Check for available benchmark files
     for file_path in Path(".").glob("frames_benchmark*.tsv"):
         import pandas as pd
+
         try:
-            df = pd.read_csv(file_path, sep='\t')
-            benchmark_files.append({
-                "filename": file_path.name,
-                "description": f"{len(df)} questions",
-                "path": str(file_path)
-            })
+            df = pd.read_csv(file_path, sep="\t")
+            benchmark_files.append(
+                {
+                    "filename": file_path.name,
+                    "description": f"{len(df)} questions",
+                    "path": str(file_path),
+                }
+            )
         except Exception:
             continue
 
@@ -939,6 +1059,7 @@ async def list_available_benchmarks():
     ]
 
     return {"benchmarks": benchmark_files, "options": built_in}
+
 
 @router.get("/knowledge-bases")
 async def list_knowledge_bases():
@@ -951,28 +1072,33 @@ async def list_knowledge_bases():
         # Support both list and legacy dict returns
         if isinstance(all_kbs, list):
             for kb in all_kbs:
-                kb_list.append({
-                    "id": getattr(kb, 'id', None),
-                    "name": kb.name,
-                    "description": kb.description,
-                    "chunk_size": getattr(kb, 'chunk_size', 'unknown'),
-                    "vector_db_type": getattr(kb, 'vector_db_type', 'unknown')
-                })
+                kb_list.append(
+                    {
+                        "id": getattr(kb, "id", None),
+                        "name": kb.name,
+                        "description": kb.description,
+                        "chunk_size": getattr(kb, "chunk_size", "unknown"),
+                        "vector_db_type": getattr(kb, "vector_db_type", "unknown"),
+                    }
+                )
         elif isinstance(all_kbs, dict):
             for kb_id, kb in all_kbs.items():
-                kb_list.append({
-                    "id": kb_id,
-                    "name": kb.name,
-                    "description": kb.description,
-                    "chunk_size": getattr(kb, 'chunk_size', 'unknown'),
-                    "vector_db_type": getattr(kb, 'vector_db_type', 'unknown')
-                })
-        
+                kb_list.append(
+                    {
+                        "id": kb_id,
+                        "name": kb.name,
+                        "description": kb.description,
+                        "chunk_size": getattr(kb, "chunk_size", "unknown"),
+                        "vector_db_type": getattr(kb, "vector_db_type", "unknown"),
+                    }
+                )
+
         return {"knowledge_bases": kb_list}
-        
+
     except Exception as e:
         logger.error(f"Failed to list knowledge bases: {e}")
         return {"knowledge_bases": []}
+
 
 @router.delete("/evaluation/{evaluation_id}")
 async def cancel_evaluation(evaluation_id: str):
@@ -990,17 +1116,18 @@ async def cancel_evaluation(evaluation_id: str):
 # Parameter Sweep Runner
 # ---------------------
 
+
 class SweepRequest(BaseModel):
     # Arrays for sweep; if omitted, use current defaults (single value)
-    chunk_sizes: Optional[List[int]] = None
-    search_types: Optional[List[str]] = None
-    top_ks: Optional[List[int]] = None
-    similarity_thresholds: Optional[List[float]] = None
-    rerank_flags: Optional[List[bool]] = None
-    rrf_ks: Optional[List[float]] = None
-    alphas: Optional[List[float]] = None
-    freshness_boosts: Optional[List[float]] = None
-    freshness_half_life_days_list: Optional[List[float]] = None
+    chunk_sizes: list[int] | None = None
+    search_types: list[str] | None = None
+    top_ks: list[int] | None = None
+    similarity_thresholds: list[float] | None = None
+    rerank_flags: list[bool] | None = None
+    rrf_ks: list[float] | None = None
+    alphas: list[float] | None = None
+    freshness_boosts: list[float] | None = None
+    freshness_half_life_days_list: list[float] | None = None
     # Evaluation-wide params
     question_count: int = 10
     parallel_workers: int = 2
@@ -1008,6 +1135,7 @@ class SweepRequest(BaseModel):
     benchmark: str = "nq_open"
     target_metric: str = "overall_accuracy"
     max_runs: int = 10
+
 
 class SweepStatusResponse(BaseModel):
     sweep_id: str
@@ -1017,10 +1145,11 @@ class SweepStatusResponse(BaseModel):
     queued: int
     running: int
     failed: int
-    results: Optional[Dict[str, Any]] = None
+    results: dict[str, Any] | None = None
+
 
 # Track sweeps
-active_sweeps: Dict[str, Dict[str, Any]] = {}
+active_sweeps: dict[str, dict[str, Any]] = {}
 
 
 @router.post("/run-sweep")
@@ -1037,7 +1166,7 @@ async def run_sweep(request: SweepRequest):
     fb = request.freshness_boosts or [0.0]
     fh = request.freshness_half_life_days_list or [30.0]
 
-    combos: List[Dict[str, Any]] = []
+    combos: list[dict[str, Any]] = []
     for a in cs:
         for b in st:
             for c in tk:
@@ -1047,23 +1176,25 @@ async def run_sweep(request: SweepRequest):
                             for g in al:
                                 for h in fb:
                                     for i in fh:
-                                        combos.append({
-                                            "chunk_size": int(a),
-                                            "search_type": str(b),
-                                            "top_k": int(c),
-                                            "similarity_threshold": float(d),
-                                            "enable_reranking": bool(e),
-                                            "rrf_k": float(f),
-                                            "alpha": float(g),
-                                            "freshness_boost": float(h),
-                                            "freshness_half_life_days": float(i),
-                                        })
+                                        combos.append(
+                                            {
+                                                "chunk_size": int(a),
+                                                "search_type": str(b),
+                                                "top_k": int(c),
+                                                "similarity_threshold": float(d),
+                                                "enable_reranking": bool(e),
+                                                "rrf_k": float(f),
+                                                "alpha": float(g),
+                                                "freshness_boost": float(h),
+                                                "freshness_half_life_days": float(i),
+                                            }
+                                        )
 
     # Cap total combos
     combos = combos[: max(1, request.max_runs)]
 
     # Submit runs
-    eval_ids: List[str] = []
+    eval_ids: list[str] = []
     for idx, cfg in enumerate(combos):
         eval_id = f"{sweep_id}_run_{idx+1}"
         eval_req = EvaluationRequest(
@@ -1107,59 +1238,81 @@ async def sweep_status(sweep_id: str) -> SweepStatusResponse:
     if sweep_id not in active_sweeps:
         raise HTTPException(status_code=404, detail="Sweep not found")
     info = active_sweeps[sweep_id]
-    eval_ids: List[str] = info["eval_ids"]
+    eval_ids: list[str] = info["eval_ids"]
     total = len(eval_ids)
-    statuses = [active_evaluations.get(eid, {}).get("status", "unknown") for eid in eval_ids]
-    completed_ids = [eid for eid, st in zip(eval_ids, statuses) if st == "completed"]
-    failed_ids = [eid for eid, st in zip(eval_ids, statuses) if st == "failed"]
+    statuses = [
+        active_evaluations.get(eid, {}).get("status", "unknown") for eid in eval_ids
+    ]
+    completed_ids = [
+        eid for eid, st in zip(eval_ids, statuses, strict=False) if st == "completed"
+    ]
+    failed_ids = [
+        eid for eid, st in zip(eval_ids, statuses, strict=False) if st == "failed"
+    ]
     running = statuses.count("running")
     queued = statuses.count("queued") + statuses.count("starting")
 
-    result_payload: Optional[Dict[str, Any]] = None
+    result_payload: dict[str, Any] | None = None
     if len(completed_ids) + len(failed_ids) == total and total > 0:
         # Aggregate results
         rows = []
         for eid in eval_ids:
             data = active_evaluations.get(eid, {})
             res = data.get("results") or {}
-            cfg = ((res.get("evaluation_config") or {}).get("kb_config") or {})
+            cfg = (res.get("evaluation_config") or {}).get("kb_config") or {}
             metric = res.get(info["target_metric"], None)
-            rows.append({
-                "evaluation_id": eid,
-                "metric": metric,
-                "config": cfg,
-                "overall_accuracy": res.get("overall_accuracy"),
-                "mean_context_relevance": res.get("mean_context_relevance"),
-                "mean_context_sufficiency": res.get("mean_context_sufficiency"),
-                "mean_answer_correctness": res.get("mean_answer_correctness"),
-                "mean_answer_faithfulness": res.get("mean_answer_faithfulness"),
-            })
+            rows.append(
+                {
+                    "evaluation_id": eid,
+                    "metric": metric,
+                    "config": cfg,
+                    "overall_accuracy": res.get("overall_accuracy"),
+                    "mean_context_relevance": res.get("mean_context_relevance"),
+                    "mean_context_sufficiency": res.get("mean_context_sufficiency"),
+                    "mean_answer_correctness": res.get("mean_answer_correctness"),
+                    "mean_answer_faithfulness": res.get("mean_answer_faithfulness"),
+                }
+            )
         # Rank by target metric (desc)
         rows = [r for r in rows if r["metric"] is not None]
         rows.sort(key=lambda r: r["metric"], reverse=True)
         baseline = rows[0]["metric"] if rows else None
         for r in rows:
-            r["delta_vs_baseline"] = (r["metric"] - baseline) if (baseline is not None and r["metric"] is not None) else None
+            r["delta_vs_baseline"] = (
+                (r["metric"] - baseline)
+                if (baseline is not None and r["metric"] is not None)
+                else None
+            )
 
         # Build aggregates for simple charts
-        def agg(series_key: str) -> List[Dict[str, Any]]:
-            buckets: Dict[str, List[float]] = {}
+        def agg(series_key: str) -> list[dict[str, Any]]:
+            buckets: dict[str, list[float]] = {}
             for r in rows:
                 cfg = r.get("config", {})
                 key = cfg.get(series_key)
                 if key is None:
                     continue
-                buckets.setdefault(str(key), []).append(r.get("overall_accuracy") or 0.0)
+                buckets.setdefault(str(key), []).append(
+                    r.get("overall_accuracy") or 0.0
+                )
             out = []
             for k, vals in buckets.items():
                 if vals:
-                    out.append({"key": k, "avg_overall_accuracy": sum(vals) / len(vals), "count": len(vals)})
+                    out.append(
+                        {
+                            "key": k,
+                            "avg_overall_accuracy": sum(vals) / len(vals),
+                            "count": len(vals),
+                        }
+                    )
+
             # Sort numerically if possible
             def try_float(x: str):
                 try:
                     return float(x)
                 except Exception:
                     return x
+
             out.sort(key=lambda x: try_float(x["key"]))
             return out
 
@@ -1171,11 +1324,19 @@ async def sweep_status(sweep_id: str) -> SweepStatusResponse:
             "by_rerank": agg("enable_reranking"),
         }
 
-        result_payload = {"rows": rows, "aggregates": aggregates, "target_metric": info["target_metric"]}
+        result_payload = {
+            "rows": rows,
+            "aggregates": aggregates,
+            "target_metric": info["target_metric"],
+        }
 
     return SweepStatusResponse(
         sweep_id=sweep_id,
-        status=("completed" if result_payload else ("running" if running else ("queued" if queued else "partial"))),
+        status=(
+            "completed"
+            if result_payload
+            else ("running" if running else ("queued" if queued else "partial"))
+        ),
         total_runs=total,
         completed=len(completed_ids),
         queued=queued,
@@ -1188,7 +1349,7 @@ async def sweep_status(sweep_id: str) -> SweepStatusResponse:
 @router.get("/evaluations")
 async def list_past_evaluations(include_s3: bool = True):
     """List saved evaluations from local storage and optionally S3."""
-    items: List[Dict[str, Any]] = []
+    items: list[dict[str, Any]] = []
 
     # Local runs
     try:
@@ -1200,7 +1361,7 @@ async def list_past_evaluations(include_s3: bool = True):
                 summary_path = child / "summary.json"
                 if summary_path.exists():
                     try:
-                        with open(summary_path, "r", encoding="utf-8") as f:
+                        with open(summary_path, encoding="utf-8") as f:
                             summary = json.load(f)
                     except Exception:
                         summary = {}
@@ -1211,45 +1372,54 @@ async def list_past_evaluations(include_s3: bool = True):
                         try:
                             ts_part = child.name.split("_")[1]
                             # Parse YYYYMMDD_HHMMSS into ISO string
-                            dt = datetime.strptime(ts_part, "%Y%m%d")  # fallback just date
+                            dt = datetime.strptime(
+                                ts_part, "%Y%m%d"
+                            )  # fallback just date
                             started_at = started_at or dt.isoformat()
                         except Exception:
                             pass
-                    items.append({
-                        "evaluation_id": eval_id,
-                        "location": "local",
-                        "dir": str(child),
-                        "summary_path": str(summary_path),
-                        "started_at": summary.get("started_at"),
-                        "ended_at": summary.get("ended_at"),
-                        "metrics": {k: summary.get(k) for k in [
-                            "overall_accuracy",
-                            "mean_context_relevance",
-                            "mean_context_sufficiency",
-                            "mean_answer_correctness",
-                            "mean_answer_faithfulness",
-                        ]},
-                        "config": summary.get("evaluation_config", {}),
-                    })
+                    items.append(
+                        {
+                            "evaluation_id": eval_id,
+                            "location": "local",
+                            "dir": str(child),
+                            "summary_path": str(summary_path),
+                            "started_at": summary.get("started_at"),
+                            "ended_at": summary.get("ended_at"),
+                            "metrics": {
+                                k: summary.get(k)
+                                for k in [
+                                    "overall_accuracy",
+                                    "mean_context_relevance",
+                                    "mean_context_sufficiency",
+                                    "mean_answer_correctness",
+                                    "mean_answer_faithfulness",
+                                ]
+                            },
+                            "config": summary.get("evaluation_config", {}),
+                        }
+                    )
     except Exception as e:
         logger.warning(f"Failed listing local evaluations: {e}")
 
     # S3 runs
-    if include_s3 and ServiceRegistry.has('s3_service'):
+    if include_s3 and ServiceRegistry.has("s3_service"):
         try:
-            s3_service = ServiceRegistry.get('s3_service')
+            s3_service = ServiceRegistry.get("s3_service")
             prefix = "query_results/rag_evaluations/"
             files = await s3_service.list_files(prefix=prefix, max_keys=10000)
-            by_eval: Dict[str, Dict[str, Any]] = {}
+            by_eval: dict[str, dict[str, Any]] = {}
             for obj in files:
-                key = obj.get('key') or obj.get('Key')
+                key = obj.get("key") or obj.get("Key")
                 if not key:
                     continue
-                parts = key.split('/')
+                parts = key.split("/")
                 if len(parts) < 4:
                     continue
                 eval_id = parts[2]
-                by_eval.setdefault(eval_id, {"evaluation_id": eval_id, "location": "s3", "keys": []})
+                by_eval.setdefault(
+                    eval_id, {"evaluation_id": eval_id, "location": "s3", "keys": []}
+                )
                 by_eval[eval_id]["keys"].append(key)
             # For each eval, try to fetch summary.json to populate metrics without loading everything
             temp_dir = Path("uploads/temp/s3_summaries")
@@ -1257,27 +1427,36 @@ async def list_past_evaluations(include_s3: bool = True):
             for rec in by_eval.values():
                 eval_id = rec["evaluation_id"]
                 summary_key = f"{prefix}{eval_id}/summary.json"
-                metrics: Dict[str, Any] = {}
-                config: Dict[str, Any] = {}
+                metrics: dict[str, Any] = {}
+                config: dict[str, Any] = {}
                 try:
-                    local_path = await s3_service.download_file(summary_key, str(temp_dir / f"{eval_id}_summary.json"))
-                    with open(local_path, "r", encoding="utf-8") as f:
+                    local_path = await s3_service.download_file(
+                        summary_key, str(temp_dir / f"{eval_id}_summary.json")
+                    )
+                    with open(local_path, encoding="utf-8") as f:
                         summary = json.load(f)
-                    metrics = {k: summary.get(k) for k in [
-                        "overall_accuracy",
-                        "mean_context_relevance",
-                        "mean_context_sufficiency",
-                        "mean_answer_correctness",
-                        "mean_answer_faithfulness",
-                    ]}
+                    metrics = {
+                        k: summary.get(k)
+                        for k in [
+                            "overall_accuracy",
+                            "mean_context_relevance",
+                            "mean_context_sufficiency",
+                            "mean_answer_correctness",
+                            "mean_answer_faithfulness",
+                        ]
+                    }
                     config = summary.get("evaluation_config", {})
                 except Exception:
                     # Leave metrics blank if summary not available
                     pass
                 rec["metrics"] = metrics
                 # Add timestamps from summary when available
-                rec["started_at"] = (summary or {}).get("started_at") if 'summary' in locals() else None
-                rec["ended_at"] = (summary or {}).get("ended_at") if 'summary' in locals() else None
+                rec["started_at"] = (
+                    (summary or {}).get("started_at") if "summary" in locals() else None
+                )
+                rec["ended_at"] = (
+                    (summary or {}).get("ended_at") if "summary" in locals() else None
+                )
                 rec["config"] = config
                 items.append(rec)
         except Exception as e:
@@ -1287,7 +1466,7 @@ async def list_past_evaluations(include_s3: bool = True):
 
 
 @router.get("/evaluations/{evaluation_id}")
-async def load_evaluation(evaluation_id: str, location: Optional[str] = None):
+async def load_evaluation(evaluation_id: str, location: str | None = None):
     """Load a saved evaluation by ID from local disk or S3.
 
     If location is provided ('local' | 's3'), prefer that source first.
@@ -1295,7 +1474,7 @@ async def load_evaluation(evaluation_id: str, location: Optional[str] = None):
     loc = (location or "auto").lower()
 
     # Helper to read local artifacts
-    def _try_load_local() -> Optional[Dict[str, Any]]:
+    def _try_load_local() -> dict[str, Any] | None:
         try:
             for child in sorted(_RESULTS_DIR.iterdir(), reverse=True):
                 if child.is_dir() and child.name.startswith(f"{evaluation_id}_"):
@@ -1304,14 +1483,14 @@ async def load_evaluation(evaluation_id: str, location: Optional[str] = None):
                     manifest_path = child / "manifest.json"
                     diagnostics_path = child / "diagnostics.json"
                     if summary_path.exists():
-                        with open(summary_path, "r", encoding="utf-8") as f:
+                        with open(summary_path, encoding="utf-8") as f:
                             summary = json.load(f)
                     else:
                         summary = {}
                     detailed = []
                     if detailed_path.exists():
                         try:
-                            with open(detailed_path, "r", encoding="utf-8") as f:
+                            with open(detailed_path, encoding="utf-8") as f:
                                 detailed = json.load(f)
                         except Exception:
                             detailed = []
@@ -1319,13 +1498,13 @@ async def load_evaluation(evaluation_id: str, location: Optional[str] = None):
                     diagnostics = None
                     try:
                         if manifest_path.exists():
-                            with open(manifest_path, "r", encoding="utf-8") as f:
+                            with open(manifest_path, encoding="utf-8") as f:
                                 manifest = json.load(f)
                     except Exception:
                         manifest = None
                     try:
                         if diagnostics_path.exists():
-                            with open(diagnostics_path, "r", encoding="utf-8") as f:
+                            with open(diagnostics_path, encoding="utf-8") as f:
                                 diagnostics = json.load(f)
                     except Exception:
                         diagnostics = None
@@ -1340,46 +1519,55 @@ async def load_evaluation(evaluation_id: str, location: Optional[str] = None):
         except Exception:
             return None
 
-    async def _try_load_s3() -> Optional[Dict[str, Any]]:
+    async def _try_load_s3() -> dict[str, Any] | None:
         # Ensure S3 service is available
-        if not ServiceRegistry.has('s3_service'):
+        if not ServiceRegistry.has("s3_service"):
             try:
                 from framework.services.s3_service import get_s3_service
-                ServiceRegistry.register('s3_service', get_s3_service())
+
+                ServiceRegistry.register("s3_service", get_s3_service())
             except Exception:
                 return None
         try:
-            s3_service = ServiceRegistry.get('s3_service')
+            s3_service = ServiceRegistry.get("s3_service")
             base = f"query_results/rag_evaluations/{evaluation_id}/"
             temp_dir = Path("uploads/temp") / evaluation_id
             temp_dir.mkdir(parents=True, exist_ok=True)
-            sum_local = await s3_service.download_file(base + "summary.json", str(temp_dir / "summary.json"))
-            det_local = await s3_service.download_file(base + "detailed.json", str(temp_dir / "detailed.json"))
+            sum_local = await s3_service.download_file(
+                base + "summary.json", str(temp_dir / "summary.json")
+            )
+            det_local = await s3_service.download_file(
+                base + "detailed.json", str(temp_dir / "detailed.json")
+            )
             man_local = None
             diag_local = None
             try:
-                man_local = await s3_service.download_file(base + "manifest.json", str(temp_dir / "manifest.json"))
+                man_local = await s3_service.download_file(
+                    base + "manifest.json", str(temp_dir / "manifest.json")
+                )
             except Exception:
                 man_local = None
             try:
-                diag_local = await s3_service.download_file(base + "diagnostics.json", str(temp_dir / "diagnostics.json"))
+                diag_local = await s3_service.download_file(
+                    base + "diagnostics.json", str(temp_dir / "diagnostics.json")
+                )
             except Exception:
                 diag_local = None
-            with open(sum_local, "r", encoding="utf-8") as f:
+            with open(sum_local, encoding="utf-8") as f:
                 summary = json.load(f)
-            with open(det_local, "r", encoding="utf-8") as f:
+            with open(det_local, encoding="utf-8") as f:
                 detailed = json.load(f)
             manifest = None
             diagnostics = None
             try:
                 if man_local:
-                    with open(man_local, "r", encoding="utf-8") as f:
+                    with open(man_local, encoding="utf-8") as f:
                         manifest = json.load(f)
             except Exception:
                 manifest = None
             try:
                 if diag_local:
-                    with open(diag_local, "r", encoding="utf-8") as f:
+                    with open(diag_local, encoding="utf-8") as f:
                         diagnostics = json.load(f)
             except Exception:
                 diagnostics = None
@@ -1408,7 +1596,7 @@ async def load_evaluation(evaluation_id: str, location: Optional[str] = None):
 
 
 @router.delete("/evaluations/{evaluation_id}")
-async def delete_evaluation_artifacts(evaluation_id: str, location: Optional[str] = None):
+async def delete_evaluation_artifacts(evaluation_id: str, location: str | None = None):
     """Delete a saved evaluation's artifacts from local and/or S3.
 
     Args:
@@ -1425,19 +1613,20 @@ async def delete_evaluation_artifacts(evaluation_id: str, location: Optional[str
             for child in sorted(_RESULTS_DIR.iterdir(), reverse=True):
                 if child.is_dir() and child.name.startswith(f"{evaluation_id}_"):
                     import shutil
+
                     shutil.rmtree(child, ignore_errors=True)
                     deleted_local = True
         except Exception as e:
             logger.warning(f"Failed deleting local artifacts for {evaluation_id}: {e}")
 
     # Delete S3
-    if loc in ("s3", "auto") and ServiceRegistry.has('s3_service'):
+    if loc in ("s3", "auto") and ServiceRegistry.has("s3_service"):
         try:
-            s3_service = ServiceRegistry.get('s3_service')
+            s3_service = ServiceRegistry.get("s3_service")
             prefix = f"query_results/rag_evaluations/{evaluation_id}/"
             files = await s3_service.list_files(prefix=prefix, max_keys=10000)
             for obj in files:
-                key = obj.get('key') or obj.get('Key')
+                key = obj.get("key") or obj.get("Key")
                 if key:
                     try:
                         await s3_service.delete_file(key)
@@ -1448,39 +1637,55 @@ async def delete_evaluation_artifacts(evaluation_id: str, location: Optional[str
             logger.warning(f"Failed deleting S3 artifacts for {evaluation_id}: {e}")
 
     if not deleted_local and not deleted_s3:
-        raise HTTPException(status_code=404, detail="No artifacts found to delete or delete failed")
+        raise HTTPException(
+            status_code=404, detail="No artifacts found to delete or delete failed"
+        )
 
-    return {"evaluation_id": evaluation_id, "deleted_local": deleted_local, "deleted_s3": deleted_s3}
+    return {
+        "evaluation_id": evaluation_id,
+        "deleted_local": deleted_local,
+        "deleted_s3": deleted_s3,
+    }
 
 
 # -----------------------------
 # Active runs & logs endpoints
 # -----------------------------
 
+
 @router.get("/active-evaluations")
 async def list_active_evaluations():
     """Return active/queued evaluations with progress and phase info."""
-    out: List[Dict[str, Any]] = []
+    out: list[dict[str, Any]] = []
     for eid, data in active_evaluations.items():
         status = data.get("status")
         if status in ("queued", "starting", "running"):
-            out.append({
-                "evaluation_id": eid,
-                "status": status,
-                "phase": data.get("phase"),
-                "progress": data.get("progress"),
-                "total": data.get("total"),
-                "start_time": data.get("start_time"),
-                "last_update": data.get("last_update"),
-                "run_dir": data.get("run_dir"),
-                "error": data.get("error"),
-            })
+            out.append(
+                {
+                    "evaluation_id": eid,
+                    "status": status,
+                    "phase": data.get("phase"),
+                    "progress": data.get("progress"),
+                    "total": data.get("total"),
+                    "start_time": data.get("start_time"),
+                    "last_update": data.get("last_update"),
+                    "run_dir": data.get("run_dir"),
+                    "error": data.get("error"),
+                }
+            )
     return {"evaluations": out}
 
 
-def _find_local_run_dir(evaluation_id: str) -> Optional[Path]:
+def _find_local_run_dir(evaluation_id: str) -> Path | None:
     try:
-        candidates = sorted([p for p in _RESULTS_DIR.iterdir() if p.is_dir() and p.name.startswith(f"{evaluation_id}_")], reverse=True)
+        candidates = sorted(
+            [
+                p
+                for p in _RESULTS_DIR.iterdir()
+                if p.is_dir() and p.name.startswith(f"{evaluation_id}_")
+            ],
+            reverse=True,
+        )
         return candidates[0] if candidates else None
     except Exception:
         return None
@@ -1511,7 +1716,9 @@ def _tail_file(path: Path, lines: int) -> str:
 
 
 @router.get("/evaluations/{evaluation_id}/log")
-async def get_evaluation_log(evaluation_id: str, lines: int = 200, location: Optional[str] = None):
+async def get_evaluation_log(
+    evaluation_id: str, lines: int = 200, location: str | None = None
+):
     """Return the last N lines of the run.log for an evaluation.
 
     Attempts local first; if location == 's3' tries S3 at query_results/rag_evaluations/{id}/run.log.
@@ -1532,14 +1739,16 @@ async def get_evaluation_log(evaluation_id: str, lines: int = 200, location: Opt
             return {"evaluation_id": evaluation_id, "location": "local", "lines": text}
 
     # 3) Try S3 (best-effort)
-    if loc in ("s3", "auto") and ServiceRegistry.has('s3_service'):
+    if loc in ("s3", "auto") and ServiceRegistry.has("s3_service"):
         try:
-            s3_service = ServiceRegistry.get('s3_service')
+            s3_service = ServiceRegistry.get("s3_service")
             base = f"query_results/rag_evaluations/{evaluation_id}/"
             temp_dir = Path("uploads/temp") / evaluation_id
             temp_dir.mkdir(parents=True, exist_ok=True)
             try:
-                log_local = await s3_service.download_file(base + "run.log", str(temp_dir / "run.log"))
+                log_local = await s3_service.download_file(
+                    base + "run.log", str(temp_dir / "run.log")
+                )
             except Exception:
                 # Run logs may not be uploaded; return empty
                 log_local = None
@@ -1558,7 +1767,7 @@ async def scan_evaluations(include_s3: bool = False):
 
     Merges in-memory active states with any status.json/summary.json found under evaluation_results.
     """
-    items: Dict[str, Dict[str, Any]] = {}
+    items: dict[str, dict[str, Any]] = {}
 
     # Add active
     for eid, data in active_evaluations.items():
@@ -1589,7 +1798,7 @@ async def scan_evaluations(include_s3: bool = False):
                 phase = None
                 if status_path.exists():
                     try:
-                        with open(status_path, "r", encoding="utf-8") as f:
+                        with open(status_path, encoding="utf-8") as f:
                             s = json.load(f)
                         status = s.get("status")
                         progress = s.get("progress")
@@ -1598,7 +1807,9 @@ async def scan_evaluations(include_s3: bool = False):
                         pass
                 loc_item = items.get(eid, {"evaluation_id": eid})
                 if status is not None:
-                    loc_item.update({"status": status, "progress": progress, "total": total})
+                    loc_item.update(
+                        {"status": status, "progress": progress, "total": total}
+                    )
                 if not loc_item.get("status") and summary_path.exists():
                     loc_item["status"] = "completed"
                 loc_item["run_dir"] = str(child)
@@ -1608,22 +1819,30 @@ async def scan_evaluations(include_s3: bool = False):
         pass
 
     # Optionally add S3 presence only (summary/keys) via existing list endpoint
-    if include_s3 and ServiceRegistry.has('s3_service'):
+    if include_s3 and ServiceRegistry.has("s3_service"):
         try:
             ls = await list_past_evaluations(include_s3=True)
             for rec in ls.get("evaluations", []):
                 if rec.get("location") == "s3":
                     eid = rec.get("evaluation_id")
                     base = items.get(eid, {"evaluation_id": eid})
-                    base.update({
-                        "location": "s3",
-                        "status": base.get("status") or "unknown",
-                        "metrics": rec.get("metrics"),
-                        "keys": rec.get("keys"),
-                    })
+                    base.update(
+                        {
+                            "location": "s3",
+                            "status": base.get("status") or "unknown",
+                            "metrics": rec.get("metrics"),
+                            "keys": rec.get("keys"),
+                        }
+                    )
                     items[eid] = base
         except Exception:
             pass
 
     # Return as list
-    return {"evaluations": sorted(items.values(), key=lambda x: (x.get("start_time") or "", x.get("evaluation_id")), reverse=True)}
+    return {
+        "evaluations": sorted(
+            items.values(),
+            key=lambda x: (x.get("start_time") or "", x.get("evaluation_id")),
+            reverse=True,
+        )
+    }

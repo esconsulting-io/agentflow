@@ -4,23 +4,22 @@ Vision Types and Constants
 Defines all vision-specific types, enums, and configuration constants.
 """
 
-from typing import Dict, List, Optional, Any, Union, Literal
-from pydantic import BaseModel, Field, ConfigDict
+from typing import Any, Union
+
+from pydantic import BaseModel, ConfigDict, Field
+
 from ..models.enums import VisionDetailLevel
 
-
 # Supported image formats for vision processing
-SUPPORTED_IMAGE_FORMATS = {
-    ".jpg", ".jpeg", ".png", ".webp", ".gif"
-}
+SUPPORTED_IMAGE_FORMATS = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
 
 # File type mappings for vision
 IMAGE_MIME_TYPES = {
-    '.jpg': 'image/jpeg',
-    '.jpeg': 'image/jpeg', 
-    '.png': 'image/png',
-    '.webp': 'image/webp',
-    '.gif': 'image/gif'
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
 }
 
 # Size limits and thresholds
@@ -31,19 +30,22 @@ AUTO_HIGH_DETAIL_FILE_SIZE_THRESHOLD = 500_000  # Use high detail for files < 50
 
 class VisionConfig(BaseModel):
     """Configuration for vision processing."""
+
     default_detail_level: VisionDetailLevel = VisionDetailLevel.AUTO
     auto_high_detail_size: int = AUTO_HIGH_DETAIL_SIZE_THRESHOLD
     auto_high_detail_file_size: int = AUTO_HIGH_DETAIL_FILE_SIZE_THRESHOLD
     max_image_size: int = MAX_IMAGE_SIZE
-    supported_formats: set = Field(default_factory=lambda: SUPPORTED_IMAGE_FORMATS.copy())
-    
+    supported_formats: set = Field(
+        default_factory=lambda: SUPPORTED_IMAGE_FORMATS.copy()
+    )
+
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
 
 # Type aliases for better readability
-VisionMessageContent = Union[str, List[Dict[str, Any]]]
-ImageContentPart = Dict[str, Any]  # {"type": "image_url", "image_url": {...}}
-TextContentPart = Dict[str, Any]   # {"type": "text", "text": "..."}
+VisionMessageContent = Union[str, list[dict[str, Any]]]
+ImageContentPart = dict[str, Any]  # {"type": "image_url", "image_url": {...}}
+TextContentPart = dict[str, Any]  # {"type": "text", "text": "..."}
 
 # Vision-specific file types from framework.models.enums
-VISION_FILE_TYPES = {"jpg", "jpeg", "png", "webp", "gif"} 
+VISION_FILE_TYPES = {"jpg", "jpeg", "png", "webp", "gif"}

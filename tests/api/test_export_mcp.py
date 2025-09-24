@@ -1,14 +1,15 @@
 import io
-import zipfile
 import json
+import zipfile
 
+import pytest
+from agentflow.main import app  # import FastAPI app
 from fastapi.testclient import TestClient
 
-from agentflow.main import app  # import FastAPI app
-import pytest
 
-
-@pytest.mark.skip(reason="Temporarily skipping MCP export smoke test during provider fixes")
+@pytest.mark.skip(
+    reason="Temporarily skipping MCP export smoke test during provider fixes"
+)
 def test_export_mcp_bundle_smoke(monkeypatch):
     client = TestClient(app)
 
@@ -61,5 +62,3 @@ def test_export_mcp_bundle_smoke(monkeypatch):
     with zf.open("config/sub_agent.json") as f:
         cfg = json.loads(f.read().decode("utf-8"))
         assert "name" in cfg
-
-

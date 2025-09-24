@@ -1,5 +1,3 @@
-import pytest
-
 from app.endpoints.shared import safe_json_serialize
 from framework.models.executable import Event
 
@@ -21,4 +19,4 @@ def test_event_content_serialization():
     serialized_content = safe_json_serialize(event.content)
     assert serialized_content == content
     # Ensure nested dict preserved
-    assert serialized_content["result"]["foo"] == "bar" 
+    assert serialized_content["result"]["foo"] == "bar"

@@ -7,14 +7,14 @@ after switching to upsert.
 """
 
 import os
+
 import pytest
-import asyncio
-from pathlib import Path
 
 
 def _chroma_available() -> bool:
     try:
         import chromadb  # noqa: F401
+
         return True
     except Exception:
         return False
@@ -59,5 +59,3 @@ async def test_chroma_rebuild_is_idempotent(tmp_path):
     # Sanity search should not raise
     res = await kb.search("test document", top_k=3, similarity_threshold=0.0)
     assert isinstance(res, list)
-
-

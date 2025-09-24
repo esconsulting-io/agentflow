@@ -1,4 +1,4 @@
-from .contextual_processor import ContxtProcessor, ContextualConfig
+from .contextual_processor import ContextualConfig, ContxtProcessor
 
 __all__ = [
     "ContxtProcessor",

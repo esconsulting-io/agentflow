@@ -10,20 +10,20 @@ Notes:
 
 from __future__ import annotations
 
-import uuid
 import shlex
 import subprocess
+import uuid
 from pathlib import Path
-from typing import Dict, Any, Optional
-from config.settings import MASTER_AGENT_NAME
+from typing import Any
 
+from config.settings import MASTER_AGENT_NAME
 from framework.decorators import tool
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 
 
-def _ensure_workspace_dir(workspace_dir: Optional[str]) -> str:
+def _ensure_workspace_dir(workspace_dir: str | None) -> str:
     if workspace_dir:
         p = Path(workspace_dir)
     else:
@@ -32,7 +32,7 @@ def _ensure_workspace_dir(workspace_dir: Optional[str]) -> str:
     return str(p)
 
 
-def _write_files(base_dir: str, files: Optional[Dict[str, str]]) -> None:
+def _write_files(base_dir: str, files: dict[str, str] | None) -> None:
     if not files:
         return
     base = Path(base_dir)
@@ -43,7 +43,7 @@ def _write_files(base_dir: str, files: Optional[Dict[str, str]]) -> None:
             f.write(content)
 
 
-def _collect_artifacts(base_dir: str) -> Dict[str, Any]:
+def _collect_artifacts(base_dir: str) -> dict[str, Any]:
     artifacts = []
     base = Path(base_dir)
     for path in base.rglob("*"):
@@ -53,14 +53,8 @@ def _collect_artifacts(base_dir: str) -> Dict[str, Any]:
                 size = path.stat().st_size
             except Exception:
                 size = 0
-            artifacts.append({
-                "path": str(rel),
-                "size": size
-            })
-    return {
-        "count": len(artifacts),
-        "files": artifacts
-    }
+            artifacts.append({"path": str(rel), "size": size})
+    return {"count": len(artifacts), "files": artifacts}
 
 
 @tool(
@@ -69,16 +63,16 @@ def _collect_artifacts(base_dir: str) -> Dict[str, Any]:
     description="Run Python code in a subprocess scoped to a workspace directory. Supports reading/writing files.",
     tags=["data", "python", "runner", "workspace"],
     group="data_analysis",
-    icon="python_brand"
+    icon="python_brand",
 )
 def python_runner(
     code: str,
-    workspace_dir: Optional[str] = None,
-    filename: Optional[str] = "analysis.py",
-    files: Optional[Dict[str, str]] = None,
+    workspace_dir: str | None = None,
+    filename: str | None = "analysis.py",
+    files: dict[str, str] | None = None,
     timeout: int = 60,
-    save_artifacts: bool = True
-) -> Dict[str, Any]:
+    save_artifacts: bool = True,
+) -> dict[str, Any]:
     """
     Execute Python code in a subprocess within a workspace directory.
 
@@ -120,7 +114,7 @@ def python_runner(
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
-                timeout=max(1, int(timeout))
+                timeout=max(1, int(timeout)),
             )
         except subprocess.TimeoutExpired as e:
             return {
@@ -129,16 +123,16 @@ def python_runner(
                 "stdout": e.stdout or "",
                 "stderr": e.stderr or "",
                 "workspace_dir": ws_dir,
-                "artifacts": _collect_artifacts(ws_dir) if save_artifacts else None
+                "artifacts": _collect_artifacts(ws_dir) if save_artifacts else None,
             }
 
         status = "success" if proc.returncode == 0 else "error"
-        result: Dict[str, Any] = {
+        result: dict[str, Any] = {
             "status": status,
             "stdout": proc.stdout or "",
             "stderr": proc.stderr or "",
             "return_code": proc.returncode,
-            "workspace_dir": ws_dir
+            "workspace_dir": ws_dir,
         }
 
         if save_artifacts:
@@ -154,7 +148,5 @@ def python_runner(
         return {
             "status": "error",
             "message": f"Runner failed: {str(e)}",
-            "workspace_dir": ws_dir
+            "workspace_dir": ws_dir,
         }
-
-

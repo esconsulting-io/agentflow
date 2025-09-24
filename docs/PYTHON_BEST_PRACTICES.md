@@ -694,8 +694,7 @@ Always return rich JSON objects from capability tools and use context templates 
 # In capability tool - return structured data
 result = {
     "plan_steps": ["Step 1", "Step 2", "Step 3"],
-    "thoughts": "Analysis of the requirements...",
-    "requires_plan": True
+    "thoughts": "Analysis of the requirements..."
 }
 yield ToolResponse(name="planning", result=result, call_id=tool_call_id)
 
