@@ -20,7 +20,10 @@ Key Features:
 import uuid
 from collections.abc import AsyncIterator
 from functools import cached_property
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
+
+if TYPE_CHECKING:
+    from ..services.conversation_store import ConversationStore
 
 from pydantic import BaseModel, Field, create_model
 
@@ -117,6 +120,26 @@ class SubAgent(Agent):
     def tool_schema(self) -> type[BaseModel]:
         """Generate Pydantic schema for tool calling."""
         return self._create_tool_schema()
+
+    @cached_property
+    def conversation_store(self) -> "ConversationStore | None":
+        """Get conversation store with cached lookup and fallback creation."""
+        try:
+            from ..services import ServiceRegistry
+            from ..services.conversation_store import ConversationStore
+
+            return ServiceRegistry.get("conversation_store", ConversationStore)
+        except Exception:
+            # Lazy register an in-memory store to guarantee sub-agent memory works without full startup
+            try:
+                from ..services.in_memory_conversation_store import InMemoryConversationStore
+                from ..services import ServiceRegistry
+
+                ServiceRegistry.register("conversation_store", InMemoryConversationStore())
+                return ServiceRegistry.get("conversation_store", ConversationStore)
+            except Exception:
+                logger.warning("Failed to initialize conversation store for sub-agent")
+                return None  # Proceed without store if even fallback fails
 
     def _create_tool_schema(self) -> type[BaseModel]:
         """
@@ -413,34 +436,12 @@ class SubAgent(Agent):
         reset_requested = kwargs.pop("reset_conversation_history", None)
 
         try:
-            from ..services import ServiceRegistry
-            from ..services.conversation_store import (
-                ConversationStore,
-                build_thread_key,
-            )
+            from ..services.conversation_store import build_thread_key
 
             thread_key = build_thread_key(context.conversation_id, self.identifier)
             if thread_key:
-                # Ensure a ConversationStore is available; auto-provision in-memory store if missing
-                try:
-                    store: ConversationStore = ServiceRegistry.get(
-                        "conversation_store", ConversationStore
-                    )
-                except Exception:
-                    # Lazy register an in-memory store to guarantee sub-agent memory works without full startup
-                    try:
-                        from ..services.in_memory_conversation_store import (
-                            InMemoryConversationStore,
-                        )
-
-                        ServiceRegistry.register(
-                            "conversation_store", InMemoryConversationStore()
-                        )
-                        store = ServiceRegistry.get(
-                            "conversation_store", ConversationStore
-                        )
-                    except Exception:
-                        store = None  # Proceed without store if even fallback fails
+                # Use cached conversation store
+                store = self.conversation_store
                 if reset_requested:
                     store.reset_thread(thread_key)
                 prior_messages = store.load_messages(thread_key)
@@ -495,39 +496,19 @@ class SubAgent(Agent):
 
         # After execution completes, save the updated conversation history to store
         try:
-            from ..services import ServiceRegistry
-            from ..services.conversation_store import (
-                ConversationStore,
-                build_thread_key,
-            )
+            from ..services.conversation_store import build_thread_key
 
             thread_key = build_thread_key(context.conversation_id, self.identifier)
             if thread_key:
-                # Ensure a ConversationStore is available; auto-provision in-memory store if missing
-                try:
-                    store: ConversationStore = ServiceRegistry.get(
-                        "conversation_store", ConversationStore
-                    )
-                except Exception:
-                    try:
-                        from ..services.in_memory_conversation_store import (
-                            InMemoryConversationStore,
-                        )
+                # Use cached conversation store
+                store = self.conversation_store
+                if store:
+                    # Store the complete updated conversation history (same as main agent approach)
+                    # The context.conversation_history has been updated by reference during execution
+                    store.store_messages(thread_key, context.conversation_history)
 
-                        ServiceRegistry.register(
-                            "conversation_store", InMemoryConversationStore()
-                        )
-                        store = ServiceRegistry.get(
-                            "conversation_store", ConversationStore
-                        )
-                    except Exception:
-                        store = None
-                # Store the complete updated conversation history (same as main agent approach)
-                # The context.conversation_history has been updated by reference during execution
-                store.store_messages(thread_key, context.conversation_history)
-
-                # Apply memory management (implementation handles config internally)
-                store.apply_memory_management(thread_key)
+                    # Apply memory management (implementation handles config internally)
+                    store.apply_memory_management(thread_key)
         except Exception:
             # Store failures must not impact execution
             pass

@@ -18,7 +18,11 @@ import asyncio
 import json
 from collections.abc import AsyncIterator
 from functools import cached_property
-from typing import Any, Optional, Union
+from typing import TYPE_CHECKING, Any, Optional, Union
+
+if TYPE_CHECKING:
+    from ..llm.llm_service import LLMService
+    from .conversation_memory import ConversationMemoryManager
 
 from config.settings import (
     DEFAULT_AGENT_LLM_CONFIG,
@@ -392,6 +396,23 @@ class Agent(Executable):
             # Service not found - auto-initialize it
             return self._auto_initialize_llm_service()
 
+    @cached_property
+    def memory_manager(self) -> "ConversationMemoryManager":
+        """Get conversation memory manager with cached configuration."""
+        from .conversation_memory import ConversationMemoryManager, MemoryConfig
+
+        # Initialize memory manager with configurable limits
+        memory_config = MemoryConfig(
+            max_total_messages=getattr(self.config, "max_conversation_messages", 50),
+            target_messages=getattr(self.config, "target_conversation_messages", 30),
+            preserve_recent_turns=getattr(self.config, "preserve_recent_turns", 10),
+            preserve_system_messages=True,
+            preserve_tool_call_context=True,
+            max_consecutive_tool_calls=5,
+        )
+
+        return ConversationMemoryManager(memory_config)
+
     def _auto_initialize_llm_service(self) -> "LLMService":
         """Auto-initialize LLM service if not already available."""
         import os
@@ -407,6 +428,7 @@ class Agent(Executable):
             )
 
         # Create OpenAI client and service
+        from ..llm.llm_service import OpenAICompletionService
         openai_client = AsyncOpenAI(api_key=api_key)
         llm_service = OpenAICompletionService(client=openai_client)
 
@@ -436,7 +458,7 @@ class Agent(Executable):
         """Get the unique identifier for this agent from the registry."""
         return getattr(self, "_registry_id", None) or f"agent_{self.name}"
 
-    @property
+    @cached_property
     def system_prompt(self) -> str:
         """Get the agent system prompt."""
         # Check if user provided a custom system prompt
@@ -702,6 +724,7 @@ class Agent(Executable):
 
         return None
 
+    @cached_property 
     def get_tool_definitions(self) -> list[dict[str, Any]]:
         """Get OpenAI-compatible tool definitions for registered tools."""
         return self.tool_manager.get_openai_tools()
@@ -1160,7 +1183,7 @@ class Agent(Executable):
             Events with LLM response tokens
         """
         # Get tools if available
-        tools = self.get_tool_definitions()
+        tools = self.get_tool_definitions
         # IMPORTANT: Capability tools always remain available for LLM tool-calling.
         # The capability flags only control automatic execution phases elsewhere.
 
@@ -2171,20 +2194,7 @@ class Agent(Executable):
             )
 
         # Use sophisticated memory management instead of simple slicing
-        from .conversation_memory import ConversationMemoryManager, MemoryConfig
-
-        # Initialize memory manager with configurable limits
-        memory_config = MemoryConfig(
-            max_total_messages=getattr(self.config, "max_conversation_messages", 50),
-            target_messages=getattr(self.config, "target_conversation_messages", 30),
-            preserve_recent_turns=getattr(self.config, "preserve_recent_turns", 10),
-            preserve_system_messages=True,
-            preserve_tool_call_context=True,
-            max_consecutive_tool_calls=5,
-        )
-
-        memory_manager = ConversationMemoryManager(memory_config)
-        context.conversation_history = memory_manager.manage_conversation_history(
+        context.conversation_history = self.memory_manager.manage_conversation_history(
             context.conversation_history
         )
 
@@ -2257,16 +2267,8 @@ class Agent(Executable):
                 {"role": MessageRole.USER, "content": input}
             )
 
-        # Apply conversation memory management
-        from .conversation_memory import ConversationMemoryManager, MemoryConfig
-
-        memory_config = MemoryConfig(
-            max_total_messages=self.config.max_conversation_messages,
-            target_messages=self.config.target_conversation_messages,
-            preserve_recent_turns=self.config.preserve_recent_turns,
-        )
-        memory_manager = ConversationMemoryManager(memory_config)
-        context.conversation_history = memory_manager.manage_conversation_history(
+        # Apply conversation memory management using cached instance
+        context.conversation_history = self.memory_manager.manage_conversation_history(
             context.conversation_history
         )
 
@@ -2428,54 +2430,8 @@ class Agent(Executable):
                         # This is the final response from chat - extract data but don't yield
                         content_buffer = event.content.get("final_response", "")
                         tool_calls = event.content.get("tool_calls", [])
-                        # Try to enrich context with prompt builder details for sidebar
-                        try:
-                            # Retrieve configured blocks, if any, else fall back to defaults
-                            from app.endpoints.prompts import _saved_configurations
-                            from framework.prompts.api import build_prompt_preview
-
-                            agent_config_key = self.identifier
-                            selected_blocks = None
-                            include_datetime = True
-                            include_tools = True
-                            if agent_config_key in _saved_configurations:
-                                cfg = _saved_configurations[agent_config_key]
-                                selected_blocks = cfg.get("selected_blocks")
-                                include_datetime = cfg.get("include_datetime", True)
-                                include_tools = cfg.get("include_tools", True)
-                            if not selected_blocks:
-                                # Use registry defaults when none saved
-                                from framework.prompts.api import get_agent_defaults
-
-                                defaults = get_agent_defaults(self.name)
-                                d = defaults.get("defaults", {})
-                                selected_blocks = (
-                                    d.get("core", [])
-                                    + d.get("capabilities", [])
-                                    + d.get("execution", [])
-                                    + d.get("context", [])
-                                )
-                            preview = build_prompt_preview(
-                                agent_name=self.name,
-                                selected_blocks=selected_blocks,
-                                include_datetime=include_datetime,
-                                include_tools=include_tools,
-                                agent_instance=self,
-                            )
-                            blocks_used = preview.get("blocks_used")
-                            estimated_tokens = preview.get(
-                                "estimated_tokens"
-                            ) or preview.get("metadata", {}).get("total_tokens")
-                            if blocks_used:
-                                context.add_custom_metric(
-                                    "prompt_blocks_used", blocks_used
-                                )
-                            if estimated_tokens is not None:
-                                context.add_custom_metric(
-                                    "prompt_tokens_estimated", estimated_tokens
-                                )
-                        except Exception:
-                            pass
+                        # Prompt builder details available via dedicated API endpoint for performance:
+                        # UI can call POST /prompts/{agent_id}/preview when sidebar is opened
                         break
                     elif isinstance(event.content, str):
                         # Regular streaming content - pass through and accumulate

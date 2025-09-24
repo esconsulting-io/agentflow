@@ -230,8 +230,7 @@ class ReflectionResult(BaseModel):
 class PlanningResult(BaseModel):
     """Model for planning tool outcomes."""
 
-    requires_plan: bool
-    plan_steps: list[str] | None = None
+    plan_steps: list[str] = []
     reasoning: str | None = None
     plan_uuid: str | None = None  # UUID for tracking plan updates
 

@@ -307,6 +307,38 @@ async def _reload_agent_tools(services: dict[str, Any]) -> None:
         logger.warning(f"Error reloading agent tools: {e}")
 
 
+async def _warm_agent_caches(services: dict[str, Any]) -> None:
+    """Warm up expensive cached properties to eliminate first-request delays."""
+    try:
+        master_agent = services.get("master_agent")
+        if master_agent:
+            logger.info("🔥 Warming agent caches...")
+            
+            # Force system prompt cache population
+            _ = master_agent.system_prompt
+            logger.debug(f"Warmed system prompt cache for {master_agent.name}")
+            
+            # Force tool definitions cache population
+            _ = master_agent.get_tool_definitions
+            logger.debug(f"Warmed tool definitions cache for {master_agent.name}")
+
+            # Warm caches for all sub-agents too
+            sub_agent_objects = master_agent.get_sub_agents()
+            for sub_agent in sub_agent_objects:
+                try:
+                    _ = sub_agent.system_prompt
+                    _ = sub_agent.get_tool_definitions
+                    logger.debug(f"Warmed caches for sub-agent {sub_agent.name}")
+                except Exception as e:
+                    logger.warning(f"Failed to warm cache for sub-agent {sub_agent.name}: {e}")
+            
+            cache_count = 1 + len(sub_agent_objects)  # master + sub-agents
+            logger.info(f"✅ Warmed caches for {cache_count} agent(s) - first requests will now be fast!")
+
+    except Exception as e:
+        logger.warning(f"Error warming agent caches: {e}")
+
+
 async def startup_sequence() -> dict[str, Any]:
     """Complete startup sequence for the application."""
     logger.info("🚀 Starting AgentFlow application...")
@@ -320,6 +352,9 @@ async def startup_sequence() -> dict[str, Any]:
 
     # Reload tools for agents that may have been created before tools were loaded
     await _reload_agent_tools(services)
+
+    # Warm up agent caches to eliminate first-request delays
+    await _warm_agent_caches(services)
 
     logger.info("✅ AgentFlow startup completed successfully!")
     return services
@@ -473,6 +508,9 @@ async def initialize_app() -> dict[str, Any]:
 
     # Reload tools for agents AFTER sub-agents are registered
     await _reload_agent_tools(services)
+
+    # Warm up agent caches to eliminate first-request delays
+    await _warm_agent_caches(services)
 
     # Update config module with instances
     import config.settings as core_config

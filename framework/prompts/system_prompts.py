@@ -246,7 +246,7 @@ If a task fails:
 DEFAULT_PLANNING_PROMPT = dedent(
     """\
 <context>
-You are in the planning phase. Your task is to decide whether the request requires a detailed plan with tool use or can be answered directly.
+You assignment is to create a structured plan with concrete steps for the user's request.
 </context>
 
 <instructions>
@@ -258,28 +258,19 @@ Carefully analyze the USER's request. Then:
 You are not executing the plan—only preparing it.
 </instructions>
 
-<goal>
-- Set `requires_plan: true` if any part of the request needs tools, data lookup, or multi-step reasoning.
-- Set `requires_plan: false` only if the answer is immediate, certain, and does not benefit from tool usage.
-- Always reference available tools when deciding.
-</goal>
-
 <format>
 Respond in this JSON format:
 ```json
 {
-  "requires_plan": true,
   "plan_steps": [
-    "Step 1: Use [tool_name] to ...",
-    "Step 2: Analyze results to ...",
-    "Step 3: ..."
-  ],
-  "plan_uuid": "unique-identifier-for-plan-tracking",
-  "answer": "Direct answer if requires_plan is false"
+    "Step 1: [specific action to take]",
+    "Step 2: [next logical step]", 
+    "Step 3: [continue with remaining steps]"
+  ]
 }
 ```
 
-**Plan Steps**: Provide steps as simple strings in an array
+Always provide at least 2-3 meaningful steps, even for simple requests.
 """
 )
 

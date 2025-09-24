@@ -35,7 +35,6 @@ _plan_store: dict[str, Plan] = {}
 async def planning(
     query: str,
     conversation_history: list[dict] | None = None,
-    agent_name: str | None = None,
     **kwargs,  # Framework-injected context
 ) -> AsyncGenerator[
     Any, None
@@ -56,7 +55,8 @@ async def planning(
     from config.settings import settings
     from main import agent_registry
 
-    # Attempt to resolve the agent explicitly specified in the call (if any)
+    # Extract agent name from framework context if available
+    agent_name = kwargs.get("agent_name")
     agent = agent_registry.get(agent_name) if agent_name else None
 
     # Fallback 1 → MASTER_AGENT_NAME from settings (allows env override)
@@ -177,16 +177,9 @@ async def planning(
     )
 
     # ---------------------------------------------------------------------
-    # Stream LLM response and forward FULL JSON (no stripping) once we've
-    # confirmed whether we are in a plan-steps scenario or answer scenario.
-    # This guarantees the very first JSON brace is delivered to the client
-    # and deltas represent a growing JSON object that the frontend can
-    # concatenate safely.
+    # Collect LLM response completely, then process and yield once
     # ---------------------------------------------------------------------
     response_content: str = ""
-    scenario_detected: bool = False
-    streamed_content: str = ""  # What we've already yielded
-    requires_plan: bool | None = None
 
     try:
         if completion_stream is not None:
@@ -194,53 +187,24 @@ async def planning(
                 if chunk.choices and chunk.choices[0].delta.content:
                     chunk_content = chunk.choices[0].delta.content
                     response_content += chunk_content
-
-                    # Try to detect scenario if not already detected
-                    if not scenario_detected:
-                        # Look for requires_plan field in the accumulated JSON
-                        requires_plan_match = re.search(
-                            r'"requires_plan":\s*(true|false)', response_content
-                        )
-                        if requires_plan_match:
-                            requires_plan = requires_plan_match.group(1) == "true"
-                            scenario_detected = True
-                            logger.debug(
-                                f"Planning scenario detected: requires_plan={requires_plan}"
-                            )
-
-                    # If we've already identified which scenario we're in
-                    if scenario_detected:
-                        # Yield any NEW raw JSON characters that haven't been sent
-                        if len(response_content) > len(streamed_content):
-                            new_chunk = response_content[len(streamed_content) :]
-                            streamed_content = response_content
-                            # Forward exactly what the LLM produced
-                            yield new_chunk
-                    # Note: We don't stream raw chunks before scenario detection
-                    # This prevents exposing JSON structure to the UI
+                    # Don't yield individual chunks - we'll process and yield the complete result
 
     except Exception as e:
-        logger.error(f"Error streaming planning response: {e}")
+        logger.error(f"Error collecting planning response: {e}")
         response_content = ""
 
-    # Post-process the response to create Plan objects and add UUID
-    if response_content and scenario_detected:
+    # Process the complete response and yield the final result with UUID
+    if response_content:
         try:
             # Parse the final JSON response
             result_data = safe_json_loads(response_content)
             if result_data and isinstance(result_data, dict):
-                # Generate UUID if plan is required and steps exist
-                if (
-                    result_data.get("requires_plan")
-                    and result_data.get("plan_steps")
-                    and len(result_data["plan_steps"]) > 0
-                ):
+                # Always generate UUID for plan tracking
+                plan_uuid = str(uuid.uuid4())
+                result_data["plan_uuid"] = plan_uuid
 
-                    # Generate UUID for the plan
-                    plan_uuid = str(uuid.uuid4())
-                    result_data["plan_uuid"] = plan_uuid
-
-                    # Create Plan object - handle both simple strings and structured objects
+                # Create Plan object if there are plan steps
+                if result_data.get("plan_steps") and len(result_data["plan_steps"]) > 0:
                     plan_steps = []
                     for i, step_data in enumerate(result_data["plan_steps"]):
                         # Create simple PlanStep from step data
@@ -279,15 +243,12 @@ async def planning(
                     _plan_store[plan_uuid] = plan
                     logger.debug(f"Created and stored plan with UUID: {plan_uuid}")
 
-                    # Convert back to JSON and yield the final chunk
-                    updated_json = json.dumps(result_data, indent=2)
-                    if len(updated_json) > len(streamed_content):
-                        final_chunk = updated_json[len(streamed_content) :]
-                        streamed_content = updated_json
-                        yield final_chunk
+                # Yield the complete final JSON once
+                logger.debug(f"Yielding complete JSON with plan_uuid: {plan_uuid}")
+                yield json.dumps(result_data, indent=2)
 
         except Exception as e:
             logger.error(f"Error post-processing planning response: {e}")
-            # Continue with original response if post-processing fails
-
-    # The Tool class will aggregate the chunks. We don't yield the final result here.
+            # Fallback: yield the original response if processing fails
+            if response_content:
+                yield response_content
