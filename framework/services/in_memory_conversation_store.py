@@ -8,8 +8,8 @@ using the same ConversationMemoryManager the agents use. Event logs are retained
 from threading import RLock
 from typing import Any
 
-from ..agents.conversation_memory import ConversationMemoryManager, MemoryConfig
-from .conversation_store import ConversationStore
+from framework.agents.conversation_memory import ConversationMemoryManager, MemoryConfig
+from framework.services.conversation_store import ConversationStore
 
 
 class InMemoryConversationStore(ConversationStore):

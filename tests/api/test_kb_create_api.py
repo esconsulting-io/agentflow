@@ -1,6 +1,6 @@
 import io
 import uuid
-from typing import List, Dict, Any
+from typing import Any
 
 from agentflow.main import app
 from fastapi.testclient import TestClient  # type: ignore
@@ -8,8 +8,9 @@ from fastapi.testclient import TestClient  # type: ignore
 client = TestClient(app)
 
 
-def validate_kb_creation_accuracy(kb_response: Dict, expected_config: Dict,
-                                 test_content: str) -> Dict[str, Any]:
+def validate_kb_creation_accuracy(
+    kb_response: dict, expected_config: dict, test_content: str
+) -> dict[str, Any]:
     """
     Validate that a created knowledge base is properly configured and searchable.
 
@@ -27,13 +28,13 @@ def validate_kb_creation_accuracy(kb_response: Dict, expected_config: Dict,
 
     # Check basic response structure
     if not isinstance(kb_response, dict):
-        return {'valid': False, 'issues': ['Invalid response format']}
+        return {"valid": False, "issues": ["Invalid response format"]}
 
-    if kb_response.get('status') != 'completed':
+    if kb_response.get("status") != "completed":
         issues.append(f"KB creation not completed: {kb_response.get('status')}")
 
     # Check configuration accuracy
-    config = kb_response.get('configuration', {})
+    config = kb_response.get("configuration", {})
     config_checks = 0
     config_passed = 0
 
@@ -43,29 +44,33 @@ def validate_kb_creation_accuracy(kb_response: Dict, expected_config: Dict,
         if str(actual_value) == str(expected_value):
             config_passed += 1
         else:
-            issues.append(f"Config mismatch {key}: expected {expected_value}, got {actual_value}")
+            issues.append(
+                f"Config mismatch {key}: expected {expected_value}, got {actual_value}"
+            )
 
     config_accuracy = config_passed / config_checks if config_checks > 0 else 0.0
 
     # Test search functionality (if KB has content)
-    if test_content and kb_response.get('id'):
-        kb_id = kb_response['id']
+    if test_content and kb_response.get("id"):
+        kb_id = kb_response["id"]
         search_body = {
             "query": test_content.split()[0],  # Use first word as query
-            "top_k": 5
+            "top_k": 5,
         }
 
         try:
-            search_resp = client.post(f"/knowledge-bases/{kb_id}/search", json=search_body)
+            search_resp = client.post(
+                f"/knowledge-bases/{kb_id}/search", json=search_body
+            )
             if search_resp.status_code == 200:
                 search_data = search_resp.json()
-                results = search_data.get('results', [])
+                results = search_data.get("results", [])
 
                 # Check if search returns content related to our test content
                 found_relevant = False
                 for result in results:
-                    chunk = result.get('chunk', {})
-                    content = chunk.get('content', '').lower()
+                    chunk = result.get("chunk", {})
+                    content = chunk.get("content", "").lower()
                     if test_content.lower() in content:
                         found_relevant = True
                         break
@@ -90,21 +95,21 @@ def validate_kb_creation_accuracy(kb_response: Dict, expected_config: Dict,
     overall_accuracy = (config_accuracy + search_accuracy) / 2
 
     if overall_accuracy >= 0.9 and len(issues) == 0:
-        overall_quality = 'excellent'
+        overall_quality = "excellent"
     elif overall_accuracy >= 0.7 and len(issues) <= 1:
-        overall_quality = 'good'
+        overall_quality = "good"
     elif overall_accuracy >= 0.5:
-        overall_quality = 'acceptable'
+        overall_quality = "acceptable"
     else:
-        overall_quality = 'fail'
+        overall_quality = "fail"
 
     return {
-        'valid': len(issues) == 0,
-        'issues': issues,
-        'config_accuracy': round(config_accuracy, 3),
-        'search_accuracy': round(search_accuracy, 3),
-        'overall_accuracy': round(overall_accuracy, 3),
-        'overall_quality': overall_quality
+        "valid": len(issues) == 0,
+        "issues": issues,
+        "config_accuracy": round(config_accuracy, 3),
+        "search_accuracy": round(search_accuracy, 3),
+        "overall_accuracy": round(overall_accuracy, 3),
+        "overall_quality": overall_quality,
     }
 
 
@@ -154,28 +159,34 @@ def test_create_kb_with_metadata_multi_vector_and_icons():
 
     # COMPREHENSIVE ACCURACY VALIDATION
     accuracy_metrics = validate_kb_creation_accuracy(
-        kb_response=body,
-        expected_config=expected_config,
-        test_content=test_content
+        kb_response=body, expected_config=expected_config, test_content=test_content
     )
 
-    print(f"📊 KB Creation Accuracy Metrics:")
+    print("📊 KB Creation Accuracy Metrics:")
     print(f"   Config Accuracy: {accuracy_metrics['config_accuracy']:.3f}")
     print(f"   Search Accuracy: {accuracy_metrics['search_accuracy']:.3f}")
     print(f"   Overall Accuracy: {accuracy_metrics['overall_accuracy']:.3f}")
     print(f"   Overall Quality: {accuracy_metrics['overall_quality'].upper()}")
 
-    if accuracy_metrics['issues']:
+    if accuracy_metrics["issues"]:
         print(f"   Issues: {', '.join(accuracy_metrics['issues'])}")
 
     # STRICT ACCURACY REQUIREMENTS
-    assert accuracy_metrics['config_accuracy'] >= 0.8, f"Configuration accuracy too low: {accuracy_metrics['config_accuracy']:.3f}"
-    assert accuracy_metrics['search_accuracy'] >= 0.5, f"Search functionality accuracy too low: {accuracy_metrics['search_accuracy']:.3f}"
-    assert accuracy_metrics['valid'], f"KB creation issues: {accuracy_metrics['issues']}"
+    assert (
+        accuracy_metrics["config_accuracy"] >= 0.8
+    ), f"Configuration accuracy too low: {accuracy_metrics['config_accuracy']:.3f}"
+    assert (
+        accuracy_metrics["search_accuracy"] >= 0.5
+    ), f"Search functionality accuracy too low: {accuracy_metrics['search_accuracy']:.3f}"
+    assert accuracy_metrics[
+        "valid"
+    ], f"KB creation issues: {accuracy_metrics['issues']}"
 
     # SUCCESS CRITERIA: Must pass all accuracy thresholds
-    assert accuracy_metrics['overall_quality'] in ['good', 'excellent'], \
-           f"KB creation accuracy failed: {accuracy_metrics['overall_quality']}"
+    assert accuracy_metrics["overall_quality"] in [
+        "good",
+        "excellent",
+    ], f"KB creation accuracy failed: {accuracy_metrics['overall_quality']}"
 
     # Legacy validation (still important for basic functionality)
     conf = body.get("configuration") or {}

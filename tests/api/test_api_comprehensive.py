@@ -27,11 +27,10 @@ Architecture:
 """
 
 import json
-import re
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Any, List, Dict
+from typing import Any
 
 import requests
 
@@ -248,9 +247,13 @@ class ComprehensiveAPITests:
     # ACCURACY VALIDATION METHODS
     # ========================================
 
-    def validate_search_result_accuracy(self, results: List[Dict], query: str,
-                                       relevant_keywords: List[str],
-                                       irrelevant_keywords: List[str] = None) -> Dict[str, Any]:
+    def validate_search_result_accuracy(
+        self,
+        results: list[dict],
+        query: str,
+        relevant_keywords: list[str],
+        irrelevant_keywords: list[str] = None,
+    ) -> dict[str, Any]:
         """
         Validate search result accuracy with precision, recall, and ranking metrics.
 
@@ -265,13 +268,16 @@ class ComprehensiveAPITests:
         """
         if not results:
             return {
-                'precision': 0.0,
-                'recall': 0.0,
-                'f1_score': 0.0,
-                'ranking_quality': 'no_results',
-                'content_integrity': {'valid': False, 'issues': ['No results returned']},
-                'irrelevance_check': True,
-                'overall_accuracy': 'fail'
+                "precision": 0.0,
+                "recall": 0.0,
+                "f1_score": 0.0,
+                "ranking_quality": "no_results",
+                "content_integrity": {
+                    "valid": False,
+                    "issues": ["No results returned"],
+                },
+                "irrelevance_check": True,
+                "overall_accuracy": "fail",
             }
 
         # Calculate precision: fraction of results that contain relevant keywords
@@ -280,8 +286,8 @@ class ComprehensiveAPITests:
         content_issues = []
 
         for i, result in enumerate(results):
-            chunk = result.get('chunk', {})
-            content = chunk.get('content', '').lower()
+            chunk = result.get("chunk", {})
+            content = chunk.get("content", "").lower()
 
             # Check content integrity
             if not content:
@@ -291,72 +297,92 @@ class ComprehensiveAPITests:
             if len(content.strip()) < 10:
                 content_issues.append(f"Result {i}: Content too short")
 
-            if content.startswith('...') or content.endswith('...'):
+            if content.startswith("...") or content.endswith("..."):
                 content_issues.append(f"Result {i}: Content appears truncated")
 
             # Check relevance
-            has_relevant = any(keyword.lower() in content for keyword in relevant_keywords)
+            has_relevant = any(
+                keyword.lower() in content for keyword in relevant_keywords
+            )
             if has_relevant:
                 relevant_count += 1
 
             # Check irrelevance
             if irrelevant_keywords:
-                has_irrelevant = any(keyword.lower() in content for keyword in irrelevant_keywords)
+                has_irrelevant = any(
+                    keyword.lower() in content for keyword in irrelevant_keywords
+                )
                 if has_irrelevant:
                     irrelevant_found.append(f"Result {i}: Contains irrelevant keyword")
 
         precision = relevant_count / len(results) if results else 0.0
 
         # Calculate recall (simplified: assume we expect at least some relevant results)
-        expected_relevant = max(1, len(results) // 2)  # Expect at least half to be relevant
+        expected_relevant = max(
+            1, len(results) // 2
+        )  # Expect at least half to be relevant
         recall = min(relevant_count / expected_relevant, 1.0)
 
         # F1 Score
-        f1_score = 2 * (precision * recall) / (precision + recall) if (precision + recall) > 0 else 0.0
+        f1_score = (
+            2 * (precision * recall) / (precision + recall)
+            if (precision + recall) > 0
+            else 0.0
+        )
 
         # Ranking quality (check if relevant results appear early)
-        ranking_quality = 'good'
+        ranking_quality = "good"
         relevant_positions = []
         for i, result in enumerate(results):
-            content = result.get('chunk', {}).get('content', '').lower()
+            content = result.get("chunk", {}).get("content", "").lower()
             if any(keyword.lower() in content for keyword in relevant_keywords):
                 relevant_positions.append(i)
 
         if relevant_positions and len(relevant_positions) > 1:
             # Check if relevant results are clustered at the top
             avg_relevant_pos = sum(relevant_positions) / len(relevant_positions)
-            if avg_relevant_pos > len(results) * 0.6:  # Relevant results should be in top 60%
-                ranking_quality = 'poor'
+            if (
+                avg_relevant_pos > len(results) * 0.6
+            ):  # Relevant results should be in top 60%
+                ranking_quality = "poor"
 
         # Overall assessment
         content_integrity_valid = len(content_issues) == 0
         irrelevance_valid = len(irrelevant_found) == 0
 
-        if precision >= 0.7 and recall >= 0.6 and content_integrity_valid and irrelevance_valid:
-            overall_accuracy = 'excellent' if precision >= 0.9 else 'good'
+        if (
+            precision >= 0.7
+            and recall >= 0.6
+            and content_integrity_valid
+            and irrelevance_valid
+        ):
+            overall_accuracy = "excellent" if precision >= 0.9 else "good"
         elif precision >= 0.5 and recall >= 0.4:
-            overall_accuracy = 'acceptable'
+            overall_accuracy = "acceptable"
         else:
-            overall_accuracy = 'fail'
+            overall_accuracy = "fail"
 
         return {
-            'precision': round(precision, 3),
-            'recall': round(recall, 3),
-            'f1_score': round(f1_score, 3),
-            'ranking_quality': ranking_quality,
-            'content_integrity': {
-                'valid': content_integrity_valid,
-                'issue_count': len(content_issues),
-                'issues': content_issues[:5]  # Limit issue reporting
+            "precision": round(precision, 3),
+            "recall": round(recall, 3),
+            "f1_score": round(f1_score, 3),
+            "ranking_quality": ranking_quality,
+            "content_integrity": {
+                "valid": content_integrity_valid,
+                "issue_count": len(content_issues),
+                "issues": content_issues[:5],  # Limit issue reporting
             },
-            'irrelevance_check': irrelevance_valid,
-            'irrelevant_found': irrelevant_found[:3],  # Limit reporting
-            'overall_accuracy': overall_accuracy
+            "irrelevance_check": irrelevance_valid,
+            "irrelevant_found": irrelevant_found[:3],  # Limit reporting
+            "overall_accuracy": overall_accuracy,
         }
 
-    def validate_agent_response_accuracy(self, response_data: Dict,
-                                       expected_capabilities: List[str] = None,
-                                       check_execution_success: bool = True) -> Dict[str, Any]:
+    def validate_agent_response_accuracy(
+        self,
+        response_data: dict,
+        expected_capabilities: list[str] = None,
+        check_execution_success: bool = True,
+    ) -> dict[str, Any]:
         """
         Validate agent response accuracy and completeness.
 
@@ -373,17 +399,17 @@ class ComprehensiveAPITests:
 
         # Check basic response structure
         if not isinstance(response_data, dict):
-            return {'valid': False, 'issues': ['Response is not a dictionary']}
+            return {"valid": False, "issues": ["Response is not a dictionary"]}
 
         # Check for required fields
-        required_fields = ['id', 'name']
+        required_fields = ["id", "name"]
         for field in required_fields:
             if field not in response_data:
                 issues.append(f"Missing required field: {field}")
 
         # Check capabilities if specified
         if expected_capabilities:
-            actual_capabilities = response_data.get('capabilities', [])
+            actual_capabilities = response_data.get("capabilities", [])
             for capability in expected_capabilities:
                 if capability in actual_capabilities:
                     capabilities_found.append(capability)
@@ -396,10 +422,14 @@ class ComprehensiveAPITests:
             pass
 
         return {
-            'valid': len(issues) == 0,
-            'issues': issues,
-            'capabilities_found': capabilities_found,
-            'capabilities_coverage': len(capabilities_found) / len(expected_capabilities) if expected_capabilities else 1.0
+            "valid": len(issues) == 0,
+            "issues": issues,
+            "capabilities_found": capabilities_found,
+            "capabilities_coverage": (
+                len(capabilities_found) / len(expected_capabilities)
+                if expected_capabilities
+                else 1.0
+            ),
         }
 
     # ========================================
@@ -493,37 +523,65 @@ class ComprehensiveAPITests:
         accuracy_metrics = self.validate_search_result_accuracy(
             results=results,
             query="report",  # The search query
-            relevant_keywords=["finance", "quarterly", "report", "q1", "2023"],  # Should find finance content
-            irrelevant_keywords=["ai", "roadmap", "release"]  # Should NOT find AI content
+            relevant_keywords=[
+                "finance",
+                "quarterly",
+                "report",
+                "q1",
+                "2023",
+            ],  # Should find finance content
+            irrelevant_keywords=[
+                "ai",
+                "roadmap",
+                "release",
+            ],  # Should NOT find AI content
         )
 
-        print(f"📊 Search Accuracy Metrics:")
+        print("📊 Search Accuracy Metrics:")
         print(f"   Precision: {accuracy_metrics['precision']:.3f}")
         print(f"   Recall: {accuracy_metrics['recall']:.3f}")
         print(f"   F1 Score: {accuracy_metrics['f1_score']:.3f}")
         print(f"   Ranking Quality: {accuracy_metrics['ranking_quality']}")
-        print(f"   Content Integrity: {'✅ Valid' if accuracy_metrics['content_integrity']['valid'] else '❌ Issues'}")
-        print(f"   Irrelevance Check: {'✅ Valid' if accuracy_metrics['irrelevance_check'] else '❌ Issues'}")
+        print(
+            f"   Content Integrity: {'✅ Valid' if accuracy_metrics['content_integrity']['valid'] else '❌ Issues'}"
+        )
+        print(
+            f"   Irrelevance Check: {'✅ Valid' if accuracy_metrics['irrelevance_check'] else '❌ Issues'}"
+        )
         print(f"   Overall Accuracy: {accuracy_metrics['overall_accuracy'].upper()}")
 
         # STRICT ACCURACY REQUIREMENTS
-        assert accuracy_metrics['precision'] >= 0.8, f"Search precision too low: {accuracy_metrics['precision']:.3f}"
-        assert accuracy_metrics['content_integrity']['valid'], f"Content integrity issues: {accuracy_metrics['content_integrity']['issues']}"
-        assert accuracy_metrics['irrelevance_check'], f"Irrelevant content found: {accuracy_metrics['irrelevant_found']}"
+        assert (
+            accuracy_metrics["precision"] >= 0.8
+        ), f"Search precision too low: {accuracy_metrics['precision']:.3f}"
+        assert accuracy_metrics[
+            "content_integrity"
+        ][
+            "valid"
+        ], f"Content integrity issues: {accuracy_metrics['content_integrity']['issues']}"
+        assert accuracy_metrics[
+            "irrelevance_check"
+        ], f"Irrelevant content found: {accuracy_metrics['irrelevant_found']}"
 
         # Verify filters_sql worked correctly (should find finance doc)
         found_finance = False
         for r in results:
             chunk = r.get("chunk") or {}
-            src = chunk.get("source_file") or chunk.get("metadata", {}).get("source_file", "")
+            src = chunk.get("source_file") or chunk.get("metadata", {}).get(
+                "source_file", ""
+            )
             if src.endswith("doc2.txt"):
                 found_finance = True
                 break
-        assert found_finance, "Expected finance doc (doc2.txt) in results when using filters_sql"
+        assert (
+            found_finance
+        ), "Expected finance doc (doc2.txt) in results when using filters_sql"
 
         # SUCCESS CRITERIA: Must pass all accuracy thresholds
-        assert accuracy_metrics['overall_accuracy'] in ['good', 'excellent'], \
-               f"Search accuracy failed: {accuracy_metrics['overall_accuracy']}"
+        assert accuracy_metrics["overall_accuracy"] in [
+            "good",
+            "excellent",
+        ], f"Search accuracy failed: {accuracy_metrics['overall_accuracy']}"
 
         return True
 

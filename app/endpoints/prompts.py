@@ -10,16 +10,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Path
 
-# Import existing prompt system functions
-from framework.prompts.api import (
-    build_prompt_preview,
-    get_agent_defaults,
-    get_block_details,
-    list_prompt_blocks,
-    validate_prompt_configuration,
-)
-
-from .shared import (
+from app.endpoints.shared import (
     PromptBlocksResponse,
     PromptConfigurationRequest,
     PromptConfigurationResponse,
@@ -27,6 +18,15 @@ from .shared import (
     SystemPromptPreviewResponse,
     get_agent_by_id,
     logger,
+)
+
+# Import existing prompt system functions
+from framework.prompts.api import (
+    build_prompt_preview,
+    get_agent_defaults,
+    get_block_details,
+    list_prompt_blocks,
+    validate_prompt_configuration,
 )
 
 # Create router
@@ -151,7 +151,7 @@ async def get_prompt_blocks(agent_id: str = Path(..., description="The agent ID"
 
 @router.get("/{agent_id}/prompts/config", response_model=PromptConfigurationResponse)
 async def get_prompt_configuration(
-    agent_id: str = Path(..., description="The agent ID")
+    agent_id: str = Path(..., description="The agent ID"),
 ):
     """Get current prompt configuration for an agent."""
     try:
@@ -183,7 +183,7 @@ async def update_prompt_configuration(
 
 @router.delete("/{agent_id}/prompts/config", response_model=PromptConfigurationResponse)
 async def reset_prompt_configuration(
-    agent_id: str = Path(..., description="The agent ID")
+    agent_id: str = Path(..., description="The agent ID"),
 ):
     """Reset agent prompt configuration to defaults."""
     try:

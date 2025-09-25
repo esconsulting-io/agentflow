@@ -20,9 +20,8 @@ Test Coverage:
 import json
 import os
 import re
-import time
 from pathlib import Path
-from typing import Dict, Any, List
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -34,8 +33,12 @@ from agentflow.tools.data.python_analysis import python_analysis, python_stats
 from agentflow.tools.data.python_runner import python_runner
 
 
-def validate_python_execution_accuracy(result: Dict, expected_outputs: List[str],
-                                     expected_files: List[str], execution_context: str) -> Dict[str, Any]:
+def validate_python_execution_accuracy(
+    result: dict,
+    expected_outputs: list[str],
+    expected_files: list[str],
+    execution_context: str,
+) -> dict[str, Any]:
     """
     Validate Python code execution accuracy and completeness.
 
@@ -57,11 +60,11 @@ def validate_python_execution_accuracy(result: Dict, expected_outputs: List[str]
     if result.get("status") != "success":
         issues.append(f"Execution failed with status: {result.get('status')}")
         return {
-            'overall_quality': 'fail',
-            'issues': issues,
-            'output_accuracy': 0.0,
-            'file_creation_accuracy': 0.0,
-            'execution_integrity': 0.0
+            "overall_quality": "fail",
+            "issues": issues,
+            "output_accuracy": 0.0,
+            "file_creation_accuracy": 0.0,
+            "execution_integrity": 0.0,
         }
 
     if result.get("return_code") != 0:
@@ -78,15 +81,22 @@ def validate_python_execution_accuracy(result: Dict, expected_outputs: List[str]
     else:
         # Check for expected output elements
         outputs_found = sum(1 for expected in expected_outputs if expected in stdout)
-        output_accuracy = outputs_found / len(expected_outputs) if expected_outputs else 1.0
+        output_accuracy = (
+            outputs_found / len(expected_outputs) if expected_outputs else 1.0
+        )
 
         if output_accuracy < 0.8:
-            issues.append(f"Only {outputs_found}/{len(expected_outputs)} expected outputs found")
+            issues.append(
+                f"Only {outputs_found}/{len(expected_outputs)} expected outputs found"
+            )
 
         # Check for calculation accuracy in mathematical contexts
-        if "calculation" in execution_context.lower() or "math" in execution_context.lower():
+        if (
+            "calculation" in execution_context.lower()
+            or "math" in execution_context.lower()
+        ):
             # Look for numerical results and validate basic math
-            numbers = re.findall(r'\d+\.?\d*', stdout)
+            numbers = re.findall(r"\d+\.?\d*", stdout)
             if len(numbers) >= 2:
                 try:
                     num1, num2 = float(numbers[0]), float(numbers[1])
@@ -102,12 +112,17 @@ def validate_python_execution_accuracy(result: Dict, expected_outputs: List[str]
     files_created = artifacts.get("files", [])
 
     if expected_files:
-        files_found = sum(1 for expected_file in expected_files
-                         if any(f.get("path", "").endswith(expected_file) for f in files_created))
+        files_found = sum(
+            1
+            for expected_file in expected_files
+            if any(f.get("path", "").endswith(expected_file) for f in files_created)
+        )
         file_creation_accuracy = files_found / len(expected_files)
 
         if file_creation_accuracy < 1.0:
-            issues.append(f"Only {files_found}/{len(expected_files)} expected files created")
+            issues.append(
+                f"Only {files_found}/{len(expected_files)} expected files created"
+            )
 
         # Validate file content if files were created
         workspace_dir = result.get("workspace_dir")
@@ -141,28 +156,29 @@ def validate_python_execution_accuracy(result: Dict, expected_outputs: List[str]
     overall_score = (output_accuracy + file_creation_accuracy + execution_integrity) / 3
 
     if overall_score >= 0.8 and len(issues) == 0:
-        overall_quality = 'excellent'
+        overall_quality = "excellent"
     elif overall_score >= 0.6 and len(issues) <= 1:
-        overall_quality = 'good'
+        overall_quality = "good"
     elif overall_score >= 0.4:
-        overall_quality = 'acceptable'
+        overall_quality = "acceptable"
     else:
-        overall_quality = 'fail'
+        overall_quality = "fail"
 
     return {
-        'output_accuracy': round(output_accuracy, 3),
-        'file_creation_accuracy': round(file_creation_accuracy, 3),
-        'execution_integrity': round(execution_integrity, 3),
-        'overall_accuracy': round(overall_score, 3),
-        'overall_quality': overall_quality,
-        'issues': issues,
-        'execution_time': execution_time,
-        'return_code': result.get('return_code', -1)
+        "output_accuracy": round(output_accuracy, 3),
+        "file_creation_accuracy": round(file_creation_accuracy, 3),
+        "execution_integrity": round(execution_integrity, 3),
+        "overall_accuracy": round(overall_score, 3),
+        "overall_quality": overall_quality,
+        "issues": issues,
+        "execution_time": execution_time,
+        "return_code": result.get("return_code", -1),
     }
 
 
-def validate_data_analysis_accuracy(result: Dict, expected_analysis_type: str,
-                                  input_data_characteristics: Dict) -> Dict[str, Any]:
+def validate_data_analysis_accuracy(
+    result: dict, expected_analysis_type: str, input_data_characteristics: dict
+) -> dict[str, Any]:
     """
     Validate data analysis execution accuracy.
 
@@ -182,11 +198,11 @@ def validate_data_analysis_accuracy(result: Dict, expected_analysis_type: str,
     # Check if analysis succeeded
     if not result or result.get("status") != "success":
         return {
-            'overall_quality': 'fail',
-            'issues': ['Analysis failed or returned no results'],
-            'analysis_completeness': 0.0,
-            'result_accuracy': 0.0,
-            'data_integrity': 0.0
+            "overall_quality": "fail",
+            "issues": ["Analysis failed or returned no results"],
+            "analysis_completeness": 0.0,
+            "result_accuracy": 0.0,
+            "data_integrity": 0.0,
         }
 
     # Get analysis results
@@ -194,11 +210,11 @@ def validate_data_analysis_accuracy(result: Dict, expected_analysis_type: str,
     if not analysis_result:
         issues.append("No analysis results found")
         return {
-            'overall_quality': 'fail',
-            'issues': issues,
-            'analysis_completeness': 0.0,
-            'result_accuracy': 0.0,
-            'data_integrity': 0.0
+            "overall_quality": "fail",
+            "issues": issues,
+            "analysis_completeness": 0.0,
+            "result_accuracy": 0.0,
+            "data_integrity": 0.0,
         }
 
     # Validate based on analysis type
@@ -208,7 +224,9 @@ def validate_data_analysis_accuracy(result: Dict, expected_analysis_type: str,
         analysis_completeness = stats_found / len(expected_stats)
 
         # Validate statistical accuracy
-        if "mean" in analysis_result and input_data_characteristics.get("expected_mean"):
+        if "mean" in analysis_result and input_data_characteristics.get(
+            "expected_mean"
+        ):
             actual_mean = analysis_result["mean"]
             expected_mean = input_data_characteristics["expected_mean"]
             if abs(actual_mean - expected_mean) < 0.01:  # Very close match
@@ -273,22 +291,22 @@ def validate_data_analysis_accuracy(result: Dict, expected_analysis_type: str,
     overall_score = (analysis_completeness + result_accuracy + data_integrity) / 3
 
     if overall_score >= 0.8 and len(issues) == 0:
-        overall_quality = 'excellent'
+        overall_quality = "excellent"
     elif overall_score >= 0.6 and len(issues) <= 1:
-        overall_quality = 'good'
+        overall_quality = "good"
     elif overall_score >= 0.4:
-        overall_quality = 'acceptable'
+        overall_quality = "acceptable"
     else:
-        overall_quality = 'fail'
+        overall_quality = "fail"
 
     return {
-        'analysis_completeness': round(analysis_completeness, 3),
-        'result_accuracy': round(result_accuracy, 3),
-        'data_integrity': round(data_integrity, 3),
-        'overall_accuracy': round(overall_score, 3),
-        'overall_quality': overall_quality,
-        'issues': issues,
-        'analysis_type': expected_analysis_type
+        "analysis_completeness": round(analysis_completeness, 3),
+        "result_accuracy": round(result_accuracy, 3),
+        "data_integrity": round(data_integrity, 3),
+        "overall_accuracy": round(overall_score, 3),
+        "overall_quality": overall_quality,
+        "issues": issues,
+        "analysis_type": expected_analysis_type,
     }
 
 
@@ -340,26 +358,38 @@ with open("test_output.txt", "w") as f:
             result=result,
             expected_outputs=["Python version:", "Calculation result: 4"],
             expected_files=["test_output.txt"],
-            execution_context="Basic Python execution with calculation and file I/O"
+            execution_context="Basic Python execution with calculation and file I/O",
         )
 
-        print(f"📊 Python Execution Accuracy:")
+        print("📊 Python Execution Accuracy:")
         print(f"   Output Accuracy: {execution_accuracy['output_accuracy']:.3f}")
-        print(f"   File Creation Accuracy: {execution_accuracy['file_creation_accuracy']:.3f}")
-        print(f"   Execution Integrity: {execution_accuracy['execution_integrity']:.3f}")
+        print(
+            f"   File Creation Accuracy: {execution_accuracy['file_creation_accuracy']:.3f}"
+        )
+        print(
+            f"   Execution Integrity: {execution_accuracy['execution_integrity']:.3f}"
+        )
         print(f"   Overall Quality: {execution_accuracy['overall_quality'].upper()}")
 
-        if execution_accuracy['issues']:
+        if execution_accuracy["issues"]:
             print(f"   Issues: {', '.join(execution_accuracy['issues'])}")
 
         # STRICT ACCURACY REQUIREMENTS
-        assert execution_accuracy['output_accuracy'] >= 0.9, f"Python execution output accuracy too low: {execution_accuracy['output_accuracy']:.3f}"
-        assert execution_accuracy['file_creation_accuracy'] >= 0.9, f"File creation accuracy too low: {execution_accuracy['file_creation_accuracy']:.3f}"
-        assert execution_accuracy['execution_integrity'] >= 0.8, f"Execution integrity too low: {execution_accuracy['execution_integrity']:.3f}"
+        assert (
+            execution_accuracy["output_accuracy"] >= 0.9
+        ), f"Python execution output accuracy too low: {execution_accuracy['output_accuracy']:.3f}"
+        assert (
+            execution_accuracy["file_creation_accuracy"] >= 0.9
+        ), f"File creation accuracy too low: {execution_accuracy['file_creation_accuracy']:.3f}"
+        assert (
+            execution_accuracy["execution_integrity"] >= 0.8
+        ), f"Execution integrity too low: {execution_accuracy['execution_integrity']:.3f}"
 
         # SUCCESS CRITERIA: Must pass all accuracy thresholds
-        assert execution_accuracy['overall_quality'] in ['good', 'excellent'], \
-               f"Python execution accuracy failed: {execution_accuracy['overall_quality']}"
+        assert execution_accuracy["overall_quality"] in [
+            "good",
+            "excellent",
+        ], f"Python execution accuracy failed: {execution_accuracy['overall_quality']}"
 
     def test_python_with_dependencies(self, tmp_path):
         """Test Python execution with common data science libraries."""
@@ -644,28 +674,38 @@ print(f"Analyzed {len(df)} records")
             input_data_characteristics={
                 "row_count": 100,
                 "column_count": 6,
-                "expected_mean": original_df["price"].mean(),  # Use actual data mean for validation
+                "expected_mean": original_df[
+                    "price"
+                ].mean(),  # Use actual data mean for validation
                 "has_categories": True,
-                "expected_category_count": 3
-            }
+                "expected_category_count": 3,
+            },
         )
 
-        print(f"📊 Data Analysis Accuracy:")
-        print(f"   Analysis Completeness: {analysis_accuracy['analysis_completeness']:.3f}")
+        print("📊 Data Analysis Accuracy:")
+        print(
+            f"   Analysis Completeness: {analysis_accuracy['analysis_completeness']:.3f}"
+        )
         print(f"   Result Accuracy: {analysis_accuracy['result_accuracy']:.3f}")
         print(f"   Data Integrity: {analysis_accuracy['data_integrity']:.3f}")
         print(f"   Overall Quality: {analysis_accuracy['overall_quality'].upper()}")
 
-        if analysis_accuracy['issues']:
+        if analysis_accuracy["issues"]:
             print(f"   Issues: {', '.join(analysis_accuracy['issues'])}")
 
         # STRICT ACCURACY REQUIREMENTS
-        assert analysis_accuracy['analysis_completeness'] >= 0.8, f"Analysis completeness too low: {analysis_accuracy['analysis_completeness']:.3f}"
-        assert analysis_accuracy['data_integrity'] >= 0.9, f"Data integrity too low: {analysis_accuracy['data_integrity']:.3f}"
+        assert (
+            analysis_accuracy["analysis_completeness"] >= 0.8
+        ), f"Analysis completeness too low: {analysis_accuracy['analysis_completeness']:.3f}"
+        assert (
+            analysis_accuracy["data_integrity"] >= 0.9
+        ), f"Data integrity too low: {analysis_accuracy['data_integrity']:.3f}"
 
         # SUCCESS CRITERIA: Must pass all accuracy thresholds
-        assert analysis_accuracy['overall_quality'] in ['good', 'excellent'], \
-               f"Data analysis accuracy failed: {analysis_accuracy['overall_quality']}"
+        assert analysis_accuracy["overall_quality"] in [
+            "good",
+            "excellent",
+        ], f"Data analysis accuracy failed: {analysis_accuracy['overall_quality']}"
 
     def test_complex_pandas_operations(self, sample_table_data):
         """Test complex pandas operations with real data processing."""
@@ -928,11 +968,11 @@ df["age_group"] = pd.cut(df["age"], bins=[0, 30, 50, 70, 100], labels=["Young", 
 # Regional analysis
 regional_stats = df.groupby("region").agg({
     "income": "mean",
-    "spending": "mean", 
+    "spending": "mean",
     "spending_per_income": "mean"
 }).round(2)
 
-# Age group analysis  
+# Age group analysis
 age_analysis = df.groupby("age_group").size().to_dict()
 
 result = {

@@ -22,7 +22,6 @@ from framework.models.executable import Event
 
 # Import centralized SSE utilities
 from framework.utils.sse import safe_json_serialize
-from framework.utils.kwargs_utils import build_capability_overrides, build_execution_kwargs, extract_client_ids
 
 # Removed sys.path manipulation; rely on package-relative imports
 
@@ -56,7 +55,7 @@ class ToolInfo(BaseModel):
 
 class BaseAgentRequest(BaseModel):
     """Clean request model with file attachment support."""
-    
+
     model_config = {"protected_namespaces": ()}
 
     message: str
@@ -185,7 +184,7 @@ class ToolRegistrationRequest(BaseModel):
 
 class ToolGenerationRequest(BaseModel):
     """Request model to generate tool function code via LLM."""
-    
+
     model_config = {"protected_namespaces": ()}
 
     specification: str

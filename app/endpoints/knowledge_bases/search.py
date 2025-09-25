@@ -1,12 +1,11 @@
 from typing import Any, Literal
 
 from fastapi import HTTPException, Path  # type: ignore
-from fastapi.responses import Response  # type: ignore
 from pydantic import BaseModel, Field, field_validator
 
+from app.endpoints.knowledge_bases import logger, router
 from framework.knowledge.knowledge_base import KnowledgeBase
 
-from . import logger, router
 
 class SearchRequestModel(BaseModel):
     """Request model for knowledge base search with validation and documentation."""
@@ -240,7 +239,9 @@ async def search_knowledge_base(
             )
 
         except Exception as e:
-            logger.error(f"Search failed for KB '{kb.name}' with error: {e}", exc_info=True)
+            logger.error(
+                f"Search failed for KB '{kb.name}' with error: {e}", exc_info=True
+            )
             raise
 
         # Log successful search

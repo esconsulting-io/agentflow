@@ -1,9 +1,10 @@
 from typing import Any
 
+from framework.llm.llm_service import LLMService
+
 # LLMService imported lazily to avoid circular imports
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.system_prompts import DEFAULT_QUERY_REWRITE_PROMPT
-from framework.llm.llm_service import LLMService
 
 from ..base import BaseQueryRewriter
 
@@ -44,7 +45,7 @@ class LLMQueryRewriter(BaseQueryRewriter):
         try:
             # Use default model from settings
             from config.settings import DEFAULT_AGENT_LLM_MODEL
-            
+
             completion = await self.llm_service.create_chat_completion(
                 messages=[{"role": "user", "content": prompt}],
                 model=DEFAULT_AGENT_LLM_MODEL,

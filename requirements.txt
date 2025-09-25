@@ -50,6 +50,11 @@ rich>=13.0.0  # Rich text and beautiful formatting for terminal output
 docstring_parser>=0.15  # Robust docstring parsing
 typing_extensions>=4.0.0  # Backport typing features for Python < 3.10
 
+# Development and linting tools
+ruff>=0.6.0  # Fast Python linter (replaces flake8, isort, etc.)
+black>=24.0.0  # Code formatter
+pre-commit>=3.0.0  # Pre-commit hooks framework
+
 # Enhanced PDF Processing with Aryn Integration (Optional - conflicts with Snowflake pyarrow requirements)
 # NOTE: To enable enhanced PDF processing, install these optional dependencies:
 # pip install 'sycamore-ai>=0.1.33' 'ray>=2.8.0' 'pyarrow>=20.0.0'

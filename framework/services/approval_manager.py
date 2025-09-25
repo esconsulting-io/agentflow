@@ -9,8 +9,8 @@ import asyncio
 import time
 from typing import Any
 
-from ..logging.enhanced_logger import get_logger
-from ..models.approval_models import (
+from framework.logging.enhanced_logger import get_logger
+from framework.models.approval_models import (
     ApprovalConfig,
     ApprovalDeniedError,
     ApprovalNotFoundError,
@@ -21,7 +21,7 @@ from ..models.approval_models import (
     ApprovalStatus,
     ApprovalTimeoutError,
 )
-from .bypass_manager import get_bypass_manager
+from framework.services.bypass_manager import get_bypass_manager
 
 logger = get_logger()
 

@@ -1,8 +1,7 @@
 from fastapi import HTTPException, Path  # type: ignore
 
+from app.endpoints.knowledge_bases import logger, router
 from framework.knowledge.knowledge_base import KnowledgeBase
-
-from . import logger, router
 
 
 @router.get("")

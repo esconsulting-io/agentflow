@@ -12,15 +12,7 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Path
 from pydantic import BaseModel
 
-from framework.agents.sub_agent import SubAgent
-from framework.models.agent_models import (
-    AgentInfo,
-    SubAgentInfo,
-    SubAgentInfoResponse,
-)
-from framework.models.approval_models import ApprovalConfig
-
-from .shared import (
+from app.endpoints.shared import (
     AgentConfigResponse,
     AgentConfigUpdate,  # Added for config updates
     SubAgentConfigResponse,
@@ -37,6 +29,13 @@ from .shared import (
     get_agent_registry,
     logger,
 )
+from framework.agents.sub_agent import SubAgent
+from framework.models.agent_models import (
+    AgentInfo,
+    SubAgentInfo,
+    SubAgentInfoResponse,
+)
+from framework.models.approval_models import ApprovalConfig
 
 # Create router
 router = APIRouter(prefix="/agent", tags=["agent-management"])
@@ -1670,8 +1669,6 @@ async def export_subagent_as_mcp(
                     "PG_USER=postgres",
                     "PG_PASSWORD=postgres",
                     "PG_DATABASE=agent_kb",
-                    "# Alternatively provide a full DSN:",
-                    "# PG_DSN=postgresql://postgres:postgres@localhost:5432/agent_kb",
                 ]
             # Service-specific keys
             if any(

@@ -10,8 +10,8 @@ import sys
 from dataclasses import dataclass
 from typing import Any
 
-from ..logging.enhanced_logger import get_logger
-from ..models.approval_models import (
+from framework.logging.enhanced_logger import get_logger
+from framework.models.approval_models import (
     ApprovalRequest,
     BypassContext,
     EnvironmentType,

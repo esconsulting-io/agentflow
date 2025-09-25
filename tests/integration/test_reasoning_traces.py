@@ -7,7 +7,7 @@ Tests the new reasoning trace extraction and response fields added to /llm/chat 
 import json
 import re
 import time
-from typing import Dict, Any
+from typing import Any
 
 import pytest
 import requests
@@ -19,8 +19,9 @@ BASE_URL = "http://localhost:8000"
 pytestmark = pytest.mark.integration
 
 
-def validate_reasoning_trace_accuracy(response_data: Dict, expected_answer_elements: list,
-                                    question_topic: str) -> Dict[str, Any]:
+def validate_reasoning_trace_accuracy(
+    response_data: dict, expected_answer_elements: list, question_topic: str
+) -> dict[str, Any]:
     """
     Validate the accuracy and quality of reasoning traces.
 
@@ -46,11 +47,11 @@ def validate_reasoning_trace_accuracy(response_data: Dict, expected_answer_eleme
     # Basic validation - should have reasoning for reasoning-enabled requests
     if not has_reasoning and not reasoning_content:
         return {
-            'overall_quality': 'fail',
-            'issues': ['No reasoning content found in response'],
-            'reasoning_quality': 0.0,
-            'content_relevance': 0.0,
-            'logical_coherence': 0.0
+            "overall_quality": "fail",
+            "issues": ["No reasoning content found in response"],
+            "reasoning_quality": 0.0,
+            "content_relevance": 0.0,
+            "logical_coherence": 0.0,
         }
 
     # Validate reasoning content quality
@@ -61,21 +62,44 @@ def validate_reasoning_trace_accuracy(response_data: Dict, expected_answer_eleme
 
         # Topic-specific relevance checks
         if question_topic == "physics":
-            physics_terms = ["light", "wavelength", "scatter", "atmosphere", "blue", "rayleigh"]
-            relevant_terms.update(term for term in physics_terms if term in content_lower)
+            physics_terms = [
+                "light",
+                "wavelength",
+                "scatter",
+                "atmosphere",
+                "blue",
+                "rayleigh",
+            ]
+            relevant_terms.update(
+                term for term in physics_terms if term in content_lower
+            )
         elif question_topic == "math":
             math_terms = ["add", "plus", "sum", "equals", "total", "calculate"]
             relevant_terms.update(term for term in math_terms if term in content_lower)
 
-        content_relevance = min(1.0, len(relevant_terms) / 3)  # At least 3 relevant terms
+        content_relevance = min(
+            1.0, len(relevant_terms) / 3
+        )  # At least 3 relevant terms
 
         # Check logical coherence (should have logical flow)
         logical_indicators = [
-            "because", "therefore", "so", "thus", "due to", "as a result",
-            "first", "then", "next", "finally", "step", "process"
+            "because",
+            "therefore",
+            "so",
+            "thus",
+            "due to",
+            "as a result",
+            "first",
+            "then",
+            "next",
+            "finally",
+            "step",
+            "process",
         ]
 
-        logical_count = sum(1 for indicator in logical_indicators if indicator in content_lower)
+        logical_count = sum(
+            1 for indicator in logical_indicators if indicator in content_lower
+        )
         logical_coherence = min(1.0, logical_count / 4)  # At least 4 logical indicators
 
         # Check reasoning quality (length, structure, completeness)
@@ -89,7 +113,7 @@ def validate_reasoning_trace_accuracy(response_data: Dict, expected_answer_eleme
             reasoning_quality = 0.9
 
         # Check for structured reasoning (sentences, explanations)
-        sentences = re.split(r'[.!?]+', reasoning_content.strip())
+        sentences = re.split(r"[.!?]+", reasoning_content.strip())
         sentences = [s.strip() for s in sentences if s.strip()]
 
         if len(sentences) < 2:
@@ -98,8 +122,11 @@ def validate_reasoning_trace_accuracy(response_data: Dict, expected_answer_eleme
 
         # Validate answer elements are present in final response
         final_content = response_data.get("content", "").lower()
-        elements_found = sum(1 for element in expected_answer_elements
-                           if element.lower() in final_content)
+        elements_found = sum(
+            1
+            for element in expected_answer_elements
+            if element.lower() in final_content
+        )
 
         if elements_found == 0:
             issues.append("Expected answer elements not found in final response")
@@ -109,27 +136,27 @@ def validate_reasoning_trace_accuracy(response_data: Dict, expected_answer_eleme
     overall_score = (reasoning_quality + content_relevance + logical_coherence) / 3
 
     if overall_score >= 0.8 and len(issues) == 0:
-        overall_quality = 'excellent'
+        overall_quality = "excellent"
     elif overall_score >= 0.6 and len(issues) <= 1:
-        overall_quality = 'good'
+        overall_quality = "good"
     elif overall_score >= 0.4:
-        overall_quality = 'acceptable'
+        overall_quality = "acceptable"
     else:
-        overall_quality = 'fail'
+        overall_quality = "fail"
 
     return {
-        'reasoning_quality': round(reasoning_quality, 3),
-        'content_relevance': round(content_relevance, 3),
-        'logical_coherence': round(logical_coherence, 3),
-        'overall_accuracy': round(overall_score, 3),
-        'overall_quality': overall_quality,
-        'issues': issues,
-        'reasoning_word_count': word_count if 'word_count' in locals() else 0,
-        'reasoning_sentences': len(sentences) if 'sentences' in locals() else 0
+        "reasoning_quality": round(reasoning_quality, 3),
+        "content_relevance": round(content_relevance, 3),
+        "logical_coherence": round(logical_coherence, 3),
+        "overall_accuracy": round(overall_score, 3),
+        "overall_quality": overall_quality,
+        "issues": issues,
+        "reasoning_word_count": word_count if "word_count" in locals() else 0,
+        "reasoning_sentences": len(sentences) if "sentences" in locals() else 0,
     }
 
 
-def validate_reasoning_trace_structure(response_data: Dict) -> Dict[str, Any]:
+def validate_reasoning_trace_structure(response_data: dict) -> dict[str, Any]:
     """
     Validate the structural integrity of reasoning trace metadata.
 
@@ -168,7 +195,9 @@ def validate_reasoning_trace_structure(response_data: Dict) -> Dict[str, Any]:
                 structure_score -= 0.1
 
         if "content" in reasoning:
-            if reasoning["content"] is not None and not isinstance(reasoning["content"], str):
+            if reasoning["content"] is not None and not isinstance(
+                reasoning["content"], str
+            ):
                 issues.append("reasoning.content should be string or null")
                 structure_score -= 0.1
     else:
@@ -177,20 +206,26 @@ def validate_reasoning_trace_structure(response_data: Dict) -> Dict[str, Any]:
 
     # Final assessment
     if structure_score >= 0.9 and len(issues) == 0:
-        overall_quality = 'excellent'
+        overall_quality = "excellent"
     elif structure_score >= 0.7 and len(issues) <= 1:
-        overall_quality = 'good'
+        overall_quality = "good"
     elif structure_score >= 0.5:
-        overall_quality = 'acceptable'
+        overall_quality = "acceptable"
     else:
-        overall_quality = 'fail'
+        overall_quality = "fail"
 
     return {
-        'structure_score': round(structure_score, 3),
-        'overall_quality': overall_quality,
-        'issues': issues,
-        'fields_present': len([f for f in required_fields if f in response_data]),
-        'reasoning_fields_present': len([f for f in ["has_reasoning", "content"] if f in metadata.get("reasoning", {})])
+        "structure_score": round(structure_score, 3),
+        "overall_quality": overall_quality,
+        "issues": issues,
+        "fields_present": len([f for f in required_fields if f in response_data]),
+        "reasoning_fields_present": len(
+            [
+                f
+                for f in ["has_reasoning", "content"]
+                if f in metadata.get("reasoning", {})
+            ]
+        ),
     }
 
 
@@ -297,38 +332,56 @@ class TestReasoningTraces:
         # Validate reasoning trace structure
         structure_accuracy = validate_reasoning_trace_structure(data)
 
-        print(f"📊 Reasoning Trace Structure:")
+        print("📊 Reasoning Trace Structure:")
         print(f"   Structure Score: {structure_accuracy['structure_score']:.3f}")
         print(f"   Fields Present: {structure_accuracy['fields_present']}/3")
-        print(f"   Reasoning Fields: {structure_accuracy['reasoning_fields_present']}/2")
+        print(
+            f"   Reasoning Fields: {structure_accuracy['reasoning_fields_present']}/2"
+        )
         print(f"   Overall Quality: {structure_accuracy['overall_quality'].upper()}")
 
         # Validate reasoning content accuracy
         trace_accuracy = validate_reasoning_trace_accuracy(
             response_data=data,
-            expected_answer_elements=["blue", "light", "sky"],  # Should explain why sky is blue
-            question_topic="physics"
+            expected_answer_elements=[
+                "blue",
+                "light",
+                "sky",
+            ],  # Should explain why sky is blue
+            question_topic="physics",
         )
 
-        print(f"📊 Reasoning Trace Accuracy:")
+        print("📊 Reasoning Trace Accuracy:")
         print(f"   Reasoning Quality: {trace_accuracy['reasoning_quality']:.3f}")
         print(f"   Content Relevance: {trace_accuracy['content_relevance']:.3f}")
         print(f"   Logical Coherence: {trace_accuracy['logical_coherence']:.3f}")
         print(f"   Overall Quality: {trace_accuracy['overall_quality'].upper()}")
 
-        if trace_accuracy.get('reasoning_word_count', 0) > 0:
-            print(f"   Reasoning Length: {trace_accuracy['reasoning_word_count']} words, {trace_accuracy['reasoning_sentences']} sentences")
+        if trace_accuracy.get("reasoning_word_count", 0) > 0:
+            print(
+                f"   Reasoning Length: {trace_accuracy['reasoning_word_count']} words, {trace_accuracy['reasoning_sentences']} sentences"
+            )
 
         # STRICT ACCURACY REQUIREMENTS
-        assert structure_accuracy['structure_score'] >= 0.8, f"Response structure incomplete: {structure_accuracy['structure_score']:.3f}"
-        assert trace_accuracy['content_relevance'] >= 0.4, f"Reasoning not relevant to question: {trace_accuracy['content_relevance']:.3f}"
-        assert trace_accuracy['logical_coherence'] >= 0.3, f"Reasoning lacks logical flow: {trace_accuracy['logical_coherence']:.3f}"
+        assert (
+            structure_accuracy["structure_score"] >= 0.8
+        ), f"Response structure incomplete: {structure_accuracy['structure_score']:.3f}"
+        assert (
+            trace_accuracy["content_relevance"] >= 0.4
+        ), f"Reasoning not relevant to question: {trace_accuracy['content_relevance']:.3f}"
+        assert (
+            trace_accuracy["logical_coherence"] >= 0.3
+        ), f"Reasoning lacks logical flow: {trace_accuracy['logical_coherence']:.3f}"
 
         # SUCCESS CRITERIA: Must pass all accuracy thresholds
-        assert structure_accuracy['overall_quality'] in ['good', 'excellent'], \
-               f"Structure validation failed: {structure_accuracy['overall_quality']}"
-        assert trace_accuracy['overall_quality'] in ['good', 'excellent'], \
-               f"Reasoning accuracy failed: {trace_accuracy['overall_quality']}"
+        assert structure_accuracy["overall_quality"] in [
+            "good",
+            "excellent",
+        ], f"Structure validation failed: {structure_accuracy['overall_quality']}"
+        assert trace_accuracy["overall_quality"] in [
+            "good",
+            "excellent",
+        ], f"Reasoning accuracy failed: {trace_accuracy['overall_quality']}"
 
         print(
             "✅ Non-stream with reasoning: response includes standardized metadata.reasoning structure"

@@ -5,7 +5,6 @@ This implementation leverages the HybridSearchMixin to provide consistent
 search behavior while using FAISS for efficient vector similarity search.
 """
 
-import asyncio
 import os
 import pickle
 
@@ -23,6 +22,7 @@ USE_FAISS_NATIVE = os.getenv("USE_FAISS_NATIVE", "false").lower() == "true"
 if USE_FAISS_NATIVE:
     try:
         import faiss  # type: ignore
+
         _faiss_mode = "native"
     except Exception as e:
         faiss = None  # Fallback handled in code paths
@@ -30,17 +30,15 @@ if USE_FAISS_NATIVE:
 else:
     faiss = None  # Use pure Python fallback implementation
     _faiss_mode = "fallback (OpenMP-safe)"
-    
+
 from typing import Any, Literal
 
 from framework.knowledge.base import BaseVectorDB, Document
 from framework.knowledge.exceptions import (
     IndexingError,
     VectorDBError,
-    log_and_handle_error,
 )
 from framework.knowledge.mixins import HybridSearchMixin
-from framework.knowledge.search_config import distance_to_similarity
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -135,8 +133,8 @@ class FaissVectorDB(BaseVectorDB, HybridSearchMixin):
                     def ntotal(self):
                         """Return number of vectors in index (FAISS compatibility)."""
                         return len(self._vecs)
-                    
-                    @property 
+
+                    @property
                     def d(self):
                         """Return dimension (FAISS compatibility)."""
                         return self._dim
@@ -151,8 +149,7 @@ class FaissVectorDB(BaseVectorDB, HybridSearchMixin):
                         q = query_arr[0]
                         # Use negative dot-product as distance surrogate
                         scores = [
-                            (-float(_np.dot(q, v)), i)
-                            for i, v in self._vecs.items()
+                            (-float(_np.dot(q, v)), i) for i, v in self._vecs.items()
                         ]
                         scores.sort()
                         top = scores[:k]
@@ -254,19 +251,19 @@ class FaissVectorDB(BaseVectorDB, HybridSearchMixin):
         try:
             # Perform FAISS search
             import numpy as np
-            
+
             if not query_embedding or not isinstance(query_embedding, list):
                 return []
-                
+
             if self.index is None:
                 return []
-            
+
             # Create query array and search (FAISS is internally thread-safe)
             query_array = np.array([query_embedding], dtype=np.float32)
             distances, faiss_ids = self.index.search(query_array, top_k)
-            
+
             results = []
-            for faiss_id, distance in zip(faiss_ids[0], distances[0]):
+            for faiss_id, distance in zip(faiss_ids[0], distances[0], strict=False):
                 if faiss_id != -1:
                     # Convert L2 distance to similarity score
                     similarity_score = max(0.0, 1.0 - float(distance))
@@ -286,10 +283,10 @@ class FaissVectorDB(BaseVectorDB, HybridSearchMixin):
                                 },
                             )
                             results.append((doc_with_metadata, similarity_score))
-            
+
             return results
-        
-        except Exception as e:
+
+        except Exception:
             # Return empty results if FAISS fails
             return []
 
@@ -453,8 +450,8 @@ class FaissVectorDB(BaseVectorDB, HybridSearchMixin):
                 def ntotal(self):
                     """Return number of vectors in index (FAISS compatibility)."""
                     return len(self._vecs)
-                
-                @property 
+
+                @property
                 def d(self):
                     """Return dimension (FAISS compatibility)."""
                     return self._dim

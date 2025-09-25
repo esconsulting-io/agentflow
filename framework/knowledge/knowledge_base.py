@@ -48,9 +48,10 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Optional
 
+from framework.services import ServiceRegistry
+
 # LLMService imported lazily to avoid circular imports
 from ..logging.enhanced_logger import get_logger
-from framework.services import ServiceRegistry
 
 # Import knowledge base components
 from .base import BaseKnowledgeSource, BaseVectorDB
@@ -66,7 +67,6 @@ from .processors import ContextualConfig, ContxtProcessor
 
 # Import Query Processors
 from .query_processors import MultiQueryProcessor, QueryPipeline
-from .query_rewriters.llm_rewriter import LLMQueryRewriter
 from .rerankers.sentence_transformer import SentenceTransformerReranker
 from .search_models import SearchRequest, SearchType
 from .search_orchestrator import SearchOrchestrator
@@ -114,8 +114,8 @@ class KnowledgeBase:
         chunk_size: int = 500,
         chunk_overlap: int = 50,
         chunking_strategy: str | None = None,
-        search_type: str = "hybrid",  
-        top_k: int = 10, 
+        search_type: str = "hybrid",
+        top_k: int = 10,
         similarity_threshold: float = 0.1,
         # Vector database configuration
         vector_db_type: str = "faiss",
@@ -641,6 +641,7 @@ class KnowledgeBase:
                 # Use same ServiceRegistry access pattern as other working features
                 llm_service = ServiceRegistry.get("llm_service")
                 from .query_rewriters.llm_rewriter import LLMQueryRewriter
+
                 self._query_rewriter = LLMQueryRewriter(llm_service=llm_service)
                 logger.debug("Query rewriter created on demand")
             except ValueError:
@@ -1130,10 +1131,10 @@ class KnowledgeBase:
 
         # Use SearchOrchestrator for proper advanced feature support
         from .search_orchestrator import SearchOrchestrator
-        
+
         orchestrator = SearchOrchestrator(self)
         response = await orchestrator.search(request)
-        
+
         # Extract documents from response
         final_documents = response.results
 
@@ -1148,8 +1149,10 @@ class KnowledgeBase:
                 query_embedding = await self.embedder.embed_query(query)
                 if query_embedding:
                     # Convert Document results to (Document, score) tuples
-                    document_score_tuples = [(doc, doc.metadata.get('score', 1.0)) for doc in final_documents]
-                    
+                    document_score_tuples = [
+                        (doc, doc.metadata.get("score", 1.0)) for doc in final_documents
+                    ]
+
                     # Apply MMR and return the documents
                     mmr_results = apply_maximal_marginal_relevance(
                         document_score_tuples,
@@ -1160,7 +1163,7 @@ class KnowledgeBase:
                     return mmr_results
             except Exception as e:
                 logger.warning(f"MMR processing failed: {e}")
-        
+
         return final_documents
 
     async def _expand_query(self, query: str) -> str:
@@ -1179,13 +1182,13 @@ class KnowledgeBase:
             expansion_prompt = f"""
             Expand the following search query with related terms and concepts that would help find relevant documents.
             Return only the expanded query, no explanations.
-            
+
             Original query: {query}
-            
+
             Expanded query:"""
 
             from config.settings import DEFAULT_AGENT_LLM_MODEL
-            
+
             completion = await llm_service.create_chat_completion(
                 messages=[{"role": "user", "content": expansion_prompt}],
                 model=DEFAULT_AGENT_LLM_MODEL,
@@ -1234,13 +1237,13 @@ class KnowledgeBase:
             Write a brief, factual passage that would answer the following question.
             Write as if you're from a relevant document or knowledge source.
             Keep it concise but informative (2-3 sentences).
-            
+
             Question: {original_query}
-            
+
             Hypothetical passage:"""
 
             from config.settings import DEFAULT_AGENT_LLM_MODEL
-            
+
             completion = await llm_service.create_chat_completion(
                 messages=[{"role": "user", "content": hyde_prompt}],
                 model=DEFAULT_AGENT_LLM_MODEL,

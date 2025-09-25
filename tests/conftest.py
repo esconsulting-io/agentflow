@@ -99,13 +99,16 @@ if parent_dir not in sys.path:
 # Import unified test utilities
 from pathlib import Path
 
+
 # Lazy import to avoid loading framework during pytest collection
 def _get_service_registry():
     try:
         from framework.services import ServiceRegistry
+
         return ServiceRegistry
     except ImportError:
         return None
+
 
 def _get_test_utils():
     try:
@@ -114,9 +117,11 @@ def _get_test_utils():
             TestDataBuilders,
             TestServiceFactory,
         )
+
         return TestAssertions, TestDataBuilders, TestServiceFactory
     except ImportError:
         return None, None, None
+
 
 # Only import if not causing issues
 try:
@@ -165,7 +170,11 @@ def mock_llm_service():
     This fixture creates and registers a mock LLM service that simulates
     realistic response patterns without requiring actual API calls.
     """
-    services = TestServiceFactory.setup_minimal_test_environment() if TestServiceFactory else None
+    services = (
+        TestServiceFactory.setup_minimal_test_environment()
+        if TestServiceFactory
+        else None
+    )
     yield services["llm_service"]
     # Cleanup handled by autouse fixture
 
@@ -177,7 +186,11 @@ def full_test_environment():
 
     Use this for integration tests that need multiple services.
     """
-    services = TestServiceFactory.setup_clean_test_environment() if TestServiceFactory else None
+    services = (
+        TestServiceFactory.setup_clean_test_environment()
+        if TestServiceFactory
+        else None
+    )
     yield services
     # Cleanup handled by autouse fixture
 
@@ -438,19 +451,19 @@ async def multi_kb_fixture():
     with open(tech_file, "w") as f:
         f.write(
             """
-Python is a powerful programming language that was created by Guido van Rossum in 1991. 
+Python is a powerful programming language that was created by Guido van Rossum in 1991.
 It is known for its simple syntax and readability, making it an excellent choice for beginners and experienced developers alike.
 Python supports multiple programming paradigms including procedural, object-oriented, and functional programming.
 
-Machine learning is a subset of artificial intelligence that enables computers to learn and make decisions from data without being explicitly programmed for every task. 
+Machine learning is a subset of artificial intelligence that enables computers to learn and make decisions from data without being explicitly programmed for every task.
 It uses algorithms and statistical models to identify patterns in data and make predictions or classifications.
 Popular machine learning algorithms include neural networks, decision trees, support vector machines, and random forests.
 
-API stands for Application Programming Interface. It is a set of protocols, routines, and tools for building software applications. 
+API stands for Application Programming Interface. It is a set of protocols, routines, and tools for building software applications.
 APIs specify how software components should interact and are used when programming graphical user interface components.
 RESTful APIs are commonly used in web development to enable communication between different services.
 
-Deep learning is a machine learning technique that teaches computers to do what comes naturally to humans: learn by example. 
+Deep learning is a machine learning technique that teaches computers to do what comes naturally to humans: learn by example.
 It is inspired by the structure and function of the brain, specifically the interconnected neurons.
 Neural networks are computing systems that are inspired by biological neural networks and are made up of nodes or neurons that are connected together.
         """.strip()
@@ -559,7 +572,7 @@ async def test_kbs():
     with open(semantic_file, "w") as f:
         f.write(
             """
-        Machine learning algorithms analyze data patterns to make predictions. 
+        Machine learning algorithms analyze data patterns to make predictions.
         Artificial intelligence encompasses various techniques including neural networks and deep learning.
         Natural language processing enables computers to understand human language.
         Computer vision allows machines to interpret visual information from images.

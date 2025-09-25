@@ -12,8 +12,7 @@ from config.settings import MASTER_AGENT_NAME
 from framework.decorators import tool
 from framework.logging.enhanced_logger import get_logger
 from framework.tools.tool import SecureExecutor
-
-from .load_data import get_duckdb_connection
+from tools.data.load_data import get_duckdb_connection
 
 logger = get_logger()
 
@@ -271,7 +270,7 @@ def execute_analysis():
         df = None
         output = None
         output_data = {}
-        
+
 """
 
     # Add table loading if specified
@@ -289,7 +288,7 @@ def execute_analysis():
         except Exception as e:
             print(f"Error loading table '{table_name}': {{e}}")
             return {{"error": f"Could not load table '{table_name}': {{str(e)}}"}}
-        
+
 """
 
     # Add user code (indented)
@@ -299,7 +298,7 @@ def execute_analysis():
     setup_code += f"""
         # User analysis code
 {indented_user_code}
-        
+
         # Capture any variables named 'result' or 'output'
         if result is not None:
             output_data['result'] = result
@@ -312,10 +311,10 @@ def execute_analysis():
                 'columns': list(df.columns),
                 'dtypes': df.dtypes.astype(str).to_dict()
             }}
-        
+
         # Return structured output
         return output_data
-        
+
     except Exception as e:
         import traceback
         # Use simple string representation to avoid RestrictedPython restrictions
@@ -393,17 +392,17 @@ else:
 # Generate comprehensive statistics
 if df_analysis is not None and not df_analysis.empty:
     stats_result = {}
-    
+
     # Basic descriptive statistics
     stats_result['descriptive_stats'] = df_analysis.describe().to_dict()
-    
+
     # Data types and missing values
     stats_result['data_info'] = {
         'dtypes': df_analysis.dtypes.astype(str).to_dict(),
         'missing_values': df_analysis.isnull().sum().to_dict(),
         'missing_percentages': (df_analysis.isnull().sum() / len(df_analysis) * 100).to_dict()
     }
-    
+
     # Shape information
     stats_result['shape'] = {
         'rows': len(df_analysis),

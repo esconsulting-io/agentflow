@@ -5,7 +5,6 @@ Uses @tool decorator and new progress() helper for clean progress tracking.
 """
 
 import json
-import re
 import uuid
 from collections.abc import AsyncGenerator
 from datetime import datetime
@@ -113,7 +112,9 @@ async def planning(
                     status_icon = (
                         "✅"
                         if step.status.value == "completed"
-                        else "⏳" if step.status.value == "in_progress" else "⬜"
+                        else "⏳"
+                        if step.status.value == "in_progress"
+                        else "⬜"
                     )
                     plan_context += f"  {status_icon} {step.content}\n"
                 plan_context += "\n"

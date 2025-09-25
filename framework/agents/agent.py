@@ -390,7 +390,10 @@ class Agent(Executable):
 
         # Try to get from registry first
         try:
-            from ..llm.llm_service import LLMService  # Lazy import to avoid circular dependency
+            from ..llm.llm_service import (
+                LLMService,  # Lazy import to avoid circular dependency
+            )
+
             return ServiceRegistry.get("llm_service", LLMService)
         except ValueError:
             # Service not found - auto-initialize it
@@ -429,6 +432,7 @@ class Agent(Executable):
 
         # Create OpenAI client and service
         from ..llm.llm_service import OpenAICompletionService
+
         openai_client = AsyncOpenAI(api_key=api_key)
         llm_service = OpenAICompletionService(client=openai_client)
 
@@ -442,7 +446,10 @@ class Agent(Executable):
         if self._llm_service is not None:
             return True
         try:
-            from ..llm.llm_service import LLMService  # Lazy import to avoid circular dependency
+            from ..llm.llm_service import (
+                LLMService,  # Lazy import to avoid circular dependency
+            )
+
             ServiceRegistry.get("llm_service", LLMService)
             return True
         except ValueError:
@@ -724,7 +731,7 @@ class Agent(Executable):
 
         return None
 
-    @cached_property 
+    @cached_property
     def get_tool_definitions(self) -> list[dict[str, Any]]:
         """Get OpenAI-compatible tool definitions for registered tools."""
         return self.tool_manager.get_openai_tools()
@@ -1299,9 +1306,9 @@ class Agent(Executable):
                     and tool_calls_buffer
                 ):
                     last_id = list(tool_calls_buffer.keys())[-1]
-                    tool_calls_buffer[last_id]["function"][
-                        "arguments"
-                    ] += delta.function.arguments
+                    tool_calls_buffer[last_id]["function"]["arguments"] += (
+                        delta.function.arguments
+                    )
                     continue
 
                 # Initialize or update tool call entry
@@ -1315,13 +1322,13 @@ class Agent(Executable):
                 # Update function details
                 if delta.function:
                     if delta.function.name:
-                        tool_calls_buffer[delta.id]["function"][
-                            "name"
-                        ] += delta.function.name
+                        tool_calls_buffer[delta.id]["function"]["name"] += (
+                            delta.function.name
+                        )
                     if delta.function.arguments:
-                        tool_calls_buffer[delta.id]["function"][
-                            "arguments"
-                        ] += delta.function.arguments
+                        tool_calls_buffer[delta.id]["function"]["arguments"] += (
+                            delta.function.arguments
+                        )
 
             except Exception as e:
                 # Log but don't fail the whole process

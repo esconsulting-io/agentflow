@@ -108,6 +108,7 @@ async def apply_maximal_marginal_relevance(
         try:
             # Check if OpenAI API key is available
             import os
+
             if not os.getenv("OPENAI_API_KEY"):
                 logger.warning(
                     "OpenAI API key not found, skipping MMR diversity control"

@@ -50,7 +50,11 @@ ignore = []
 dummy-variable-rgx = "^(_+|(_[a-zA-Z0-9_]*[a-zA-Z0-9]+?))$"
 
 [tool.ruff.lint.isort]
-known-first-party = ["agent-server"]
+known-first-party = ["framework", "app", "tools", "agents", "config", "core"]
+
+[tool.ruff.lint.flake8-tidy-imports]
+# Ban all relative imports
+ban-relative-imports = "all"
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
