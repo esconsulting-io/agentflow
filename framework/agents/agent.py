@@ -1176,6 +1176,9 @@ class Agent(Executable):
         top_p_override: float | None = None,
         frequency_penalty_override: float | None = None,
         presence_penalty_override: float | None = None,
+        # OpenAI reasoning parameters
+        reasoning_effort: str | None = None,
+        include_reasoning: bool | None = None,
     ) -> AsyncIterator[Event]:
         """
         Have a conversation with the LLM and stream the response.
@@ -1232,6 +1235,8 @@ class Agent(Executable):
                 top_p=top_p_override,
                 frequency_penalty=frequency_penalty_override,
                 presence_penalty=presence_penalty_override,
+                reasoning_effort=reasoning_effort,
+                include_reasoning=include_reasoning,
             ),
             timeout=self._llm_timeout,
         )
@@ -1239,6 +1244,7 @@ class Agent(Executable):
         # Stream the response
         content_buffer = ""
         tool_calls_buffer = {}
+        reasoning_text_buffer = ""  # Accumulate reasoning text
 
         # Handle the stream generator - let errors bubble up naturally
         async for chunk in stream_generator:  # type: ignore
@@ -1263,6 +1269,27 @@ class Agent(Executable):
                     metadata=context.metadata,
                 )
 
+            # Handle reasoning text streaming (OpenAI o1/GPT-5 models)
+            reasoning_text = None
+            if hasattr(delta, "reasoning_text") and delta.reasoning_text:
+                reasoning_text = delta.reasoning_text
+            elif hasattr(choice, "reasoning_content") and choice.reasoning_content:
+                reasoning_text = choice.reasoning_content
+            
+            if reasoning_text:
+                reasoning_text_buffer += reasoning_text
+                # Emit reasoning as a special event that frontend can capture
+                yield Event.delta(
+                    call_id=context.call_id,
+                    content={
+                        "reasoning_text": reasoning_text,
+                        "type": "reasoning_update"
+                    },
+                    parent_call_id=context.parent_call_id,
+                    root_call_id=context.root_call_id,
+                    metadata=context.metadata,
+                )
+
             # Handle tool calls streaming
             if getattr(delta, "tool_calls", None):
                 self._process_tool_call_deltas(delta.tool_calls, tool_calls_buffer)
@@ -1271,13 +1298,19 @@ class Agent(Executable):
             if getattr(choice, "finish_reason", None):
                 break
 
-        # Return the final response
+        # Return the final response with reasoning text if available
+        final_content = {
+            "final_response": content_buffer,
+            "tool_calls": list(tool_calls_buffer.values()),
+        }
+        
+        # Include accumulated reasoning text for frontend display
+        if reasoning_text_buffer.strip():
+            final_content["reasoning_text"] = reasoning_text_buffer.strip()
+        
         yield Event.delta(
             call_id=context.call_id,
-            content={
-                "final_response": content_buffer,
-                "tool_calls": list(tool_calls_buffer.values()),
-            },
+            content=final_content,
             parent_call_id=context.parent_call_id,
             root_call_id=context.root_call_id,
             metadata=context.metadata,
@@ -2220,6 +2253,9 @@ class Agent(Executable):
         enable_planning: bool | None = None,
         enable_reasoning: bool | None = None,
         enable_reflection: bool | None = None,
+        # OpenAI reasoning parameters
+        reasoning_effort: str | None = None,
+        include_reasoning: bool | None = None,
         **kwargs,
     ) -> AsyncIterator[Event]:
         """
@@ -2427,6 +2463,9 @@ class Agent(Executable):
                 top_p_override=top_p_override,
                 frequency_penalty_override=frequency_penalty_override,
                 presence_penalty_override=presence_penalty_override,
+                # OpenAI reasoning parameters
+                reasoning_effort=reasoning_effort,
+                include_reasoning=include_reasoning,
             ):
                 if event.type == EventType.DELTA:
                     # Check if it's the final response with tool calls

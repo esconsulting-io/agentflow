@@ -35,7 +35,7 @@ class EventType(str, Enum):
     DELTA = "delta"
     END = "end"
     ERROR = "error"
-
+    
     # Approval workflow events
     APPROVAL_REQUIRED = "approval_required"
     APPROVAL_PENDING = "approval_pending"

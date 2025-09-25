@@ -19,7 +19,7 @@ class SearchWebInput(BaseModel):
 
 @tool(
     agent=MASTER_AGENT_NAME,
-    icon="globe",
+    icon="perplexity",
     tags=["web", "search", "internet", "perplexity", "ai-enhanced"],
     group="Web & Search",
 )

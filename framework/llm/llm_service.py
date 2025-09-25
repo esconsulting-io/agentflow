@@ -62,6 +62,9 @@ class LLMService(Protocol):
         stop: list[str] | None = None,
         seed: int | None = None,
         context: Any | None = None,
+        # OpenAI reasoning parameters for o1 models
+        reasoning_effort: str | None = None,
+        include_reasoning: bool | None = None,
     ) -> Any:
         """Create a chat completion (streaming or non-streaming based on stream parameter)."""
         pass
@@ -140,6 +143,9 @@ class OpenAICompletionService:
         presence_penalty: float | None = None,
         stop: list[str] | None = None,
         seed: int | None = None,
+        # OpenAI reasoning parameters
+        reasoning_effort: str | None = None,
+        include_reasoning: bool | None = None,
     ) -> LLMParams:
         """Prepare parameters for LLM request."""
         # Normalize model name: strip provider prefix (e.g., "openai/gpt-4o" -> "gpt-4o")
@@ -165,6 +171,15 @@ class OpenAICompletionService:
             else:
                 # Default to very high limit for GPT-5
                 max_completion_tokens = 2000
+
+        # Add OpenAI reasoning parameters for supported models
+        openai_reasoning_params = {}
+        if reasoning_effort is not None and normalized_model.startswith(("gpt-5", "o1", "o3")):
+            # OpenAI supports minimal, low, medium, high directly
+            openai_reasoning_params["reasoning_effort"] = reasoning_effort
+        if include_reasoning is not None and normalized_model.startswith(("gpt-5", "o1", "o3")):
+            openai_reasoning_params["include_reasoning"] = include_reasoning
+        # Note: reasoning_budget_tokens is for Anthropic via LiteLLM, not direct OpenAI
 
         return LLMParams(
             model=normalized_model,
@@ -192,6 +207,8 @@ class OpenAICompletionService:
             ),
             **({"stop": stop} if stop is not None else {}),
             **({"seed": seed} if seed is not None else {}),
+            # OpenAI reasoning parameters (only for supported models)
+            **openai_reasoning_params,
         )
 
     def _handle_llm_error(self, operation: str, error: Exception) -> None:
@@ -394,6 +411,9 @@ class OpenAICompletionService:
         stop: list[str] | None = None,
         seed: int | None = None,
         context: Any | None = None,
+        # OpenAI reasoning parameters for o1 models
+        reasoning_effort: str | None = None,
+        include_reasoning: bool | None = None,
         **kwargs,
     ) -> Any:
         """
@@ -413,6 +433,8 @@ class OpenAICompletionService:
             presence_penalty=presence_penalty,
             stop=stop,
             seed=seed,
+            reasoning_effort=reasoning_effort,
+            include_reasoning=include_reasoning,
         )
 
         api_call_params = params.model_dump(exclude_none=True)
