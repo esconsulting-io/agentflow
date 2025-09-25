@@ -137,7 +137,7 @@ mypy framework/
 ## Large Files Needing Refactoring
 These files exceed 2000 lines and should be split:
 1. ✅ `framework/agents/agent.py` - **REFACTORED** into 5 focused modules (agent_base, agent_tools, agent_capabilities, agent_execution, agent_subagents)
-2. `tools/salesforce/salesforce_metadata.py` (2311 lines)
+2. ✅ `tools/salesforce/salesforce_metadata.py` - **REFACTORED** into 6 focused modules (metadata_core, object_management, record_operations, rules_automation, user_permissions, org_management)
 3. `app/endpoints/management.py` (2202 lines)
 
 ## Current TODOs in Codebase
