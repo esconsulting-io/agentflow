@@ -91,7 +91,10 @@ Output (newline-separated, exactly {num_queries} lines):"""
         self.llm_service = llm_service
         if not self.llm_service:
             try:
-                from framework.llm.llm_service import LLMService  # Lazy import to avoid circular dependency
+                from framework.llm.llm_service import (
+                    LLMService,  # Lazy import to avoid circular dependency
+                )
+
                 self.llm_service = ServiceRegistry.get("llm_service", LLMService)
             except Exception as e:
                 logger.error(f"Failed to get LLM service from registry: {e}")

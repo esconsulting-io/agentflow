@@ -7,7 +7,6 @@ repos:
     rev: 24.8.0
     hooks:
       - id: black
-        language_version: python3.11
         args: [--line-length=88]
         exclude: ^(\.venv/|venv/|build/|dist/|\.git/)
 
@@ -109,7 +108,7 @@ exclude: |
 
 # Configuration for specific hooks
 default_language_version:
-  python: python3.11
+  python: python3
 
 ci:
   skip: [detect-secrets, python-safety-dependencies-check]

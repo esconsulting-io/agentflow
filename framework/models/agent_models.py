@@ -51,7 +51,7 @@ class PlanOperation(str, Enum):
 
 class QueryRewriterConfig(BaseModel):
     """Configuration for query rewriting."""
-    
+
     model_config = {"protected_namespaces": ()}
 
     enabled: bool = False
@@ -61,7 +61,7 @@ class QueryRewriterConfig(BaseModel):
 
 class RerankerConfig(BaseModel):
     """Configuration for reranking documents."""
-    
+
     model_config = {"protected_namespaces": ()}
 
     enabled: bool = False

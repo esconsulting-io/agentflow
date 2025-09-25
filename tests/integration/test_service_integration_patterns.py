@@ -5,15 +5,17 @@ This test suite validates that service integration patterns work correctly
 while using standardized testing approaches from the unified utilities.
 """
 
+from typing import Any
+
 import pytest
-from typing import Dict, Any, List
 
 from framework.services.service_registry import ServiceRegistry
 from tests.utils.unified_test_utils import TestServiceFactory
 
 
-def validate_service_registration_accuracy(service_registry: ServiceRegistry,
-                                        expected_services: List[str]) -> Dict[str, Any]:
+def validate_service_registration_accuracy(
+    service_registry: ServiceRegistry, expected_services: list[str]
+) -> dict[str, Any]:
     """
     Validate service registration accuracy and completeness.
 
@@ -31,11 +33,17 @@ def validate_service_registration_accuracy(service_registry: ServiceRegistry,
 
     # Check service registration completeness
     registered_services = service_registry.list_services()
-    services_found = sum(1 for service in expected_services if service in registered_services)
-    registration_completeness = services_found / len(expected_services) if expected_services else 1.0
+    services_found = sum(
+        1 for service in expected_services if service in registered_services
+    )
+    registration_completeness = (
+        services_found / len(expected_services) if expected_services else 1.0
+    )
 
     if registration_completeness < 0.8:
-        issues.append(f"Only {services_found}/{len(expected_services)} expected services registered")
+        issues.append(
+            f"Only {services_found}/{len(expected_services)} expected services registered"
+        )
 
     # Check service accessibility
     accessible_services = 0
@@ -49,7 +57,9 @@ def validate_service_registration_accuracy(service_registry: ServiceRegistry,
         except Exception as e:
             issues.append(f"Service '{service_name}' not accessible: {e}")
 
-    service_accessibility = accessible_services / len(expected_services) if expected_services else 1.0
+    service_accessibility = (
+        accessible_services / len(expected_services) if expected_services else 1.0
+    )
 
     # Check registry integrity
     registry_integrity = 1.0
@@ -62,40 +72,45 @@ def validate_service_registration_accuracy(service_registry: ServiceRegistry,
                 issues.append(f"Registry integrity issue: '{service_name}' is None")
                 registry_integrity -= 0.1
             # Check if service has basic service interface
-            elif not hasattr(service, '__class__'):
-                issues.append(f"Registry integrity issue: '{service_name}' is not a proper object")
+            elif not hasattr(service, "__class__"):
+                issues.append(
+                    f"Registry integrity issue: '{service_name}' is not a proper object"
+                )
                 registry_integrity -= 0.1
         except Exception as e:
             issues.append(f"Registry integrity issue with '{service_name}': {e}")
             registry_integrity -= 0.1
 
     # Overall assessment
-    overall_score = (registration_completeness + service_accessibility + registry_integrity) / 3
+    overall_score = (
+        registration_completeness + service_accessibility + registry_integrity
+    ) / 3
 
     if overall_score >= 0.9 and len(issues) == 0:
-        overall_quality = 'excellent'
+        overall_quality = "excellent"
     elif overall_score >= 0.7 and len(issues) <= 1:
-        overall_quality = 'good'
+        overall_quality = "good"
     elif overall_score >= 0.5:
-        overall_quality = 'acceptable'
+        overall_quality = "acceptable"
     else:
-        overall_quality = 'fail'
+        overall_quality = "fail"
 
     return {
-        'registration_completeness': round(registration_completeness, 3),
-        'service_accessibility': round(service_accessibility, 3),
-        'registry_integrity': round(registry_integrity, 3),
-        'overall_accuracy': round(overall_score, 3),
-        'overall_quality': overall_quality,
-        'issues': issues,
-        'expected_services': len(expected_services),
-        'registered_services': len(registered_services),
-        'accessible_services': accessible_services
+        "registration_completeness": round(registration_completeness, 3),
+        "service_accessibility": round(service_accessibility, 3),
+        "registry_integrity": round(registry_integrity, 3),
+        "overall_accuracy": round(overall_score, 3),
+        "overall_quality": overall_quality,
+        "issues": issues,
+        "expected_services": len(expected_services),
+        "registered_services": len(registered_services),
+        "accessible_services": accessible_services,
     }
 
 
-def validate_service_integration_accuracy(service_calls: List[Dict],
-                                       integration_context: str) -> Dict[str, Any]:
+def validate_service_integration_accuracy(
+    service_calls: list[dict], integration_context: str
+) -> dict[str, Any]:
     """
     Validate service integration accuracy and patterns.
 
@@ -113,25 +128,27 @@ def validate_service_integration_accuracy(service_calls: List[Dict],
 
     if not service_calls:
         return {
-            'overall_quality': 'fail',
-            'issues': ['No service calls to validate'],
-            'call_success_rate': 0.0,
-            'pattern_consistency': 0.0,
-            'error_handling_quality': 0.0
+            "overall_quality": "fail",
+            "issues": ["No service calls to validate"],
+            "call_success_rate": 0.0,
+            "pattern_consistency": 0.0,
+            "error_handling_quality": 0.0,
         }
 
     # Calculate call success rate
-    successful_calls = sum(1 for call in service_calls if call.get('success', False))
+    successful_calls = sum(1 for call in service_calls if call.get("success", False))
     call_success_rate = successful_calls / len(service_calls)
 
     if call_success_rate < 0.8:
-        issues.append(f"Only {successful_calls}/{len(service_calls)} service calls succeeded")
+        issues.append(
+            f"Only {successful_calls}/{len(service_calls)} service calls succeeded"
+        )
 
     # Check pattern consistency
     pattern_issues = 0
 
     # All calls should follow similar patterns
-    expected_keys = ['service_name', 'method', 'success']
+    expected_keys = ["service_name", "method", "success"]
     for call in service_calls:
         missing_keys = [key for key in expected_keys if key not in call]
         if missing_keys:
@@ -141,11 +158,11 @@ def validate_service_integration_accuracy(service_calls: List[Dict],
     pattern_consistency = 1.0 - (pattern_issues / len(service_calls))
 
     # Check error handling quality
-    error_calls = [call for call in service_calls if not call.get('success', True)]
+    error_calls = [call for call in service_calls if not call.get("success", True)]
     error_handling_quality = 1.0
 
     for error_call in error_calls:
-        error_info = error_call.get('error', {})
+        error_info = error_call.get("error", {})
 
         # Check if error has proper structure
         if not isinstance(error_info, dict):
@@ -154,14 +171,16 @@ def validate_service_integration_accuracy(service_calls: List[Dict],
             continue
 
         # Check for required error fields
-        required_error_fields = ['message']
-        missing_error_fields = [field for field in required_error_fields if field not in error_info]
+        required_error_fields = ["message"]
+        missing_error_fields = [
+            field for field in required_error_fields if field not in error_info
+        ]
         if missing_error_fields:
             issues.append(f"Error missing fields: {missing_error_fields}")
             error_handling_quality -= 0.1
 
         # Check if error message is informative
-        message = error_info.get('message', '')
+        message = error_info.get("message", "")
         if len(message) < 10:
             issues.append("Error message too short/unclear")
             error_handling_quality -= 0.05
@@ -169,43 +188,51 @@ def validate_service_integration_accuracy(service_calls: List[Dict],
     # Context-specific validations
     if integration_context == "agent_llm_integration":
         # Check that LLM service calls have proper parameters
-        llm_calls = [call for call in service_calls if call.get('service_name') == 'llm_service']
+        llm_calls = [
+            call for call in service_calls if call.get("service_name") == "llm_service"
+        ]
         for call in llm_calls:
-            params = call.get('parameters', {})
-            if 'model' not in params or 'messages' not in params:
+            params = call.get("parameters", {})
+            if "model" not in params or "messages" not in params:
                 issues.append("LLM service call missing required parameters")
                 pattern_consistency -= 0.1
 
     elif integration_context == "knowledge_base_integration":
         # Check that knowledge base calls have proper context
-        kb_calls = [call for call in service_calls if 'knowledge' in call.get('service_name', '')]
+        kb_calls = [
+            call
+            for call in service_calls
+            if "knowledge" in call.get("service_name", "")
+        ]
         for call in kb_calls:
-            if 'query' not in call.get('parameters', {}):
+            if "query" not in call.get("parameters", {}):
                 issues.append("Knowledge base call missing query parameter")
                 pattern_consistency -= 0.1
 
     # Overall assessment
-    overall_score = (call_success_rate + pattern_consistency + error_handling_quality) / 3
+    overall_score = (
+        call_success_rate + pattern_consistency + error_handling_quality
+    ) / 3
 
     if overall_score >= 0.8 and len(issues) == 0:
-        overall_quality = 'excellent'
+        overall_quality = "excellent"
     elif overall_score >= 0.6 and len(issues) <= 2:
-        overall_quality = 'good'
+        overall_quality = "good"
     elif overall_score >= 0.4:
-        overall_quality = 'acceptable'
+        overall_quality = "acceptable"
     else:
-        overall_quality = 'fail'
+        overall_quality = "fail"
 
     return {
-        'call_success_rate': round(call_success_rate, 3),
-        'pattern_consistency': round(pattern_consistency, 3),
-        'error_handling_quality': round(error_handling_quality, 3),
-        'overall_accuracy': round(overall_score, 3),
-        'overall_quality': overall_quality,
-        'issues': issues,
-        'total_calls': len(service_calls),
-        'successful_calls': successful_calls,
-        'integration_context': integration_context
+        "call_success_rate": round(call_success_rate, 3),
+        "pattern_consistency": round(pattern_consistency, 3),
+        "error_handling_quality": round(error_handling_quality, 3),
+        "overall_accuracy": round(overall_score, 3),
+        "overall_quality": overall_quality,
+        "issues": issues,
+        "total_calls": len(service_calls),
+        "successful_calls": successful_calls,
+        "integration_context": integration_context,
     }
 
 
@@ -234,53 +261,77 @@ class TestServiceIntegrationPatterns:
         # Validate service registration accuracy
         expected_services = ["llm_service", "vector_store", "knowledge_base"]
         registration_accuracy = validate_service_registration_accuracy(
-            service_registry=ServiceRegistry,
-            expected_services=expected_services
+            service_registry=ServiceRegistry, expected_services=expected_services
         )
 
-        print(f"📊 Service Registration Accuracy:")
-        print(f"   Registration Completeness: {registration_accuracy['registration_completeness']:.3f}")
-        print(f"   Service Accessibility: {registration_accuracy['service_accessibility']:.3f}")
-        print(f"   Registry Integrity: {registration_accuracy['registry_integrity']:.3f}")
+        print("📊 Service Registration Accuracy:")
+        print(
+            f"   Registration Completeness: {registration_accuracy['registration_completeness']:.3f}"
+        )
+        print(
+            f"   Service Accessibility: {registration_accuracy['service_accessibility']:.3f}"
+        )
+        print(
+            f"   Registry Integrity: {registration_accuracy['registry_integrity']:.3f}"
+        )
         print(f"   Overall Quality: {registration_accuracy['overall_quality'].upper()}")
 
-        if registration_accuracy['issues']:
+        if registration_accuracy["issues"]:
             print(f"   Issues: {', '.join(registration_accuracy['issues'])}")
 
         # Validate service integration patterns
         service_calls = [
             {
-                'service_name': 'llm_service',
-                'method': 'get',
-                'success': True,
-                'parameters': {'model': 'test', 'messages': []}
+                "service_name": "llm_service",
+                "method": "get",
+                "success": True,
+                "parameters": {"model": "test", "messages": []},
             }
         ]
 
         integration_accuracy = validate_service_integration_accuracy(
-            service_calls=service_calls,
-            integration_context="agent_llm_integration"
+            service_calls=service_calls, integration_context="agent_llm_integration"
         )
 
-        print(f"📊 Service Integration Accuracy:")
+        print("📊 Service Integration Accuracy:")
         print(f"   Call Success Rate: {integration_accuracy['call_success_rate']:.3f}")
-        print(f"   Pattern Consistency: {integration_accuracy['pattern_consistency']:.3f}")
-        print(f"   Error Handling Quality: {integration_accuracy['error_handling_quality']:.3f}")
+        print(
+            f"   Pattern Consistency: {integration_accuracy['pattern_consistency']:.3f}"
+        )
+        print(
+            f"   Error Handling Quality: {integration_accuracy['error_handling_quality']:.3f}"
+        )
         print(f"   Overall Quality: {integration_accuracy['overall_quality'].upper()}")
 
-        if integration_accuracy['issues']:
+        if integration_accuracy["issues"]:
             print(f"   Issues: {', '.join(integration_accuracy['issues'])}")
 
         # STRICT ACCURACY REQUIREMENTS
-        assert registration_accuracy['registration_completeness'] >= 0.6, f"Service registration completeness too low: {registration_accuracy['registration_completeness']:.3f}"
-        assert registration_accuracy['service_accessibility'] >= 0.8, f"Service accessibility too low: {registration_accuracy['service_accessibility']:.3f}"
-        assert registration_accuracy['registry_integrity'] >= 0.9, f"Registry integrity too low: {registration_accuracy['registry_integrity']:.3f}"
+        assert (
+            registration_accuracy["registration_completeness"] >= 0.6
+        ), f"Service registration completeness too low: {registration_accuracy['registration_completeness']:.3f}"
+        assert (
+            registration_accuracy["service_accessibility"] >= 0.8
+        ), f"Service accessibility too low: {registration_accuracy['service_accessibility']:.3f}"
+        assert (
+            registration_accuracy["registry_integrity"] >= 0.9
+        ), f"Registry integrity too low: {registration_accuracy['registry_integrity']:.3f}"
 
         # SUCCESS CRITERIA: Must pass all accuracy thresholds
-        assert registration_accuracy['overall_quality'] in ['good', 'excellent'], \
-               f"Service registration accuracy failed: {registration_accuracy['overall_quality']}"
-        assert integration_accuracy['overall_quality'] in ['good', 'excellent'], \
-               f"Service integration accuracy failed: {integration_accuracy['overall_quality']}"
+        assert (
+            registration_accuracy["overall_quality"]
+            in [
+                "good",
+                "excellent",
+            ]
+        ), f"Service registration accuracy failed: {registration_accuracy['overall_quality']}"
+        assert (
+            integration_accuracy["overall_quality"]
+            in [
+                "good",
+                "excellent",
+            ]
+        ), f"Service integration accuracy failed: {integration_accuracy['overall_quality']}"
 
     def test_knowledge_base_llm_service_pattern(self, isolated_service_registry):
         """Test the pattern used in framework/knowledge/knowledge_base.py."""

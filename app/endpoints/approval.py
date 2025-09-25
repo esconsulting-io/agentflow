@@ -98,9 +98,7 @@ async def get_current_user() -> str:
     return "system_user"
 
 
-async def verify_approver_permissions(
-    user_id: str = Depends(get_current_user)
-) -> str:
+async def verify_approver_permissions(user_id: str = Depends(get_current_user)) -> str:
     """
     Verify that the current user can approve requests.
 
@@ -279,7 +277,9 @@ async def respond_to_approval(
         }
 
     except ApprovalNotFoundError:
-        raise HTTPException(status_code=404, detail="Approval request not found") from None
+        raise HTTPException(
+            status_code=404, detail="Approval request not found"
+        ) from None
     except ApprovalPermissionError:
         raise HTTPException(
             status_code=403, detail="Not authorized to approve this request"

@@ -313,11 +313,11 @@ async def _warm_agent_caches(services: dict[str, Any]) -> None:
         master_agent = services.get("master_agent")
         if master_agent:
             logger.info("🔥 Warming agent caches...")
-            
+
             # Force system prompt cache population
             _ = master_agent.system_prompt
             logger.debug(f"Warmed system prompt cache for {master_agent.name}")
-            
+
             # Force tool definitions cache population
             _ = master_agent.get_tool_definitions
             logger.debug(f"Warmed tool definitions cache for {master_agent.name}")
@@ -330,10 +330,14 @@ async def _warm_agent_caches(services: dict[str, Any]) -> None:
                     _ = sub_agent.get_tool_definitions
                     logger.debug(f"Warmed caches for sub-agent {sub_agent.name}")
                 except Exception as e:
-                    logger.warning(f"Failed to warm cache for sub-agent {sub_agent.name}: {e}")
-            
+                    logger.warning(
+                        f"Failed to warm cache for sub-agent {sub_agent.name}: {e}"
+                    )
+
             cache_count = 1 + len(sub_agent_objects)  # master + sub-agents
-            logger.info(f"✅ Warmed caches for {cache_count} agent(s) - first requests will now be fast!")
+            logger.info(
+                f"✅ Warmed caches for {cache_count} agent(s) - first requests will now be fast!"
+            )
 
     except Exception as e:
         logger.warning(f"Error warming agent caches: {e}")

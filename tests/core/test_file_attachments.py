@@ -13,9 +13,8 @@ This is a minimal test suite to validate the core components work correctly.
 
 import asyncio
 import json
-import os
 import tempfile
-from typing import Dict, Any, List
+from typing import Any
 
 import pytest
 
@@ -30,7 +29,9 @@ from framework.attachments.parsers import (
 from framework.models.enums import FileType
 
 
-def validate_text_parsing_accuracy(result: Dict, original_content: str) -> Dict[str, Any]:
+def validate_text_parsing_accuracy(
+    result: dict, original_content: str
+) -> dict[str, Any]:
     """
     Validate text file parsing accuracy and completeness.
 
@@ -48,19 +49,19 @@ def validate_text_parsing_accuracy(result: Dict, original_content: str) -> Dict[
 
     if not result:
         return {
-            'overall_quality': 'fail',
-            'issues': ['No parsing result returned'],
-            'content_accuracy': 0.0,
-            'format_completeness': 0.0,
-            'summary_quality': 0.0
+            "overall_quality": "fail",
+            "issues": ["No parsing result returned"],
+            "content_accuracy": 0.0,
+            "format_completeness": 0.0,
+            "summary_quality": 0.0,
         }
 
     # Check content extraction accuracy
-    if 'text' in result:
-        extracted_text = result['text']
+    if "text" in result:
+        extracted_text = result["text"]
         # Remove extra whitespace and normalize for comparison
-        original_normalized = ' '.join(original_content.split())
-        extracted_normalized = ' '.join(extracted_text.split())
+        original_normalized = " ".join(original_content.split())
+        extracted_normalized = " ".join(extracted_text.split())
 
         # Check if all original content is preserved
         original_words = set(original_normalized.lower().split())
@@ -74,14 +75,16 @@ def validate_text_parsing_accuracy(result: Dict, original_content: str) -> Dict[
                 issues.append(f"Content preservation low: {content_accuracy:.2f}")
 
         # Check for content corruption (extra content added)
-        if len(extracted_words) > len(original_words) * 1.5:  # Allow some formatting additions
+        if (
+            len(extracted_words) > len(original_words) * 1.5
+        ):  # Allow some formatting additions
             issues.append("Excessive content added during parsing")
 
     else:
         issues.append("No text content extracted")
 
     # Check format completeness (required fields present)
-    required_fields = ['text', 'summary']
+    required_fields = ["text", "summary"]
     found_fields = [field for field in required_fields if field in result]
     format_completeness = len(found_fields) / len(required_fields)
 
@@ -90,8 +93,8 @@ def validate_text_parsing_accuracy(result: Dict, original_content: str) -> Dict[
         issues.append(f"Missing required fields: {missing}")
 
     # Check summary quality
-    if 'summary' in result:
-        summary = result['summary']
+    if "summary" in result:
+        summary = result["summary"]
         if isinstance(summary, str):
             # Summary should be informative
             if len(summary) < 10:
@@ -103,7 +106,7 @@ def validate_text_parsing_accuracy(result: Dict, original_content: str) -> Dict[
             else:
                 # Check if summary mentions file type
                 summary_lower = summary.lower()
-                if 'text' in summary_lower or 'file' in summary_lower:
+                if "text" in summary_lower or "file" in summary_lower:
                     summary_quality = 0.9
                 else:
                     summary_quality = 0.6
@@ -117,25 +120,27 @@ def validate_text_parsing_accuracy(result: Dict, original_content: str) -> Dict[
     overall_score = (content_accuracy + format_completeness + summary_quality) / 3
 
     if overall_score >= 0.8 and len(issues) == 0:
-        overall_quality = 'excellent'
+        overall_quality = "excellent"
     elif overall_score >= 0.6 and len(issues) <= 1:
-        overall_quality = 'good'
+        overall_quality = "good"
     elif overall_score >= 0.4:
-        overall_quality = 'acceptable'
+        overall_quality = "acceptable"
     else:
-        overall_quality = 'fail'
+        overall_quality = "fail"
 
     return {
-        'content_accuracy': round(content_accuracy, 3),
-        'format_completeness': round(format_completeness, 3),
-        'summary_quality': round(summary_quality, 3),
-        'overall_accuracy': round(overall_score, 3),
-        'overall_quality': overall_quality,
-        'issues': issues
+        "content_accuracy": round(content_accuracy, 3),
+        "format_completeness": round(format_completeness, 3),
+        "summary_quality": round(summary_quality, 3),
+        "overall_accuracy": round(overall_score, 3),
+        "overall_quality": overall_quality,
+        "issues": issues,
     }
 
 
-def validate_csv_parsing_accuracy(result: Dict, expected_data: List[Dict]) -> Dict[str, Any]:
+def validate_csv_parsing_accuracy(
+    result: dict, expected_data: list[dict]
+) -> dict[str, Any]:
     """
     Validate CSV file parsing accuracy and data integrity.
 
@@ -153,18 +158,18 @@ def validate_csv_parsing_accuracy(result: Dict, expected_data: List[Dict]) -> Di
 
     if not result:
         return {
-            'overall_quality': 'fail',
-            'issues': ['No parsing result returned'],
-            'data_integrity': 0.0,
-            'structure_accuracy': 0.0,
-            'content_completeness': 0.0
+            "overall_quality": "fail",
+            "issues": ["No parsing result returned"],
+            "data_integrity": 0.0,
+            "structure_accuracy": 0.0,
+            "content_completeness": 0.0,
         }
 
     # Check structured data extraction
-    if 'structured' in result:
-        structured = result['structured']
-        if isinstance(structured, dict) and 'data' in structured:
-            parsed_data = structured['data']
+    if "structured" in result:
+        structured = result["structured"]
+        if isinstance(structured, dict) and "data" in structured:
+            parsed_data = structured["data"]
 
             if isinstance(parsed_data, list) and expected_data:
                 # Check data structure matches expected
@@ -175,18 +180,26 @@ def validate_csv_parsing_accuracy(result: Dict, expected_data: List[Dict]) -> Di
                     content_matches = 0
                     total_fields = 0
 
-                    for i, (parsed_row, expected_row) in enumerate(zip(parsed_data, expected_data)):
-                        if isinstance(parsed_row, dict) and isinstance(expected_row, dict):
+                    for i, (parsed_row, expected_row) in enumerate(
+                        zip(parsed_data, expected_data, strict=False)
+                    ):
+                        if isinstance(parsed_row, dict) and isinstance(
+                            expected_row, dict
+                        ):
                             for key in expected_row.keys():
                                 total_fields += 1
-                                if key in parsed_row and str(parsed_row[key]) == str(expected_row[key]):
+                                if key in parsed_row and str(parsed_row[key]) == str(
+                                    expected_row[key]
+                                ):
                                     content_matches += 1
 
                     if total_fields > 0:
                         content_completeness = content_matches / total_fields
 
                         if content_completeness < 0.8:
-                            issues.append(f"Content accuracy low: {content_completeness:.2f}")
+                            issues.append(
+                                f"Content accuracy low: {content_completeness:.2f}"
+                            )
 
                     # Check data types are preserved
                     data_type_issues = 0
@@ -197,10 +210,14 @@ def validate_csv_parsing_accuracy(result: Dict, expected_data: List[Dict]) -> Di
                                 if value is not None and not isinstance(value, str):
                                     data_type_issues += 1
 
-                    data_integrity = 1.0 - (data_type_issues / max(1, len(parsed_data) * 2))  # Assume ~2 fields per row
+                    data_integrity = 1.0 - (
+                        data_type_issues / max(1, len(parsed_data) * 2)
+                    )  # Assume ~2 fields per row
 
                 else:
-                    issues.append(f"Row count mismatch: expected {len(expected_data)}, got {len(parsed_data) if isinstance(parsed_data, list) else 'non-list'}")
+                    issues.append(
+                        f"Row count mismatch: expected {len(expected_data)}, got {len(parsed_data) if isinstance(parsed_data, list) else 'non-list'}"
+                    )
             else:
                 issues.append("Parsed data should be a list of dictionaries")
         else:
@@ -212,25 +229,25 @@ def validate_csv_parsing_accuracy(result: Dict, expected_data: List[Dict]) -> Di
     overall_score = (data_integrity + structure_accuracy + content_completeness) / 3
 
     if overall_score >= 0.8 and len(issues) == 0:
-        overall_quality = 'excellent'
+        overall_quality = "excellent"
     elif overall_score >= 0.6 and len(issues) <= 1:
-        overall_quality = 'good'
+        overall_quality = "good"
     elif overall_score >= 0.4:
-        overall_quality = 'acceptable'
+        overall_quality = "acceptable"
     else:
-        overall_quality = 'fail'
+        overall_quality = "fail"
 
     return {
-        'data_integrity': round(data_integrity, 3),
-        'structure_accuracy': round(structure_accuracy, 3),
-        'content_completeness': round(content_completeness, 3),
-        'overall_accuracy': round(overall_score, 3),
-        'overall_quality': overall_quality,
-        'issues': issues
+        "data_integrity": round(data_integrity, 3),
+        "structure_accuracy": round(structure_accuracy, 3),
+        "content_completeness": round(content_completeness, 3),
+        "overall_accuracy": round(overall_score, 3),
+        "overall_quality": overall_quality,
+        "issues": issues,
     }
 
 
-def validate_json_parsing_accuracy(result: Dict, expected_data: Dict) -> Dict[str, Any]:
+def validate_json_parsing_accuracy(result: dict, expected_data: dict) -> dict[str, Any]:
     """
     Validate JSON file parsing accuracy and structure preservation.
 
@@ -248,18 +265,18 @@ def validate_json_parsing_accuracy(result: Dict, expected_data: Dict) -> Dict[st
 
     if not result:
         return {
-            'overall_quality': 'fail',
-            'issues': ['No parsing result returned'],
-            'structure_preservation': 0.0,
-            'content_accuracy': 0.0,
-            'parsing_integrity': 0.0
+            "overall_quality": "fail",
+            "issues": ["No parsing result returned"],
+            "structure_preservation": 0.0,
+            "content_accuracy": 0.0,
+            "parsing_integrity": 0.0,
         }
 
     # Check structured data extraction
-    if 'structured' in result:
-        structured = result['structured']
-        if isinstance(structured, dict) and 'data' in structured:
-            parsed_data = structured['data']
+    if "structured" in result:
+        structured = result["structured"]
+        if isinstance(structured, dict) and "data" in structured:
+            parsed_data = structured["data"]
 
             if parsed_data == expected_data:
                 structure_preservation = 1.0
@@ -267,13 +284,21 @@ def validate_json_parsing_accuracy(result: Dict, expected_data: Dict) -> Dict[st
                 parsing_integrity = 1.0
             else:
                 # Check structure preservation
-                if isinstance(parsed_data, (dict, list)) and isinstance(expected_data, (dict, list)):
+                if isinstance(parsed_data, (dict, list)) and isinstance(
+                    expected_data, (dict, list)
+                ):
                     structure_preservation = 0.8  # Basic structure preserved
 
                     # Check content accuracy
-                    if isinstance(parsed_data, dict) and isinstance(expected_data, dict):
-                        matching_keys = sum(1 for key in expected_data.keys() if key in parsed_data)
-                        content_accuracy = matching_keys / len(expected_data) if expected_data else 1.0
+                    if isinstance(parsed_data, dict) and isinstance(
+                        expected_data, dict
+                    ):
+                        matching_keys = sum(
+                            1 for key in expected_data if key in parsed_data
+                        )
+                        content_accuracy = (
+                            matching_keys / len(expected_data) if expected_data else 1.0
+                        )
 
                         # Check value accuracy
                         value_matches = 0
@@ -288,11 +313,15 @@ def validate_json_parsing_accuracy(result: Dict, expected_data: Dict) -> Dict[st
                             value_accuracy = value_matches / total_values
                             content_accuracy = (content_accuracy + value_accuracy) / 2
 
-                    elif isinstance(parsed_data, list) and isinstance(expected_data, list):
+                    elif isinstance(parsed_data, list) and isinstance(
+                        expected_data, list
+                    ):
                         if len(parsed_data) == len(expected_data):
                             content_accuracy = 0.8
                         else:
-                            issues.append(f"Array length mismatch: expected {len(expected_data)}, got {len(parsed_data)}")
+                            issues.append(
+                                f"Array length mismatch: expected {len(expected_data)}, got {len(parsed_data)}"
+                            )
 
                     parsing_integrity = 0.9  # JSON parsing generally reliable
                 else:
@@ -306,25 +335,27 @@ def validate_json_parsing_accuracy(result: Dict, expected_data: Dict) -> Dict[st
     overall_score = (structure_preservation + content_accuracy + parsing_integrity) / 3
 
     if overall_score >= 0.9 and len(issues) == 0:
-        overall_quality = 'excellent'
+        overall_quality = "excellent"
     elif overall_score >= 0.7 and len(issues) <= 1:
-        overall_quality = 'good'
+        overall_quality = "good"
     elif overall_score >= 0.5:
-        overall_quality = 'acceptable'
+        overall_quality = "acceptable"
     else:
-        overall_quality = 'fail'
+        overall_quality = "fail"
 
     return {
-        'structure_preservation': round(structure_preservation, 3),
-        'content_accuracy': round(content_accuracy, 3),
-        'parsing_integrity': round(parsing_integrity, 3),
-        'overall_accuracy': round(overall_score, 3),
-        'overall_quality': overall_quality,
-        'issues': issues
+        "structure_preservation": round(structure_preservation, 3),
+        "content_accuracy": round(content_accuracy, 3),
+        "parsing_integrity": round(parsing_integrity, 3),
+        "overall_accuracy": round(overall_score, 3),
+        "overall_quality": overall_quality,
+        "issues": issues,
     }
 
 
-def validate_token_estimation_accuracy(text: str, estimated_tokens: int) -> Dict[str, Any]:
+def validate_token_estimation_accuracy(
+    text: str, estimated_tokens: int
+) -> dict[str, Any]:
     """
     Validate token estimation accuracy.
 
@@ -342,10 +373,10 @@ def validate_token_estimation_accuracy(text: str, estimated_tokens: int) -> Dict
     if estimated_tokens < 0:
         issues.append("Token count cannot be negative")
         return {
-            'overall_quality': 'fail',
-            'issues': issues,
-            'estimation_accuracy': 0.0,
-            'reasonableness': 0.0
+            "overall_quality": "fail",
+            "issues": issues,
+            "estimation_accuracy": 0.0,
+            "reasonableness": 0.0,
         }
 
     # Basic reasonableness checks
@@ -356,10 +387,14 @@ def validate_token_estimation_accuracy(text: str, estimated_tokens: int) -> Dict
     rough_estimate = max(1, int(word_count * 1.3))
 
     # Check if estimate is in reasonable range
-    if abs(estimated_tokens - rough_estimate) / max(1, rough_estimate) < 0.5:  # Within 50%
+    if (
+        abs(estimated_tokens - rough_estimate) / max(1, rough_estimate) < 0.5
+    ):  # Within 50%
         estimation_accuracy = 0.8
     else:
-        issues.append(f"Token estimate {estimated_tokens} seems unreasonable for {word_count} words")
+        issues.append(
+            f"Token estimate {estimated_tokens} seems unreasonable for {word_count} words"
+        )
 
     # Check reasonableness bounds
     if estimated_tokens == 0 and text.strip():
@@ -378,22 +413,22 @@ def validate_token_estimation_accuracy(text: str, estimated_tokens: int) -> Dict
     overall_score = (estimation_accuracy + reasonableness) / 2
 
     if overall_score >= 0.8 and len(issues) == 0:
-        overall_quality = 'excellent'
+        overall_quality = "excellent"
     elif overall_score >= 0.6 and len(issues) <= 1:
-        overall_quality = 'good'
+        overall_quality = "good"
     elif overall_score >= 0.4:
-        overall_quality = 'acceptable'
+        overall_quality = "acceptable"
     else:
-        overall_quality = 'fail'
+        overall_quality = "fail"
 
     return {
-        'estimation_accuracy': round(estimation_accuracy, 3),
-        'reasonableness': round(reasonableness, 3),
-        'overall_accuracy': round(overall_score, 3),
-        'overall_quality': overall_quality,
-        'issues': issues,
-        'word_count': word_count,
-        'estimated_tokens': estimated_tokens
+        "estimation_accuracy": round(estimation_accuracy, 3),
+        "reasonableness": round(reasonableness, 3),
+        "overall_accuracy": round(overall_score, 3),
+        "overall_quality": overall_quality,
+        "issues": issues,
+        "word_count": word_count,
+        "estimated_tokens": estimated_tokens,
     }
 
 
@@ -407,7 +442,10 @@ def test_token_estimation():
     # COMPREHENSIVE ACCURACY VALIDATION
     test_cases = [
         ("Hello world", estimate_tokens("Hello world")),
-        ("This is a longer text with more words", estimate_tokens("This is a longer text with more words")),
+        (
+            "This is a longer text with more words",
+            estimate_tokens("This is a longer text with more words"),
+        ),
         ("", estimate_tokens("")),
         ("Single", estimate_tokens("Single")),
     ]
@@ -417,17 +455,21 @@ def test_token_estimation():
         accuracy = validate_token_estimation_accuracy(text, estimated)
         accuracy_results.append(accuracy)
 
-        if accuracy['issues']:
-            print(f"⚠️  Token estimation issue for '{text[:20]}...': {', '.join(accuracy['issues'])}")
+        if accuracy["issues"]:
+            print(
+                f"⚠️  Token estimation issue for '{text[:20]}...': {', '.join(accuracy['issues'])}"
+            )
 
     # Aggregate accuracy results
-    overall_scores = [r['overall_accuracy'] for r in accuracy_results]
+    overall_scores = [r["overall_accuracy"] for r in accuracy_results]
     avg_accuracy = sum(overall_scores) / len(overall_scores)
 
-    print(f"📊 Token Estimation Accuracy:")
+    print("📊 Token Estimation Accuracy:")
     print(f"   Average Accuracy: {avg_accuracy:.3f}")
     print(f"   Test Cases: {len(test_cases)}")
-    print(f"   Overall Quality: {'excellent' if avg_accuracy >= 0.8 else 'good' if avg_accuracy >= 0.6 else 'acceptable'}")
+    print(
+        f"   Overall Quality: {'excellent' if avg_accuracy >= 0.8 else 'good' if avg_accuracy >= 0.6 else 'acceptable'}"
+    )
 
     # STRICT ACCURACY REQUIREMENTS
     assert avg_accuracy >= 0.6, f"Token estimation accuracy too low: {avg_accuracy:.3f}"
@@ -454,26 +496,31 @@ def test_text_parser():
 
         # COMPREHENSIVE ACCURACY VALIDATION
         parsing_accuracy = validate_text_parsing_accuracy(
-            result=result,
-            original_content=original_content
+            result=result, original_content=original_content
         )
 
-        print(f"📊 Text Parsing Accuracy:")
+        print("📊 Text Parsing Accuracy:")
         print(f"   Content Accuracy: {parsing_accuracy['content_accuracy']:.3f}")
         print(f"   Format Completeness: {parsing_accuracy['format_completeness']:.3f}")
         print(f"   Summary Quality: {parsing_accuracy['summary_quality']:.3f}")
         print(f"   Overall Quality: {parsing_accuracy['overall_quality'].upper()}")
 
-        if parsing_accuracy['issues']:
+        if parsing_accuracy["issues"]:
             print(f"   Issues: {', '.join(parsing_accuracy['issues'])}")
 
         # STRICT ACCURACY REQUIREMENTS
-        assert parsing_accuracy['content_accuracy'] >= 0.9, f"Content accuracy too low: {parsing_accuracy['content_accuracy']:.3f}"
-        assert parsing_accuracy['format_completeness'] >= 0.9, f"Format completeness too low: {parsing_accuracy['format_completeness']:.3f}"
+        assert (
+            parsing_accuracy["content_accuracy"] >= 0.9
+        ), f"Content accuracy too low: {parsing_accuracy['content_accuracy']:.3f}"
+        assert (
+            parsing_accuracy["format_completeness"] >= 0.9
+        ), f"Format completeness too low: {parsing_accuracy['format_completeness']:.3f}"
 
         # SUCCESS CRITERIA: Must pass all accuracy thresholds
-        assert parsing_accuracy['overall_quality'] in ['good', 'excellent'], \
-               f"Text parsing accuracy failed: {parsing_accuracy['overall_quality']}"
+        assert parsing_accuracy["overall_quality"] in [
+            "good",
+            "excellent",
+        ], f"Text parsing accuracy failed: {parsing_accuracy['overall_quality']}"
 
 
 def test_csv_parser():

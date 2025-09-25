@@ -11,16 +11,17 @@ Run with:
     python3 -m pytest tests/core/test_multi_kb_retrieval.py::TestMultiKBRetrieval::test_retrieval_tool_searches_all_kbs -v
 """
 
+from typing import Any
 
 import pytest
-from typing import Dict, Any, List
 
 from framework.knowledge.knowledge_base import KnowledgeBase
 from tools.internal.retrieval import list_knowledge_bases, retrieval
 
 
-def validate_multi_kb_retrieval_accuracy(final_result, query: str,
-                                       expected_kb_count: int) -> Dict[str, Any]:
+def validate_multi_kb_retrieval_accuracy(
+    final_result, query: str, expected_kb_count: int
+) -> dict[str, Any]:
     """
     Validate multi-KB retrieval accuracy and result quality.
 
@@ -38,40 +39,54 @@ def validate_multi_kb_retrieval_accuracy(final_result, query: str,
     aggregation_quality = 0.0
 
     # Check KB coverage
-    if hasattr(final_result, 'search_metadata'):
-        kbs_searched = final_result.search_metadata.get('knowledge_bases_searched', [])
-        kb_coverage = len(kbs_searched) / expected_kb_count if expected_kb_count > 0 else 1.0
+    if hasattr(final_result, "search_metadata"):
+        kbs_searched = final_result.search_metadata.get("knowledge_bases_searched", [])
+        kb_coverage = (
+            len(kbs_searched) / expected_kb_count if expected_kb_count > 0 else 1.0
+        )
 
         if kb_coverage < 0.8:
-            issues.append(f"Only {len(kbs_searched)}/{expected_kb_count} expected KBs were searched")
+            issues.append(
+                f"Only {len(kbs_searched)}/{expected_kb_count} expected KBs were searched"
+            )
 
         # Check for expected KB names
-        expected_kb_names = ['test_tech_kb', 'test_business_kb', 'test_product_kb']
-        found_expected = sum(1 for kb_name in expected_kb_names if kb_name in kbs_searched)
+        expected_kb_names = ["test_tech_kb", "test_business_kb", "test_product_kb"]
+        found_expected = sum(
+            1 for kb_name in expected_kb_names if kb_name in kbs_searched
+        )
         kb_name_accuracy = found_expected / len(expected_kb_names)
 
         if kb_name_accuracy < 0.7:
-            issues.append(f"Missing expected KB names: found {found_expected}/{len(expected_kb_names)}")
+            issues.append(
+                f"Missing expected KB names: found {found_expected}/{len(expected_kb_names)}"
+            )
     else:
         issues.append("Missing search metadata")
         kb_coverage = 0.0
 
     # Check result diversity and quality
-    if hasattr(final_result, 'results') and final_result.results:
+    if hasattr(final_result, "results") and final_result.results:
         results = final_result.results
 
         # Check result diversity (results from different KBs)
         kb_sources = set()
         for result in results:
-            if hasattr(result, 'metadata') and result.metadata:
-                kb_source = getattr(result.metadata, 'kb_name', None) or getattr(result.metadata, 'source_kb', None)
+            if hasattr(result, "metadata") and result.metadata:
+                kb_source = getattr(result.metadata, "kb_name", None) or getattr(
+                    result.metadata, "source_kb", None
+                )
                 if kb_source:
                     kb_sources.add(str(kb_source))
 
-        result_diversity = len(kb_sources) / expected_kb_count if expected_kb_count > 0 else 1.0
+        result_diversity = (
+            len(kb_sources) / expected_kb_count if expected_kb_count > 0 else 1.0
+        )
 
         if result_diversity < 0.6:
-            issues.append(f"Poor result diversity: only {len(kb_sources)} different KB sources in results")
+            issues.append(
+                f"Poor result diversity: only {len(kb_sources)} different KB sources in results"
+            )
 
         # Check aggregation quality (proper ranking and deduplication)
         aggregation_issues = 0
@@ -81,26 +96,38 @@ def validate_multi_kb_retrieval_accuracy(final_result, query: str,
             content_hashes = set()
             duplicates = 0
             for result in results:
-                content_hash = hash(getattr(result, 'content', str(result))[:200])  # First 200 chars
+                content_hash = hash(
+                    getattr(result, "content", str(result))[:200]
+                )  # First 200 chars
                 if content_hash in content_hashes:
                     duplicates += 1
                 content_hashes.add(content_hash)
 
             if duplicates > len(results) * 0.3:  # More than 30% duplicates
                 aggregation_issues += 1
-                issues.append(f"Too many duplicate results: {duplicates}/{len(results)}")
+                issues.append(
+                    f"Too many duplicate results: {duplicates}/{len(results)}"
+                )
 
         # Check result ranking quality (higher scores should come first)
         if len(results) > 1:
             ranking_violations = 0
             for i in range(len(results) - 1):
-                current_score = getattr(results[i], 'score', getattr(results[i], 'relevance_score', 1.0))
-                next_score = getattr(results[i + 1], 'score', getattr(results[i + 1], 'relevance_score', 1.0))
+                current_score = getattr(
+                    results[i], "score", getattr(results[i], "relevance_score", 1.0)
+                )
+                next_score = getattr(
+                    results[i + 1],
+                    "score",
+                    getattr(results[i + 1], "relevance_score", 1.0),
+                )
 
                 if current_score < next_score:
                     ranking_violations += 1
 
-            if ranking_violations > len(results) * 0.2:  # More than 20% ranking violations
+            if (
+                ranking_violations > len(results) * 0.2
+            ):  # More than 20% ranking violations
                 aggregation_issues += 1
                 issues.append(f"Poor result ranking: {ranking_violations} violations")
 
@@ -110,28 +137,29 @@ def validate_multi_kb_retrieval_accuracy(final_result, query: str,
     overall_score = (kb_coverage + result_diversity + aggregation_quality) / 3
 
     if overall_score >= 0.8 and len(issues) == 0:
-        overall_quality = 'excellent'
+        overall_quality = "excellent"
     elif overall_score >= 0.6 and len(issues) <= 2:
-        overall_quality = 'good'
+        overall_quality = "good"
     elif overall_score >= 0.4:
-        overall_quality = 'acceptable'
+        overall_quality = "acceptable"
     else:
-        overall_quality = 'fail'
+        overall_quality = "fail"
 
     return {
-        'kb_coverage': round(kb_coverage, 3),
-        'result_diversity': round(result_diversity, 3),
-        'aggregation_quality': round(aggregation_quality, 3),
-        'overall_accuracy': round(overall_score, 3),
-        'overall_quality': overall_quality,
-        'issues': issues,
-        'kbs_searched': len(kbs_searched) if 'kbs_searched' in locals() else 0,
-        'results_returned': len(results) if 'results' in locals() else 0
+        "kb_coverage": round(kb_coverage, 3),
+        "result_diversity": round(result_diversity, 3),
+        "aggregation_quality": round(aggregation_quality, 3),
+        "overall_accuracy": round(overall_score, 3),
+        "overall_quality": overall_quality,
+        "issues": issues,
+        "kbs_searched": len(kbs_searched) if "kbs_searched" in locals() else 0,
+        "results_returned": len(results) if "results" in locals() else 0,
     }
 
 
-def validate_retrieval_result_relevance(results: List, query: str,
-                                      expected_relevance_threshold: float = 0.3) -> Dict[str, Any]:
+def validate_retrieval_result_relevance(
+    results: list, query: str, expected_relevance_threshold: float = 0.3
+) -> dict[str, Any]:
     """
     Validate relevance of multi-KB retrieval results.
 
@@ -150,11 +178,11 @@ def validate_retrieval_result_relevance(results: List, query: str,
 
     if not results:
         return {
-            'overall_quality': 'fail',
-            'issues': ['No results to validate'],
-            'relevance_score': 0.0,
-            'content_quality': 0.0,
-            'metadata_completeness': 0.0
+            "overall_quality": "fail",
+            "issues": ["No results to validate"],
+            "relevance_score": 0.0,
+            "content_quality": 0.0,
+            "metadata_completeness": 0.0,
         }
 
     query_lower = query.lower()
@@ -166,7 +194,7 @@ def validate_retrieval_result_relevance(results: List, query: str,
 
     for result in results:
         # Check relevance
-        content = getattr(result, 'content', '')
+        content = getattr(result, "content", "")
         content_lower = content.lower()
         content_terms = set(content_lower.split())
 
@@ -190,15 +218,18 @@ def validate_retrieval_result_relevance(results: List, query: str,
 
         # Check metadata completeness
         metadata_score = 0
-        if hasattr(result, 'metadata') and result.metadata:
+        if hasattr(result, "metadata") and result.metadata:
             metadata = result.metadata
-            if hasattr(metadata, 'source_file') and getattr(metadata, 'source_file'):
+            if hasattr(metadata, "source_file") and metadata.source_file:
                 metadata_score += 0.3
-            if hasattr(metadata, 'kb_name') and getattr(metadata, 'kb_name'):
+            if hasattr(metadata, "kb_name") and metadata.kb_name:
                 metadata_score += 0.3
-            if hasattr(metadata, 'chunk_id') and getattr(metadata, 'chunk_id'):
+            if hasattr(metadata, "chunk_id") and metadata.chunk_id:
                 metadata_score += 0.2
-            if hasattr(metadata, 'word_count') and getattr(metadata, 'word_count', 0) > 0:
+            if (
+                hasattr(metadata, "word_count")
+                and getattr(metadata, "word_count", 0) > 0
+            ):
                 metadata_score += 0.2
 
         total_metadata_completeness += metadata_score
@@ -208,7 +239,9 @@ def validate_retrieval_result_relevance(results: List, query: str,
     metadata_completeness = total_metadata_completeness / len(results) if results else 0
 
     if relevance_score < expected_relevance_threshold:
-        issues.append(f"Only {relevant_results}/{len(results)} results meet relevance threshold {expected_relevance_threshold}")
+        issues.append(
+            f"Only {relevant_results}/{len(results)} results meet relevance threshold {expected_relevance_threshold}"
+        )
 
     if content_quality < 0.5:
         issues.append(f"Poor content quality: average score {content_quality:.2f}")
@@ -220,23 +253,23 @@ def validate_retrieval_result_relevance(results: List, query: str,
     overall_score = (relevance_score + content_quality + metadata_completeness) / 3
 
     if overall_score >= 0.7 and len(issues) == 0:
-        overall_quality = 'excellent'
+        overall_quality = "excellent"
     elif overall_score >= 0.5 and len(issues) <= 1:
-        overall_quality = 'good'
+        overall_quality = "good"
     elif overall_score >= 0.3:
-        overall_quality = 'acceptable'
+        overall_quality = "acceptable"
     else:
-        overall_quality = 'fail'
+        overall_quality = "fail"
 
     return {
-        'relevance_score': round(relevance_score, 3),
-        'content_quality': round(content_quality, 3),
-        'metadata_completeness': round(metadata_completeness, 3),
-        'overall_accuracy': round(overall_score, 3),
-        'overall_quality': overall_quality,
-        'issues': issues,
-        'relevant_results': relevant_results,
-        'total_results': len(results)
+        "relevance_score": round(relevance_score, 3),
+        "content_quality": round(content_quality, 3),
+        "metadata_completeness": round(metadata_completeness, 3),
+        "overall_accuracy": round(overall_score, 3),
+        "overall_quality": overall_quality,
+        "issues": issues,
+        "relevant_results": relevant_results,
+        "total_results": len(results),
     }
 
 
@@ -353,48 +386,71 @@ class TestMultiKBRetrieval:
         retrieval_accuracy = validate_multi_kb_retrieval_accuracy(
             final_result=final_result,
             query=query,
-            expected_kb_count=3  # We expect 3 KBs to be searched
+            expected_kb_count=3,  # We expect 3 KBs to be searched
         )
 
-        print(f"📊 Multi-KB Retrieval Accuracy:")
+        print("📊 Multi-KB Retrieval Accuracy:")
         print(f"   KB Coverage: {retrieval_accuracy['kb_coverage']:.3f}")
         print(f"   Result Diversity: {retrieval_accuracy['result_diversity']:.3f}")
-        print(f"   Aggregation Quality: {retrieval_accuracy['aggregation_quality']:.3f}")
+        print(
+            f"   Aggregation Quality: {retrieval_accuracy['aggregation_quality']:.3f}"
+        )
         print(f"   Overall Quality: {retrieval_accuracy['overall_quality'].upper()}")
 
-        if retrieval_accuracy['issues']:
+        if retrieval_accuracy["issues"]:
             print(f"   Issues: {', '.join(retrieval_accuracy['issues'])}")
 
         # Validate result relevance
         result_relevance = validate_retrieval_result_relevance(
             results=results,
             query=query,
-            expected_relevance_threshold=0.2  # Lower threshold for multi-KB search
+            expected_relevance_threshold=0.2,  # Lower threshold for multi-KB search
         )
 
-        print(f"📊 Result Relevance Accuracy:")
+        print("📊 Result Relevance Accuracy:")
         print(f"   Relevance Score: {result_relevance['relevance_score']:.3f}")
         print(f"   Content Quality: {result_relevance['content_quality']:.3f}")
-        print(f"   Metadata Completeness: {result_relevance['metadata_completeness']:.3f}")
+        print(
+            f"   Metadata Completeness: {result_relevance['metadata_completeness']:.3f}"
+        )
         print(f"   Overall Quality: {result_relevance['overall_quality'].upper()}")
 
-        if result_relevance['issues']:
+        if result_relevance["issues"]:
             print(f"   Issues: {', '.join(result_relevance['issues'])}")
 
         # STRICT ACCURACY REQUIREMENTS
-        assert retrieval_accuracy['kb_coverage'] >= 0.8, f"KB coverage too low: {retrieval_accuracy['kb_coverage']:.3f}"
-        assert retrieval_accuracy['result_diversity'] >= 0.5, f"Result diversity too low: {retrieval_accuracy['result_diversity']:.3f}"
-        assert retrieval_accuracy['aggregation_quality'] >= 0.7, f"Aggregation quality too low: {retrieval_accuracy['aggregation_quality']:.3f}"
+        assert (
+            retrieval_accuracy["kb_coverage"] >= 0.8
+        ), f"KB coverage too low: {retrieval_accuracy['kb_coverage']:.3f}"
+        assert (
+            retrieval_accuracy["result_diversity"] >= 0.5
+        ), f"Result diversity too low: {retrieval_accuracy['result_diversity']:.3f}"
+        assert (
+            retrieval_accuracy["aggregation_quality"] >= 0.7
+        ), f"Aggregation quality too low: {retrieval_accuracy['aggregation_quality']:.3f}"
 
-        assert result_relevance['relevance_score'] >= 0.2, f"Result relevance too low: {result_relevance['relevance_score']:.3f}"
-        assert result_relevance['content_quality'] >= 0.6, f"Content quality too low: {result_relevance['content_quality']:.3f}"
-        assert result_relevance['metadata_completeness'] >= 0.5, f"Metadata completeness too low: {result_relevance['metadata_completeness']:.3f}"
+        assert (
+            result_relevance["relevance_score"] >= 0.2
+        ), f"Result relevance too low: {result_relevance['relevance_score']:.3f}"
+        assert (
+            result_relevance["content_quality"] >= 0.6
+        ), f"Content quality too low: {result_relevance['content_quality']:.3f}"
+        assert (
+            result_relevance["metadata_completeness"] >= 0.5
+        ), f"Metadata completeness too low: {result_relevance['metadata_completeness']:.3f}"
 
         # SUCCESS CRITERIA: Must pass all accuracy thresholds
-        assert retrieval_accuracy['overall_quality'] in ['good', 'excellent'], \
-               f"Multi-KB retrieval accuracy failed: {retrieval_accuracy['overall_quality']}"
-        assert result_relevance['overall_quality'] in ['good', 'excellent'], \
-               f"Result relevance accuracy failed: {result_relevance['overall_quality']}"
+        assert (
+            retrieval_accuracy["overall_quality"]
+            in [
+                "good",
+                "excellent",
+            ]
+        ), f"Multi-KB retrieval accuracy failed: {retrieval_accuracy['overall_quality']}"
+        assert result_relevance["overall_quality"] in [
+            "good",
+            "excellent",
+        ], f"Result relevance accuracy failed: {result_relevance['overall_quality']}"
 
         print(f"✅ Retrieval tool searched {len(kbs_searched)} KBs: {kbs_searched}")
         print(f"✅ Returned {len(results)} results")

@@ -43,7 +43,7 @@ class S3Service:
             raise ValueError(
                 "Missing S3 bucket configuration. Please set BUCKET environment variable."
             )
-        
+
         # If credentials are provided explicitly, use them
         if self.aws_access_key_id and self.aws_secret_access_key:
             use_explicit_credentials = True
@@ -208,7 +208,10 @@ class S3Service:
             raise
 
     async def download_file(
-        self, s3_key: str, local_file_path: str | None = None, return_content: bool = False
+        self,
+        s3_key: str,
+        local_file_path: str | None = None,
+        return_content: bool = False,
     ) -> str | bytes:
         """
         Download a file from S3.
@@ -224,14 +227,17 @@ class S3Service:
         try:
             # If return_content is True, get the file content directly
             if return_content:
+
                 def get_object_sync():
-                    response = self.s3_client.get_object(Bucket=self.bucket_name, Key=s3_key)
-                    return response['Body'].read()
+                    response = self.s3_client.get_object(
+                        Bucket=self.bucket_name, Key=s3_key
+                    )
+                    return response["Body"].read()
 
                 content = await asyncio.to_thread(get_object_sync)
                 logger.info(f"Retrieved file content from S3: {s3_key}")
                 return content
-            
+
             # Otherwise, download to file (existing behavior)
             # Create local path if not provided
             if local_file_path is None:

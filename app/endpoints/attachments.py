@@ -9,6 +9,7 @@ import os
 from fastapi import APIRouter, File, Form, HTTPException, Path, UploadFile
 from pydantic import BaseModel
 
+from app.endpoints.shared import get_agent_by_id
 from framework.attachments import (
     delete_attachment,
     get_attachment_content,
@@ -20,8 +21,6 @@ from framework.attachments.ingestion import get_attachment_metadata
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import FileType
 from framework.services import ServiceRegistry
-
-from app.endpoints.shared import get_agent_by_id
 
 logger = get_logger()
 
@@ -546,30 +545,34 @@ async def download_attachment(
                 else:
                     # Try to create S3 service on-demand if we have S3 metadata
                     from framework.services.s3_service import get_s3_service
+
                     s3_service = get_s3_service()
-                
+
                 # Get file content directly from S3
-                file_content = await s3_service.download_file(s3_key, return_content=True)
-                
+                file_content = await s3_service.download_file(
+                    s3_key, return_content=True
+                )
+
                 # Determine appropriate media type for inline rendering
                 import mimetypes
+
                 mime, _ = mimetypes.guess_type(metadata["original_name"])
                 media_type = mime or "application/octet-stream"
-                
+
                 from fastapi.responses import Response
-                
+
                 logger.info(
                     f"Serving download for attachment {file_id} from S3: {s3_key}"
                 )
-                
+
                 # Create response with file content and proper headers
                 response = Response(
                     content=file_content,
                     media_type=media_type,
                     headers={
                         "Content-Disposition": f"inline; filename=\"{metadata['original_name']}\"",
-                        "Cache-Control": "public, max-age=3600"  # Cache for 1 hour
-                    }
+                        "Cache-Control": "public, max-age=3600",  # Cache for 1 hour
+                    },
                 )
                 return response
             except Exception as e:
@@ -742,7 +745,7 @@ async def list_universal_attachments(
 # Universal attachment details (no agent requirement)
 @universal_router.get("/{file_id}")
 async def get_universal_attachment_details(
-    file_id: str = Path(..., description="The file ID")
+    file_id: str = Path(..., description="The file ID"),
 ):
     """Get detailed information about a specific attachment."""
 
@@ -790,7 +793,7 @@ async def get_universal_attachment_details(
 # Universal attachment content (no agent requirement)
 @universal_router.get("/{file_id}/content")
 async def get_universal_attachment_content(
-    file_id: str = Path(..., description="The file ID")
+    file_id: str = Path(..., description="The file ID"),
 ):
     """Get full text content of an attachment for preview."""
 
@@ -830,7 +833,7 @@ async def get_universal_attachment_content(
 # Universal attachment deletion (no agent requirement)
 @universal_router.delete("/{file_id}")
 async def delete_universal_attachment(
-    file_id: str = Path(..., description="The file ID")
+    file_id: str = Path(..., description="The file ID"),
 ):
     """Delete an attachment."""
 
@@ -863,7 +866,7 @@ async def delete_universal_attachment(
 # Universal attachment download (no agent requirement)
 @universal_router.get("/{file_id}/download")
 async def download_universal_attachment(
-    file_id: str = Path(..., description="The file ID")
+    file_id: str = Path(..., description="The file ID"),
 ):
     """Download the original attachment file."""
     from fastapi.responses import FileResponse
@@ -955,30 +958,34 @@ async def download_universal_attachment(
                 else:
                     # Try to create S3 service on-demand if we have S3 metadata
                     from framework.services.s3_service import get_s3_service
+
                     s3_service = get_s3_service()
-                
+
                 # Get file content directly from S3
-                file_content = await s3_service.download_file(s3_key, return_content=True)
-                
+                file_content = await s3_service.download_file(
+                    s3_key, return_content=True
+                )
+
                 # Determine appropriate media type for inline rendering
                 import mimetypes
+
                 mime, _ = mimetypes.guess_type(metadata["original_name"])
                 media_type = mime or "application/octet-stream"
-                
+
                 from fastapi.responses import Response
-                
+
                 logger.info(
                     f"Serving universal download for attachment {file_id} from S3: {s3_key}"
                 )
-                
+
                 # Create response with file content and proper headers
                 response = Response(
                     content=file_content,
                     media_type=media_type,
                     headers={
                         "Content-Disposition": f"inline; filename=\"{metadata['original_name']}\"",
-                        "Cache-Control": "public, max-age=3600"  # Cache for 1 hour
-                    }
+                        "Cache-Control": "public, max-age=3600",  # Cache for 1 hour
+                    },
                 )
                 return response
             except Exception as e:

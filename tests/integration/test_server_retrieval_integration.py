@@ -22,7 +22,7 @@ import os
 import subprocess
 import time
 from pathlib import Path
-from typing import List, Dict, Any
+from typing import Any
 
 import pytest
 import requests
@@ -31,9 +31,13 @@ import requests
 class ServerIntegrationTest:
     """Test class for server integration testing."""
 
-    def validate_retrieval_result_accuracy(self, retrieval_result: Dict, query: str,
-                                          relevant_keywords: List[str],
-                                          irrelevant_keywords: List[str] = None) -> Dict[str, Any]:
+    def validate_retrieval_result_accuracy(
+        self,
+        retrieval_result: dict,
+        query: str,
+        relevant_keywords: list[str],
+        irrelevant_keywords: list[str] = None,
+    ) -> dict[str, Any]:
         """
         Validate retrieval result accuracy from server API response.
 
@@ -51,13 +55,16 @@ class ServerIntegrationTest:
 
         if not results:
             return {
-                'precision': 0.0,
-                'recall': 0.0,
-                'f1_score': 0.0,
-                'ranking_quality': 'no_results',
-                'content_integrity': {'valid': False, 'issues': ['No results returned']},
-                'irrelevance_check': True,
-                'overall_accuracy': 'fail'
+                "precision": 0.0,
+                "recall": 0.0,
+                "f1_score": 0.0,
+                "ranking_quality": "no_results",
+                "content_integrity": {
+                    "valid": False,
+                    "issues": ["No results returned"],
+                },
+                "irrelevance_check": True,
+                "overall_accuracy": "fail",
             }
 
         # Calculate precision: fraction of results that contain relevant keywords
@@ -66,8 +73,8 @@ class ServerIntegrationTest:
         content_issues = []
 
         for i, result in enumerate(results):
-            chunk = result.get('chunk', {})
-            content = chunk.get('content', '').lower()
+            chunk = result.get("chunk", {})
+            content = chunk.get("content", "").lower()
 
             # Check content integrity
             if not content:
@@ -78,48 +85,63 @@ class ServerIntegrationTest:
                 content_issues.append(f"Result {i}: Content too short")
 
             # Check for expected content markers (should contain relevant keywords)
-            has_relevant = any(keyword.lower() in content for keyword in relevant_keywords)
+            has_relevant = any(
+                keyword.lower() in content for keyword in relevant_keywords
+            )
             if has_relevant:
                 relevant_count += 1
 
             # Check irrelevance
             if irrelevant_keywords:
-                has_irrelevant = any(keyword.lower() in content for keyword in irrelevant_keywords)
+                has_irrelevant = any(
+                    keyword.lower() in content for keyword in irrelevant_keywords
+                )
                 if has_irrelevant:
                     irrelevant_found.append(f"Result {i}: Contains irrelevant keyword")
 
         precision = relevant_count / len(results) if results else 0.0
 
         # Calculate recall (simplified: assume we expect at least some relevant results)
-        expected_relevant = max(1, len(results) // 2)  # Expect at least half to be relevant
+        expected_relevant = max(
+            1, len(results) // 2
+        )  # Expect at least half to be relevant
         recall = min(relevant_count / expected_relevant, 1.0)
 
         # F1 Score
-        f1_score = 2 * (precision * recall) / (precision + recall) if (precision + recall) > 0 else 0.0
+        f1_score = (
+            2 * (precision * recall) / (precision + recall)
+            if (precision + recall) > 0
+            else 0.0
+        )
 
         # Overall assessment
         content_integrity_valid = len(content_issues) == 0
         irrelevance_valid = len(irrelevant_found) == 0
 
-        if precision >= 0.7 and recall >= 0.6 and content_integrity_valid and irrelevance_valid:
-            overall_accuracy = 'excellent' if precision >= 0.9 else 'good'
+        if (
+            precision >= 0.7
+            and recall >= 0.6
+            and content_integrity_valid
+            and irrelevance_valid
+        ):
+            overall_accuracy = "excellent" if precision >= 0.9 else "good"
         elif precision >= 0.5 and recall >= 0.4:
-            overall_accuracy = 'acceptable'
+            overall_accuracy = "acceptable"
         else:
-            overall_accuracy = 'fail'
+            overall_accuracy = "fail"
 
         return {
-            'precision': round(precision, 3),
-            'recall': round(recall, 3),
-            'f1_score': round(f1_score, 3),
-            'content_integrity': {
-                'valid': content_integrity_valid,
-                'issue_count': len(content_issues),
-                'issues': content_issues[:5]  # Limit issue reporting
+            "precision": round(precision, 3),
+            "recall": round(recall, 3),
+            "f1_score": round(f1_score, 3),
+            "content_integrity": {
+                "valid": content_integrity_valid,
+                "issue_count": len(content_issues),
+                "issues": content_issues[:5],  # Limit issue reporting
             },
-            'irrelevance_check': irrelevance_valid,
-            'irrelevant_found': irrelevant_found[:3],  # Limit reporting
-            'overall_accuracy': overall_accuracy
+            "irrelevance_check": irrelevance_valid,
+            "irrelevant_found": irrelevant_found[:3],  # Limit reporting
+            "overall_accuracy": overall_accuracy,
         }
 
     def __init__(self):
@@ -343,29 +365,51 @@ class ServerIntegrationTest:
             accuracy_metrics = self.validate_retrieval_result_accuracy(
                 retrieval_result=result,
                 query="How Xplor Growth works in Mariana Tek's product",
-                relevant_keywords=["xplor", "mariana tek", "growth", "boutique fitness", "studio management"],
-                irrelevant_keywords=["customer success", "onboarding", "qbr"]  # Should not find customer success content
+                relevant_keywords=[
+                    "xplor",
+                    "mariana tek",
+                    "growth",
+                    "boutique fitness",
+                    "studio management",
+                ],
+                irrelevant_keywords=[
+                    "customer success",
+                    "onboarding",
+                    "qbr",
+                ],  # Should not find customer success content
             )
 
-            print(f"📊 Server Retrieval Accuracy:")
+            print("📊 Server Retrieval Accuracy:")
             print(f"   Precision: {accuracy_metrics['precision']:.3f}")
             print(f"   Recall: {accuracy_metrics['recall']:.3f}")
             print(f"   F1 Score: {accuracy_metrics['f1_score']:.3f}")
-            print(f"   Content Integrity: {'✅ Valid' if accuracy_metrics['content_integrity']['valid'] else '❌ Issues'}")
-            print(f"   Irrelevance Check: {'✅ Valid' if accuracy_metrics['irrelevance_check'] else '❌ Issues'}")
-            print(f"   Overall Accuracy: {accuracy_metrics['overall_accuracy'].upper()}")
+            print(
+                f"   Content Integrity: {'✅ Valid' if accuracy_metrics['content_integrity']['valid'] else '❌ Issues'}"
+            )
+            print(
+                f"   Irrelevance Check: {'✅ Valid' if accuracy_metrics['irrelevance_check'] else '❌ Issues'}"
+            )
+            print(
+                f"   Overall Accuracy: {accuracy_metrics['overall_accuracy'].upper()}"
+            )
 
             # STRICT ACCURACY REQUIREMENTS
-            if accuracy_metrics['precision'] < 0.6:
-                print(f"❌ Server retrieval precision too low: {accuracy_metrics['precision']:.3f}")
+            if accuracy_metrics["precision"] < 0.6:
+                print(
+                    f"❌ Server retrieval precision too low: {accuracy_metrics['precision']:.3f}"
+                )
                 return False
 
-            if not accuracy_metrics['content_integrity']['valid']:
-                print(f"❌ Content integrity issues: {accuracy_metrics['content_integrity']['issues']}")
+            if not accuracy_metrics["content_integrity"]["valid"]:
+                print(
+                    f"❌ Content integrity issues: {accuracy_metrics['content_integrity']['issues']}"
+                )
                 return False
 
-            if not accuracy_metrics['irrelevance_check']:
-                print(f"❌ Irrelevant content found: {accuracy_metrics['irrelevant_found']}")
+            if not accuracy_metrics["irrelevance_check"]:
+                print(
+                    f"❌ Irrelevant content found: {accuracy_metrics['irrelevant_found']}"
+                )
                 return False
 
             return True
@@ -405,7 +449,6 @@ class ServerIntegrationTest:
                 stream=True,
                 timeout=60,
             ) as response:
-
                 if response.status_code != 200:
                     print(f"❌ Streaming request failed: {response.status_code}")
                     return False

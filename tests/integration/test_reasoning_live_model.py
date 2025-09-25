@@ -1,7 +1,7 @@
 import json
 import os
 import re
-from typing import List, Dict, Any
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -12,8 +12,9 @@ REASONING_MODEL = os.getenv("REASONING_TEST_MODEL")  # e.g., "openai/o3"
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 
 
-def validate_mathematical_reasoning_accuracy(full_response: str, expected_answer: str,
-                                           problem: str) -> Dict[str, Any]:
+def validate_mathematical_reasoning_accuracy(
+    full_response: str, expected_answer: str, problem: str
+) -> dict[str, Any]:
     """
     Validate mathematical reasoning accuracy and process quality.
 
@@ -32,13 +33,15 @@ def validate_mathematical_reasoning_accuracy(full_response: str, expected_answer
 
     # Extract final answer (look for patterns like "19", "=19", "answer is 19")
     answer_patterns = [
-        rf'\b{re.escape(expected_answer)}\b',
-        rf'={expected_answer}\b',
-        rf'answer.*{re.escape(expected_answer)}',
-        rf'result.*{re.escape(expected_answer)}'
+        rf"\b{re.escape(expected_answer)}\b",
+        rf"={expected_answer}\b",
+        rf"answer.*{re.escape(expected_answer)}",
+        rf"result.*{re.escape(expected_answer)}",
     ]
 
-    found_correct_answer = any(re.search(pattern, full_response, re.IGNORECASE) for pattern in answer_patterns)
+    found_correct_answer = any(
+        re.search(pattern, full_response, re.IGNORECASE) for pattern in answer_patterns
+    )
 
     if found_correct_answer:
         answer_correctness = 1.0
@@ -52,13 +55,15 @@ def validate_mathematical_reasoning_accuracy(full_response: str, expected_answer
         steps_found = []
 
         # Look for carrying or basic addition steps
-        if re.search(r'1[02]\s*\+\s*7', full_response):  # Shows the addition
+        if re.search(r"1[02]\s*\+\s*7", full_response):  # Shows the addition
             steps_found.append("shows_addition")
 
-        if re.search(r'10\s*\+\s*2', full_response) or re.search(r'carry|carrying', full_response):
+        if re.search(r"10\s*\+\s*2", full_response) or re.search(
+            r"carry|carrying", full_response
+        ):
             steps_found.append("shows_carrying")
 
-        if re.search(r'10\s*\+\s*9|17\s*\+\s*2', full_response):
+        if re.search(r"10\s*\+\s*9|17\s*\+\s*2", full_response):
             steps_found.append("intermediate_steps")
 
         step_by_step_score = len(steps_found) / 3  # Max 3 reasoning steps
@@ -68,37 +73,50 @@ def validate_mathematical_reasoning_accuracy(full_response: str, expected_answer
 
     # Overall reasoning coherence
     reasoning_indicators = [
-        "step", "first", "then", "so", "therefore", "because",
-        "add", "plus", "sum", "equals", "total"
+        "step",
+        "first",
+        "then",
+        "so",
+        "therefore",
+        "because",
+        "add",
+        "plus",
+        "sum",
+        "equals",
+        "total",
     ]
 
-    reasoning_words = sum(1 for word in reasoning_indicators if word.lower() in full_response.lower())
+    reasoning_words = sum(
+        1 for word in reasoning_indicators if word.lower() in full_response.lower()
+    )
     reasoning_quality = min(1.0, reasoning_words / 5)  # At least 5 reasoning indicators
 
     # Final assessment
     overall_score = (answer_correctness + step_by_step_score + reasoning_quality) / 3
 
     if overall_score >= 0.8 and len(issues) == 0:
-        overall_quality = 'excellent'
+        overall_quality = "excellent"
     elif overall_score >= 0.6 and len(issues) <= 1:
-        overall_quality = 'good'
+        overall_quality = "good"
     elif overall_score >= 0.4:
-        overall_quality = 'acceptable'
+        overall_quality = "acceptable"
     else:
-        overall_quality = 'fail'
+        overall_quality = "fail"
 
     return {
-        'answer_correctness': round(answer_correctness, 3),
-        'step_by_step_score': round(step_by_step_score, 3),
-        'reasoning_quality': round(reasoning_quality, 3),
-        'overall_accuracy': round(overall_score, 3),
-        'overall_quality': overall_quality,
-        'issues': issues,
-        'correct_answer_found': found_correct_answer
+        "answer_correctness": round(answer_correctness, 3),
+        "step_by_step_score": round(step_by_step_score, 3),
+        "reasoning_quality": round(reasoning_quality, 3),
+        "overall_accuracy": round(overall_score, 3),
+        "overall_quality": overall_quality,
+        "issues": issues,
+        "correct_answer_found": found_correct_answer,
     }
 
 
-def validate_reasoning_process_quality(reasoning_deltas: List[str], final_answer: str) -> Dict[str, Any]:
+def validate_reasoning_process_quality(
+    reasoning_deltas: list[str], final_answer: str
+) -> dict[str, Any]:
     """
     Validate the quality of streaming reasoning deltas.
 
@@ -116,32 +134,38 @@ def validate_reasoning_process_quality(reasoning_deltas: List[str], final_answer
 
     if not reasoning_deltas:
         return {
-            'overall_quality': 'fail',
-            'issues': ['No reasoning deltas found'],
-            'coherence_score': 0.0,
-            'logical_progression': 0.0,
-            'completeness_score': 0.0
+            "overall_quality": "fail",
+            "issues": ["No reasoning deltas found"],
+            "coherence_score": 0.0,
+            "logical_progression": 0.0,
+            "completeness_score": 0.0,
         }
 
     # Combine all reasoning text
-    full_reasoning = ' '.join(reasoning_deltas)
+    full_reasoning = " ".join(reasoning_deltas)
 
     # Check coherence (sentences flow logically)
-    sentences = re.split(r'[.!?]+', full_reasoning.strip())
+    sentences = re.split(r"[.!?]+", full_reasoning.strip())
     sentences = [s.strip() for s in sentences if s.strip() and len(s) > 3]
 
     if len(sentences) >= 2:
         # Check for logical connectors between sentences
-        connectors = ['so', 'then', 'therefore', 'because', 'and', 'next', 'first']
-        connector_count = sum(1 for conn in connectors if conn in full_reasoning.lower())
+        connectors = ["so", "then", "therefore", "because", "and", "next", "first"]
+        connector_count = sum(
+            1 for conn in connectors if conn in full_reasoning.lower()
+        )
         coherence_score = min(1.0, connector_count / len(sentences))
     else:
         issues.append("Insufficient reasoning sentences")
 
     # Check logical progression (builds toward answer)
-    progression_indicators = ['let me', 'first', 'then', 'so', 'therefore', 'finally']
-    progression_found = sum(1 for ind in progression_indicators if ind in full_reasoning.lower())
-    logical_progression = min(1.0, progression_found / 3)  # At least 3 progression indicators
+    progression_indicators = ["let me", "first", "then", "so", "therefore", "finally"]
+    progression_found = sum(
+        1 for ind in progression_indicators if ind in full_reasoning.lower()
+    )
+    logical_progression = min(
+        1.0, progression_found / 3
+    )  # At least 3 progression indicators
 
     # Check completeness (reasoning leads to final answer)
     if final_answer and final_answer.strip():
@@ -157,23 +181,23 @@ def validate_reasoning_process_quality(reasoning_deltas: List[str], final_answer
     overall_score = (coherence_score + logical_progression + completeness_score) / 3
 
     if overall_score >= 0.8 and len(issues) == 0:
-        overall_quality = 'excellent'
+        overall_quality = "excellent"
     elif overall_score >= 0.6 and len(issues) <= 1:
-        overall_quality = 'good'
+        overall_quality = "good"
     elif overall_score >= 0.4:
-        overall_quality = 'acceptable'
+        overall_quality = "acceptable"
     else:
-        overall_quality = 'fail'
+        overall_quality = "fail"
 
     return {
-        'coherence_score': round(coherence_score, 3),
-        'logical_progression': round(logical_progression, 3),
-        'completeness_score': round(completeness_score, 3),
-        'overall_accuracy': round(overall_score, 3),
-        'overall_quality': overall_quality,
-        'issues': issues,
-        'reasoning_length': len(full_reasoning),
-        'sentence_count': len(sentences)
+        "coherence_score": round(coherence_score, 3),
+        "logical_progression": round(logical_progression, 3),
+        "completeness_score": round(completeness_score, 3),
+        "overall_accuracy": round(overall_score, 3),
+        "overall_quality": overall_quality,
+        "issues": issues,
+        "reasoning_length": len(full_reasoning),
+        "sentence_count": len(sentences),
     }
 
 
@@ -238,19 +262,17 @@ def test_live_reasoning_stream_deltas():
         ), "Expected live reasoning deltas from the reasoning-capable model"
 
         # COMPREHENSIVE ACCURACY VALIDATION
-        print(f"\n📊 Reasoning Model Response Analysis:")
+        print("\n📊 Reasoning Model Response Analysis:")
         print(f"   Full Response: {full_response[:200]}...")
         print(f"   Reasoning Deltas: {len(reasoning_deltas)} chunks")
         print(f"   Final Answer: '{final_answer}'")
 
         # Validate mathematical reasoning accuracy
         math_accuracy = validate_mathematical_reasoning_accuracy(
-            full_response=full_response,
-            expected_answer="19",
-            problem="What is 12 + 7?"
+            full_response=full_response, expected_answer="19", problem="What is 12 + 7?"
         )
 
-        print(f"📊 Mathematical Reasoning Accuracy:")
+        print("📊 Mathematical Reasoning Accuracy:")
         print(f"   Answer Correctness: {math_accuracy['answer_correctness']:.3f}")
         print(f"   Step-by-Step Score: {math_accuracy['step_by_step_score']:.3f}")
         print(f"   Reasoning Quality: {math_accuracy['reasoning_quality']:.3f}")
@@ -258,23 +280,32 @@ def test_live_reasoning_stream_deltas():
 
         # Validate reasoning process quality
         process_accuracy = validate_reasoning_process_quality(
-            reasoning_deltas=reasoning_deltas,
-            final_answer=final_answer
+            reasoning_deltas=reasoning_deltas, final_answer=final_answer
         )
 
-        print(f"📊 Reasoning Process Quality:")
+        print("📊 Reasoning Process Quality:")
         print(f"   Coherence Score: {process_accuracy['coherence_score']:.3f}")
         print(f"   Logical Progression: {process_accuracy['logical_progression']:.3f}")
         print(f"   Completeness Score: {process_accuracy['completeness_score']:.3f}")
         print(f"   Overall Quality: {process_accuracy['overall_quality'].upper()}")
 
         # STRICT ACCURACY REQUIREMENTS
-        assert math_accuracy['answer_correctness'] >= 0.9, f"Answer must be correct for 12+7: {math_accuracy['answer_correctness']:.3f}"
-        assert math_accuracy['step_by_step_score'] >= 0.3, f"Insufficient step-by-step reasoning: {math_accuracy['step_by_step_score']:.3f}"
-        assert process_accuracy['coherence_score'] >= 0.5, f"Reasoning coherence too low: {process_accuracy['coherence_score']:.3f}"
+        assert (
+            math_accuracy["answer_correctness"] >= 0.9
+        ), f"Answer must be correct for 12+7: {math_accuracy['answer_correctness']:.3f}"
+        assert (
+            math_accuracy["step_by_step_score"] >= 0.3
+        ), f"Insufficient step-by-step reasoning: {math_accuracy['step_by_step_score']:.3f}"
+        assert (
+            process_accuracy["coherence_score"] >= 0.5
+        ), f"Reasoning coherence too low: {process_accuracy['coherence_score']:.3f}"
 
         # SUCCESS CRITERIA: Must pass all accuracy thresholds
-        assert math_accuracy['overall_quality'] in ['good', 'excellent'], \
-               f"Mathematical reasoning failed: {math_accuracy['overall_quality']}"
-        assert process_accuracy['overall_quality'] in ['good', 'excellent'], \
-               f"Reasoning process failed: {process_accuracy['overall_quality']}"
+        assert math_accuracy["overall_quality"] in [
+            "good",
+            "excellent",
+        ], f"Mathematical reasoning failed: {math_accuracy['overall_quality']}"
+        assert process_accuracy["overall_quality"] in [
+            "good",
+            "excellent",
+        ], f"Reasoning process failed: {process_accuracy['overall_quality']}"

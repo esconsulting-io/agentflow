@@ -9,15 +9,16 @@ Tests the search functionality of the KnowledgeBase class including:
 """
 
 import time
-from typing import Dict, Any, List
+from typing import Any
 
 import pytest
 
 from framework.knowledge.knowledge_base import KnowledgeBase
 
 
-def validate_query_expansion_effectiveness(normal_results: List, expanded_results: List,
-                                         query: str) -> Dict[str, Any]:
+def validate_query_expansion_effectiveness(
+    normal_results: list, expanded_results: list, query: str
+) -> dict[str, Any]:
     """
     Validate the effectiveness of query expansion in improving search results.
 
@@ -36,11 +37,11 @@ def validate_query_expansion_effectiveness(normal_results: List, expanded_result
 
     if not normal_results or not expanded_results:
         return {
-            'overall_quality': 'fail',
-            'issues': ['Insufficient results for comparison'],
-            'result_improvement': 0.0,
-            'diversity_increase': 0.0,
-            'relevance_preservation': 0.0
+            "overall_quality": "fail",
+            "issues": ["Insufficient results for comparison"],
+            "result_improvement": 0.0,
+            "diversity_increase": 0.0,
+            "relevance_preservation": 0.0,
         }
 
     query_lower = query.lower()
@@ -49,77 +50,102 @@ def validate_query_expansion_effectiveness(normal_results: List, expanded_result
     # Calculate average relevance for normal results
     normal_relevance = 0
     for result in normal_results:
-        content = getattr(result, 'content', '').lower()
+        content = getattr(result, "content", "").lower()
         content_terms = set(content.split())
         overlap = len(query_terms.intersection(content_terms))
         normal_relevance += overlap / len(query_terms) if query_terms else 0
 
-    normal_avg_relevance = normal_relevance / len(normal_results) if normal_results else 0
+    normal_avg_relevance = (
+        normal_relevance / len(normal_results) if normal_results else 0
+    )
 
     # Calculate average relevance for expanded results
     expanded_relevance = 0
     for result in expanded_results:
-        content = getattr(result, 'content', '').lower()
+        content = getattr(result, "content", "").lower()
         content_terms = set(content.split())
         overlap = len(query_terms.intersection(content_terms))
         expanded_relevance += overlap / len(query_terms) if query_terms else 0
 
-    expanded_avg_relevance = expanded_relevance / len(expanded_results) if expanded_results else 0
+    expanded_avg_relevance = (
+        expanded_relevance / len(expanded_results) if expanded_results else 0
+    )
 
     # Calculate improvement (expanded should generally perform at least as well)
     if normal_avg_relevance > 0:
-        result_improvement = (expanded_avg_relevance - normal_avg_relevance) / normal_avg_relevance
+        result_improvement = (
+            expanded_avg_relevance - normal_avg_relevance
+        ) / normal_avg_relevance
     else:
         result_improvement = 0.1  # Small positive if no normal results
 
     if result_improvement < -0.2:  # Significant degradation
-        issues.append(f"Query expansion degraded results by {abs(result_improvement):.2f}")
+        issues.append(
+            f"Query expansion degraded results by {abs(result_improvement):.2f}"
+        )
 
     # Check diversity increase (expanded search should find different/broader results)
-    normal_contents = set(getattr(r, 'content', '')[:100] for r in normal_results)
-    expanded_contents = set(getattr(r, 'content', '')[:100] for r in expanded_results)
+    normal_contents = set(getattr(r, "content", "")[:100] for r in normal_results)
+    expanded_contents = set(getattr(r, "content", "")[:100] for r in expanded_results)
 
     new_results = expanded_contents - normal_contents
-    diversity_increase = len(new_results) / len(expanded_contents) if expanded_contents else 0
+    diversity_increase = (
+        len(new_results) / len(expanded_contents) if expanded_contents else 0
+    )
 
     if diversity_increase < 0.3 and len(expanded_results) > len(normal_results):
         issues.append("Query expansion didn't significantly increase result diversity")
 
     # Check relevance preservation (expanded results should still be relevant)
-    relevant_expanded = sum(1 for result in expanded_results
-                           if len(query_terms.intersection(set(getattr(result, 'content', '').lower().split()))) > 0)
+    relevant_expanded = sum(
+        1
+        for result in expanded_results
+        if len(
+            query_terms.intersection(
+                set(getattr(result, "content", "").lower().split())
+            )
+        )
+        > 0
+    )
 
-    relevance_preservation = relevant_expanded / len(expanded_results) if expanded_results else 1.0
+    relevance_preservation = (
+        relevant_expanded / len(expanded_results) if expanded_results else 1.0
+    )
 
     if relevance_preservation < 0.7:
-        issues.append(f"Query expansion reduced relevance: only {relevance_preservation:.2f} expanded results are relevant")
+        issues.append(
+            f"Query expansion reduced relevance: only {relevance_preservation:.2f} expanded results are relevant"
+        )
 
     # Overall assessment
-    overall_score = (max(0, result_improvement + 0.5) + diversity_increase + relevance_preservation) / 3
+    overall_score = (
+        max(0, result_improvement + 0.5) + diversity_increase + relevance_preservation
+    ) / 3
 
     if overall_score >= 0.7 and len(issues) == 0:
-        overall_quality = 'excellent'
+        overall_quality = "excellent"
     elif overall_score >= 0.5 and len(issues) <= 1:
-        overall_quality = 'good'
+        overall_quality = "good"
     elif overall_score >= 0.3:
-        overall_quality = 'acceptable'
+        overall_quality = "acceptable"
     else:
-        overall_quality = 'fail'
+        overall_quality = "fail"
 
     return {
-        'result_improvement': round(result_improvement, 3),
-        'diversity_increase': round(diversity_increase, 3),
-        'relevance_preservation': round(relevance_preservation, 3),
-        'overall_accuracy': round(overall_score, 3),
-        'overall_quality': overall_quality,
-        'issues': issues,
-        'normal_results': len(normal_results),
-        'expanded_results': len(expanded_results)
+        "result_improvement": round(result_improvement, 3),
+        "diversity_increase": round(diversity_increase, 3),
+        "relevance_preservation": round(relevance_preservation, 3),
+        "overall_accuracy": round(overall_score, 3),
+        "overall_quality": overall_quality,
+        "issues": issues,
+        "normal_results": len(normal_results),
+        "expanded_results": len(expanded_results),
     }
 
 
-def validate_hyde_effectiveness(normal_results: List, hyde_results: List,
-                              query: str) -> Dict[str, Any]:
+def validate_hyde_effectiveness(
+    normal_results: list, hyde_results: list, query: str
+) -> dict[str, Any]:
     """
     Validate the effectiveness of HyDE (Hypothetical Document Embeddings).
 
@@ -138,11 +164,11 @@ def validate_hyde_effectiveness(normal_results: List, hyde_results: List,
 
     if not normal_results or not hyde_results:
         return {
-            'overall_quality': 'fail',
-            'issues': ['Insufficient results for HyDE comparison'],
-            'semantic_improvement': 0.0,
-            'result_quality': 0.0,
-            'conceptual_coverage': 0.0
+            "overall_quality": "fail",
+            "issues": ["Insufficient results for HyDE comparison"],
+            "semantic_improvement": 0.0,
+            "result_quality": 0.0,
+            "conceptual_coverage": 0.0,
         }
 
     # For HyDE evaluation, we look at conceptual/semantic improvements
@@ -155,25 +181,35 @@ def validate_hyde_effectiveness(normal_results: List, hyde_results: List,
     hyde_concepts = set()
 
     # Simple concept extraction (this could be more sophisticated)
-    conceptual_terms = ['learn', 'understand', 'method', 'approach', 'technique', 'process', 'system']
+    conceptual_terms = [
+        "learn",
+        "understand",
+        "method",
+        "approach",
+        "technique",
+        "process",
+        "system",
+    ]
 
     for result in normal_results:
-        content = getattr(result, 'content', '').lower()
+        content = getattr(result, "content", "").lower()
         found_concepts = [term for term in conceptual_terms if term in content]
         normal_concepts.update(found_concepts)
 
     for result in hyde_results:
-        content = getattr(result, 'content', '').lower()
+        content = getattr(result, "content", "").lower()
         found_concepts = [term for term in conceptual_terms if term in content]
         hyde_concepts.update(found_concepts)
 
     new_concepts = hyde_concepts - normal_concepts
-    conceptual_coverage = len(new_concepts) / len(conceptual_terms) if conceptual_terms else 0
+    conceptual_coverage = (
+        len(new_concepts) / len(conceptual_terms) if conceptual_terms else 0
+    )
 
     # Check semantic improvement (HyDE should find more semantically relevant content)
     # This is approximated by looking at result diversity and quality
-    normal_unique = len(set(getattr(r, 'content', '')[:200] for r in normal_results))
-    hyde_unique = len(set(getattr(r, 'content', '')[:200] for r in hyde_results))
+    normal_unique = len(set(getattr(r, "content", "")[:200] for r in normal_results))
+    hyde_unique = len(set(getattr(r, "content", "")[:200] for r in hyde_results))
 
     if normal_unique > 0:
         semantic_improvement = (hyde_unique - normal_unique) / normal_unique
@@ -183,12 +219,14 @@ def validate_hyde_effectiveness(normal_results: List, hyde_results: List,
     # Check result quality (HyDE should maintain or improve result quality)
     hyde_quality_score = 0
     for result in hyde_results:
-        content = getattr(result, 'content', '')
+        content = getattr(result, "content", "")
         if len(content) > 50:  # Substantial content
             hyde_quality_score += 0.5
         if len(content.split()) > 10:  # Multiple sentences/ideas
             hyde_quality_score += 0.3
-        if any(word in content.lower() for word in ['learn', 'method', 'approach']):  # Conceptual content
+        if any(
+            word in content.lower() for word in ["learn", "method", "approach"]
+        ):  # Conceptual content
             hyde_quality_score += 0.2
 
     result_quality = hyde_quality_score / len(hyde_results) if hyde_results else 0
@@ -200,31 +238,34 @@ def validate_hyde_effectiveness(normal_results: List, hyde_results: List,
         issues.append(f"HyDE result quality too low: {result_quality:.2f}")
 
     # Overall assessment
-    overall_score = (max(0, semantic_improvement + 0.5) + result_quality + conceptual_coverage) / 3
+    overall_score = (
+        max(0, semantic_improvement + 0.5) + result_quality + conceptual_coverage
+    ) / 3
 
     if overall_score >= 0.7 and len(issues) == 0:
-        overall_quality = 'excellent'
+        overall_quality = "excellent"
     elif overall_score >= 0.5 and len(issues) <= 1:
-        overall_quality = 'good'
+        overall_quality = "good"
     elif overall_score >= 0.3:
-        overall_quality = 'acceptable'
+        overall_quality = "acceptable"
     else:
-        overall_quality = 'fail'
+        overall_quality = "fail"
 
     return {
-        'semantic_improvement': round(semantic_improvement, 3),
-        'result_quality': round(result_quality, 3),
-        'conceptual_coverage': round(conceptual_coverage, 3),
-        'overall_accuracy': round(overall_score, 3),
-        'overall_quality': overall_quality,
-        'issues': issues,
-        'normal_unique_results': normal_unique,
-        'hyde_unique_results': hyde_unique
+        "semantic_improvement": round(semantic_improvement, 3),
+        "result_quality": round(result_quality, 3),
+        "conceptual_coverage": round(conceptual_coverage, 3),
+        "overall_accuracy": round(overall_score, 3),
+        "overall_quality": overall_quality,
+        "issues": issues,
+        "normal_unique_results": normal_unique,
+        "hyde_unique_results": hyde_unique,
     }
 
 
-def validate_surrounding_chunks_relevance(main_results: List, surrounding_chunks: List,
-                                        query: str) -> Dict[str, Any]:
+def validate_surrounding_chunks_relevance(
+    main_results: list, surrounding_chunks: list, query: str
+) -> dict[str, Any]:
     """
     Validate that surrounding chunks are relevant to the main search results.
 
@@ -243,11 +284,11 @@ def validate_surrounding_chunks_relevance(main_results: List, surrounding_chunks
 
     if not main_results or not surrounding_chunks:
         return {
-            'overall_quality': 'fail',
-            'issues': ['Insufficient data for surrounding chunks validation'],
-            'contextual_relevance': 0.0,
-            'coherence_score': 0.0,
-            'information_density': 0.0
+            "overall_quality": "fail",
+            "issues": ["Insufficient data for surrounding chunks validation"],
+            "contextual_relevance": 0.0,
+            "coherence_score": 0.0,
+            "information_density": 0.0,
         }
 
     query_terms = set(query.lower().split())
@@ -255,12 +296,12 @@ def validate_surrounding_chunks_relevance(main_results: List, surrounding_chunks
     # Check contextual relevance (surrounding chunks should relate to main results)
     main_content_terms = set()
     for result in main_results:
-        content = getattr(result, 'content', '').lower()
+        content = getattr(result, "content", "").lower()
         main_content_terms.update(content.split())
 
     surrounding_relevant = 0
     for chunk in surrounding_chunks:
-        chunk_content = getattr(chunk, 'content', '').lower()
+        chunk_content = getattr(chunk, "content", "").lower()
         chunk_terms = set(chunk_content.split())
 
         # Check overlap with main content
@@ -273,14 +314,16 @@ def validate_surrounding_chunks_relevance(main_results: List, surrounding_chunks
         if query_overlap > 0:
             surrounding_relevant += 0.5  # Partial credit for query relevance
 
-    contextual_relevance = surrounding_relevant / len(surrounding_chunks) if surrounding_chunks else 0
+    contextual_relevance = (
+        surrounding_relevant / len(surrounding_chunks) if surrounding_chunks else 0
+    )
 
     # Check coherence (surrounding chunks should form coherent context)
     coherence_violations = 0
 
     # Simple coherence check: surrounding chunks should not be too different from main content
     for i, chunk in enumerate(surrounding_chunks):
-        chunk_content = getattr(chunk, 'content', '')
+        chunk_content = getattr(chunk, "content", "")
 
         # Check if chunk has reasonable length and structure
         if len(chunk_content) < 20:
@@ -288,16 +331,20 @@ def validate_surrounding_chunks_relevance(main_results: List, surrounding_chunks
             continue
 
         # Check if chunk contains complete thoughts (basic sentence structure)
-        sentences = [s.strip() for s in chunk_content.split('.') if s.strip()]
+        sentences = [s.strip() for s in chunk_content.split(".") if s.strip()]
         if len(sentences) < 1:
             coherence_violations += 1
 
-    coherence_score = 1.0 - (coherence_violations / len(surrounding_chunks)) if surrounding_chunks else 0
+    coherence_score = (
+        1.0 - (coherence_violations / len(surrounding_chunks))
+        if surrounding_chunks
+        else 0
+    )
 
     # Check information density (surrounding chunks should add valuable context)
     total_info_density = 0
     for chunk in surrounding_chunks:
-        content = getattr(chunk, 'content', '')
+        content = getattr(chunk, "content", "")
         words = content.split()
 
         # Simple information density metric
@@ -314,10 +361,14 @@ def validate_surrounding_chunks_relevance(main_results: List, surrounding_chunks
             else:
                 total_info_density += 0.6  # Slightly penalized for being unfocused
 
-    information_density = total_info_density / len(surrounding_chunks) if surrounding_chunks else 0
+    information_density = (
+        total_info_density / len(surrounding_chunks) if surrounding_chunks else 0
+    )
 
     if contextual_relevance < 0.4:
-        issues.append(f"Surrounding chunks lack contextual relevance: {contextual_relevance:.2f}")
+        issues.append(
+            f"Surrounding chunks lack contextual relevance: {contextual_relevance:.2f}"
+        )
 
     if coherence_score < 0.6:
         issues.append(f"Surrounding chunks lack coherence: {coherence_score:.2f}")
@@ -326,23 +377,23 @@ def validate_surrounding_chunks_relevance(main_results: List, surrounding_chunks
     overall_score = (contextual_relevance + coherence_score + information_density) / 3
 
     if overall_score >= 0.7 and len(issues) == 0:
-        overall_quality = 'excellent'
+        overall_quality = "excellent"
     elif overall_score >= 0.5 and len(issues) <= 1:
-        overall_quality = 'good'
+        overall_quality = "good"
     elif overall_score >= 0.3:
-        overall_quality = 'acceptable'
+        overall_quality = "acceptable"
     else:
-        overall_quality = 'fail'
+        overall_quality = "fail"
 
     return {
-        'contextual_relevance': round(contextual_relevance, 3),
-        'coherence_score': round(coherence_score, 3),
-        'information_density': round(information_density, 3),
-        'overall_accuracy': round(overall_score, 3),
-        'overall_quality': overall_quality,
-        'issues': issues,
-        'main_results': len(main_results),
-        'surrounding_chunks': len(surrounding_chunks)
+        "contextual_relevance": round(contextual_relevance, 3),
+        "coherence_score": round(coherence_score, 3),
+        "information_density": round(information_density, 3),
+        "overall_accuracy": round(overall_score, 3),
+        "overall_quality": overall_quality,
+        "issues": issues,
+        "main_results": len(main_results),
+        "surrounding_chunks": len(surrounding_chunks),
     }
 
 
@@ -509,20 +560,30 @@ async def test_advanced_search_features(results, test_kbs: dict[str, KnowledgeBa
             expansion_accuracy = validate_query_expansion_effectiveness(
                 normal_results=results_normal,
                 expanded_results=results_expanded,
-                query=base_query
+                query=base_query,
             )
 
-            print(f"📊 Query Expansion Effectiveness:")
-            print(f"   Result Improvement: {expansion_accuracy['result_improvement']:.3f}")
-            print(f"   Diversity Increase: {expansion_accuracy['diversity_increase']:.3f}")
-            print(f"   Relevance Preservation: {expansion_accuracy['relevance_preservation']:.3f}")
-            print(f"   Overall Quality: {expansion_accuracy['overall_quality'].upper()}")
+            print("📊 Query Expansion Effectiveness:")
+            print(
+                f"   Result Improvement: {expansion_accuracy['result_improvement']:.3f}"
+            )
+            print(
+                f"   Diversity Increase: {expansion_accuracy['diversity_increase']:.3f}"
+            )
+            print(
+                f"   Relevance Preservation: {expansion_accuracy['relevance_preservation']:.3f}"
+            )
+            print(
+                f"   Overall Quality: {expansion_accuracy['overall_quality'].upper()}"
+            )
 
-            if expansion_accuracy['issues']:
+            if expansion_accuracy["issues"]:
                 print(f"   Issues: {', '.join(expansion_accuracy['issues'])}")
 
             # STRICT ACCURACY REQUIREMENTS
-            assert expansion_accuracy['relevance_preservation'] >= 0.6, f"Query expansion relevance preservation too low: {expansion_accuracy['relevance_preservation']:.3f}"
+            assert (
+                expansion_accuracy["relevance_preservation"] >= 0.6
+            ), f"Query expansion relevance preservation too low: {expansion_accuracy['relevance_preservation']:.3f}"
 
             results.test_passed("Query expansion")
 
@@ -544,22 +605,24 @@ async def test_advanced_search_features(results, test_kbs: dict[str, KnowledgeBa
 
             # COMPREHENSIVE ACCURACY VALIDATION for HyDE
             hyde_accuracy = validate_hyde_effectiveness(
-                normal_results=results_normal,
-                hyde_results=results_hyde,
-                query=query
+                normal_results=results_normal, hyde_results=results_hyde, query=query
             )
 
-            print(f"📊 HyDE Effectiveness:")
-            print(f"   Semantic Improvement: {hyde_accuracy['semantic_improvement']:.3f}")
+            print("📊 HyDE Effectiveness:")
+            print(
+                f"   Semantic Improvement: {hyde_accuracy['semantic_improvement']:.3f}"
+            )
             print(f"   Result Quality: {hyde_accuracy['result_quality']:.3f}")
             print(f"   Conceptual Coverage: {hyde_accuracy['conceptual_coverage']:.3f}")
             print(f"   Overall Quality: {hyde_accuracy['overall_quality'].upper()}")
 
-            if hyde_accuracy['issues']:
+            if hyde_accuracy["issues"]:
                 print(f"   Issues: {', '.join(hyde_accuracy['issues'])}")
 
             # STRICT ACCURACY REQUIREMENTS
-            assert hyde_accuracy['result_quality'] >= 0.5, f"HyDE result quality too low: {hyde_accuracy['result_quality']:.3f}"
+            assert (
+                hyde_accuracy["result_quality"] >= 0.5
+            ), f"HyDE result quality too low: {hyde_accuracy['result_quality']:.3f}"
 
             results.test_passed("HyDE (Hypothetical Document Embeddings)")
 
@@ -588,21 +651,29 @@ async def test_advanced_search_features(results, test_kbs: dict[str, KnowledgeBa
             chunks_accuracy = validate_surrounding_chunks_relevance(
                 main_results=results_main,
                 surrounding_chunks=results_chunks,
-                query=query
+                query=query,
             )
 
-            print(f"📊 Surrounding Chunks Relevance:")
-            print(f"   Contextual Relevance: {chunks_accuracy['contextual_relevance']:.3f}")
+            print("📊 Surrounding Chunks Relevance:")
+            print(
+                f"   Contextual Relevance: {chunks_accuracy['contextual_relevance']:.3f}"
+            )
             print(f"   Coherence Score: {chunks_accuracy['coherence_score']:.3f}")
-            print(f"   Information Density: {chunks_accuracy['information_density']:.3f}")
+            print(
+                f"   Information Density: {chunks_accuracy['information_density']:.3f}"
+            )
             print(f"   Overall Quality: {chunks_accuracy['overall_quality'].upper()}")
 
-            if chunks_accuracy['issues']:
+            if chunks_accuracy["issues"]:
                 print(f"   Issues: {', '.join(chunks_accuracy['issues'])}")
 
             # STRICT ACCURACY REQUIREMENTS
-            assert chunks_accuracy['contextual_relevance'] >= 0.3, f"Surrounding chunks contextual relevance too low: {chunks_accuracy['contextual_relevance']:.3f}"
-            assert chunks_accuracy['coherence_score'] >= 0.5, f"Surrounding chunks coherence too low: {chunks_accuracy['coherence_score']:.3f}"
+            assert (
+                chunks_accuracy["contextual_relevance"] >= 0.3
+            ), f"Surrounding chunks contextual relevance too low: {chunks_accuracy['contextual_relevance']:.3f}"
+            assert (
+                chunks_accuracy["coherence_score"] >= 0.5
+            ), f"Surrounding chunks coherence too low: {chunks_accuracy['coherence_score']:.3f}"
 
             results.test_passed("Surrounding chunks retrieval")
 

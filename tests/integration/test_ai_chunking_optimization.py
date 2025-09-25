@@ -8,7 +8,7 @@ optimal chunking strategies, sizes, and processing configurations.
 import json
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any
 
 import pytest
 
@@ -16,9 +16,12 @@ import pytest
 class TestAIChunkingOptimization:
     """Test AI-powered chunking optimization logic."""
 
-    def validate_chunking_recommendation_accuracy(self, content_analysis: Dict,
-                                                 chunking_recommendation: Dict,
-                                                 document_content: str) -> Dict[str, Any]:
+    def validate_chunking_recommendation_accuracy(
+        self,
+        content_analysis: dict,
+        chunking_recommendation: dict,
+        document_content: str,
+    ) -> dict[str, Any]:
         """
         Validate that chunking recommendations are accurate for the given content.
 
@@ -36,16 +39,16 @@ class TestAIChunkingOptimization:
         parameter_optimization = 0.0
 
         # Analyze content characteristics
-        word_count = content_analysis.get('word_count', 0)
-        complexity_score = content_analysis.get('complexity_score', 5)
-        has_tables = content_analysis.get('has_tables', False)
-        has_code = content_analysis.get('has_code', False)
-        has_structure = content_analysis.get('has_structure', False)
+        word_count = content_analysis.get("word_count", 0)
+        complexity_score = content_analysis.get("complexity_score", 5)
+        has_tables = content_analysis.get("has_tables", False)
+        has_code = content_analysis.get("has_code", False)
+        has_structure = content_analysis.get("has_structure", False)
 
         # Get recommended parameters
-        chunk_size = chunking_recommendation.get('chunk_size', 1000)
-        chunk_overlap = chunking_recommendation.get('chunk_overlap', 100)
-        strategy = chunking_recommendation.get('strategy', 'recursive')
+        chunk_size = chunking_recommendation.get("chunk_size", 1000)
+        chunk_overlap = chunking_recommendation.get("chunk_overlap", 100)
+        strategy = chunking_recommendation.get("strategy", "recursive")
 
         # Validate chunk size appropriateness
         if complexity_score >= 8:  # Very complex content
@@ -79,27 +82,31 @@ class TestAIChunkingOptimization:
             parameter_optimization += 0.2
 
         # Validate strategy appropriateness
-        if has_code and strategy != 'code':
+        if has_code and strategy != "code":
             issues.append("Code content should use code-aware chunking")
             strategy_appropriateness -= 0.4
-        elif has_structure and strategy == 'recursive':
+        elif has_structure and strategy == "recursive":
             strategy_appropriateness += 0.3
-        elif not has_structure and strategy in ['markdown', 'html']:
+        elif not has_structure and strategy in ["markdown", "html"]:
             issues.append("Unstructured content shouldn't use structure-aware chunking")
             strategy_appropriateness -= 0.3
         else:
             strategy_appropriateness += 0.3
 
         # Calculate overall recommendation accuracy
-        base_accuracy = (strategy_appropriateness + parameter_optimization + 1) / 2  # Normalize to 0-1
+        base_accuracy = (
+            strategy_appropriateness + parameter_optimization + 1
+        ) / 2  # Normalize to 0-1
 
         # Additional validation: test chunking quality
         try:
             # Simulate chunking with recommended parameters
-            chunks = self._simulate_chunking(document_content, chunk_size, chunk_overlap, strategy)
+            chunks = self._simulate_chunking(
+                document_content, chunk_size, chunk_overlap, strategy
+            )
             chunk_quality = self._assess_chunk_quality(chunks, content_analysis)
 
-            if chunk_quality['coherence_score'] < 0.6:
+            if chunk_quality["coherence_score"] < 0.6:
                 issues.append("Recommended parameters produce incoherent chunks")
                 base_accuracy -= 0.2
 
@@ -109,27 +116,28 @@ class TestAIChunkingOptimization:
 
         # Final assessment
         if base_accuracy >= 0.8 and len(issues) == 0:
-            overall_quality = 'excellent'
+            overall_quality = "excellent"
         elif base_accuracy >= 0.6 and len(issues) <= 1:
-            overall_quality = 'good'
+            overall_quality = "good"
         elif base_accuracy >= 0.4:
-            overall_quality = 'acceptable'
+            overall_quality = "acceptable"
         else:
-            overall_quality = 'fail'
+            overall_quality = "fail"
 
         return {
-            'strategy_appropriateness': round(strategy_appropriateness, 3),
-            'parameter_optimization': round(parameter_optimization, 3),
-            'overall_accuracy': round(base_accuracy, 3),
-            'overall_quality': overall_quality,
-            'issues': issues,
-            'recommended_chunk_size': chunk_size,
-            'recommended_overlap': chunk_overlap,
-            'recommended_strategy': strategy
+            "strategy_appropriateness": round(strategy_appropriateness, 3),
+            "parameter_optimization": round(parameter_optimization, 3),
+            "overall_accuracy": round(base_accuracy, 3),
+            "overall_quality": overall_quality,
+            "issues": issues,
+            "recommended_chunk_size": chunk_size,
+            "recommended_overlap": chunk_overlap,
+            "recommended_strategy": strategy,
         }
 
-    def validate_ml_processing_recommendation_accuracy(self, content_analysis: Dict,
-                                                     ml_recommendation: Dict) -> Dict[str, Any]:
+    def validate_ml_processing_recommendation_accuracy(
+        self, content_analysis: dict, ml_recommendation: dict
+    ) -> dict[str, Any]:
         """
         Validate that ML processing recommendations are appropriate.
 
@@ -144,16 +152,22 @@ class TestAIChunkingOptimization:
         recommendation_accuracy = 0.0
 
         # Check if content actually needs ML processing
-        has_tables = content_analysis.get('has_tables', False)
-        has_images = content_analysis.get('has_images', False)
-        has_complex_layout = content_analysis.get('has_complex_layout', False)
-        word_count = content_analysis.get('word_count', 0)
-        content_needs_ml = has_tables or has_images or has_complex_layout or word_count > 5000
+        has_tables = content_analysis.get("has_tables", False)
+        has_images = content_analysis.get("has_images", False)
+        has_complex_layout = content_analysis.get("has_complex_layout", False)
+        word_count = content_analysis.get("word_count", 0)
+        content_needs_ml = (
+            has_tables or has_images or has_complex_layout or word_count > 5000
+        )
 
         # Get recommendations
-        enable_ml = ml_recommendation.get('enable_ml_processing', False)
-        enable_table_extraction = ml_recommendation.get('enable_table_extraction', False)
-        enable_layout_detection = ml_recommendation.get('enable_layout_detection', False)
+        enable_ml = ml_recommendation.get("enable_ml_processing", False)
+        enable_table_extraction = ml_recommendation.get(
+            "enable_table_extraction", False
+        )
+        enable_layout_detection = ml_recommendation.get(
+            "enable_layout_detection", False
+        )
 
         # Validate recommendation logic
         if content_needs_ml and not enable_ml:
@@ -187,32 +201,36 @@ class TestAIChunkingOptimization:
 
         # Consistency checks
         if (enable_table_extraction or enable_layout_detection) and not enable_ml:
-            issues.append("Cannot enable specific ML features without enabling ML processing")
+            issues.append(
+                "Cannot enable specific ML features without enabling ML processing"
+            )
             recommendation_accuracy -= 0.5
 
         # Final assessment
         final_score = (recommendation_accuracy + 1) / 2  # Normalize to 0-1
 
         if final_score >= 0.8 and len(issues) == 0:
-            overall_quality = 'excellent'
+            overall_quality = "excellent"
         elif final_score >= 0.6 and len(issues) <= 1:
-            overall_quality = 'good'
+            overall_quality = "good"
         elif final_score >= 0.4:
-            overall_quality = 'acceptable'
+            overall_quality = "acceptable"
         else:
-            overall_quality = 'fail'
+            overall_quality = "fail"
 
         return {
-            'recommendation_accuracy': round(final_score, 3),
-            'overall_quality': overall_quality,
-            'issues': issues,
-            'content_needs_ml': content_needs_ml,
-            'ml_enabled': enable_ml,
-            'table_extraction_enabled': enable_table_extraction,
-            'layout_detection_enabled': enable_layout_detection
+            "recommendation_accuracy": round(final_score, 3),
+            "overall_quality": overall_quality,
+            "issues": issues,
+            "content_needs_ml": content_needs_ml,
+            "ml_enabled": enable_ml,
+            "table_extraction_enabled": enable_table_extraction,
+            "layout_detection_enabled": enable_layout_detection,
         }
 
-    def _simulate_chunking(self, content: str, chunk_size: int, overlap: int, strategy: str) -> List[str]:
+    def _simulate_chunking(
+        self, content: str, chunk_size: int, overlap: int, strategy: str
+    ) -> list[str]:
         """Simulate chunking with given parameters."""
         # Simple simulation - in real implementation this would use actual chunking logic
         words = content.split()
@@ -221,7 +239,7 @@ class TestAIChunkingOptimization:
 
         while start < len(words):
             end = min(start + chunk_size, len(words))
-            chunk = ' '.join(words[start:end])
+            chunk = " ".join(words[start:end])
             chunks.append(chunk)
 
             # Move start position with overlap
@@ -231,23 +249,27 @@ class TestAIChunkingOptimization:
 
         return chunks
 
-    def _assess_chunk_quality(self, chunks: List[str], content_analysis: Dict) -> Dict[str, float]:
+    def _assess_chunk_quality(
+        self, chunks: list[str], content_analysis: dict
+    ) -> dict[str, float]:
         """Assess the quality of generated chunks."""
         if not chunks:
-            return {'coherence_score': 0.0, 'completeness_score': 0.0}
+            return {"coherence_score": 0.0, "completeness_score": 0.0}
 
         # Simple coherence assessment
         avg_chunk_length = sum(len(chunk.split()) for chunk in chunks) / len(chunks)
-        coherence_score = min(1.0, avg_chunk_length / 100)  # Prefer chunks around 100 words
+        coherence_score = min(
+            1.0, avg_chunk_length / 100
+        )  # Prefer chunks around 100 words
 
         # Completeness assessment (all content preserved)
         total_words = sum(len(chunk.split()) for chunk in chunks)
-        original_words = content_analysis.get('word_count', total_words)
+        original_words = content_analysis.get("word_count", total_words)
         completeness_score = min(1.0, total_words / original_words)
 
         return {
-            'coherence_score': coherence_score,
-            'completeness_score': completeness_score
+            "coherence_score": coherence_score,
+            "completeness_score": completeness_score,
         }
 
     @pytest.fixture
@@ -276,7 +298,7 @@ This system integrates multiple microservices with advanced caching, real-time p
 - Session management with Redis clustering
 - Multi-factor authentication support
 
-### Data Processing Pipeline  
+### Data Processing Pipeline
 - Apache Kafka for event streaming
 - Apache Spark for batch processing
 - Real-time analytics with Apache Flink
@@ -390,21 +412,21 @@ The results have been remarkable. Customer satisfaction increased by 25%, operat
 class DataProcessor:
     def __init__(self, config):
         self.config = config
-        
+
     def process_user_data(self, user_data):
         # Complex processing logic here
         validated = self._validate_user_data(user_data)
         transformed = self._transform_data(validated)
         return self._save_processed_data(transformed)
-    
+
     def _validate_user_data(self, data):
         # Validation logic
         return data
-        
+
     def _transform_data(self, data):
-        # Transformation logic  
+        # Transformation logic
         return data
-        
+
     def _save_processed_data(self, data):
         # Save logic
         return {"status": "success", "data": data}
@@ -817,24 +839,42 @@ def format_currency(amount):
                 f"     Strategy: {chunking_rec['strategy']}, Size: {chunking_rec['chunk_size']}, Overlap: {chunking_rec['chunk_overlap']}"
             )
             print("  🤖 Chunking Accuracy:")
-            print(f"     Strategy Appropriateness: {chunking_accuracy['strategy_appropriateness']:.3f}")
-            print(f"     Parameter Optimization: {chunking_accuracy['parameter_optimization']:.3f}")
-            print(f"     Overall Quality: {chunking_accuracy['overall_quality'].upper()}")
+            print(
+                f"     Strategy Appropriateness: {chunking_accuracy['strategy_appropriateness']:.3f}"
+            )
+            print(
+                f"     Parameter Optimization: {chunking_accuracy['parameter_optimization']:.3f}"
+            )
+            print(
+                f"     Overall Quality: {chunking_accuracy['overall_quality'].upper()}"
+            )
             print("  🧠 ML Processing Recommendations:")
-            print(f"     ML Enabled: {ml_rec['enable_ml_processing']}, Tables: {ml_rec['enable_table_extraction']}, Layout: {ml_rec['enable_layout_detection']}")
+            print(
+                f"     ML Enabled: {ml_rec['enable_ml_processing']}, Tables: {ml_rec['enable_table_extraction']}, Layout: {ml_rec['enable_layout_detection']}"
+            )
             print("  🤖 ML Accuracy:")
-            print(f"     Recommendation Accuracy: {ml_accuracy['recommendation_accuracy']:.3f}")
+            print(
+                f"     Recommendation Accuracy: {ml_accuracy['recommendation_accuracy']:.3f}"
+            )
             print(f"     Overall Quality: {ml_accuracy['overall_quality'].upper()}")
 
             # STRICT ACCURACY REQUIREMENTS
-            assert chunking_accuracy['overall_accuracy'] >= 0.6, f"Chunking recommendation accuracy too low: {chunking_accuracy['overall_accuracy']:.3f}"
-            assert ml_accuracy['recommendation_accuracy'] >= 0.7, f"ML recommendation accuracy too low: {ml_accuracy['recommendation_accuracy']:.3f}"
+            assert (
+                chunking_accuracy["overall_accuracy"] >= 0.6
+            ), f"Chunking recommendation accuracy too low: {chunking_accuracy['overall_accuracy']:.3f}"
+            assert (
+                ml_accuracy["recommendation_accuracy"] >= 0.7
+            ), f"ML recommendation accuracy too low: {ml_accuracy['recommendation_accuracy']:.3f}"
 
             # SUCCESS CRITERIA: Must pass all accuracy thresholds
-            assert chunking_accuracy['overall_quality'] in ['good', 'excellent'], \
-                   f"Chunking accuracy failed: {chunking_accuracy['overall_quality']}"
-            assert ml_accuracy['overall_quality'] in ['good', 'excellent'], \
-                   f"ML accuracy failed: {ml_accuracy['overall_quality']}"
+            assert chunking_accuracy["overall_quality"] in [
+                "good",
+                "excellent",
+            ], f"Chunking accuracy failed: {chunking_accuracy['overall_quality']}"
+            assert ml_accuracy["overall_quality"] in [
+                "good",
+                "excellent",
+            ], f"ML accuracy failed: {ml_accuracy['overall_quality']}"
 
             # Display results (legacy output for reference)
             print("  📊 Content analysis:")

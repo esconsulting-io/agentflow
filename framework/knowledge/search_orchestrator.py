@@ -22,7 +22,6 @@ from framework.knowledge.search_models import (
     SearchResult,
 )
 from framework.logging.enhanced_logger import get_logger
-from framework.services import ServiceRegistry
 
 logger = get_logger()
 
@@ -384,6 +383,7 @@ class SearchExecutor:
             add["field_alphas"] = self.kb.default_field_alphas
 
         import asyncio as _asyncio
+
         return await _asyncio.wait_for(
             self.kb.vector_db.search(
                 query_embedding=query_embedding,

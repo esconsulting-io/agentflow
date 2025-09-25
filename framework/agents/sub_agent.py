@@ -132,10 +132,14 @@ class SubAgent(Agent):
         except Exception:
             # Lazy register an in-memory store to guarantee sub-agent memory works without full startup
             try:
-                from ..services.in_memory_conversation_store import InMemoryConversationStore
                 from ..services import ServiceRegistry
+                from ..services.in_memory_conversation_store import (
+                    InMemoryConversationStore,
+                )
 
-                ServiceRegistry.register("conversation_store", InMemoryConversationStore())
+                ServiceRegistry.register(
+                    "conversation_store", InMemoryConversationStore()
+                )
                 return ServiceRegistry.get("conversation_store", ConversationStore)
             except Exception:
                 logger.warning("Failed to initialize conversation store for sub-agent")

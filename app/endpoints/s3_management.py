@@ -357,7 +357,7 @@ async def migrate_attachments_to_s3():
 
 @router.delete("/file/{file_key:path}")
 async def delete_s3_file(
-    file_key: str = FastAPIPath(..., description="S3 file key to delete")
+    file_key: str = FastAPIPath(..., description="S3 file key to delete"),
 ):
     """Delete a file from S3."""
     try:
@@ -506,6 +506,7 @@ async def import_s3_attachments_to_metadata():
 
                 # Determine file type from extension
                 from pathlib import Path
+
                 file_ext = Path(original_name).suffix.lower()
                 if file_ext:
                     file_type = file_ext[1:]  # Remove leading dot
@@ -522,7 +523,9 @@ async def import_s3_attachments_to_metadata():
                     "conversation_id": conversation_id,
                     "uploaded_at": s3_file["last_modified"],
                     "estimated_tokens": 0,  # Will be calculated when first accessed
-                    "summary": s3_metadata.get("summary", f"S3 imported file: {original_name}"),
+                    "summary": s3_metadata.get(
+                        "summary", f"S3 imported file: {original_name}"
+                    ),
                     "file_path": None,  # No local file path for S3-only files
                     "s3_key": s3_key,
                     "s3_imported": True,
@@ -544,7 +547,9 @@ async def import_s3_attachments_to_metadata():
         if imported_count > 0:
             save_metadata(all_metadata)
 
-        logger.info(f"S3 import completed: {imported_count} imported, {skipped_count} skipped, {len(errors)} errors")
+        logger.info(
+            f"S3 import completed: {imported_count} imported, {skipped_count} skipped, {len(errors)} errors"
+        )
 
         return {
             "message": "S3 attachment import completed",
@@ -564,7 +569,7 @@ async def import_s3_attachments_to_metadata():
 async def cleanup_temp_files(
     older_than_hours: int = Query(
         24, ge=1, le=168, description="Delete temp files older than X hours"
-    )
+    ),
 ):
     """Clean up temporary files in S3."""
     try:

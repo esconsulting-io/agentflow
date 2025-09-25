@@ -31,7 +31,9 @@ async def search_knowledge_bases(
     kb_filter: list[str] | None = None,  # Optional list of KB IDs to search
     agent_name: str | None = None,
     # New options
-    dynamic_threshold_percentile: float | None = None,  # 0-100; when set, derive threshold per query
+    dynamic_threshold_percentile: (
+        float | None
+    ) = None,  # 0-100; when set, derive threshold per query
     mmr_lambda: float = 0.5,  # Diversification strength for MMR
     # passthroughs accepted by vector backends/endpoints
     filters_sql: str | None = None,
@@ -82,7 +84,9 @@ async def search_knowledge_bases(
                     return value
                 # Dict-like
                 if isinstance(value, dict):
-                    return {str(_to_jsonable(k)): _to_jsonable(v) for k, v in value.items()}
+                    return {
+                        str(_to_jsonable(k)): _to_jsonable(v) for k, v in value.items()
+                    }
                 # Sequences and sets
                 if isinstance(value, (list, tuple, set)):
                     return [_to_jsonable(v) for v in value]
@@ -195,7 +199,9 @@ async def search_knowledge_bases(
                 if enable_hyde:
                     search_kwargs["enable_hyde"] = enable_hyde
                 if enable_surrounding_chunks:
-                    search_kwargs["enable_surrounding_chunks"] = enable_surrounding_chunks
+                    search_kwargs["enable_surrounding_chunks"] = (
+                        enable_surrounding_chunks
+                    )
                 if neighboring_chunks_count:
                     search_kwargs["neighboring_chunks_count"] = neighboring_chunks_count
                 if metadata_filters:
@@ -246,7 +252,9 @@ async def search_knowledge_bases(
                     {
                         "kb": getattr(kb, "id", getattr(kb, "name", "unknown")),
                         "error": type(e).__name__,
-                        "message": str(e)[:500],  # Truncate to avoid including complex objects
+                        "message": str(e)[
+                            :500
+                        ],  # Truncate to avoid including complex objects
                     }
                 )
                 logger.warning(

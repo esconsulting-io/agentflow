@@ -13,7 +13,6 @@ from pydantic import BaseModel  # type: ignore
 
 # NOTE: Chunking interfaces moved to framework.knowledge.chunking to avoid circular imports
 # Import directly from framework.knowledge.chunking instead
-
 from .document import (
     ContentType,
     DocumentMetadata,
