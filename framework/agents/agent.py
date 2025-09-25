@@ -33,28 +33,31 @@ class Agent(AgentBase, AgentTools, AgentCapabilities, AgentExecution, AgentSubAg
     - AgentBase: Core interface, initialization, and basic properties
     - AgentTools: Tool management and execution
     - AgentCapabilities: AI capabilities (plan, retrieve, reason, reflect)
-    - AgentExecution: Main execution engine and LLM conversations
+    - AgentExecution: Main execution engine and conversation handling
     - AgentSubAgents: Sub-agent management and calling
 
-    Agents can:
-    - Register and execute tools
-    - Register and call sub-agents
-    - Maintain conversations with LLMs
-    - Stream events for real-time updates
-    - Execute AI capabilities (planning, retrieval, reasoning, reflection)
+    All mixins are designed to work together seamlessly while maintaining
+    clear separation of concerns. The Agent class preserves full backward
+    compatibility with the original monolithic implementation.
 
-    All execution follows the Executable protocol with proper event streaming.
+    Usage:
+        # Create and use an agent exactly as before
+        agent = Agent(name="MyAgent", description="A helpful agent")
+
+        # All original methods work unchanged
+        agent.register_tool(my_tool)
+        result = await agent.chat("Hello, how can you help?")
+
+        # Access to specialized functionality through the same interface
+        planning_result = await agent.plan("What should I do today?")
+        retrieval_result = await agent.retrieve("company policies")
     """
 
     def __init__(self, *args, **kwargs):
-        """Initialize the Agent with all mixin functionality."""
-        # Initialize the base class which will handle all the initialization
+        """Initialize the Agent with all mixin capabilities."""
+        # Initialize all parent classes
+        # The MRO (Method Resolution Order) ensures proper initialization
         super().__init__(*args, **kwargs)
-
-    # The mixins provide all the methods, so we just need to ensure
-    # any method resolution order conflicts are handled properly.
-    # Since the mixins are designed to be independent, there should be
-    # no conflicts.
 
     def __repr__(self) -> str:
         """String representation of the agent."""

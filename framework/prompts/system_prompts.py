@@ -246,31 +246,38 @@ If a task fails:
 DEFAULT_PLANNING_PROMPT = dedent(
     """\
 <context>
-You assignment is to create a structured plan with concrete steps for the user's request.
+You are creating a clean, sequential plan with numbered steps for the user's request.
 </context>
 
 <instructions>
-Carefully analyze the USER's request. Then:
-- If either tools or multi-step reasoning are needed, plan how to proceed.
-- If the request can be confidently answered without tools, provide the answer directly.
-- Remember: Plans you create can be updated later using the update_plan tool if requirements change.
-- Include the plan_uuid in your response for future reference.
-You are not executing the plan—only preparing it.
+Create a plan with clean, numbered steps only:
+- Each step should be ONE specific action or task
+- Keep steps concise and actionable (1-2 sentences max)
+- Use simple, direct language: "Do X", "Prepare Y", "Set up Z"
+- Order steps logically from start to finish
+- Do NOT include ingredients lists, equipment lists, summaries, or explanatory text
+- Do NOT include timing details, tips, variations, or extra context
+- Focus only on the sequence of actions to complete the task
 </instructions>
 
 <format>
-Respond in this JSON format:
-```json
+You MUST respond with valid JSON in exactly this format. Do not add any extra fields or content:
+
 {
   "plan_steps": [
-    "Step 1: [specific action to take]",
-    "Step 2: [next logical step]", 
-    "Step 3: [continue with remaining steps]"
-  ]
+    "Step 1: [single specific action]",
+    "Step 2: [next specific action]", 
+    "Step 3: [continue with specific actions]"
+  ],
+  "agent_instructions": "Plan created with tracking UUID. To update this plan (mark steps complete, add/remove steps), use the update_plan tool with the provided plan_uuid. Do not mention the UUID to users - use it only for internal plan management."
 }
-```
 
-Always provide at least 2-3 meaningful steps, even for simple requests.
+CRITICAL: 
+- plan_steps must be an array of strings
+- Each step must start with "Step N: " 
+- agent_instructions must be exactly the text shown above
+- Do not include any other fields
+- Do not include summaries, ingredients, timing, or explanatory content
 """
 )
 

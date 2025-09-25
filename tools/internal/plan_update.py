@@ -61,10 +61,10 @@ async def update_plan(
         update_plan("uuid-123", "add_step", step_content="Verify data quality before processing")
 
         # Update step with more specific details
-        update_plan("uuid-123", "update_step", step_id="step_2", step_content="Research API documentation and authentication requirements")
+        update_plan("uuid-123", "update_step", step_id="2", step_content="Research API documentation and authentication requirements")
 
         # Mark a step as completed
-        update_plan("uuid-123", "complete_step", step_id="step_1")
+        update_plan("uuid-123", "complete_step", step_id="1")
     """
 
     try:
@@ -82,7 +82,7 @@ async def update_plan(
                 return
 
             # Generate new step ID
-            new_step_id = f"step_{len(plan.steps) + 1}"
+            new_step_id = str(len(plan.steps) + 1)
             new_step = PlanStep(
                 id=new_step_id,
                 content=step_content,
