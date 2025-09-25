@@ -1,0 +1,27 @@
+---
+alwaysApply: true
+---
+# Agents & Tools
+
+## Agents
+- Base class: [framework/agents/agent.py](mdc:framework/agents/agent.py); implements orchestration and event streaming.
+- Capabilities toggles (retrieval/planning/reasoning/reflection) via `AgentConfig` at [framework/models/agent_models.py](mdc:framework/models/agent_models.py).
+- Sub-agents: register and call via `agent.call_sub_agent(...)`; see [framework/agents/sub_agent.py](mdc:framework/agents/sub_agent.py).
+- Use `ExecutionContext` to propagate `stream`, `verbose`, and IDs.
+
+## Tools
+- Base: [framework/tools/tool.py](mdc:framework/tools/tool.py). Wraps functions with schema and metadata.
+- Register using decorators in [framework/decorators](mdc:framework/decorators/tool_decorator.py) or via `register_with_agent(s)`.
+- Tools identified by name; avoid duplicates—global registry deduplicates instances.
+
+## Execution Contract
+- Both agents and tools expose `run(...) -> AsyncGenerator[Event]`.
+- Events carry `type`, `content`, `metadata` (icon, content_type, etc.).
+
+## Registry & IDs
+- Agents are registered into an in-process registry with stable UUIDs persisted to `.agent_uuids.json`.
+- Use agent names consistently; changing names changes UUID mappings.
+
+## LLM/Provider
+- LLM access via services under [framework/llm](mdc:framework/llm/llm_service.py); retry and backoff handled in `retry_manager`.
+- For multi-provider via LiteLLM, see env config in [docs/API_ENDPOINTS.md](mdc:docs/API_ENDPOINTS.md#litellm-multi-provider-support).

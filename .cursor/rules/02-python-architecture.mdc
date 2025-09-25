@@ -1,0 +1,30 @@
+---
+alwaysApply: true
+---
+# Python Architecture & Patterns
+
+## Executable Protocol
+- All `Agent` and `Tool` classes inherit from `Executable` ([framework/models/executable.py](mdc:framework/models/executable.py)).
+- Standard signature:
+  - `async def run(self, input: str, *, stream: bool = True, verbose: bool = False, call_id: str | None = None, parent_call_id: str | None = None, root_call_id: str | None = None, metadata: EventMetadata | None = None, conversation_id: str | None = None, message_id: str | None = None, conversation_history: list[dict[str, Any]] | None = None, **kwargs) -> AsyncGenerator[Event, None]`.
+
+## Agents
+- Base class at [framework/agents/agent.py](mdc:framework/agents/agent.py).
+- Capabilities toggled via config: retrieval, planning, reasoning, reflection.
+- Register tools and sub-agents; call via `agent.call_tool(...)` and `agent.call_sub_agent(...)`.
+- Use `ExecutionContext` to propagate streaming, verbosity, IDs.
+
+## Tools
+- Base class at [framework/tools/tool.py](mdc:framework/tools/tool.py); decorators in [framework/decorators](mdc:framework/decorators/tool_decorator.py).
+- Tools emit events with inferred `content_type` and `icon_color` metadata.
+- Register with agents via `register_with_agent(s)` or decorators.
+
+## Imports & Structure
+- Prefer absolute imports; keep modules focused (single concern).
+- Use Pydantic for request/response models; dataclasses for simple configs.
+
+## Cancellation
+- Cooperative cancellation is required for long operations; propagate `call_id`.
+
+## Logging & Metrics
+- Use enhanced logger where present; keep rule minimal—do not add logging unless necessary for feature.

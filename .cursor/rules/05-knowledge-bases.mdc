@@ -1,0 +1,27 @@
+---
+alwaysApply: true
+---
+# Knowledge Bases
+
+## Structure & Storage
+- Runtime storage under [uploads/knowledge_bases](mdc:uploads/)
+- Global KBs from `config.settings.GLOBAL_KNOWLEDGE_BASES` initialized at startup.
+
+## Endpoints
+- Admin/list/create: see [docs/API_ENDPOINTS.md](mdc:docs/API_ENDPOINTS.md#knowledge-bases)
+  - `/knowledge-bases` (create/list/delete/details)
+  - `/knowledge-bases/{kb_id}/search` (semantic/keyword/hybrid with scores and metadata)
+  - `/knowledge-bases/{kb_id}/update-files` (multipart) and `/update-files-json` (JSON)
+  - Agent-scoped KB: `/agent/{agent_id}/kb/*`
+- Preview supports SSE via `stream=true` with events: `header`, `file`, `suggestions`, `done`.
+
+## Retrieval Defaults
+- Hybrid retrieval supported; `alpha`, `rrf_k`, freshness, multi-vector blending fields.
+- Real similarity and BM25 scores returned; `metadata.source` indicates `semantic`, `keyword`, or `both`.
+
+## Contracts
+- See knowledge framework under [framework/knowledge](mdc:framework/knowledge/knowledge_base.py).
+- Chunking, metadata, and vector DB contracts are enforced; prefer verified data structures (see development guide: [DEVELOPMENT_GUIDE.md](mdc:DEVELOPMENT_GUIDE.md)).
+
+## Vector DBs
+- FAISS (default), Chroma, PGVector. For PGVector ensure env/dsn configured.

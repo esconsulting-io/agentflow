@@ -1,0 +1,24 @@
+---
+alwaysApply: true
+---
+# AgentFlow Project Structure
+
+- Main entrypoint: [main.py](mdc:main.py)
+- FastAPI routers mounted from [app/endpoints/__init__.py](mdc:app/endpoints/__init__.py) and KB routers from [app/endpoints/knowledge_bases](mdc:app/endpoints/knowledge_bases/__init__.py)
+- Core framework in [framework/](mdc:framework/__init__.py)
+  - Agents in [framework/agents/agent.py](mdc:framework/agents/agent.py)
+  - Executable base in [framework/models/executable.py](mdc:framework/models/executable.py)
+  - Tools system in [framework/tools](mdc:framework/tools)
+  - Knowledge base in [framework/knowledge](mdc:framework/knowledge)
+- Application endpoints in [app/endpoints/](mdc:app/endpoints)
+- Configuration in [config/](mdc:config/settings.py)
+- Tests in [tests/](mdc:tests/README.md)
+- Claude context in [CLAUDE.md](mdc:CLAUDE.md)
+
+## Run & API Docs
+- Start server: `uvicorn main:app --reload --port 8000`
+- Swagger at `/docs`, ReDoc at `/redoc`
+
+## Notes
+- UUID-stable agent registry persists to `.agent_uuids.json`
+- Global KBs optionally initialized from `config.settings.GLOBAL_KNOWLEDGE_BASES`

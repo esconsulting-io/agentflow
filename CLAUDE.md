@@ -1,0 +1,221 @@
+# CLAUDE.md - LLM Context Guide for AgentFlow
+
+## Project Overview
+AgentFlow is a production-ready AI agent framework built with FastAPI (backend) and Vue.js (frontend). It provides a modular system for creating AI agents with tool-sharing capabilities, knowledge base integration, and real-time streaming.
+
+## Architecture
+
+### Core Components
+- **main.py** - FastAPI application entry point, handles server initialization and route registration
+- **agents/** - Agent implementations (master_agent, salesforce_agent, meetings_agent, etc.)
+- **framework/** - Core framework code
+  - `agents/agent.py` - Base Agent class (2600+ lines - needs refactoring)
+  - `tools/` - Tool management and registration system
+  - `knowledge/` - Knowledge base and RAG implementation
+  - `services/` - Service registry and approval management
+  - `logging/` - Enhanced logging with event types
+- **tools/** - Tool implementations organized by category
+  - `salesforce/` - Salesforce integration tools
+  - `snowflake/` - Data warehouse tools
+  - `internal/` - Reasoning, planning, retrieval tools
+  - `basic/` - Common utility tools
+- **app/endpoints/** - FastAPI route handlers
+- **tests/** - Test suite with multiple runners
+
+### Key Design Patterns
+
+1. **Tool Registration**: Uses decorator pattern
+   ```python
+   from framework import tool
+
+   @tool(agent="SalesforceAgent")
+   def my_tool():
+       pass
+   ```
+
+2. **Sub-Agent Registration**: Auto-discovery via decorators
+   ```python
+   from framework import sub_agent
+
+   @sub_agent(master="MasterAgent")
+   class MyAgent(Agent):
+       pass
+   ```
+
+3. **Global Tool Registry**: Shared tool instances with automatic deduplication
+
+## Import Conventions
+- **Current State**: Mixed relative and absolute imports (needs standardization)
+- **Recommendation**: Use absolute imports from project root
+  ```python
+  # Preferred
+  from framework.agents.agent import Agent
+  from tools.salesforce import salesforce_tools
+
+  # Avoid
+  from .agent import Agent
+  from ..tools import something
+  ```
+
+## Common Commands
+
+### Running the Application
+```bash
+# Start the FastAPI server
+uvicorn main:app --reload --port 8000
+
+# Run with specific environment
+ENVIRONMENT=development uvicorn main:app --reload
+```
+
+### Testing
+```bash
+# Run all tests
+python tests/run_comprehensive_tests.py
+
+# Run core tests quickly
+python tests/run_core_tests_fast.py
+
+# Run knowledge base tests
+python tests/run_knowledge_baseline.py
+
+# Run specific test file
+pytest tests/core/test_vision_functionality.py -v
+```
+
+### Linting & Formatting
+```bash
+# Format with black
+black . --line-length 88
+
+# Lint with ruff
+ruff check . --fix
+
+# Type checking (if mypy configured)
+mypy framework/
+```
+
+## Environment Setup
+
+1. **Python Version**: 3.11+ required
+2. **Virtual Environment**:
+   ```bash
+   python -m venv .venv
+   source .venv/bin/activate  # Unix/macOS
+   .venv\Scripts\activate     # Windows
+   ```
+3. **Dependencies**:
+   ```bash
+   pip install -r requirements.txt
+   ```
+4. **Environment Variables**: Copy `.env.sample` to `.env` and fill in your credentials
+
+## Configuration Files
+- **requirements.txt** - Python dependencies (in root directory)
+- **requirements.lock** - Locked dependencies for reproducible installs
+- **pyproject.toml** - Black, Ruff, and Pytest configuration
+- **.pre-commit-config.yaml** - Pre-commit hooks for code quality
+- **.env** - Environment variables and API keys (create from .env.sample)
+
+## Database & Storage
+- **PostgreSQL** with PGVector for embeddings storage
+- **ChromaDB** for local vector storage
+- **DuckDB** for analytical queries
+- **File uploads** stored in `uploads/` directory
+
+## Knowledge Base System
+- Documents stored in `knowledge_bases/` directory
+- Supports multiple KB per agent
+- Semantic search with hybrid retrieval (dense + sparse)
+- Document processing for PDF, DOCX, TXT
+
+## Large Files Needing Refactoring
+These files exceed 2000 lines and should be split:
+1. `framework/agents/agent.py` (2612 lines)
+2. `tools/salesforce/salesforce_metadata.py` (2311 lines)
+3. `app/endpoints/management.py` (2202 lines)
+
+## Current TODOs in Codebase
+- `app/endpoints/tracked_data_points.py:149` - Filter data points based on agent type
+- `app/endpoints/prompts.py:35` - Replace in-memory storage with persistent storage
+
+## Testing Strategy
+- **Unit tests** in `tests/unit/`
+- **Integration tests** in `tests/integration/`
+- **API tests** in `tests/api/`
+- **Evaluation benchmarks** in `tests/evaluation/`
+- Test markers: `@pytest.mark.integration`, `@pytest.mark.slow`, `@pytest.mark.smoke`
+
+## Debugging Tips
+
+1. **Enable debug logging**:
+   ```python
+   from framework.logging.enhanced_logger import get_logger
+   logger = get_logger(__name__)
+   logger.debug("Debug message")
+   ```
+
+2. **Check agent registration**:
+   ```python
+   from framework.registry import Registry
+   print(Registry.list_agents())
+   ```
+
+3. **Inspect tool availability**:
+   ```python
+   from framework.tools.tool_manager import ToolManager
+   tools = ToolManager.get_tools_for_agent("AgentName")
+   ```
+
+## API Documentation
+- Swagger UI: http://localhost:8000/docs
+- ReDoc: http://localhost:8000/redoc
+- API includes endpoints for:
+  - Agent management (`/api/agents/`)
+  - Execution (`/api/execute/`)
+  - Knowledge bases (`/api/knowledge-bases/`)
+  - Attachments (`/api/attachments/`)
+
+## Performance Considerations
+- Tool sharing reduces memory footprint
+- Streaming responses via SSE for real-time updates
+- Token-based memory management with summarization
+- Async operations throughout
+
+## Security Notes
+- Never commit real credentials (use .env)
+- API keys should be environment-specific
+- Salesforce tokens require refresh handling
+- File uploads validated and sandboxed
+
+## Known Issues & Limitations
+1. Some relative imports need standardization
+2. Large files need refactoring for better maintainability
+3. Test organization could be simplified
+4. Missing pre-commit hooks for automated quality checks
+5. No comprehensive type hints in some modules
+
+## Quick Troubleshooting
+
+**Import errors**: Ensure you're running from project root and virtual environment is activated
+
+**Tool not found**: Check tool registration and agent parameter in @tool decorator
+
+**Knowledge base issues**: Verify PostgreSQL is running and PGVector extension installed
+
+**Streaming not working**: Check CORS settings and ensure SSE endpoint is used
+
+**Memory issues**: Large files may cause issues - use chunking for document processing
+
+## Development Workflow
+1. Create feature branch from main
+2. Write tests for new functionality
+3. Implement feature with proper logging
+4. Run test suite
+5. Format with black, lint with ruff
+6. Create PR with clear description
+
+## Contact & Resources
+- Development guide: `DEVELOPMENT_GUIDE.md`
+- Changelog: `CHANGELOG.md`
+- Main README: `README.md`
