@@ -56,7 +56,8 @@ Follow these steps to get a fully-functional local environment running in **≤1
 4. **Install Python dependencies**
    ```bash
    pip install --upgrade pip wheel
-   pip install -r config/requirements.txt
+   pip install -r requirements.txt
+   # For exact reproducible installs: pip install -r requirements.lock
    ```
 5. **Copy environment template & add secrets**
    ```bash
@@ -134,8 +135,11 @@ pruned_messages = await memory_manager.aprune_conversation(messages)
 ```
 agentflow/
 ├── README.md                     # This file
+├── CLAUDE.md                    # LLM context guide for AI assistants
 ├── pyproject.toml               # Python project configuration
 ├── requirements.txt             # Python dependencies
+├── requirements.lock            # Locked dependencies for reproducible builds
+├── .pre-commit-config.yaml      # Pre-commit hooks configuration
 ├── .env.example                 # Environment variables template
 ├── .gitignore                   # Git ignore patterns
 ├── uploads/                     # File uploads and knowledge base storage
@@ -228,10 +232,7 @@ agentflow/
 │   ├── package.json             # Frontend dependencies
 │   └── vite.config.ts           # Vite configuration
 │
-└── docs/                        # Documentation
-    ├── ARCHITECTURE_OVERVIEW.md # System architecture
-    ├── DESIGN_REQUIREMENTS.md   # Design principles
-    └── SYSTEM_FLOW_WALKTHROUGH.md # System flow guide
+└── CLAUDE.md                    # LLM context guide
 ```
 
 ## ⛔ **Execution Cancellation System**
@@ -703,9 +704,8 @@ CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
 
 ## 📖 **Documentation**
 
-- **[Architecture Overview](docs/ARCHITECTURE_OVERVIEW.md)** - Detailed system architecture
-- **[Design Requirements](docs/DESIGN_REQUIREMENTS.md)** - Design principles and patterns
-- **[System Flow Walkthrough](docs/SYSTEM_FLOW_WALKTHROUGH.md)** - Complete system flow guide
+- **[LLM Context Guide](CLAUDE.md)** - Context guide for AI assistants and LLMs
+- **[Development Guide](DEVELOPMENT_GUIDE.md)** - Development best practices and patterns
 
 ## 🤝 **Contributing**
 
@@ -723,7 +723,7 @@ This project is proprietary and confidential. All rights reserved.
 ## 🆘 **Support**
 
 For support and questions:
-- Check the documentation in the `docs/` directory
+- Check the documentation in the README and CLAUDE.md
 - Review the test examples in `tests/`
 - Examine the example implementations in `agents/` and `tools/`
 

@@ -1,0 +1,121 @@
+# Pre-commit hooks for AgentFlow
+# Install with: pip install pre-commit && pre-commit install
+
+repos:
+  # Python formatting with Black
+  - repo: https://github.com/psf/black
+    rev: 24.8.0
+    hooks:
+      - id: black
+        language_version: python3.11
+        args: [--line-length=88]
+        exclude: ^(\.venv/|venv/|build/|dist/|\.git/)
+
+  # Python linting with Ruff (fast replacement for flake8, isort, etc.)
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.6.9
+    hooks:
+      - id: ruff
+        args: [--fix, --exit-non-zero-on-fix]
+        exclude: ^(\.venv/|venv/|build/|dist/|\.git/)
+      - id: ruff-format
+        exclude: ^(\.venv/|venv/|build/|dist/|\.git/)
+
+  # Check for trailing whitespace
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v4.6.0
+    hooks:
+      - id: trailing-whitespace
+        exclude: ^(\.venv/|venv/|.*\.md$)
+      - id: end-of-file-fixer
+        exclude: ^(\.venv/|venv/)
+      - id: check-yaml
+        exclude: ^(\.venv/|venv/|docker-compose\.yml$)
+      - id: check-json
+        exclude: ^(\.venv/|venv/)
+      - id: check-added-large-files
+        args: [--maxkb=1000]
+        exclude: ^(\.venv/|venv/|datasets/|knowledge_bases/)
+      - id: check-case-conflict
+      - id: check-merge-conflict
+      - id: detect-private-key
+        exclude: ^(\.venv/|venv/|\.env\.sample$)
+      - id: mixed-line-ending
+        args: [--fix=lf]
+      - id: check-ast
+        exclude: ^(\.venv/|venv/)
+
+  # Security checks
+  - repo: https://github.com/Yelp/detect-secrets
+    rev: v1.5.0
+    hooks:
+      - id: detect-secrets
+        args: [--baseline, .secrets.baseline]
+        exclude: ^(\.venv/|venv/|\.env\.sample$|\.secrets\.baseline$)
+
+  # Check for common Python security issues
+  - repo: https://github.com/PyCQA/bandit
+    rev: 1.7.9
+    hooks:
+      - id: bandit
+        args: [-ll, --skip, B101,B601,B602,B607]
+        exclude: ^(\.venv/|venv/|tests/|test_.*\.py$)
+
+  # Type checking with mypy (optional - uncomment if you want strict typing)
+  # - repo: https://github.com/pre-commit/mirrors-mypy
+  #   rev: v1.11.2
+  #   hooks:
+  #     - id: mypy
+  #       additional_dependencies: [types-requests, types-pyyaml]
+  #       args: [--ignore-missing-imports, --no-strict-optional]
+  #       exclude: ^(\.venv/|venv/|tests/|migrations/)
+
+  # Check requirements.txt for security vulnerabilities
+  - repo: https://github.com/Lucas-C/pre-commit-hooks-safety
+    rev: v1.3.3
+    hooks:
+      - id: python-safety-dependencies-check
+        files: config/requirements.txt
+
+  # Markdown linting (optional but recommended)
+  - repo: https://github.com/igorshubovych/markdownlint-cli
+    rev: v0.41.0
+    hooks:
+      - id: markdownlint
+        args: [--fix, --disable, MD013, MD024, MD033, MD041]
+        exclude: ^(\.venv/|venv/|CHANGELOG\.md$)
+
+# Global excludes
+exclude: |
+  (?x)^(
+    \.venv/|
+    venv/|
+    build/|
+    dist/|
+    \.eggs/|
+    .*\.egg-info/|
+    __pycache__/|
+    \.git/|
+    \.pytest_cache/|
+    \.mypy_cache/|
+    \.ruff_cache/|
+    node_modules/|
+    migrations/|
+    static/|
+    media/|
+    \.DS_Store|
+    Thumbs\.db
+  )
+
+# Configuration for specific hooks
+default_language_version:
+  python: python3.11
+
+ci:
+  skip: [detect-secrets, python-safety-dependencies-check]
+  autofix_commit_msg: |
+    [pre-commit.ci] auto fixes from pre-commit hooks
+  autofix_prs: true
+  autoupdate_branch: ''
+  autoupdate_commit_msg: '[pre-commit.ci] pre-commit autoupdate'
+  autoupdate_schedule: weekly

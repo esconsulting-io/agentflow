@@ -1,0 +1,29 @@
+---
+alwaysApply: true
+---
+# API Endpoints & Streaming Rules
+
+## Routing
+- FastAPI app in [main.py](mdc:main.py) mounts routers from [app/endpoints](mdc:app/endpoints/__init__.py) and KB routes from [app/endpoints/knowledge_bases](mdc:app/endpoints/knowledge_bases/__init__.py).
+- Follow conventions from [docs/API_ENDPOINTS.md](mdc:docs/API_ENDPOINTS.md):
+  - Agents: `/agent/{agent_id}/*` (management), `/agents` (list/create)
+  - Tools: `/agent/{agent_id}/tools/{tool_name}/*`
+  - Sub-agents: `/agent/{agent_id}/subagents/{subagent_id}/*`
+  - Knowledge bases: `/knowledge-bases/*` and `/agent/{agent_id}/kb/*`
+  - Cancellation: `/cancel/*`
+
+## Models & Validation
+- Use Pydantic models for request/response.
+- Keep consistent parameter names: `agent_id`, `tool_name`, `subagent_id`, `kb_id`.
+
+## SSE Streaming
+- Use centralized SSE via [framework/utils/sse.py](mdc:framework/utils/sse.py): `create_sse_response(async_gen)`.
+- Event generator should yield normalized events with `type`, `content`, and optional metadata.
+- Preview endpoints may also support SSE (e.g., KB preview with `stream=true`).
+- Include `X-Accel-Buffering: no` and correct `text/event-stream` media type (provided by helper).
+
+## Cancellation
+- Support cooperative cancellation; surface call IDs and wire to cancellation endpoints.
+
+## Docs
+- Auto docs available at `/docs` and `/redoc`. Enhanced docs are added from [docs/api_docs.py](mdc:docs/api_docs.py) when available.

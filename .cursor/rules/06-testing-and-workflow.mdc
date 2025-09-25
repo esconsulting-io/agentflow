@@ -1,0 +1,33 @@
+---
+alwaysApply: true
+---
+# Testing & Dev Workflow
+
+## Runners
+- Full suite: `python tests/run_comprehensive_tests.py`
+- Fast core: `python tests/run_core_tests_fast.py`
+- Knowledge baseline: `python tests/run_knowledge_baseline.py`
+- Pytest direct: `pytest -q` or `python -m pytest`
+
+## Categories
+- Tests organized under [tests/](mdc:tests/README.md): unit, integration, api, evaluation, e2e.
+- Use markers: `integration`, `slow`, `smoke` where applicable.
+
+## Expectations
+- Add integration tests for any feature spanning multiple components.
+- Verify data contracts (knowledge framework) with provided tools.
+- Keep API contracts stable; update docs and tests when changing endpoints.
+
+## Lint/Format/Type
+- Format: `black . --line-length 88`
+- Lint: `ruff check . --fix`
+- Type check (if configured): `mypy framework/`
+
+## Local Dev
+- Backend: `uvicorn main:app --reload --port 8000`
+- Frontend (if present): run app in `agentflow-ui` repo.
+
+## Troubleshooting
+- Import errors: run from project root with venv active.
+- Streaming issues: confirm SSE endpoints and CORS; prefer helper in [framework/utils/sse.py](mdc:framework/utils/sse.py).
+- Tool/agent registration: inspect registry via endpoints and framework registry helpers.

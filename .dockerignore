@@ -49,8 +49,8 @@ venv.bak/
 
 # Documentation and markdown files (exclude from production builds)
 *.md
-docs/
-README*
+!README.md
+!CLAUDE.md
 CHANGELOG*
 LICENSE*
 

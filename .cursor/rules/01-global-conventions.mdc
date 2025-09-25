@@ -1,0 +1,28 @@
+---
+alwaysApply: true
+---
+# Global Conventions
+
+- Prefer absolute imports from project root.
+  - Good: `from framework.agents.agent import Agent`
+  - Avoid: relative imports (e.g., `from ..agent import Agent`)
+- Python: 3.11+, Black + Ruff enforced; type hints for public APIs.
+- Keep files single-responsibility; avoid deep nesting; composition over inheritance.
+- Use Pydantic models for request/response validation; dataclasses for simple structs.
+- Agent/tool names are UX: consistent, predictable; treat API as product.
+- Persist agent UUIDs; do not change agent names casually (affects registry).
+- Environment variables via `.env`; never commit real credentials.
+
+## Execution & Streaming
+- All executables follow a unified `run(input, *, stream=True, ...) -> AsyncGenerator[Event]` interface.
+- Prefer async generators for streaming; allow sync fallback.
+- Always handle cancellation (`asyncio.CancelledError`) in long operations.
+
+## Repo Paths
+- API endpoints under [app/endpoints](mdc:app/endpoints).
+- Core framework under [framework/](mdc:framework/__init__.py).
+- Knowledge base artifacts under [uploads/knowledge_bases](mdc:uploads/).
+
+## Testing
+- Tests live in [tests/](mdc:tests/README.md); use runners in `tests/run_*.py`.
+- Add integration tests for features that touch multiple components.
