@@ -98,6 +98,10 @@ class BaseAgentRequest(BaseModel):
     enable_reflection: bool | None = None
     max_reflection_attempts: int | None = None
 
+    # Reasoning parameters (for GPT-5, o1, etc.)
+    reasoning_effort: str | None = None  # "low", "medium", "high"
+    include_reasoning: bool | None = None
+
     @field_validator("model_override")
     @classmethod
     def validate_model_override(cls, v):

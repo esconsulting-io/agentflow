@@ -543,7 +543,7 @@ class LiteLLMService:
         context: Any | None = None,
         # Reasoning-related (optional, safely ignored by unsupported providers)
         reasoning_effort: str | None = None,
-        reasoning_budget_tokens: int | None = None,
+        include_reasoning: bool | None = None,
     ) -> Any:
         """
         Create chat completions using LiteLLM (supports 100+ providers).
@@ -641,11 +641,32 @@ class LiteLLMService:
         except Exception:
             pass
 
-        # Apply standardized reasoning effort mapping
-        if reasoning_effort:
-            self._apply_reasoning_effort(
-                target_model, litellm_params, reasoning_effort, reasoning_budget_tokens
-            )
+        # Add reasoning parameters with provider-specific mapping
+        if reasoning_effort is not None:
+            # Map reasoning effort for LiteLLM compatibility
+            provider_prefix = target_model.split("/")[0] if "/" in target_model else "unknown"
+            
+            if provider_prefix == "openai":
+                # OpenAI supports minimal, low, medium, high directly
+                litellm_params["reasoning_effort"] = reasoning_effort
+            else:
+                # Other providers via LiteLLM only support: low, medium, high
+                effort_mapping = {
+                    "minimal": "low",     # Map minimal to low for non-OpenAI model providers
+                    "low": "low", 
+                    "medium": "medium",
+                    "high": "high",
+                }
+                mapped_effort = effort_mapping.get(reasoning_effort, "medium")
+                litellm_params["reasoning_effort"] = mapped_effort
+                
+                logger.debug(f"Mapped reasoning_effort '{reasoning_effort}' → '{mapped_effort}' for provider '{provider_prefix}'")
+            
+        if include_reasoning is not None:
+            litellm_params["include_reasoning"] = include_reasoning
+            
+        # Configure LiteLLM to drop unsupported parameters instead of failing
+        litellm_params["drop_params"] = True
 
         operation_type = "stream" if stream else "completion"
         logger.debug(
@@ -787,154 +808,3 @@ class LiteLLMService:
 
             # If all models failed, raise the original error
             raise e
-
-    def _apply_reasoning_effort(
-        self,
-        target_model: str,
-        litellm_params: dict[str, Any],
-        reasoning_effort: str,
-        reasoning_budget_tokens: int | None,
-    ) -> None:
-        """
-        Apply standardized reasoning effort mapping across different providers.
-
-        Maps our internal effort levels ("low", "medium", "high") to
-        provider-specific parameters:
-
-        - OpenAI: Direct reasoning_effort mapping for GPT-5 and o3-series
-        - Anthropic: Thinking budget tokens for Claude models
-        - XAI: Direct reasoning_effort for non-Grok-4 models
-        - Google: Thinking budget for Gemini 2.5 models only
-
-        Args:
-            target_model: Full model string (e.g., "openai/gpt-5", "anthropic/claude-3-5-sonnet")
-            litellm_params: Parameters dict to modify in-place
-            reasoning_effort: Standardized effort level
-            reasoning_budget_tokens: Optional budget for thinking tokens (Anthropic)
-        """
-        try:
-            provider_prefix = target_model.split("/")[0]
-            model_base = target_model.split("/")[-1]
-
-            # Standardize effort levels to provider-specific values
-            if provider_prefix == "openai":
-                # OpenAI reasoning_effort mapping
-                effort_mapping = {
-                    "minimal": "minimal",
-                    "low": "low",
-                    "medium": "medium",
-                    "high": "high",
-                }
-                mapped_effort = effort_mapping.get(reasoning_effort, "medium")
-
-                if model_base.startswith("o3"):
-                    # o3-series supports reasoning_effort parameter
-                    litellm_params["reasoning_effort"] = mapped_effort
-                elif model_base.startswith("gpt-5"):
-                    # GPT-5 supports reasoning_effort parameter
-                    litellm_params["reasoning_effort"] = mapped_effort
-
-            elif provider_prefix in ("anthropic", "bedrock"):
-                # Anthropic thinking mapping - requires budget_tokens
-                if reasoning_budget_tokens:
-                    budget_mapping = {
-                        "minimal": max(1024, reasoning_budget_tokens // 4),
-                        "low": max(2048, reasoning_budget_tokens // 2),
-                        "medium": reasoning_budget_tokens,
-                        "high": max(
-                            reasoning_budget_tokens, reasoning_budget_tokens * 2
-                        ),
-                    }
-                    budget = budget_mapping.get(
-                        reasoning_effort, reasoning_budget_tokens
-                    )
-                    litellm_params["thinking"] = {
-                        "type": "enabled",
-                        "budget_tokens": int(budget),
-                    }
-                else:
-                    # Default budget if not specified
-                    budget_mapping = {
-                        "minimal": 1024,
-                        "low": 2048,
-                        "medium": 4096,
-                        "high": 8192,
-                    }
-                    budget = budget_mapping.get(reasoning_effort, 4096)
-                    litellm_params["thinking"] = {
-                        "type": "enabled",
-                        "budget_tokens": budget,
-                    }
-
-            elif provider_prefix == "xai":
-                # XAI Grok - reasoning_effort available for non-grok-4 models
-                if model_base.startswith("grok") and not model_base.startswith(
-                    "grok-4"
-                ):
-                    # Map to XAI's reasoning_effort parameter for compatible models
-                    xai_effort_mapping = {
-                        "minimal": "minimal",
-                        "low": "low",
-                        "medium": "medium",
-                        "high": "high",
-                    }
-                    mapped_effort = xai_effort_mapping.get(reasoning_effort, "medium")
-                    litellm_params["reasoning_effort"] = mapped_effort
-                    logger.debug(
-                        f"XAI provider: applied reasoning_effort '{mapped_effort}' for model '{model_base}'"
-                    )
-                else:
-                    logger.debug(
-                        f"XAI provider: reasoning_effort not supported for model '{model_base}' (only available for non-grok-4 models)"
-                    )
-
-            elif provider_prefix == "google" or provider_prefix == "vertex_ai":
-                # Google Gemini - use thinkingBudget for supported 2.5 models only
-                if model_base.startswith("gemini-2.5"):
-                    # Map reasoning effort to thinking budget for Gemini 2.5 models
-                    # Higher reasoning effort = higher thinking budget = more detailed reasoning
-
-                    # Base mapping - will be adjusted per model
-                    base_budget_mapping = {
-                        "minimal": 512,
-                        "low": 1024,  # Minimal thinking budget
-                        "medium": 4096,  # Balanced thinking budget
-                        "high": 8192,  # High thinking budget for detailed reasoning
-                    }
-                    base_budget = base_budget_mapping.get(reasoning_effort, 4096)
-
-                    # Adjust budget based on model-specific limits and defaults
-                    if "pro" in model_base:
-                        # Gemini 2.5 Pro: 128-32768 tokens, dynamic thinking by default
-                        budget = max(128, min(32768, base_budget))
-                        # Scale up for high effort on Pro models (supports higher budgets)
-                        if reasoning_effort == "high":
-                            budget = max(budget, 16384)
-                    elif "flash-lite" in model_base:
-                        # Gemini 2.5 Flash Lite: 512-24576 tokens, no thinking by default
-                        budget = max(512, min(24576, base_budget))
-                    else:
-                        # Gemini 2.5 Flash and other variants: 0-24576 tokens, dynamic thinking by default
-                        budget = max(0, min(24576, base_budget))
-
-                    # Apply thinking budget via LiteLLM parameter
-                    # Note: LiteLLM may need to translate this to the proper Gemini API format
-                    litellm_params["thinking_config"] = {"thinking_budget": budget}
-                    logger.debug(
-                        f"Google provider: applied thinking_budget {budget} for reasoning_effort '{reasoning_effort}' on model '{model_base}'"
-                    )
-                else:
-                    # Skip reasoning effort mapping for unsupported Gemini models
-                    logger.debug(
-                        f"Google provider: reasoning_effort '{reasoning_effort}' not supported for model '{model_base}' (only Gemini 2.5 models supported)"
-                    )
-
-            else:
-                logger.debug(
-                    f"Unknown provider '{provider_prefix}': reasoning_effort '{reasoning_effort}' not mapped"
-                )
-
-        except Exception as e:
-            logger.warning(f"Failed to apply reasoning effort mapping: {e}")
-            # Continue without failing the request
-            pass
