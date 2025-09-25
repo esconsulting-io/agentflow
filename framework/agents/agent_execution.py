@@ -1,0 +1,404 @@
+"""
+Agent Execution Module - Main Execution Engine
+
+This module provides the core execution engine for agents, including:
+- LLM chat conversations with streaming
+- Tool call processing and execution
+- Event handling and streaming
+- Memory management integration
+- Main conversation loop
+
+Key Responsibilities:
+- Chat method for LLM conversations
+- Tool call execution and streaming
+- Event processing and management
+- Memory integration and pruning
+- Main _do method for agent execution
+"""
+
+import asyncio
+from collections.abc import AsyncIterator
+from typing import Any
+
+from framework.logging.enhanced_logger import get_logger
+from framework.models.enums import MessageRole
+from framework.models.executable import Event, EventType, ExecutionContext
+
+logger = get_logger()
+
+
+class AgentExecution:
+    """
+    Mixin class providing execution engine functionality for agents.
+
+    This class handles:
+    - LLM chat conversations with streaming
+    - Tool call processing and execution
+    - Event handling and streaming
+    - Memory management and conversation pruning
+    - Main agent execution loop
+    """
+
+    async def chat(
+        self,
+        messages: list[dict[str, Any]],
+        context: ExecutionContext,
+        model_override: str | None = None,
+        temperature_override: float | None = None,
+        effective_capabilities: dict[str, bool] | None = None,
+        max_tokens_override: int | None = None,
+        top_p_override: float | None = None,
+        frequency_penalty_override: float | None = None,
+        presence_penalty_override: float | None = None,
+    ) -> AsyncIterator[Event]:
+        """
+        Have a conversation with the LLM and stream the response.
+
+        Args:
+            messages: List of messages in OpenAI format
+            context: Execution context
+            model_override: Override LLM model for this request
+            temperature_override: Override LLM temperature for this request
+            effective_capabilities: Effective capability settings
+            max_tokens_override: Override max tokens for this request
+            top_p_override: Override top_p for this request
+            frequency_penalty_override: Override frequency penalty
+            presence_penalty_override: Override presence penalty
+
+        Yields:
+            Events with LLM response tokens
+        """
+        # Get tools if available
+        tools = self.get_tool_definitions()
+        # IMPORTANT: Capability tools always remain available for LLM tool-calling.
+        # The capability flags only control automatic execution phases elsewhere.
+
+        # Add system prompt if not already present
+        if not messages or messages[0].get("role") != MessageRole.SYSTEM:
+            messages.insert(
+                0, {"role": MessageRole.SYSTEM, "content": self.system_prompt}
+            )
+
+        # Get LLM config with overrides
+        llm_config = self.llm_config.copy()
+        original_model = llm_config["model"]
+        original_temp = llm_config["temperature"]
+
+        if model_override:
+            llm_config["model"] = model_override
+        if temperature_override is not None:
+            llm_config["temperature"] = temperature_override
+
+        # Log model selection for debugging
+        logger.debug(
+            f"Agent {self.name} using model '{llm_config['model']}' (override: {model_override}, default: {original_model}) with temperature {llm_config['temperature']} (override: {temperature_override}, default: {original_temp})"
+        )
+
+        # Validate required configuration keys exist
+        self._validate_llm_config(llm_config)
+
+        # Create streaming chat completion with timeout (LLM service has its own retry)
+        stream_generator = await asyncio.wait_for(
+            self.llm_service.create_chat_completion(
+                messages=messages,
+                model=llm_config["model"],
+                temperature=llm_config["temperature"],
+                stream=True,
+                tools=tools,
+                tool_choice="auto" if tools else "none",
+                context=context,
+                max_tokens=max_tokens_override,
+                top_p=top_p_override,
+                frequency_penalty=frequency_penalty_override,
+                presence_penalty=presence_penalty_override,
+            ),
+            timeout=self._llm_timeout,
+        )
+
+        # Stream the response
+        content_buffer = ""
+        tool_calls_buffer = {}
+
+        # Handle the stream generator - let errors bubble up naturally
+        async for chunk in stream_generator:  # type: ignore
+            if not getattr(chunk, "choices", None):
+                continue
+
+            choice = chunk.choices[0]
+            delta = (
+                getattr(choice, "delta", None)
+                or getattr(choice, "message", None)
+                or type("D", (), {})()
+            )
+
+            # Handle content streaming
+            if getattr(delta, "content", None):
+                content_buffer += delta.content
+                yield Event.delta(
+                    call_id=context.call_id,
+                    content=delta.content,
+                    parent_call_id=context.parent_call_id,
+                    root_call_id=context.root_call_id,
+                    metadata=context.metadata,
+                )
+
+            # Handle tool calls streaming
+            if getattr(delta, "tool_calls", None):
+                self._process_tool_call_deltas(delta.tool_calls, tool_calls_buffer)
+
+            # Check if streaming finished
+            if getattr(choice, "finish_reason", None):
+                break
+
+        # Process accumulated tool calls if any
+        if tool_calls_buffer:
+            tool_calls = [
+                {
+                    "id": tool_call_data["id"],
+                    "type": tool_call_data["type"],
+                    "function": {
+                        "name": tool_call_data["function"]["name"],
+                        "arguments": tool_call_data["function"]["arguments"],
+                    },
+                }
+                for tool_call_data in tool_calls_buffer.values()
+                if tool_call_data.get("id")
+                and tool_call_data.get("function", {}).get("name")
+            ]
+
+            if tool_calls:
+                # Execute tool calls and stream their events
+                async for event in self._execute_tool_calls(
+                    tool_calls,
+                    context,
+                    content=content_buffer,
+                    model_override=model_override,
+                    temperature_override=temperature_override,
+                ):
+                    yield event
+
+    async def _do(
+        self,
+        input: str,
+        context: ExecutionContext,
+        model_override: str | None = None,
+        temperature_override: float | None = None,
+        enable_retrieval: bool | None = None,
+        enable_planning: bool | None = None,
+        enable_reasoning: bool | None = None,
+        enable_reflection: bool | None = None,
+        max_reflection_attempts: int | None = None,
+        max_turns: int | None = None,
+        reset_conversation_history: bool = False,
+        **kwargs,
+    ) -> AsyncIterator[Event]:
+        """
+        Main agent execution method that handles the full conversation flow.
+
+        This method implements the core agent conversation loop:
+        1. Initialize conversation history
+        2. Execute pre-conversation capabilities (planning, retrieval)
+        3. Main conversation loop with LLM
+        4. Handle tool calls and sub-agent calls
+        5. Execute post-conversation capabilities (reflection)
+        6. Manage memory and conversation pruning
+
+        Args:
+            input: User input message
+            context: Execution context with conversation state
+            model_override: Override LLM model
+            temperature_override: Override temperature
+            enable_retrieval: Enable/disable retrieval capability
+            enable_planning: Enable/disable planning capability
+            enable_reasoning: Enable/disable reasoning capability
+            enable_reflection: Enable/disable reflection capability
+            max_reflection_attempts: Maximum reflection attempts
+            max_turns: Maximum conversation turns
+            reset_conversation_history: Whether to reset conversation history
+            **kwargs: Additional context arguments
+
+        Yields:
+            Events from the full conversation flow
+        """
+        # Ensure agent is initialized
+        self._ensure_initialized()
+
+        # Get effective configuration with overrides
+        max_turns = max_turns or getattr(self.config, "max_turns", 10)
+        max_reflection_attempts = max_reflection_attempts or getattr(
+            self.config, "max_reflection_attempts", 3
+        )
+
+        # Get effective capabilities (UI overrides take precedence)
+        capabilities = self.get_capabilities()
+        effective_capabilities = {
+            "retrieval": (
+                enable_retrieval
+                if enable_retrieval is not None
+                else capabilities.get("retrieval", False)
+            ),
+            "planning": (
+                enable_planning
+                if enable_planning is not None
+                else capabilities.get("planning", False)
+            ),
+            "reasoning": (
+                enable_reasoning
+                if enable_reasoning is not None
+                else capabilities.get("reasoning", False)
+            ),
+            "reflection": (
+                enable_reflection
+                if enable_reflection is not None
+                else capabilities.get("reflection", False)
+            ),
+        }
+
+        # Initialize or reset conversation history
+        if reset_conversation_history or not context.conversation_history:
+            context.conversation_history = []
+
+        # Add user message to conversation
+        context.conversation_history.append(
+            {"role": MessageRole.USER, "content": input}
+        )
+
+        # --- PRE-CONVERSATION CAPABILITIES ---
+
+        # Execute planning if enabled
+        if effective_capabilities.get("planning", False):
+            async for event in self.plan(
+                query=input,
+                conversation_history=context.conversation_history,
+                parent_call_id=context.call_id,
+                root_call_id=context.root_call_id,
+                verbose=context.verbose,
+                conversation_id=context.conversation_id,
+                message_id=context.message_id,
+                model_override=model_override,
+                temperature_override=temperature_override,
+            ):
+                yield event
+
+        # Execute retrieval if enabled
+        if effective_capabilities.get("retrieval", False):
+            async for event in self.retrieve(
+                query=input,
+                conversation_history=context.conversation_history,
+                parent_call_id=context.call_id,
+                root_call_id=context.root_call_id,
+                verbose=context.verbose,
+                conversation_id=context.conversation_id,
+                message_id=context.message_id,
+            ):
+                yield event
+
+        # --- MAIN CONVERSATION LOOP ---
+
+        turn = 0
+        final_response = ""
+
+        while turn < max_turns:
+            # Prune conversation history if needed
+            if hasattr(self, "memory_manager"):
+                context.conversation_history = self.memory_manager.prune_conversation(
+                    context.conversation_history
+                )
+
+            # Have conversation with LLM
+            async for event in self.chat(
+                messages=context.conversation_history,
+                context=context,
+                model_override=model_override,
+                temperature_override=temperature_override,
+                effective_capabilities=effective_capabilities,
+            ):
+                # Capture final response content
+                if event.type == EventType.DELTA and isinstance(event.content, str):
+                    final_response += event.content
+
+                yield event
+
+            # --- POST-TOOL REASONING ---
+
+            # Execute reasoning after tool calls if enabled
+            if effective_capabilities.get("reasoning", False):
+                async for event in self.reason(
+                    query=input,
+                    conversation_history=context.conversation_history,
+                    parent_call_id=context.call_id,
+                    root_call_id=context.root_call_id,
+                    verbose=context.verbose,
+                    conversation_id=context.conversation_id,
+                    message_id=context.message_id,
+                    model_override=model_override,
+                    temperature_override=temperature_override,
+                ):
+                    yield event
+
+            turn += 1
+
+            # Check if conversation should continue
+            # This is a simplified check - the real implementation would be more complex
+            if not self._should_continue_conversation(context.conversation_history):
+                break
+
+        # --- POST-CONVERSATION REFLECTION ---
+
+        # Execute reflection if enabled
+        if effective_capabilities.get("reflection", False) and final_response:
+            reflection_attempts = 0
+            while reflection_attempts < max_reflection_attempts:
+                async for event in self.reflect(
+                    response=final_response,
+                    original_query=input,
+                    conversation_history=context.conversation_history,
+                    parent_call_id=context.call_id,
+                    root_call_id=context.root_call_id,
+                    verbose=context.verbose,
+                    conversation_id=context.conversation_id,
+                    message_id=context.message_id,
+                    model_override=model_override,
+                    temperature_override=temperature_override,
+                ):
+                    yield event
+
+                reflection_attempts += 1
+                break  # Simplified - would normally check reflection result
+
+        # Check termination conditions
+        if turn >= max_turns:
+            raise ValueError(f"Maximum conversation turns ({max_turns}) reached")
+
+    def _should_continue_conversation(
+        self, conversation_history: list[dict[str, Any]]
+    ) -> bool:
+        """
+        Determine if the conversation should continue.
+
+        This is a simplified implementation. The real version would check for:
+        - Tool calls that require follow-up
+        - Incomplete responses
+        - User follow-up questions
+
+        Args:
+            conversation_history: Current conversation history
+
+        Returns:
+            True if conversation should continue, False otherwise
+        """
+        if not conversation_history:
+            return False
+
+        last_message = conversation_history[-1]
+
+        # Continue if the last message has tool calls
+        if last_message.get("tool_calls"):
+            return True
+
+        # Continue if the last message is a tool response
+        if last_message.get("role") == MessageRole.TOOL:
+            return True
+
+        # Otherwise, stop the conversation
+        return False
