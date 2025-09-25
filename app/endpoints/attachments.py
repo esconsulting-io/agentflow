@@ -21,7 +21,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import FileType
 from framework.services import ServiceRegistry
 
-from .shared import get_agent_by_id
+from app.endpoints.shared import get_agent_by_id
 
 logger = get_logger()
 

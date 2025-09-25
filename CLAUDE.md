@@ -45,14 +45,15 @@ AgentFlow is a production-ready AI agent framework built with FastAPI (backend) 
 3. **Global Tool Registry**: Shared tool instances with automatic deduplication
 
 ## Import Conventions
-- **Current State**: Mixed relative and absolute imports (needs standardization)
-- **Recommendation**: Use absolute imports from project root
+- **Standard**: All imports are absolute from project root (enforced by ruff linting)
+- **First-party modules**: framework, app, tools, agents, config, core
   ```python
-  # Preferred
+  # Correct absolute imports
   from framework.agents.agent import Agent
-  from tools.salesforce import salesforce_tools
+  from app.endpoints.shared import get_agent_by_id
+  from tools.salesforce.core import salesforce_tools
 
-  # Avoid
+  # ❌ Relative imports are banned by ruff TID rule
   from .agent import Agent
   from ..tools import something
   ```
@@ -88,8 +89,11 @@ pytest tests/core/test_vision_functionality.py -v
 # Format with black
 black . --line-length 88
 
-# Lint with ruff
+# Lint with ruff (includes relative import checking)
 ruff check . --fix
+
+# Check for relative imports specifically
+ruff check . --select TID
 
 # Type checking (if mypy configured)
 mypy framework/
@@ -115,6 +119,7 @@ mypy framework/
 - **requirements.lock** - Locked dependencies for reproducible installs
 - **pyproject.toml** - Black, Ruff, and Pytest configuration
 - **.pre-commit-config.yaml** - Pre-commit hooks for code quality
+- **.editorconfig** - Consistent formatting across editors/IDEs
 - **.env** - Environment variables and API keys (create from .env.sample)
 
 ## Database & Storage

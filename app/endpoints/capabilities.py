@@ -10,7 +10,7 @@ This module contains endpoints for agent capabilities:
 
 from fastapi import APIRouter, HTTPException, Path
 
-from .shared import CapabilityRequest, get_agent_by_id, logger
+from app.endpoints.shared import CapabilityRequest, get_agent_by_id, logger
 
 # Create router
 router = APIRouter(prefix="/agent", tags=["agent-capabilities"])

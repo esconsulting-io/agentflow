@@ -8,7 +8,7 @@ This module contains endpoints for agent knowledge base operations:
 
 from fastapi import APIRouter, HTTPException, Path
 
-from .shared import KnowledgeBaseSearchRequest, get_agent_by_id, logger
+from app.endpoints.shared import KnowledgeBaseSearchRequest, get_agent_by_id, logger
 
 # Create router
 router = APIRouter(prefix="/agent", tags=["agent-knowledge"])

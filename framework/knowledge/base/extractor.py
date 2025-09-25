@@ -13,7 +13,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from .document import ContentType, Document, LayoutElement
+from framework.knowledge.base.document import ContentType, Document, LayoutElement
 
 
 class ExtractionQuality(Enum):

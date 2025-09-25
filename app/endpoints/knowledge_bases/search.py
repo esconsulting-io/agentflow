@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from framework.knowledge.knowledge_base import KnowledgeBase
 
-from . import logger, router
+from app.endpoints.knowledge_bases import logger, router
 
 class SearchRequestModel(BaseModel):
     """Request model for knowledge base search with validation and documentation."""

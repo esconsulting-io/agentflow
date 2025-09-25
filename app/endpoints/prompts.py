@@ -19,7 +19,7 @@ from framework.prompts.api import (
     validate_prompt_configuration,
 )
 
-from .shared import (
+from app.endpoints.shared import (
     PromptBlocksResponse,
     PromptConfigurationRequest,
     PromptConfigurationResponse,

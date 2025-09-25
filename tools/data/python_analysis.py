@@ -13,7 +13,7 @@ from framework.decorators import tool
 from framework.logging.enhanced_logger import get_logger
 from framework.tools.tool import SecureExecutor
 
-from .load_data import get_duckdb_connection
+from tools.data.load_data import get_duckdb_connection
 
 logger = get_logger()
 

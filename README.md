@@ -140,6 +140,7 @@ agentflow/
 ├── requirements.txt             # Python dependencies
 ├── requirements.lock            # Locked dependencies for reproducible builds
 ├── .pre-commit-config.yaml      # Pre-commit hooks configuration
+├── .editorconfig                # Consistent formatting across editors
 ├── .env.example                 # Environment variables template
 ├── .gitignore                   # Git ignore patterns
 ├── uploads/                     # File uploads and knowledge base storage

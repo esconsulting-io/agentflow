@@ -20,7 +20,7 @@ from framework.models.agent_models import (
 )
 from framework.models.approval_models import ApprovalConfig
 
-from .shared import (
+from app.endpoints.shared import (
     AgentConfigResponse,
     AgentConfigUpdate,  # Added for config updates
     SubAgentConfigResponse,
