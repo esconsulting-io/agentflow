@@ -13,6 +13,7 @@ pydantic-settings>=2.0.0
 tenacity>=8.2.3
 aiohttp
 python-multipart
+email-validator>=2.0.0  # Email validation for pydantic models
 flashrank
 langchain_text_splitters
 langchain-experimental>=0.0.57
@@ -69,7 +70,7 @@ PyMuPDF>=1.23.0  # Enhanced PDF processing (already installed as fitz)
 # =============================================================================
 # LIGHTWEIGHT ML DOCUMENT PROCESSING
 # =============================================================================
-# These libraries enable AI-powered extraction of tables, headers, sections, 
+# These libraries enable AI-powered extraction of tables, headers, sections,
 # and layout from documents WITHOUT downloading heavy ML models or requiring GPU
 
 # Core Document Processing
@@ -84,7 +85,7 @@ xlrd>=2.0.1  # Legacy Excel (.xls) file support for older spreadsheets
 
 # Additional Format Support (automatically supported by unstructured)
 # - Word documents (.docx, .doc): Layout + table extraction
-# - HTML/XML (.html, .htm, .xml): Web page structure extraction  
+# - HTML/XML (.html, .htm, .xml): Web page structure extraction
 # - Text formats (.txt, .md, .rtf): Layout and section detection
 # - Data formats (.csv, .tsv, .json): Structured data processing
 # - Other formats (.epub, .msg, .eml): Content extraction

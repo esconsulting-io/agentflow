@@ -35,7 +35,7 @@ class EventType(str, Enum):
     DELTA = "delta"
     END = "end"
     ERROR = "error"
-    
+
     # Approval workflow events
     APPROVAL_REQUIRED = "approval_required"
     APPROVAL_PENDING = "approval_pending"
@@ -745,7 +745,9 @@ class Executable(ABC):
         }
 
     @abstractmethod
-    async def _do(self, input: str, context: ExecutionContext) -> AsyncIterator[Event]:
+    async def _do(
+        self, input: str, context: ExecutionContext, **kwargs
+    ) -> AsyncIterator[Event]:
         """
         Execute the core business logic.
 
@@ -755,6 +757,7 @@ class Executable(ABC):
         Args:
             input: Input to process
             context: Execution context with metadata
+            **kwargs: Additional context arguments
 
         Yields:
             Event: Delta events with incremental results
