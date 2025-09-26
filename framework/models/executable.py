@@ -585,9 +585,11 @@ class Executable(ABC):
                 if len(full_result) == 1:
                     # Single delta - use content directly
                     raw_result = full_result[0]
-                elif all(isinstance(content, str) for content in full_result):
-                    # All strings - concatenate and try to parse as JSON
-                    concatenated = "".join(full_result)
+                elif all(isinstance(content, str) and content is not None for content in full_result):
+                    # All strings (non-None) - concatenate and try to parse as JSON
+                    # Double-check by filtering out any None values as additional safety
+                    filtered_result = [content for content in full_result if content is not None]
+                    concatenated = "".join(filtered_result)
                     from ..utils.serialization import safe_json_loads
 
                     raw_result = safe_json_loads(concatenated) or concatenated

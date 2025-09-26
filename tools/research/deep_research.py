@@ -22,6 +22,7 @@ from config.settings import (
 from framework import tool
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import DeepResearchOutcome
+from framework.tools.exceptions import ToolError
 from framework.models.core_models import RetryConfig
 from framework.models.enums import RetryStrategy
 from framework.services import ServiceRegistry
@@ -648,44 +649,15 @@ async def deep_research(
 
     except Exception as e:
         logger.error(f"Deep research failed: {str(e)}", exc_info=True)
-
-        # Even if there's an error, try to yield any results we found
-        if "state" in locals() and state.all_findings:
-            logger.info(
-                f"Yielding partial results: {len(state.all_findings)} sources found before error"
-            )
-            try:
-                fallback_outcome = DeepResearchOutcome(
-                    summary=f"Research partially completed for '{query}' before error: {str(e)}. Found {len(state.all_findings)} sources.",
-                    detailed_findings=[
-                        f"[Partial] {f.get('summary', str(f)[:200])}"
-                        for f in state.all_findings
-                    ],
-                    sources=[
-                        {
-                            "content": f.get("content", ""),
-                            "query_used": f.get("search_query", ""),
-                            "result_rank": f.get("result_rank", 0),
-                            "iteration": f.get("iteration", 0),
-                        }
-                        for f in state.all_findings
-                    ],
-                    citations=[],
-                    confidence_score=0.3,  # Low confidence due to error
-                    iterations_used=state.iterations_completed,
-                    search_queries_tried=state.search_queries_tried,
-                    knowledge_gaps_identified=[],
-                    research_metadata={
-                        "total_findings": len(state.all_findings),
-                        "completion_reason": "error_occurred",
-                        "error": str(e),
-                    },
-                )
-                yield fallback_outcome.model_dump(mode="json", exclude_none=True)
-            except Exception as fallback_error:
-                logger.error(f"Failed to yield partial results: {fallback_error}")
-
-        raise
+        
+        # Don't mask research failures with partial results - this hides real API issues
+        # Better to fail clearly so the user knows the research is incomplete
+        raise ToolError(
+            f"Deep research failed: {str(e)}",
+            tool_name="deep_research", 
+            error_type="RESEARCH_EXECUTION_ERROR",
+            is_retryable=True,
+        ) from e
 
 
 # Set custom timeout for deep research (30 minutes)

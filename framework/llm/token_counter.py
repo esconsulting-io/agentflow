@@ -1,8 +1,8 @@
 """
 Token counting utilities for LLM interactions.
 
-This module provides accurate token counting for different LLM models using tiktoken,
-with fallback estimation when tiktoken is not available.
+This module provides accurate token counting for different LLM models using tiktoken.
+Tiktoken is required - the module will fail to import if tiktoken is not available.
 """
 
 import logging
@@ -14,12 +14,10 @@ logger = logging.getLogger(__name__)
 
 try:
     import tiktoken  # type: ignore
-
-    TIKTOKEN_AVAILABLE = True
 except ImportError:
-    TIKTOKEN_AVAILABLE = False
-    logger.warning(
-        "tiktoken not available. Token counting will use fallback estimation."
+    raise ImportError(
+        "tiktoken is required for accurate token counting. "
+        "Install with: pip install tiktoken"
     )
 
 
@@ -32,9 +30,6 @@ class TokenCounter:
 
     def _get_encoding(self, model: str):
         """Get encoding for model with caching."""
-        if not TIKTOKEN_AVAILABLE:
-            return None
-
         if self.enable_caching and model in self._encoding_cache:
             return self._encoding_cache[model]
 
@@ -56,30 +51,17 @@ class TokenCounter:
             return encoding
 
         except Exception as e:
-            logger.warning(f"Failed to get encoding for model {model}: {e}")
-            return None
+            logger.error(f"Failed to get encoding for model {model}: {e}")
+            raise RuntimeError(f"Token counting failed for model {model}: {e}")
 
     def count_tokens(self, text: str, model: str = "gpt-4") -> int:
-        """Count tokens in text using tiktoken with fallback estimation."""
+        """Count tokens in text using tiktoken."""
         if not text:
             return 0
 
-        if not TIKTOKEN_AVAILABLE:
-            return self._estimate_tokens(text)
-
         encoding = self._get_encoding(model)
-        if encoding is None:
-            return self._estimate_tokens(text)
+        return len(encoding.encode(text))
 
-        try:
-            return len(encoding.encode(text))
-        except Exception as e:
-            logger.warning(f"Token counting failed for model {model}: {e}")
-            return self._estimate_tokens(text)
-
-    def _estimate_tokens(self, text: str) -> int:
-        """Fallback token estimation: ~4 characters per token."""
-        return max(1, len(text) // 4)
 
     def count_message_tokens(self, messages: list, model: str = "gpt-4") -> int:
         """Count tokens in a list of messages."""
@@ -114,7 +96,6 @@ class TokenCounter:
             "character_count": len(text),
             "estimated_cost_input": 0.0,  # Will be calculated by CostCalculator
             "model": model,
-            "tiktoken_available": TIKTOKEN_AVAILABLE,
         }
 
     def get_context_window_usage(

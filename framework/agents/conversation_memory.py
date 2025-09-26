@@ -12,6 +12,9 @@ from typing import Any
 
 from ..models.enums import MessageRole
 from ..prompts.system_prompts import DEFAULT_CONVERSATION_SUMMARY_PROMPT
+from ..logging.enhanced_logger import get_logger
+
+logger = get_logger()
 
 
 @dataclass
@@ -151,9 +154,10 @@ class SummarizerMixin:
                 max_tokens=self.config.summary_max_tokens,
             )
             return response.get("content", existing_summary)
-        except Exception:
-            # Fallback to existing summary if LLM fails
-            return existing_summary
+        except Exception as e:
+            logger.error(f"Conversation summary generation failed: {e}")
+            # Don't mask LLM failures - raise so we know when summary generation is broken
+            raise RuntimeError(f"Failed to generate conversation summary: {e}") from e
 
     async def apredict_new_summary(
         self, messages: list[dict[str, Any]], existing_summary: str
@@ -177,13 +181,15 @@ class SummarizerMixin:
                 )
                 return response.get("content", existing_summary)
             else:
-                # Fallback to sync version
-                return await asyncio.get_event_loop().run_in_executor(
-                    None, self.predict_new_summary, messages, existing_summary
+                # LLM service doesn't support async - this is a configuration issue
+                raise RuntimeError(
+                    f"LLM service {type(self.llm_service)} doesn't support async operations. "
+                    "This should be fixed by using a proper async LLM service."
                 )
-        except Exception:
-            # Fallback to existing summary if LLM fails
-            return existing_summary
+        except Exception as e:
+            logger.error(f"Conversation summary generation failed: {e}")
+            # Don't mask LLM failures - raise so we know when summary generation is broken
+            raise RuntimeError(f"Failed to generate conversation summary: {e}") from e
 
 
 class ConversationMemoryManager(SummarizerMixin):
@@ -228,11 +234,12 @@ class ConversationMemoryManager(SummarizerMixin):
                     return self._smart_prune_with_summary(history)
                 else:
                     return self._smart_prune_token_based(history)
-            except Exception:
-                # Fallback to message-based management
-                pass
+            except Exception as e:
+                logger.error(f"Token-based conversation management failed: {e}")
+                # Don't mask token counting failures - this hides real issues  
+                raise RuntimeError(f"Conversation management failed: {e}") from e
 
-        # Fallback to message-based management
+        # Simple message-based management when no token counter configured
         if len(history) <= self.config.max_total_messages:
             return history
 
@@ -261,11 +268,12 @@ class ConversationMemoryManager(SummarizerMixin):
                     return await self._asmart_prune_with_summary(history)
                 else:
                     return await self._asmart_prune_token_based(history)
-            except Exception:
-                # Fallback to message-based management
-                pass
+            except Exception as e:
+                logger.error(f"Token-based conversation management failed: {e}")
+                # Don't mask token counting failures - this hides real issues  
+                raise RuntimeError(f"Conversation management failed: {e}") from e
 
-        # Fallback to message-based management
+        # Simple message-based management when no token counter configured
         if len(history) <= self.config.max_total_messages:
             return history
 
@@ -484,6 +492,20 @@ class ConversationMemoryManager(SummarizerMixin):
     def get_summary(self) -> str:
         """Get the current summary buffer."""
         return self.summary_buffer
+
+    def prune_conversation(self, history: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """
+        Prune conversation history - legacy method for backward compatibility.
+        
+        This delegates to manage_conversation_history for the actual implementation.
+        
+        Args:
+            history: Current conversation history
+            
+        Returns:
+            Managed/pruned conversation history
+        """
+        return self.manage_conversation_history(history)
 
     def _smart_prune_history(
         self, history: list[dict[str, Any]]
