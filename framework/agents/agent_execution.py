@@ -180,15 +180,6 @@ class AgentExecution:
         self,
         input: str,
         context: ExecutionContext,
-        model_override: str | None = None,
-        temperature_override: float | None = None,
-        enable_retrieval: bool | None = None,
-        enable_planning: bool | None = None,
-        enable_reasoning: bool | None = None,
-        enable_reflection: bool | None = None,
-        max_reflection_attempts: int | None = None,
-        max_turns: int | None = None,
-        reset_conversation_history: bool = False,
         **kwargs,
     ) -> AsyncIterator[Event]:
         """
@@ -205,20 +196,30 @@ class AgentExecution:
         Args:
             input: User input message
             context: Execution context with conversation state
-            model_override: Override LLM model
-            temperature_override: Override temperature
-            enable_retrieval: Enable/disable retrieval capability
-            enable_planning: Enable/disable planning capability
-            enable_reasoning: Enable/disable reasoning capability
-            enable_reflection: Enable/disable reflection capability
-            max_reflection_attempts: Maximum reflection attempts
-            max_turns: Maximum conversation turns
-            reset_conversation_history: Whether to reset conversation history
-            **kwargs: Additional context arguments
+            **kwargs: Additional context arguments including:
+                - model_override: Override LLM model
+                - temperature_override: Override temperature
+                - enable_retrieval: Enable/disable retrieval capability
+                - enable_planning: Enable/disable planning capability
+                - enable_reasoning: Enable/disable reasoning capability
+                - enable_reflection: Enable/disable reflection capability
+                - max_reflection_attempts: Maximum reflection attempts
+                - max_turns: Maximum conversation turns
+                - reset_conversation_history: Whether to reset conversation history
 
         Yields:
             Events from the full conversation flow
         """
+        # Extract parameters from kwargs
+        model_override = kwargs.get("model_override")
+        temperature_override = kwargs.get("temperature_override")
+        enable_retrieval = kwargs.get("enable_retrieval")
+        enable_planning = kwargs.get("enable_planning")
+        enable_reasoning = kwargs.get("enable_reasoning")
+        enable_reflection = kwargs.get("enable_reflection")
+        max_reflection_attempts = kwargs.get("max_reflection_attempts")
+        max_turns = kwargs.get("max_turns")
+        reset_conversation_history = kwargs.get("reset_conversation_history", False)
         # Ensure agent is initialized
         self._ensure_initialized()
 
@@ -300,8 +301,10 @@ class AgentExecution:
         while turn < max_turns:
             # Prune conversation history if needed
             if hasattr(self, "memory_manager"):
-                context.conversation_history = self.memory_manager.prune_conversation(
-                    context.conversation_history
+                context.conversation_history = (
+                    self.memory_manager.manage_conversation_history(
+                        context.conversation_history
+                    )
                 )
 
             # Have conversation with LLM

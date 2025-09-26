@@ -23,7 +23,7 @@ from framework.agents.agent_subagents import AgentSubAgents
 from framework.agents.agent_tools import AgentTools
 
 
-class Agent(AgentBase, AgentTools, AgentCapabilities, AgentExecution, AgentSubAgents):
+class Agent(AgentExecution, AgentBase, AgentTools, AgentCapabilities, AgentSubAgents):
     """
     Main Agent class that provides comprehensive agent capabilities.
 
