@@ -71,9 +71,13 @@ class AgentExecution:
         # Get tools if available
         tools = self.get_tool_definitions()
         # Debug: Log tools count and first few tools
-        logger.info(f"Agent {self.name} has {len(tools) if tools else 0} tools available")
+        logger.info(
+            f"Agent {self.name} has {len(tools) if tools else 0} tools available"
+        )
         if tools and len(tools) > 0:
-            logger.info(f"First tool: {tools[0].get('function', {}).get('name', 'unknown')}")
+            logger.info(
+                f"First tool: {tools[0].get('function', {}).get('name', 'unknown')}"
+            )
         # IMPORTANT: Capability tools always remain available for LLM tool-calling.
         # The capability flags only control automatic execution phases elsewhere.
 
@@ -102,11 +106,13 @@ class AgentExecution:
         self._validate_llm_config(llm_config)
 
         # Debug: Log tools being passed to LLM
-        logger.info(f"Agent {self.name} passing {len(tools) if tools else 0} tools to LLM")
+        logger.info(
+            f"Agent {self.name} passing {len(tools) if tools else 0} tools to LLM"
+        )
         logger.info(f"Tool choice: {'auto' if tools else 'none'}")
         if tools and len(tools) > 0:
             logger.info(f"Sample tool: {tools[0]}")
-        
+
         # Create streaming chat completion with timeout (LLM service has its own retry)
         stream_generator = await asyncio.wait_for(
             self.llm_service.create_chat_completion(
@@ -129,6 +135,13 @@ class AgentExecution:
         content_buffer = ""
         tool_calls_buffer = {}
 
+        # Content buffering for better UX (avoids token-by-token display)
+        output_buffer = ""
+        buffer_flush_chars = 15  # Flush after this many characters
+        buffer_flush_delay = 0.05  # Or after this delay in seconds
+        last_flush_time = 0
+        import time
+
         # Handle the stream generator - let errors bubble up naturally
         async for chunk in stream_generator:  # type: ignore
             if not getattr(chunk, "choices", None):
@@ -141,17 +154,29 @@ class AgentExecution:
                 or type("D", (), {})()
             )
 
-            # Handle content streaming
+            # Handle content streaming with buffering
             delta_content = getattr(delta, "content", None)
             if delta_content is not None:
                 content_buffer += delta_content
-                yield Event.delta(
-                    call_id=context.call_id,
-                    content=delta_content,
-                    parent_call_id=context.parent_call_id,
-                    root_call_id=context.root_call_id,
-                    metadata=context.metadata,
+                output_buffer += delta_content
+                current_time = time.time()
+
+                # Flush buffer if it's large enough or enough time has passed
+                should_flush = (
+                    len(output_buffer) >= buffer_flush_chars
+                    or (current_time - last_flush_time) >= buffer_flush_delay
                 )
+
+                if should_flush and output_buffer.strip():
+                    yield Event.delta(
+                        call_id=context.call_id,
+                        content=output_buffer,
+                        parent_call_id=context.parent_call_id,
+                        root_call_id=context.root_call_id,
+                        metadata=context.metadata,
+                    )
+                    output_buffer = ""
+                    last_flush_time = current_time
 
             # Handle tool calls streaming
             if getattr(delta, "tool_calls", None):
@@ -161,15 +186,27 @@ class AgentExecution:
             if getattr(choice, "finish_reason", None):
                 break
 
+        # Flush any remaining content in the buffer
+        if output_buffer.strip():
+            yield Event.delta(
+                call_id=context.call_id,
+                content=output_buffer,
+                parent_call_id=context.parent_call_id,
+                root_call_id=context.root_call_id,
+                metadata=context.metadata,
+            )
+
         # Debug: Log tool calls buffer content
         logger.info(f"Agent {self.name} tool_calls_buffer: {tool_calls_buffer}")
-        
+
         # Return the final response with tool calls for the main conversation loop to handle
         yield Event.delta(
             call_id=context.call_id,
             content={
                 "final_response": content_buffer,
-                "tool_calls": list(tool_calls_buffer.values()) if tool_calls_buffer else [],
+                "tool_calls": (
+                    list(tool_calls_buffer.values()) if tool_calls_buffer else []
+                ),
             },
             parent_call_id=context.parent_call_id,
             root_call_id=context.root_call_id,
@@ -308,6 +345,9 @@ class AgentExecution:
                 )
 
             # Have conversation with LLM
+            # Track tool calls for this turn
+            tool_calls_to_execute = []
+
             async for event in self.chat(
                 messages=context.conversation_history,
                 context=context,
@@ -318,8 +358,52 @@ class AgentExecution:
                 # Capture final response content
                 if event.type == EventType.DELTA and isinstance(event.content, str):
                     final_response += event.content
+                elif event.type == EventType.DELTA and isinstance(event.content, dict):
+                    # Handle the final delta event with tool_calls
+                    if "final_response" in event.content:
+                        final_response += event.content["final_response"]
+                    if "tool_calls" in event.content and event.content["tool_calls"]:
+                        tool_calls_to_execute = event.content["tool_calls"]
 
                 yield event
+
+            # --- TOOL EXECUTION ---
+
+            # Execute any tool calls that were requested
+            if tool_calls_to_execute:
+                # Execute tool calls using the existing method (it handles conversation history)
+                try:
+                    async for event in self._execute_tool_calls(
+                        tool_calls_to_execute,
+                        context,
+                        final_response or "",
+                        model_override,
+                        temperature_override,
+                        effective_capabilities.get("retrieval", False),
+                        effective_capabilities.get("planning", False),
+                        effective_capabilities.get("reasoning", False),
+                        effective_capabilities.get("reflection", False),
+                    ):
+                        yield event
+                except Exception as e:
+                    logger.error(f"Error executing tool calls: {e}")
+                    # Yield error event
+                    yield Event.error(
+                        call_id=f"tool_execution_error_{context.call_id}",
+                        content=f"Tool execution failed: {str(e)}",
+                        parent_call_id=context.call_id,
+                        root_call_id=context.root_call_id,
+                        metadata=context.metadata,
+                    )
+
+                # Continue conversation loop to process tool results
+                continue
+            else:
+                # No tool calls - add final assistant message and break
+                if final_response:
+                    context.conversation_history.append(
+                        {"role": MessageRole.ASSISTANT, "content": final_response}
+                    )
 
             # --- POST-TOOL REASONING ---
 
@@ -391,15 +475,17 @@ class AgentExecution:
         # Pattern: assistant with tool_calls -> tool result -> assistant response = STOP
         if len(conversation_history) >= 3:
             last_three = conversation_history[-3:]
-            
+
             # Check if we have: assistant with tool_calls -> tool result -> assistant response
-            if (last_three[0].get("tool_calls") and 
-                last_three[1].get("role") == MessageRole.TOOL and
-                last_three[2].get("role") == MessageRole.ASSISTANT and
-                not last_three[2].get("tool_calls")):
+            if (
+                last_three[0].get("tool_calls")
+                and last_three[1].get("role") == MessageRole.TOOL
+                and last_three[2].get("role") == MessageRole.ASSISTANT
+                and not last_three[2].get("tool_calls")
+            ):
                 # Complete cycle: tool call -> result -> interpretation = STOP
                 return False
-        
+
         # Continue if the last message has tool calls (tool execution pending)
         last_message = conversation_history[-1]
         if last_message.get("tool_calls"):
