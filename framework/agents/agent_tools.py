@@ -173,7 +173,7 @@ class AgentTools:
 
     def get_tool_definitions(self) -> list[dict[str, Any]]:
         """Get tool definitions for LLM function calling."""
-        return self.tool_manager.get_tool_definitions()
+        return self.tool_manager.get_openai_tools()
 
     async def call_tool(
         self,
