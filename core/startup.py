@@ -116,28 +116,16 @@ async def _create_litellm_service():
 
     default_model = DEFAULT_AGENT_LLM_MODEL  # Use config file default (openai/gpt-4o)
 
-    # Optional environment overrides for fallbacks and settings
-    fallback_models = os.getenv("LITELLM_FALLBACK_MODELS", "").strip()
-    fallback_list = (
-        [model.strip() for model in fallback_models.split(",") if model.strip()]
-        if fallback_models
-        else []
-    )
-
-    enable_fallbacks = os.getenv("LITELLM_ENABLE_FALLBACKS", "true").lower() == "true"
+    # LiteLLM service configuration
     request_timeout = int(os.getenv("LITELLM_TIMEOUT", "60"))
 
     logger.debug(f"Creating LiteLLM service with model: {default_model}")
-    if fallback_list:
-        logger.debug(f"Fallback models: {fallback_list}")
 
-    # Validate required API keys based on the models being used
-    _validate_litellm_api_keys(default_model, fallback_list)
+    # Validate required API keys for the primary model
+    _validate_litellm_api_keys(default_model, [])
 
     llm_service = LiteLLMService(
         default_model=default_model,
-        fallback_models=fallback_list,
-        enable_fallbacks=enable_fallbacks,
         request_timeout=request_timeout,
     )
 

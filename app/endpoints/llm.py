@@ -195,12 +195,32 @@ async def llm_chat(request: LLMChatRequest):
 
             total_ms = (time.perf_counter() - handler_start) * 1000.0
 
+            # Extract reasoning metadata if requested
+            reasoning_metadata = {}
+            if request.include_reasoning:
+                from framework.utils.reasoning_utils import (
+                    get_reasoning_summary,
+                    get_full_reasoning_content,
+                    has_reasoning_content,
+                )
+                
+                has_reasoning = has_reasoning_content(result)
+                reasoning_metadata = {
+                    "has_reasoning": has_reasoning,
+                    "content": get_full_reasoning_content(result) if has_reasoning else None,
+                    "summary": get_reasoning_summary(result) if has_reasoning else None,
+                }
+
             # Build standardized response
             response_data = {
                 "content": content,
                 "model": model,
                 "usage": usage,
             }
+            
+            # Add reasoning metadata if available
+            if reasoning_metadata:
+                response_data["metadata"] = {"reasoning": reasoning_metadata}
 
             payload = response_data
             return JSONResponse(

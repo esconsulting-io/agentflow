@@ -59,6 +59,20 @@ class Agent(AgentExecution, AgentBase, AgentTools, AgentCapabilities, AgentSubAg
         # The MRO (Method Resolution Order) ensures proper initialization
         super().__init__(*args, **kwargs)
 
+    async def _do(self, *args, **kwargs):
+        """
+        Implement the abstract _do method from Executable.
+        
+        This delegates to the agent_original implementation which has the complete
+        conversation flow with tool execution.
+        """
+        # Use the complete implementation from agent_original
+        from .agent_original import Agent as OriginalAgent
+        
+        # Temporarily delegate to the original implementation
+        async for event in OriginalAgent._do(self, *args, **kwargs):
+            yield event
+
     def __repr__(self) -> str:
         """String representation of the agent."""
         return f"Agent(name='{self.name}', tools={len(self.list_tools())}, sub_agents={len(self.list_sub_agents())})"
