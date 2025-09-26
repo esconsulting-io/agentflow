@@ -426,16 +426,16 @@ class AgentTools:
                 }
 
             # Update tool call data
-            if "id" in delta:
+            if "id" in delta and delta["id"] is not None:
                 tool_calls_buffer[index]["id"] = delta["id"]
 
             if "function" in delta:
                 function_delta = delta["function"]
-                if "name" in function_delta:
+                if "name" in function_delta and function_delta["name"] is not None:
                     tool_calls_buffer[index]["function"]["name"] += function_delta[
                         "name"
                     ]
-                if "arguments" in function_delta:
+                if "arguments" in function_delta and function_delta["arguments"] is not None:
                     tool_calls_buffer[index]["function"]["arguments"] += function_delta[
                         "arguments"
                     ]

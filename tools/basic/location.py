@@ -15,6 +15,7 @@ from config.settings import MASTER_AGENT_NAME
 from framework import tool
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import LocationResult
+from framework.tools.exceptions import ToolError
 
 logger = get_logger()
 
@@ -116,26 +117,15 @@ async def get_user_location(
 
     except Exception as e:
         logger.error(f"Location detection failed: {e}")
-
-        # Fallback to a default location (e.g., San Francisco)
-        fallback_lat, fallback_lon = 37.7749, -122.4194
-        logger.warning("Using fallback location: San Francisco")
-
-        result = LocationResult(
-            latitude=fallback_lat,
-            longitude=fallback_lon,
-            city="San Francisco",
-            region="California",
-            country="United States",
-            country_code="US",
-            timezone="America/Los_Angeles",
-            accuracy_meters=50000.0,  # Very low accuracy for fallback
-            detection_method="fallback",
-            formatted_address="San Francisco, CA, USA",
-            map_url=f"https://www.openstreetmap.org/?mlat={fallback_lat}&mlon={fallback_lon}&zoom=10",
-        )
-
-        yield result
+        
+        # Don't mask location detection failures with fake data
+        # Return proper error so the user knows location is unavailable
+        raise ToolError(
+            f"Location detection failed: {e}",
+            tool_name="get_user_location",
+            error_type="LOCATION_DETECTION_FAILED",
+            is_retryable=True,
+        ) from e
 
 
 async def _get_ip_location() -> dict[str, Any]:

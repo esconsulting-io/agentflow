@@ -12,6 +12,7 @@ from typing import Any
 from framework import tool
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.logging.enhanced_logger import get_logger
+from framework.tools.exceptions import ToolError
 from framework.models.agent_models import RetrievalResult
 
 logger = get_logger()
@@ -903,44 +904,14 @@ async def retrieval(
             exc_info=True,
         )
 
-        # Create an error result to ensure the generator yields something and streaming completes
-        error_result = {
-            "results": [],
-            "total_results": 0,
-            "search_metadata": {
-                "query": query,
-                "search_type": search_type,
-                "top_k": top_k,
-                "similarity_threshold": similarity_threshold,
-                "threshold_applied_to": "all_results",
-                "explanation": f"Retrieval tool failed: {str(e)}",
-                "advanced_features": {
-                    "query_rewrite": enable_query_rewrite,
-                    "query_expansion": enable_query_expansion,
-                    "hyde": enable_hyde,
-                    "surrounding_chunks": enable_surrounding_chunks,
-                    "neighboring_chunks_count": (
-                        neighboring_chunks_count if enable_surrounding_chunks else 0
-                    ),
-                },
-                "processing_time_ms": round(execution_time * 1000, 2),
-                "knowledge_bases_searched": [],
-                "error": str(e),
-                "error_type": type(e).__name__,
-            },
-        }
-
-        logger.info("[Retrieval] Yielding error result for failed execution")
-        try:
-            yield RetrievalResult(**error_result)
-        except GeneratorExit:
-            # Consumer stopped consuming during error yield
-            logger.info("[Retrieval] Generator exit during error yield")
-            return
-
-        logger.info(
-            "[Retrieval] Error handling completed, streaming should terminate properly"
-        )
+        # Don't mask retrieval failures with empty results - this hides real KB issues
+        # Better to fail clearly so we can identify and fix knowledge base problems
+        raise ToolError(
+            f"Retrieval failed: {str(e)}",
+            tool_name="retrieval",
+            error_type="RETRIEVAL_EXECUTION_ERROR", 
+            is_retryable=True,
+        ) from e
 
 
 @tool(

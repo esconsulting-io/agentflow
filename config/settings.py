@@ -13,7 +13,7 @@ os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
 
 # ============ CORE LLM DEFAULTS ============
 # Using LiteLLM format for multi-provider support
-DEFAULT_AGENT_LLM_MODEL = "openai/gpt-5-mini"
+DEFAULT_AGENT_LLM_MODEL = "openai/gpt-5-mini"  # LiteLLM format for multi-provider support
 DEFAULT_AGENT_LLM_TEMPERATURE = 1.0
 DEFAULT_AGENT_MAX_TOKENS = 4096  # Safe default that works with most models
 

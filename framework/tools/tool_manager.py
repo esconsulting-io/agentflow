@@ -166,6 +166,17 @@ class ToolManager:
         """Returns the list of tools formatted for OpenAI API."""
         return [tool.get_tool_definition() for tool in self._tools_by_id.values()]
 
+    def get_tool_definitions(self) -> list[dict[str, Any]]:
+        """
+        Get tool definitions for LLM function calling - delegates to get_openai_tools.
+        
+        This method provides backward compatibility for code expecting get_tool_definitions.
+        
+        Returns:
+            List of tool definitions in OpenAI function calling format
+        """
+        return self.get_openai_tools()
+
     def remove_tool(self, tool_name: str) -> bool:
         """
         Removes a registered tool instance by name.

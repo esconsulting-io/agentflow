@@ -30,4 +30,11 @@ class MasterAgent(Agent):
     The master agent that coordinates with specialized sub-agents and custom tooling.
     """
 
-    pass
+    def __init__(self, **kwargs):
+        """
+        Initialize the MasterAgent.
+        
+        Args:
+            **kwargs: Configuration arguments passed to parent Agent class
+        """
+        super().__init__(**kwargs)

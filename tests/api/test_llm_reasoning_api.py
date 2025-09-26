@@ -130,7 +130,7 @@ def test_llm_chat_non_stream_reasoning_fields():
             "stream": False,
             "include_reasoning": True,
         }
-        resp = client.post("/llm/chat", json=body)
+        resp = client.post("/api/llm/chat", json=body)
         assert resp.status_code == 200
         data = resp.json()
 
@@ -166,7 +166,7 @@ def test_llm_chat_stream_reasoning_live_deltas():
 
         # Stream SSE and look for live reasoning deltas in standardized metadata
         with client.stream(
-            "POST", "/llm/chat", json=body, headers=headers, timeout=5
+            "POST", "/api/llm/chat", json=body, headers=headers, timeout=5
         ) as resp:
             assert resp.status_code == 200
             found_reasoning = False

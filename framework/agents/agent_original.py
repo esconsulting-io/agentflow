@@ -340,6 +340,8 @@ class Agent(Executable):
 
         except Exception as e:
             logger.warning(f"Error reloading tools for agent '{self.name}': {e}")
+            # Return 0 to allow agent initialization to continue
+            # Tool reloading isn't critical for basic agent functionality
             return 0
 
     @cached_property
@@ -693,6 +695,8 @@ class Agent(Executable):
             return self.tool_manager.list_tools(format="names")
         except Exception as e:
             logger.warning(f"Failed to list tools for agent '{self.name}': {e}")
+            # Return empty list to allow agent to function without tools
+            # Tool listing failures shouldn't break basic agent functionality
             return []
 
     def list_sub_agents(self) -> list[str]:
@@ -1190,7 +1194,11 @@ class Agent(Executable):
             Events with LLM response tokens
         """
         # Get tools if available
-        tools = self.get_tool_definitions
+        tools = self.get_tool_definitions()
+        # Debug: Log tools count and first few tools
+        logger.info(f"Agent {self.name} has {len(tools) if tools else 0} tools available")
+        if tools and len(tools) > 0:
+            logger.info(f"First tool: {tools[0].get('function', {}).get('name', 'unknown')}")
         # IMPORTANT: Capability tools always remain available for LLM tool-calling.
         # The capability flags only control automatic execution phases elsewhere.
 
@@ -1253,11 +1261,12 @@ class Agent(Executable):
             )
 
             # Handle content streaming
-            if getattr(delta, "content", None):
-                content_buffer += delta.content
+            delta_content = getattr(delta, "content", None)
+            if delta_content is not None:
+                content_buffer += delta_content
                 yield Event.delta(
                     call_id=context.call_id,
-                    content=delta.content,
+                    content=delta_content,
                     parent_call_id=context.parent_call_id,
                     root_call_id=context.root_call_id,
                     metadata=context.metadata,
@@ -1271,6 +1280,9 @@ class Agent(Executable):
             if getattr(choice, "finish_reason", None):
                 break
 
+        # Debug: Log tool calls buffer content  
+        logger.info(f"Agent {self.name} tool_calls_buffer: {tool_calls_buffer}")
+        
         # Return the final response
         yield Event.delta(
             call_id=context.call_id,
@@ -2454,6 +2466,10 @@ class Agent(Executable):
                     error_type = error_content.get("error_type", "ChatError")
                     raise RuntimeError(f"{error_type}: {error_message}")
 
+            # Debug: Log extracted tool calls
+            logger.info(f"Agent {self.name} extracted tool_calls: {tool_calls}")
+            logger.info(f"Agent {self.name} content_buffer: '{content_buffer[:100]}...'")
+            
             # Decide what to do based on LLM response
             if tool_calls:
                 # LLM wants to use tools - execute them with unified handling
