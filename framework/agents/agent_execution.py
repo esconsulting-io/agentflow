@@ -131,16 +131,15 @@ class AgentExecution:
             timeout=self._llm_timeout,
         )
 
-        # Stream the response
+        # Stream the response with buffering for small chunks
         content_buffer = ""
         tool_calls_buffer = {}
 
-        # Content buffering for better UX (avoids token-by-token display)
+        # Buffering configuration
         output_buffer = ""
-        buffer_flush_chars = 15  # Flush after this many characters
-        buffer_flush_delay = 0.05  # Or after this delay in seconds
-        last_flush_time = 0
-        import time
+        buffer_flush_chars = 20  # Flush after this many characters
+        buffer_flush_delay = 0.1  # Flush after this many seconds
+        last_flush_time = asyncio.get_event_loop().time()
 
         # Handle the stream generator - let errors bubble up naturally
         async for chunk in stream_generator:  # type: ignore
@@ -159,15 +158,18 @@ class AgentExecution:
             if delta_content is not None:
                 content_buffer += delta_content
                 output_buffer += delta_content
-                current_time = time.time()
+                current_time = asyncio.get_event_loop().time()
 
                 # Flush buffer if it's large enough or enough time has passed
                 should_flush = (
                     len(output_buffer) >= buffer_flush_chars
                     or (current_time - last_flush_time) >= buffer_flush_delay
+                    or "\n" in output_buffer
+                    and len(output_buffer)
+                    > 1  # Flush on newline if buffer has other content
                 )
 
-                if should_flush and output_buffer.strip():
+                if should_flush and output_buffer:
                     yield Event.delta(
                         call_id=context.call_id,
                         content=output_buffer,
@@ -184,17 +186,17 @@ class AgentExecution:
 
             # Check if streaming finished
             if getattr(choice, "finish_reason", None):
+                # Flush any remaining content before breaking
+                if output_buffer:
+                    yield Event.delta(
+                        call_id=context.call_id,
+                        content=output_buffer,
+                        parent_call_id=context.parent_call_id,
+                        root_call_id=context.root_call_id,
+                        metadata=context.metadata,
+                    )
+                    output_buffer = ""
                 break
-
-        # Flush any remaining content in the buffer
-        if output_buffer.strip():
-            yield Event.delta(
-                call_id=context.call_id,
-                content=output_buffer,
-                parent_call_id=context.parent_call_id,
-                root_call_id=context.root_call_id,
-                metadata=context.metadata,
-            )
 
         # Debug: Log tool calls buffer content
         logger.info(f"Agent {self.name} tool_calls_buffer: {tool_calls_buffer}")
