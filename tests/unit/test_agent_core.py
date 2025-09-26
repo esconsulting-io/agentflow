@@ -116,8 +116,7 @@ class TestAgentToolManagement:
         for i in range(3):
 
             @tool(name=f"test_tool_{i}")
-            @pytest.mark.asyncio
-        async def test_function():
+            async def test_function():
                 return f"result_{i}"
 
             tool_instance = create_unique_tool_copy(test_function)
