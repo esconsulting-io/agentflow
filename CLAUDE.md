@@ -213,14 +213,10 @@ These files exceed 2000 lines and should be split:
 **Memory issues**: Large files may cause issues - use chunking for document processing
 
 ## Development Workflow
+0. This is a python environment, use python3 and ensure you are using the virtual environment by doing `source .venv/bin/activate`
 1. Create feature branch from main
 2. Write tests for new functionality
 3. Implement feature with proper logging
 4. Run test suite
 5. Format with black, lint with ruff
 6. Create PR with clear description
-
-## Contact & Resources
-- Development guide: `DEVELOPMENT_GUIDE.md`
-- Changelog: `CHANGELOG.md`
-- Main README: `README.md`

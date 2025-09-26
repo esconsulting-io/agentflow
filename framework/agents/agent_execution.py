@@ -302,8 +302,10 @@ class AgentExecution:
         while turn < max_turns:
             # Prune conversation history if needed
             if hasattr(self, "memory_manager"):
-                context.conversation_history = self.memory_manager.prune_conversation(
-                    context.conversation_history
+                context.conversation_history = (
+                    self.memory_manager.manage_conversation_history(
+                        context.conversation_history
+                    )
                 )
 
             # Have conversation with LLM
