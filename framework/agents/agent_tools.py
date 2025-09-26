@@ -435,7 +435,10 @@ class AgentTools:
                     tool_calls_buffer[index]["function"]["name"] += function_delta[
                         "name"
                     ]
-                if "arguments" in function_delta and function_delta["arguments"] is not None:
+                if (
+                    "arguments" in function_delta
+                    and function_delta["arguments"] is not None
+                ):
                     tool_calls_buffer[index]["function"]["arguments"] += function_delta[
                         "arguments"
                     ]
