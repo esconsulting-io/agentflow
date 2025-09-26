@@ -114,8 +114,22 @@ class TestSSEStreamingCompleteness:
             f"SSE stream completed with {len(sse_data_chunks)} chunks, last chunk: {last_chunk[:100]}..."
         )
 
-        # The stream should have completed without hanging
-        assert True, "SSE stream completed successfully"
+        # Verify stream completed properly with meaningful data
+        assert (
+            len(sse_data_chunks) >= 3
+        ), f"Should have at least START, DELTA, END events, got {len(sse_data_chunks)}"
+
+        # Verify we have proper SSE event structure
+        start_found = any(
+            "START" in chunk or "start" in chunk for chunk in sse_data_chunks
+        )
+        end_found = any(
+            "END" in chunk or "end" in chunk or "completed" in chunk
+            for chunk in sse_data_chunks
+        )
+
+        assert start_found, "Should contain START event"
+        assert end_found, "Should contain END/completion event"
 
     async def test_sse_stream_completes_for_error(self):
         """Test that SSE stream completes properly even when tool fails."""

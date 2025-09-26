@@ -14,6 +14,16 @@ CRITICAL: This test MUST fail if:
 Success here means the framework is ACTUALLY working with real LLM services.
 """
 
+import pytest
+
+# Mark all tests in this module appropriately
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.real_api,
+    pytest.mark.slow,
+    pytest.mark.critical,
+]
+
 import asyncio
 import os
 import sys
