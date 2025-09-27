@@ -1,7 +1,6 @@
 openai>=1.12.0
 fastapi>=0.109.0
 uvicorn[standard]>=0.27.0
-openapipages>=0.2.0  # Enhanced API documentation interfaces (Swagger UI, ReDoc, Scalar, etc.)
 python-dotenv>=1.0.0
 pydantic>=2.6.0
 simple-salesforce==1.12.5
@@ -13,7 +12,6 @@ pydantic-settings>=2.0.0
 tenacity>=8.2.3
 aiohttp
 python-multipart
-email-validator>=2.0.0  # Email validation for pydantic models
 flashrank
 langchain_text_splitters
 langchain-experimental>=0.0.57
@@ -30,7 +28,6 @@ rank-bm25
 tiktoken>=0.8.0  # Essential for accurate token counting with OpenAI models
 litellm>=1.74.0  # Multi-provider LLM support (stable X.ai streaming)
 wasm_exec>=0.1.9
-wasmtime>=9.0.0,<10.0.0
 RestrictedPython>=8.0
 asyncpg>=0.29.0  # Async Postgres driver for PGVector
 psycopg[binary]>=3.1  # For psql tooling if needed
@@ -51,10 +48,6 @@ rich>=13.0.0  # Rich text and beautiful formatting for terminal output
 docstring_parser>=0.15  # Robust docstring parsing
 typing_extensions>=4.0.0  # Backport typing features for Python < 3.10
 
-# Development and linting tools
-ruff>=0.6.0  # Fast Python linter (replaces flake8, isort, etc.)
-black>=24.0.0  # Code formatter
-pre-commit>=3.0.0  # Pre-commit hooks framework
 
 # Enhanced PDF Processing with Aryn Integration (Optional - conflicts with Snowflake pyarrow requirements)
 # NOTE: To enable enhanced PDF processing, install these optional dependencies:
@@ -63,7 +56,6 @@ pre-commit>=3.0.0  # Pre-commit hooks framework
 # The application gracefully falls back to basic PDF parsing when sycamore-ai is not available
 pdf2image>=1.17.0  # PDF to image conversion for Vision API
 pytesseract>=0.3.10  # OCR engine Python wrapper
-transformers>=4.30.0  # For local DETR model (if not using cloud service)
 pillow>=9.0.0  # Image processing
 PyMuPDF>=1.23.0  # Enhanced PDF processing (already installed as fitz)
 
