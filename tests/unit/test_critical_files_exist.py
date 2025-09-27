@@ -13,6 +13,9 @@ from pathlib import Path
 
 import pytest
 
+# Mark all tests in this module
+pytestmark = [pytest.mark.critical, pytest.mark.smoke, pytest.mark.unit]
+
 
 class TestCriticalFiles:
     """Test that critical files exist in the filesystem."""

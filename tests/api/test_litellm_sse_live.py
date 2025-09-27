@@ -5,6 +5,15 @@ import uuid
 from typing import Any
 
 import pytest
+
+# Mark all tests in this module
+pytestmark = [
+    pytest.mark.api,
+    pytest.mark.real_api,
+    pytest.mark.slow,
+    pytest.mark.streaming,
+    pytest.mark.sub_agents,
+]
 import requests
 
 

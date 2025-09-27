@@ -14,6 +14,15 @@ returning 404 instead of being properly registered.
 import importlib
 
 import pytest
+
+# Mark all tests in this module
+pytestmark = [
+    pytest.mark.critical,
+    pytest.mark.slow,
+    pytest.mark.smoke,
+    pytest.mark.sub_agents,
+    pytest.mark.unit,
+]
 from fastapi import APIRouter
 
 

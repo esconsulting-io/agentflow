@@ -4,6 +4,9 @@ from typing import Any
 from agentflow.main import app
 from fastapi.testclient import TestClient  # type: ignore
 
+# Mark all tests in this module
+pytestmark = [pytest.mark.api, pytest.mark.slow]
+
 client = TestClient(app)
 
 

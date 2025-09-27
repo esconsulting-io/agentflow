@@ -3,6 +3,9 @@ import threading
 from agentflow.main import app
 from fastapi.testclient import TestClient  # type: ignore
 
+# Mark all tests in this module
+pytestmark = [pytest.mark.core, pytest.mark.slow]
+
 client = TestClient(app)
 
 

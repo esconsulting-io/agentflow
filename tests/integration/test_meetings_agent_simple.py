@@ -19,6 +19,15 @@ import time
 
 import pytest
 
+# Mark all tests in this module
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.real_api,
+    pytest.mark.slow,
+    pytest.mark.streaming,
+    pytest.mark.sub_agents,
+]
+
 # Agent imports
 from agents.meetings_agent import MeetingsAgent
 

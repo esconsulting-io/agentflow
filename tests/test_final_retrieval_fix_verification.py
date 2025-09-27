@@ -11,6 +11,9 @@ import time
 
 from framework.logging.enhanced_logger import get_logger
 
+# Mark all tests in this module
+pytestmark = [pytest.mark.medium, pytest.mark.streaming]
+
 logger = get_logger()
 
 

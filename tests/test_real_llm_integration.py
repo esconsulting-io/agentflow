@@ -16,6 +16,16 @@ Success here means the framework is ACTUALLY working with real LLM services.
 
 import pytest
 
+# Mark all tests in this module
+pytestmark = [
+    pytest.mark.critical,
+    pytest.mark.integration,
+    pytest.mark.medium,
+    pytest.mark.mock_only,
+    pytest.mark.real_api,
+    pytest.mark.streaming,
+]
+
 # Mark all tests in this module appropriately
 pytestmark = [
     pytest.mark.integration,

@@ -39,6 +39,14 @@ from typing import Any
 
 import pytest
 
+# Mark all tests in this module as comprehensive integration tests
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.slow,
+    pytest.mark.mock_only,
+    pytest.mark.critical,
+]
+
 # Add parent directory to path for imports
 current_dir = os.path.dirname(os.path.abspath(__file__))
 parent_dir = os.path.dirname(current_dir)  # Go up one level to reach agentflow root

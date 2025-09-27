@@ -43,6 +43,14 @@ from framework.agents.agent import Agent
 from framework.decorators.tool import tool
 from framework.models.executable import EventType
 
+# Mark all tests in this module
+pytestmark = [
+    pytest.mark.critical,
+    pytest.mark.mock_only,
+    pytest.mark.real_api,
+    pytest.mark.streaming,
+]
+
 # ========================================
 # PRODUCTION READINESS MODELS
 # ========================================

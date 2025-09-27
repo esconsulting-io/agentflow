@@ -8,6 +8,15 @@ BaseContentExtractor.
 
 import pytest
 
+# Mark all tests in this module
+pytestmark = [
+    pytest.mark.critical,
+    pytest.mark.flaky,
+    pytest.mark.knowledge,
+    pytest.mark.mock_only,
+    pytest.mark.slow,
+]
+
 from framework.knowledge.base import (
     BaseContentExtractor,
     BaseDocumentProcessor,

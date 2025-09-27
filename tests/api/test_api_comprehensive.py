@@ -43,6 +43,17 @@ load_dotenv()
 import os
 import sys
 
+# Mark all tests in this module
+pytestmark = [
+    pytest.mark.api,
+    pytest.mark.critical,
+    pytest.mark.flaky,
+    pytest.mark.real_api,
+    pytest.mark.slow,
+    pytest.mark.streaming,
+    pytest.mark.sub_agents,
+]
+
 current_dir = os.path.dirname(os.path.abspath(__file__))
 parent_dir = os.path.dirname(os.path.dirname(current_dir))
 if parent_dir not in sys.path:

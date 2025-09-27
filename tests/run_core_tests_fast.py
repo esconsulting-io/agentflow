@@ -9,17 +9,24 @@ Optimized version of core tests with:
 - Parallel execution where safe
 """
 
-import subprocess
 import sys
-import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
+# Import consolidated utilities
+from tests.utils.test_runner_utilities import (
+    TestExecutor,
+    TestSuite,
+    TestSummaryFormatter,
+    remove_duplicates_from_list,
+)
+
 
 class FastCoreTestRunner:
     def __init__(self):
-        self.test_files = [
+        # Use consolidated utilities for deduplication and test execution
+        test_files_raw = [
             ("test_json_serialization.py", "JSON Serialization", "fast"),
             ("test_async_tool_stream.py", "Async Tool Stream", "fast"),
             ("test_nested_tool_events.py", "Nested Tool Events", "medium"),
@@ -34,84 +41,37 @@ class FastCoreTestRunner:
             ),
             ("test_search_features.py", "Search Features", "slow"),
             ("test_multi_kb_retrieval.py", "Multi-KB Retrieval", "slow"),
-            ("test_multi_kb_retrieval.py", "Multi-KB Retrieval", "slow"),
         ]
 
+        # Remove any duplicates using consolidated utility
+        self.test_files = remove_duplicates_from_list(test_files_raw, key_index=0)
+
+        # Use consolidated test executor
+        self.executor = TestExecutor(default_timeout=60, verbose=True)
         self.results = []
         self.start_time = time.time()
 
     def run_test_file(
         self, test_file: str, test_name: str, speed: str
     ) -> tuple[str, bool, float, str]:
-        """Run a single test file with timing"""
-        print(f"\n🧪 Running: {test_name}")
-        print(f"   File: {test_file}")
-        print(f"   Speed: {speed}")
-        print("   " + "=" * 50)
+        """Run a single test file using consolidated utilities"""
+        # Create command
+        cmd = f"python -m pytest tests/core/{test_file} -v --tb=short --no-header --disable-warnings"
 
-        start_time = time.time()
+        # Determine timeout and progress indication
+        timeout = 120 if speed == "slow" else 60
+        show_dots = speed == "slow"
 
-        try:
-            # Use pytest with real-time output
-            cmd = [
-                "python3",
-                "-m",
-                "pytest",
-                f"tests/core/{test_file}",
-                "-v",
-                "--tb=short",
-                "--no-header",
-                "--disable-warnings",
-            ]
+        # Use consolidated test executor
+        result = self.executor.run_test_file(cmd, test_name, timeout, show_dots)
 
-            # Add progress dots for slow tests
-            if speed == "slow":
-                print("   Progress: ", end="", flush=True)
-
-                def print_dots():
-                    while not hasattr(print_dots, "stop"):
-                        print(".", end="", flush=True)
-                        time.sleep(2)
-
-                dot_thread = threading.Thread(target=print_dots)
-                dot_thread.daemon = True
-                dot_thread.start()
-
-                try:
-                    result = subprocess.run(
-                        cmd, capture_output=True, text=True, timeout=120
-                    )
-                finally:
-                    print_dots.stop = True
-                    dot_thread.join(timeout=0.1)
-                    print()  # New line after dots
-            else:
-                result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
-
-            duration = time.time() - start_time
-
-            if result.returncode == 0:
-                print(f"   ✅ PASSED ({duration:.1f}s)")
-                return test_name, True, duration, result.stdout
-            else:
-                print(f"   ❌ FAILED ({duration:.1f}s)")
-                if result.stderr:
-                    print(f"   Error: {result.stderr[:200]}...")
-                return (
-                    test_name,
-                    False,
-                    duration,
-                    result.stdout + "\nSTDERR:\n" + result.stderr,
-                )
-
-        except subprocess.TimeoutExpired:
-            duration = time.time() - start_time
-            print(f"   ⏰ TIMEOUT ({duration:.1f}s)")
-            return test_name, False, duration, "Test timed out"
-        except Exception as e:
-            duration = time.time() - start_time
-            print(f"   💥 ERROR ({duration:.1f}s): {str(e)}")
-            return test_name, False, duration, str(e)
+        # Return in legacy format for compatibility
+        return (
+            result.name,
+            result.is_success,
+            result.duration,
+            result.stdout + ("\nSTDERR:\n" + result.stderr if result.stderr else ""),
+        )
 
     def run_tests_sequential(self) -> bool:
         """Run tests sequentially with progress updates"""
@@ -146,20 +106,25 @@ class FastCoreTestRunner:
 
         total_duration = time.time() - self.start_time
 
-        print("\n" + "=" * 60)
-        print("📊 FINAL RESULTS")
-        print("=" * 60)
-        print(f"Total Tests: {total_tests}")
-        print(f"Passed: {passed} ✅")
-        print(f"Failed: {failed} ❌")
-        print(f"Success Rate: {passed/total_tests*100:.1f}%")
-        print(f"Total Duration: {total_duration:.1f}s")
+        # Create test suite for consolidated reporting
+        suite = TestSuite(name="Core Tests Sequential")
+        for result in self.results:
+            from tests.utils.test_runner_utilities import TestResult, TestStatus
 
-        if failed > 0:
-            print("\n❌ FAILED TESTS:")
-            for result in self.results:
-                if not result["success"]:
-                    print(f"   • {result['name']} ({result['duration']:.1f}s)")
+            test_result = TestResult(
+                name=result["name"],
+                file_path=result["file"],
+                command=f"pytest tests/core/{result['file']}",
+                status=TestStatus.PASSED if result["success"] else TestStatus.FAILED,
+                duration=result["duration"],
+                stdout=result["output"],
+            )
+            suite.results.append(test_result)
+
+        # Use consolidated summary formatter
+        TestSummaryFormatter.print_detailed_summary(
+            suite, show_failures=True, show_performance=True
+        )
 
         return failed == 0
 
@@ -244,33 +209,25 @@ class FastCoreTestRunner:
 
         total_duration = time.time() - self.start_time
 
-        print("\n" + "=" * 60)
-        print("📊 FINAL RESULTS")
-        print("=" * 60)
-        print(f"Total Tests: {total_tests}")
-        print(f"Passed: {passed} ✅")
-        print(f"Failed: {failed} ❌")
-        print(f"Success Rate: {passed/total_tests*100:.1f}%")
-        print(f"Total Duration: {total_duration:.1f}s")
-
-        # Show timing breakdown
-        print("\n⏱️  TIMING BREAKDOWN:")
-        self.results.sort(key=lambda x: x["duration"], reverse=True)
+        # Create test suite for consolidated reporting
+        suite = TestSuite(name="Core Tests Hybrid")
         for result in self.results:
-            status = "✅" if result["success"] else "❌"
-            print(f"   {status} {result['name']:30} {result['duration']:6.1f}s")
+            from tests.utils.test_runner_utilities import TestResult, TestStatus
 
-        if failed > 0:
-            print("\n❌ FAILED TESTS:")
-            for result in self.results:
-                if not result["success"]:
-                    print(f"   • {result['name']} ({result['duration']:.1f}s)")
-                    # Show first few lines of error
-                    error_lines = result["output"].split("\n")[:3]
-                    for line in error_lines:
-                        if line.strip():
-                            print(f"     {line[:80]}...")
-                            break
+            test_result = TestResult(
+                name=result["name"],
+                file_path=result["file"],
+                command=f"pytest tests/core/{result['file']}",
+                status=TestStatus.PASSED if result["success"] else TestStatus.FAILED,
+                duration=result["duration"],
+                stdout=result["output"],
+            )
+            suite.results.append(test_result)
+
+        # Use consolidated summary formatter
+        TestSummaryFormatter.print_detailed_summary(
+            suite, show_failures=True, show_performance=True
+        )
 
         return failed == 0
 

@@ -3,6 +3,14 @@ import json
 import zipfile
 
 import pytest
+
+# Mark all tests in this module
+pytestmark = [
+    pytest.mark.api,
+    pytest.mark.mock_only,
+    pytest.mark.slow,
+    pytest.mark.sub_agents,
+]
 from agentflow.main import app  # import FastAPI app
 from fastapi.testclient import TestClient
 

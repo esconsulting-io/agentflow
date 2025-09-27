@@ -7,6 +7,9 @@ across multiple calls within the same conversation_id.
 
 import pytest
 
+# Mark all tests in this module
+pytestmark = [pytest.mark.core, pytest.mark.slow, pytest.mark.sub_agents]
+
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.decorators.sub_agent import sub_agent

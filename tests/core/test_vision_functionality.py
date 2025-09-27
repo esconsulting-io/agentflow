@@ -13,6 +13,16 @@ from unittest.mock import patch
 
 import pytest
 
+# Mark all tests in this module
+pytestmark = [
+    pytest.mark.core,
+    pytest.mark.critical,
+    pytest.mark.mock_only,
+    pytest.mark.real_api,
+    pytest.mark.slow,
+    pytest.mark.streaming,
+]
+
 # Import vision module components
 from framework.vision import (
     ImageProcessor,
@@ -54,8 +64,8 @@ class TestVisionModelDetection:
         vision_constant_types.sort()
         expected_constant_types.sort()
 
-        assert set(vision_constant_types) >= set(
-            expected_constant_types
+        assert (
+            set(vision_constant_types) >= set(expected_constant_types)
         ), f"VISION_FILE_TYPES {vision_constant_types} should include all image types {expected_constant_types}"
 
         # Test that the create_vision_message function uses consistent file type checking
@@ -87,7 +97,6 @@ class TestVisionModelDetection:
                     return_value="testdata",
                 ),
             ):
-
                 result = create_vision_message("test", [test_attachment], True, "auto")
 
                 # Should be list (vision) not string (text fallback) for image files
@@ -306,7 +315,6 @@ class TestVisionMessageFormatter:
                 return_value="base64data",
             ),
         ):
-
             result = self.formatter.create_message(
                 message, file_contents, has_vision_model=True
             )
@@ -350,7 +358,6 @@ class TestVisionMessageFormatter:
                 return_value="testbase64data",
             ),
         ):
-
             result = create_vision_message(
                 "Analyze this image",
                 [real_attachment_structure],
@@ -402,7 +409,6 @@ class TestVisionIntegration:
                 return_value="testdata",
             ),
         ):
-
             result = create_vision_message(
                 message, file_contents, has_vision_model=True, image_detail="high"
             )

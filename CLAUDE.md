@@ -70,19 +70,222 @@ ENVIRONMENT=development uvicorn main:app --reload
 ```
 
 ### Testing
-```bash
-# Run all tests
-python tests/run_comprehensive_tests.py
 
-# Run core tests quickly
+AgentFlow uses a **unified test runner** with comprehensive pytest marker categorization for efficient test execution.
+
+#### **Quick Start - Common Testing Scenarios**
+```bash
+# 🚀 Default - Core functionality tests (~2-3 min)
+python tests/unified_test_runner.py
+
+# ⚡ Quick development feedback (~30 sec)
+python tests/unified_test_runner.py --profile quick
+
+# 🏗️ Before commits - CI-safe tests (~10-15 min)
+python tests/unified_test_runner.py --profile ci
+
+# 🔍 Full validation - All tests except real APIs (~20-30 min)
+python tests/unified_test_runner.py --profile full
+
+# 🌐 Production validation - Real API tests (~10-20 min, requires API keys)
+python tests/unified_test_runner.py --profile real
+```
+
+#### **Category-Based Testing**
+```bash
+# Test specific functionality areas
+python tests/unified_test_runner.py --unit              # Unit tests only
+python tests/unified_test_runner.py --core              # Core framework tests
+python tests/unified_test_runner.py --integration       # Integration tests
+python tests/unified_test_runner.py --api               # HTTP API tests
+python tests/unified_test_runner.py --knowledge         # Knowledge base tests
+python tests/unified_test_runner.py --evaluation        # Performance benchmarks
+
+# Combine categories
+python tests/unified_test_runner.py --unit --core       # Unit + core tests
+python tests/unified_test_runner.py --integration --api # Integration + API tests
+```
+
+#### **Speed-Based Testing**
+```bash
+# Filter by execution time
+python tests/unified_test_runner.py --fast              # < 10 seconds each
+python tests/unified_test_runner.py --medium            # 10-60 seconds each
+python tests/unified_test_runner.py --slow              # 60-300 seconds each
+
+# Combine for balanced testing
+python tests/unified_test_runner.py --unit --fast       # Quick unit tests
+python tests/unified_test_runner.py --core --medium     # Medium core tests
+```
+
+#### **Marker-Based Testing (Advanced)**
+```bash
+# Test specific features
+python tests/unified_test_runner.py --markers streaming     # Streaming functionality
+python tests/unified_test_runner.py --markers sub_agents   # Sub-agent coordination
+python tests/unified_test_runner.py --markers smoke        # Smoke tests
+
+# Exclude problematic tests
+python tests/unified_test_runner.py --exclude-markers flaky    # Skip flaky tests
+python tests/unified_test_runner.py --exclude-markers real_api # Skip external API tests
+
+# Complex expressions with pytest directly
+pytest -m "unit and not slow"                              # Fast unit tests
+pytest -m "core and streaming"                             # Core streaming tests
+pytest -m "not real_api and not flaky"                     # CI-safe tests
+```
+
+#### **Development Workflow Examples**
+```bash
+# 🔄 During active development
+python tests/unified_test_runner.py --profile quick
+
+# 🧪 Testing specific feature
+python tests/unified_test_runner.py --markers streaming --verbose
+
+# 🔍 Before pushing changes
+python tests/unified_test_runner.py --profile ci
+
+# 🏗️ Integration testing
+python tests/unified_test_runner.py --integration --exclude-markers real_api
+
+# 🚀 Production deployment validation
+python tests/unified_test_runner.py --profile real
+```
+
+#### **Performance and Debugging Options**
+```bash
+# Execution control
+python tests/unified_test_runner.py --parallel 4            # Custom parallel workers
+python tests/unified_test_runner.py --sequential            # Force sequential execution
+python tests/unified_test_runner.py --timeout-multiplier 2  # Double timeouts
+
+# Performance monitoring
+python tests/unified_test_runner.py --save-baseline         # Save performance baseline
+python tests/unified_test_runner.py --compare-baseline      # Compare with baseline
+
+# Detailed output and debugging
+python tests/unified_test_runner.py --verbose               # Detailed test output
+python tests/unified_test_runner.py --json                  # JSON results for CI/CD
+python tests/unified_test_runner.py --save-results          # Save timestamped results
+
+# Information commands
+python tests/unified_test_runner.py --list-tests            # Show all available tests
+python tests/unified_test_runner.py --list-profiles         # Show all profiles
+```
+
+#### **Environment-Specific Testing**
+```bash
+# Development environment (no external dependencies)
+python tests/unified_test_runner.py --no-api-key --no-server
+
+# CI/CD environment (automated, reliable)
+python tests/unified_test_runner.py --profile ci --json --save-results
+
+# Staging environment (with services available)
+python tests/unified_test_runner.py --profile integration
+
+# Production validation (all services, real APIs)
+python tests/unified_test_runner.py --profile real
+```
+
+#### **Legacy Runners**
+```bash
+# Legacy fallback for core tests only
 python tests/run_core_tests_fast.py
 
-# Run knowledge base tests
-python tests/run_knowledge_baseline.py
+# Specialized performance benchmarks
+python tests/evaluation/run_frames_benchmark.py
+python tests/evaluation/run_official_frames_benchmark.py
 
-# Run specific test file
+# Individual pytest execution
 pytest tests/core/test_vision_functionality.py -v
+pytest -m "unit and smoke" -v                              # Pytest with markers
 ```
+
+#### **Makefile Integration**
+```bash
+# Docker-based testing (if using containers)
+make test          # Core tests
+make test-quick    # Quick development feedback
+make test-ci       # CI-safe comprehensive tests
+make test-verbose  # Verbose output
+```
+
+#### **Common Testing Patterns**
+
+**Daily Development:**
+```bash
+# 1. Quick feedback during coding
+python tests/unified_test_runner.py --profile quick
+
+# 2. Test specific area you're working on
+python tests/unified_test_runner.py --markers streaming --verbose
+
+# 3. Before committing changes
+python tests/unified_test_runner.py --profile ci
+```
+
+**Feature Development:**
+```bash
+# 1. Start with smoke tests
+python tests/unified_test_runner.py --markers smoke
+
+# 2. Test related functionality
+python tests/unified_test_runner.py --knowledge  # For KB features
+python tests/unified_test_runner.py --api        # For API features
+
+# 3. Full integration testing
+python tests/unified_test_runner.py --profile integration
+```
+
+**Debugging Test Failures:**
+```bash
+# 1. Run failed tests with detailed output
+python tests/unified_test_runner.py --profile quick --verbose
+
+# 2. Test specific markers to isolate issues
+python tests/unified_test_runner.py --markers flaky --verbose
+
+# 3. Run individual test files
+pytest tests/core/test_specific_failing_test.py -v -s
+```
+
+**Performance Analysis:**
+```bash
+# 1. Establish baseline
+python tests/unified_test_runner.py --save-baseline
+
+# 2. Run tests and compare
+python tests/unified_test_runner.py --compare-baseline
+
+# 3. Performance-focused testing
+python tests/unified_test_runner.py --markers performance
+```
+
+#### **Available Test Profiles**
+
+| Profile | Duration | Description | Use Case |
+|---------|----------|-------------|----------|
+| `quick` | ~30s | Fast unit tests only | Development feedback |
+| `core` | ~2-3min | Unit + core framework tests | Default validation |
+| `integration` | ~5-10min | Integration tests with mocks | Component interaction |
+| `ci` | ~10-15min | CI-safe comprehensive tests | Automated pipelines |
+| `full` | ~20-30min | All tests except real APIs | Pre-deployment validation |
+| `real` | ~10-20min | Real API and E2E tests | Production validation |
+| `baseline` | ~1-2min | Baseline functionality tests | Regression prevention |
+| `search_fixes` | ~2-3min | Search architecture validation | Search feature testing |
+| `knowledge_baseline` | ~5-10min | Knowledge framework testing | KB functionality validation |
+| `smoke` | ~1min | Critical smoke tests only | Quick sanity checks |
+
+#### **Test Categories & Markers**
+
+**Categories:** `unit`, `core`, `integration`, `api`, `knowledge`, `evaluation`, `real_api`
+**Speed:** `fast`, `medium`, `slow`, `very_slow`
+**Features:** `streaming`, `sub_agents`, `smoke`, `critical`
+**Environment:** `mock_only`, `real_api`, `flaky`
+
+See `tests/TEST_CATEGORIZATION_GUIDE.md` for complete marker documentation.
 
 ### Linting & Formatting
 ```bash

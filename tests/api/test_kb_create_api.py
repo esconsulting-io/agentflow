@@ -219,6 +219,9 @@ from pathlib import Path
 
 import pytest
 
+# Mark all tests in this module
+pytestmark = [pytest.mark.api, pytest.mark.mock_only, pytest.mark.slow]
+
 # Ensure agentflow root is on path
 CURRENT_DIR = Path(__file__).parent
 AGENTFLOW_ROOT = CURRENT_DIR.parent.parent

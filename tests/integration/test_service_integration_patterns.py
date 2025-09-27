@@ -9,6 +9,9 @@ from typing import Any
 
 import pytest
 
+# Mark all tests in this module
+pytestmark = [pytest.mark.integration, pytest.mark.mock_only, pytest.mark.slow]
+
 from framework.services.service_registry import ServiceRegistry
 from tests.utils.unified_test_utils import TestServiceFactory
 

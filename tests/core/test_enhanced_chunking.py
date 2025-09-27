@@ -8,6 +8,14 @@ from unittest.mock import patch
 
 import pytest
 
+# Mark all tests in this module
+pytestmark = [
+    pytest.mark.core,
+    pytest.mark.critical,
+    pytest.mark.mock_only,
+    pytest.mark.slow,
+]
+
 from framework.knowledge.base import Document
 from framework.knowledge.chunking import (
     ChunkingConfig,
@@ -38,7 +46,7 @@ Supervised learning uses labeled training data to learn a mapping from inputs to
 - Classification: Predicting categories or classes
 - Regression: Predicting continuous numerical values
 
-### Unsupervised Learning  
+### Unsupervised Learning
 Unsupervised learning finds patterns in data without labeled examples. This includes:
 - Clustering: Grouping similar data points
 - Dimensionality reduction: Simplifying data while preserving important features
@@ -49,7 +57,7 @@ Reinforcement learning learns through interaction with an environment, receiving
 ## Applications
 Machine learning has numerous applications across industries:
 - Healthcare: Disease diagnosis and drug discovery
-- Finance: Fraud detection and algorithmic trading  
+- Finance: Fraud detection and algorithmic trading
 - Technology: Recommendation systems and natural language processing
 - Transportation: Autonomous vehicles and route optimization
 

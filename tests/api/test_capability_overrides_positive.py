@@ -13,6 +13,14 @@ These tests do NOT test tool availability (all capability tools are always avail
 import time
 
 import pytest
+
+# Mark all tests in this module
+pytestmark = [
+    pytest.mark.api,
+    pytest.mark.slow,
+    pytest.mark.streaming,
+    pytest.mark.sub_agents,
+]
 import requests
 
 # Base URL for API calls

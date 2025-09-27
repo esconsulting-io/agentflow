@@ -13,6 +13,9 @@ from typing import Any
 
 import pytest
 
+# Mark all tests in this module as integration tests
+pytestmark = [pytest.mark.integration, pytest.mark.slow]
+
 # Framework imports
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.utils.file_utils import determine_source_type
@@ -86,7 +89,7 @@ All requests require API key authentication via Bearer token.
 
 ### Data Processing
 - `POST /process` - Submit processing job
-- `GET /process/{id}` - Get job status  
+- `GET /process/{id}` - Get job status
 
 ## Response Format
 All responses follow standard JSON format with status, data, and error fields.
@@ -128,11 +131,11 @@ from typing import List, Dict, Any
 
 class DataProcessor:
     \"\"\"Process incoming data with various transformation strategies.\"\"\"
-    
+
     def __init__(self, config: Dict[str, Any]):
         self.config = config
         self.logger = logging.getLogger(__name__)
-    
+
     async def process_batch(self, items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         \"\"\"Process a batch of data items.\"\"\"
         results = []
@@ -143,7 +146,7 @@ class DataProcessor:
             except Exception as e:
                 self.logger.error(f"Failed to process item {item.get('id', 'unknown')}: {e}")
         return results
-    
+
     async def _process_single_item(self, item: Dict[str, Any]) -> Dict[str, Any]:
         \"\"\"Process a single data item.\"\"\"
         # Implement processing logic here

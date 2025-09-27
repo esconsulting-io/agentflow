@@ -10,6 +10,14 @@ This test is optimized for CI/CD environments and avoids heavy dependencies.
 
 import sys
 
+# Mark all tests in this module
+pytestmark = [
+    pytest.mark.critical,
+    pytest.mark.smoke,
+    pytest.mark.sub_agents,
+    pytest.mark.unit,
+]
+
 
 def test_framework_tools_exceptions_exists():
     """

@@ -21,6 +21,14 @@ import tempfile
 import httpx
 import pytest
 
+# Mark all tests in this module
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.real_api,
+    pytest.mark.slow,
+    pytest.mark.streaming,
+]
+
 
 class TestMissingAdvancedFeatures:
     """Integration tests for advanced features not previously tested."""

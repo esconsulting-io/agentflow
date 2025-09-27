@@ -13,6 +13,9 @@ from unittest.mock import AsyncMock, patch
 import pandas as pd
 import pytest
 
+# Mark all tests in this module
+pytestmark = [pytest.mark.evaluation, pytest.mark.mock_only, pytest.mark.very_slow]
+
 from tests.evaluation.evaluation_metrics import (
     AdvancedEvaluationMetrics,
     BenchmarkComparison,
@@ -418,7 +421,6 @@ class TestIntegrationRAGEvaluation:
                 ) as mock_search,
                 patch("framework.llm.llm_service.LLMService") as MockLLMService,
             ):
-
                 # Configure mocks
                 mock_search.return_value = {
                     "results": [{"content": "2+2=4", "score": 1.0}]
@@ -433,7 +435,9 @@ class TestIntegrationRAGEvaluation:
                             else (
                                 "85"
                                 if "correctness" in prompt
-                                else "95" if "faithfulness" in prompt else "4"
+                                else "95"
+                                if "faithfulness" in prompt
+                                else "4"
                             )
                         )  # Answer generation
                     }

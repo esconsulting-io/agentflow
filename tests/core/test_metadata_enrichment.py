@@ -3,6 +3,9 @@ from typing import Any
 from framework.knowledge.base.document import Document, DocumentMetadata
 from framework.knowledge.search_models import SearchResult
 
+# Mark all tests in this module
+pytestmark = [pytest.mark.core, pytest.mark.slow]
+
 
 def validate_metadata_enrichment_accuracy(
     original_doc: Document, enriched_doc: Document, expected_enrichments: dict[str, Any]

@@ -11,6 +11,9 @@ import uuid
 import zipfile
 
 import pytest
+
+# Mark all tests in this module
+pytestmark = [pytest.mark.api, pytest.mark.slow]
 import requests
 
 BASE_URL = os.environ.get("TEST_BASE_URL", "http://localhost:8000")

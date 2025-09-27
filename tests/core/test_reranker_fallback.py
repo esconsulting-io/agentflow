@@ -1,3 +1,7 @@
+# Mark all tests in this module
+pytestmark = [pytest.mark.core, pytest.mark.medium, pytest.mark.mock_only]
+
+
 def test_flashrank_reranker_fallback(monkeypatch):
     # Import target after monkeypatch binding symbol path
     from framework.knowledge.rerankers import sentence_transformer as st_mod

@@ -9,6 +9,15 @@ from typing import Protocol
 
 import pytest
 
+# Mark all tests in this module
+pytestmark = [
+    pytest.mark.critical,
+    pytest.mark.mock_only,
+    pytest.mark.slow,
+    pytest.mark.smoke,
+    pytest.mark.unit,
+]
+
 from framework.services.service_registry import ServiceRegistry
 from tests.utils.unified_test_utils import TestServiceFactory
 

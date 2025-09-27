@@ -16,6 +16,9 @@ from typing import Any
 
 import pytest
 
+# Mark all tests in this module
+pytestmark = [pytest.mark.core, pytest.mark.critical, pytest.mark.slow]
+
 from framework.knowledge.chunking import (
     ChunkingConfig,
     MarkdownChunker,

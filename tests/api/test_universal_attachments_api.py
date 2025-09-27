@@ -17,6 +17,9 @@ import io
 import uuid
 
 import pytest
+
+# Mark all tests in this module
+pytestmark = [pytest.mark.api, pytest.mark.slow, pytest.mark.streaming]
 import requests
 
 # Test configuration

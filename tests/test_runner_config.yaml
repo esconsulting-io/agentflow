@@ -1,0 +1,274 @@
+# AgentFlow Unified Test Runner Configuration
+# This file defines test profiles, performance thresholds, and execution settings
+
+version: "1.0"
+
+# Test execution profiles
+profiles:
+  # Quick development feedback - only fast unit tests
+  quick:
+    categories: ["unit"]
+    speeds: ["fast"]
+    parallel_workers: 4
+    timeout_multiplier: 1.0
+    description: "Fast unit tests for development feedback"
+    exclude_markers: ["slow", "real_api", "flaky"]
+
+  # Core framework validation - unit and core tests
+  core:
+    categories: ["unit", "core"]
+    speeds: ["fast", "medium"]
+    parallel_workers: 3
+    timeout_multiplier: 1.5
+    description: "Core framework functionality tests"
+    exclude_markers: ["real_api", "flaky"]
+
+  # Integration testing with mocks
+  integration:
+    categories: ["unit", "core", "integration"]
+    speeds: ["fast", "medium", "slow"]
+    parallel_workers: 2
+    timeout_multiplier: 2.0
+    description: "Integration tests with mocks and stubs"
+    exclude_markers: ["real_api"]
+
+  # CI/CD pipeline - comprehensive but safe
+  ci:
+    categories: ["unit", "core", "integration", "api"]
+    speeds: ["fast", "medium", "slow"]
+    exclude_markers: ["real_api", "flaky", "very_slow"]
+    parallel_workers: 2
+    timeout_multiplier: 2.5
+    requires_server: false
+    requires_api_key: false
+    description: "CI-safe comprehensive tests without external dependencies"
+
+  # Full test suite - everything except real API tests
+  full:
+    categories: ["unit", "core", "integration", "api", "knowledge", "evaluation"]
+    speeds: ["fast", "medium", "slow"]
+    exclude_markers: ["real_api", "flaky"]
+    parallel_workers: 2
+    timeout_multiplier: 2.5
+    description: "Comprehensive test suite without real API calls"
+
+  # Production validation - real API and E2E tests
+  production:
+    categories: ["real", "e2e"]
+    speeds: ["slow", "very_slow"]
+    requires_api_key: true
+    parallel_workers: 1
+    timeout_multiplier: 3.0
+    description: "Production validation with real APIs and services"
+
+  # Complete test suite - absolutely everything
+  complete:
+    categories: ["unit", "core", "integration", "api", "knowledge", "evaluation", "real", "e2e"]
+    speeds: ["fast", "medium", "slow", "very_slow"]
+    parallel_workers: 2
+    timeout_multiplier: 3.0
+    description: "Complete test suite including all categories and speeds"
+
+  # Custom profiles for specific scenarios
+  smoke:
+    categories: ["unit", "core"]
+    speeds: ["fast"]
+    markers: ["smoke"]
+    parallel_workers: 4
+    timeout_multiplier: 1.0
+    description: "Smoke tests for quick validation"
+
+  # Profiles to replace legacy runners
+  search_fixes:
+    categories: ["core", "knowledge"]
+    markers: ["search"]
+    parallel_workers: 1
+    timeout_multiplier: 2.0
+    description: "Search architecture fixes validation (replaces run_search_fixes_tests.py)"
+
+  knowledge_baseline:
+    categories: ["knowledge", "core"]
+    markers: ["knowledge", "critical"]
+    parallel_workers: 1
+    timeout_multiplier: 3.0
+    description: "Knowledge framework baseline testing (replaces run_knowledge_baseline.py)"
+
+  baseline:
+    categories: ["unit", "core"]
+    speeds: ["fast", "medium"]
+    markers: ["smoke", "critical"]
+    parallel_workers: 2
+    timeout_multiplier: 1.5
+    description: "Baseline functionality tests (replaces run_baseline_tests.py)"
+
+  security:
+    markers: ["security"]
+    parallel_workers: 1
+    timeout_multiplier: 2.0
+    description: "Security-focused test suite"
+
+  performance:
+    markers: ["performance"]
+    parallel_workers: 1
+    timeout_multiplier: 5.0
+    description: "Performance and benchmark tests"
+
+# Performance thresholds (in seconds) for regression detection
+performance_thresholds:
+  # Category-based thresholds
+  unit: 10.0
+  core: 30.0
+  integration: 120.0
+  api: 60.0
+  knowledge: 180.0
+  evaluation: 300.0
+  real: 600.0
+  e2e: 900.0
+
+  # Speed-based thresholds
+  fast: 10.0
+  medium: 60.0
+  slow: 300.0
+  very_slow: 900.0
+
+  # Specific test thresholds (overrides category/speed)
+  "Agent Core": 15.0
+  "JSON Serialization": 5.0
+  "Mock Integration": 90.0
+  "Search Features": 45.0
+  "Multi-KB Retrieval": 120.0
+  "OpenAI Integration": 300.0
+  "RAG Evaluation": 600.0
+
+# Default configuration
+default_profile: "core"
+max_parallel_workers: 4
+output_format: "detailed"
+
+# Test discovery settings
+test_discovery:
+  # Directories to scan for tests
+  search_paths:
+    - "tests/unit"
+    - "tests/core"
+    - "tests/integration"
+    - "tests/api"
+    - "tests/knowledge"
+    - "tests/evaluation"
+    - "tests"  # Root level tests
+
+  # File patterns to include
+  include_patterns:
+    - "test_*.py"
+    - "*_test.py"
+
+  # File patterns to exclude
+  exclude_patterns:
+    - "__pycache__"
+    - "*.pyc"
+    - "conftest.py"
+    - "fixtures/*"
+    - "utils/*"
+
+# Retry and reliability settings
+reliability:
+  # Retry failed tests up to N times
+  max_retries: 2
+
+  # Tests marked as flaky get extra retries
+  flaky_test_retries: 3
+
+  # Retry delay in seconds
+  retry_delay: 1.0
+
+  # Timeout handling
+  timeout_escalation: 1.5  # Multiply timeout by this on retry
+
+# Output and reporting settings
+reporting:
+  # Save results to files
+  save_results: true
+  save_detailed_logs: true
+
+  # Results directory
+  results_dir: "tests/results"
+
+  # Baseline comparison
+  save_baseline_automatically: false
+  baseline_file: "tests/performance_baseline.json"
+
+  # Performance regression alerts
+  performance_regression_threshold: 20.0  # Percent increase to trigger alert
+
+  # Failure analysis
+  max_failure_details: 10  # Max number of failure details to show
+  include_stdout_on_failure: true
+  include_stderr_on_failure: true
+
+# Environment and dependencies
+environment:
+  # Required environment variables for different test types
+  api_key_vars:
+    - "OPENAI_API_KEY"
+    - "ANTHROPIC_API_KEY"
+
+  # Server requirements
+  server_health_check_url: "http://localhost:8000/health"
+  server_startup_timeout: 30.0
+
+  # Database requirements
+  database_required_for: ["integration", "api", "knowledge"]
+
+  # Clean environment between test categories
+  cleanup_between_categories: true
+
+# Notification settings (for CI/CD integration)
+notifications:
+  # Webhook for test completion
+  webhook_url: null
+
+  # Email notifications
+  email_on_failure: false
+  email_recipients: []
+
+  # Slack integration
+  slack_webhook: null
+  slack_channel: "#testing"
+
+# Advanced execution settings
+execution:
+  # Memory limits per test process (MB)
+  memory_limit: 1024
+
+  # CPU affinity for parallel tests
+  cpu_affinity: null
+
+  # Test isolation level
+  isolation_level: "process"  # Options: thread, process, container
+
+  # Cleanup strategies
+  cleanup_strategy: "always"  # Options: never, on_failure, always
+
+  # Resource monitoring
+  monitor_resources: true
+  resource_alert_threshold: 80.0  # Percent CPU/memory usage
+
+# Plugin and extension support
+plugins:
+  enabled: []
+
+  # Coverage plugin settings
+  coverage:
+    enabled: false
+    min_coverage: 80.0
+    exclude_patterns: ["tests/*", "*/migrations/*"]
+
+  # Junit XML output
+  junit:
+    enabled: false
+    output_file: "tests/results/junit.xml"
+
+  # HTML reporting
+  html_report:
+    enabled: false
+    output_dir: "tests/results/html"

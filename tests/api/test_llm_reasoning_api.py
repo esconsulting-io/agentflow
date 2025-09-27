@@ -11,6 +11,15 @@ os.environ.setdefault("LLM_PROVIDER", "litellm")
 from framework.services import ServiceRegistry
 from main import app
 
+# Mark all tests in this module
+pytestmark = [
+    pytest.mark.api,
+    pytest.mark.mock_only,
+    pytest.mark.real_api,
+    pytest.mark.slow,
+    pytest.mark.streaming,
+]
+
 
 class _StubLLMService:
     async def create_chat_completion(

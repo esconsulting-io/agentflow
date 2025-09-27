@@ -3,8 +3,10 @@
 Test toggling reranking via additional_params and retrieval tool arguments.
 """
 
-
 import pytest
+
+# Mark all tests in this module
+pytestmark = [pytest.mark.core, pytest.mark.slow]
 
 from framework.knowledge.base import Document
 from framework.knowledge.knowledge_base import KnowledgeBase

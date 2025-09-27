@@ -19,6 +19,9 @@ from typing import Any
 import httpx
 import pytest
 
+# Mark all tests in this module
+pytestmark = [pytest.mark.critical, pytest.mark.integration, pytest.mark.slow]
+
 
 class TestAdvancedFeaturesEffectiveness:
     """Integration tests that prove advanced features actually work."""

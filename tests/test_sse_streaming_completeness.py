@@ -12,6 +12,9 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import Event
 from framework.utils.sse import create_sse_response
 
+# Mark all tests in this module
+pytestmark = [pytest.mark.mock_only, pytest.mark.slow, pytest.mark.streaming]
+
 logger = get_logger()
 
 

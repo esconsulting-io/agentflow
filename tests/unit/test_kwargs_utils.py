@@ -9,6 +9,14 @@ from pydantic import BaseModel
 
 from framework.utils.kwargs_utils import build_execution_kwargs, build_llm_overrides
 
+# Mark all tests in this module
+pytestmark = [
+    pytest.mark.mock_only,
+    pytest.mark.smoke,
+    pytest.mark.streaming,
+    pytest.mark.unit,
+]
+
 
 class MockRequest(BaseModel):
     """Mock request model for testing."""

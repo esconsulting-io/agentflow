@@ -14,6 +14,9 @@ This is a minimal test suite to validate the API endpoints work correctly.
 import io
 
 import pytest
+
+# Mark all tests in this module
+pytestmark = [pytest.mark.api, pytest.mark.slow]
 import requests
 
 # Test configuration

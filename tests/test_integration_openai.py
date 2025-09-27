@@ -41,6 +41,15 @@ from framework.decorators.sub_agent import sub_agent
 from framework.decorators.tool import tool
 from framework.models.executable import Event, EventType
 
+# Mark all tests in this module
+pytestmark = [
+    pytest.mark.critical,
+    pytest.mark.integration,
+    pytest.mark.real_api,
+    pytest.mark.streaming,
+    pytest.mark.sub_agents,
+]
+
 print("🚀 Fast Real OpenAI Integration Tests")
 print("=" * 60)
 print("🎯 Optimized for speed while maintaining quality")

@@ -1,5 +1,8 @@
 from tools.data.python_analysis import python_analysis
 
+# Mark all tests in this module
+pytestmark = [pytest.mark.smoke, pytest.mark.unit]
+
 
 def test_python_analysis_simple_print_and_result():
     code = """

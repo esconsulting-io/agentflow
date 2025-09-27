@@ -12,6 +12,9 @@ from pathlib import Path
 
 import pytest
 
+# Mark all tests in this module
+pytestmark = [pytest.mark.integration, pytest.mark.slow]
+
 # Framework imports
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.processors.universal_ml_processor import UniversalMLProcessor
@@ -45,7 +48,7 @@ Key metrics: 100+ customers, $5M revenue
 
 === SLIDE 2: Financial Performance ===
 Q1 Revenue: $1.2M
-Q2 Revenue: $1.5M  
+Q2 Revenue: $1.5M
 Q3 Revenue: $1.8M
 Q4 Revenue: $1.5M
 
@@ -88,10 +91,10 @@ Gadget A,Electronics,$299.99,25,4.9
 </head>
 <body>
     <h1>Product Catalog 2024</h1>
-    
+
     <h2>Electronics Section</h2>
     <p>Our electronics products offer cutting-edge technology.</p>
-    
+
     <table>
         <thead>
             <tr>
@@ -113,10 +116,10 @@ Gadget A,Electronics,$299.99,25,4.9
             </tr>
         </tbody>
     </table>
-    
+
     <h2>Home & Garden</h2>
     <p>Quality products for your home.</p>
-    
+
     <h2>Contact Information</h2>
     <p>Email: support@example.com</p>
     <p>Phone: (555) 123-4567</p>
@@ -169,10 +172,11 @@ Gadget A,Electronics,$299.99,25,4.9
             with open(file_path) as f:
                 original_content = f.read()
 
-            enhanced_content, enhanced_metadata = (
-                await processor.enhance_document_content(
-                    original_content, file_path, result
-                )
+            (
+                enhanced_content,
+                enhanced_metadata,
+            ) = await processor.enhance_document_content(
+                original_content, file_path, result
             )
 
             # Enhanced content should be longer (includes extracted info)
