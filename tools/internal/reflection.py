@@ -109,6 +109,7 @@ async def reflection(
         temperature=params.temperature,
         response_format=params.response_format,
         stream=True,
+        reasoning_effort=kwargs.get("reasoning_effort"),
     )
 
     # Stream and collect response

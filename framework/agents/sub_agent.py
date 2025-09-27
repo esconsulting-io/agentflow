@@ -365,6 +365,8 @@ class SubAgent(Agent):
             request = f"{message}\n\n{additional_context}"
 
         # Run sub-agent with conversation history - store operations handled in _do()
+        # NOTE: Sub-agents use their instance configuration capabilities and ignore overrides
+        # This ensures sub-agents maintain their designed behavior regardless of calling context
         async for event in self.run(
             input=request,
             call_id=call_id,
@@ -375,12 +377,7 @@ class SubAgent(Agent):
             conversation_id=conversation_id,
             message_id=message_id,
             conversation_history=conversation_history,
-            # Pass capability overrides directly to run() method
-            enable_retrieval=enable_retrieval,
-            enable_planning=enable_planning,
-            enable_reasoning=enable_reasoning,
-            enable_reflection=enable_reflection,
-            # Pass LLM overrides as well
+            # Pass LLM overrides only (not capability overrides)
             model_override=model,
             temperature_override=temperature,
             # Pass reset flag to _do method

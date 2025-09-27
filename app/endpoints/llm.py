@@ -443,3 +443,39 @@ async def llm_recommend(request: LLMRecommendRequest):
             "model": model,
         }
     )
+
+
+# =========================
+# Cache Management Endpoints 
+# =========================
+
+@router.get("/cache/stats")
+async def get_cache_stats():
+    """Get comprehensive cache statistics for monitoring performance."""
+    try:
+        llm_service = ServiceRegistry.get("llm_service")
+        
+        if hasattr(llm_service, 'get_cache_stats'):
+            stats = llm_service.get_cache_stats()
+            return JSONResponse(content=stats)
+        else:
+            return JSONResponse(content={"error": "LLM service does not support caching"})
+            
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to get cache stats: {e}")
+
+
+@router.post("/cache/clear")
+async def clear_cache():
+    """Clear all cached responses to free memory and reset cache state."""
+    try:
+        llm_service = ServiceRegistry.get("llm_service")
+        
+        if hasattr(llm_service, 'response_cache') and llm_service.response_cache:
+            llm_service.response_cache.clear()
+            return JSONResponse(content={"message": "Response cache cleared successfully"})
+        else:
+            return JSONResponse(content={"message": "Response caching not enabled"})
+            
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to clear cache: {e}")

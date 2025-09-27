@@ -379,12 +379,14 @@ def create_sub_agent_wrapper(sub_agent_class: type, master_agent_name: str) -> C
             sub_agent_instance = sub_agent_class()
 
             # Use SubAgent's execute_as_tool method for proper parameter handling
+            # NOTE: Capability overrides are ignored by sub-agents to maintain their configured behavior
             async for event in sub_agent_instance.execute_as_tool(
                 message=message,
                 additional_context=additional_context,
                 conversation_id=conversation_id,
                 model=model,
                 temperature=temperature,
+                # Capability parameters passed but will be ignored by execute_as_tool
                 enable_retrieval=enable_retrieval,
                 enable_planning=enable_planning,
                 enable_reasoning=enable_reasoning,

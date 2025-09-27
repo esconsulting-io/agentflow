@@ -39,6 +39,7 @@ from config.settings import (
     DEFAULT_TOOL_TIMEOUT,
 )
 
+
 # LLMService imported lazily to avoid circular imports
 from ..llm.retry_manager import RetryManager
 from ..logging.enhanced_logger import get_logger
@@ -825,6 +826,7 @@ class Agent(Executable):
         message_id: str | None = None,
         model_override: str | None = None,
         temperature_override: float | None = None,
+        reasoning_effort: str | None = None,
     ) -> AsyncIterator[Event]:
         """
         Execute planning capability directly.
@@ -855,7 +857,9 @@ class Agent(Executable):
 
         # Pass UI overrides into tool context for LLM config
         llm_config_override = build_llm_overrides_simple(
-            model=model_override, temperature=temperature_override
+            model=model_override, 
+            temperature=temperature_override,
+            reasoning_effort=reasoning_effort
         )
 
         async for event in tool.run(
@@ -939,6 +943,7 @@ class Agent(Executable):
         message_id: str | None = None,
         model_override: str | None = None,
         temperature_override: float | None = None,
+        reasoning_effort: str | None = None,
     ) -> AsyncIterator[Event]:
         """
         Execute reasoning capability directly.
@@ -969,7 +974,9 @@ class Agent(Executable):
 
         # Pass UI overrides into tool context for LLM config
         llm_config_override = build_llm_overrides_simple(
-            model=model_override, temperature=temperature_override
+            model=model_override, 
+            temperature=temperature_override,
+            reasoning_effort=reasoning_effort
         )
 
         async for event in tool.run(
@@ -1003,6 +1010,7 @@ class Agent(Executable):
         message_id: str | None = None,
         model_override: str | None = None,
         temperature_override: float | None = None,
+        reasoning_effort: str | None = None,
     ) -> AsyncIterator[Event]:
         """
         Execute reflection capability directly.
@@ -1035,7 +1043,9 @@ class Agent(Executable):
 
         # Pass UI overrides into tool context for LLM config
         llm_config_override = build_llm_overrides_simple(
-            model=model_override, temperature=temperature_override
+            model=model_override, 
+            temperature=temperature_override,
+            reasoning_effort=reasoning_effort
         )
 
         async for event in tool.run(
@@ -1176,6 +1186,7 @@ class Agent(Executable):
         top_p_override: float | None = None,
         frequency_penalty_override: float | None = None,
         presence_penalty_override: float | None = None,
+        reasoning_effort: str | None = None,
     ) -> AsyncIterator[Event]:
         """
         Have a conversation with the LLM and stream the response.
@@ -1185,6 +1196,11 @@ class Agent(Executable):
             context: Execution context
             model_override: Override LLM model for this request
             temperature_override: Override LLM temperature for this request
+            max_tokens_override: Override max tokens for this request
+            top_p_override: Override top_p for this request
+            frequency_penalty_override: Override frequency penalty for this request
+            presence_penalty_override: Override presence penalty for this request
+            reasoning_effort: Override reasoning effort for this request
 
         Yields:
             Events with LLM response tokens
@@ -1232,6 +1248,7 @@ class Agent(Executable):
                 top_p=top_p_override,
                 frequency_penalty=frequency_penalty_override,
                 presence_penalty=presence_penalty_override,
+                reasoning_effort=reasoning_effort,
             ),
             timeout=self._llm_timeout,
         )
@@ -2216,6 +2233,7 @@ class Agent(Executable):
         top_p_override: float | None = None,
         frequency_penalty_override: float | None = None,
         presence_penalty_override: float | None = None,
+        reasoning_effort: str | None = None,
         enable_retrieval: bool | None = None,
         enable_planning: bool | None = None,
         enable_reasoning: bool | None = None,
@@ -2372,6 +2390,9 @@ class Agent(Executable):
                 root_call_id=context.root_call_id,
                 conversation_id=context.conversation_id,
                 message_id=context.message_id,
+                model_override=model_override,
+                temperature_override=temperature_override,
+                reasoning_effort=reasoning_effort,
             ):
                 yield event
                 # Capture planning call_id for result checking
@@ -2427,6 +2448,7 @@ class Agent(Executable):
                 top_p_override=top_p_override,
                 frequency_penalty_override=frequency_penalty_override,
                 presence_penalty_override=presence_penalty_override,
+                reasoning_effort=reasoning_effort,
             ):
                 if event.type == EventType.DELTA:
                     # Check if it's the final response with tool calls
@@ -2488,6 +2510,9 @@ class Agent(Executable):
                             root_call_id=context.root_call_id,
                             conversation_id=context.conversation_id,
                             message_id=context.message_id,
+                            model_override=model_override,
+                            temperature_override=temperature_override,
+                            reasoning_effort=reasoning_effort,
                         ):
                             yield event
 
@@ -2521,6 +2546,9 @@ class Agent(Executable):
                         root_call_id=context.root_call_id,
                         conversation_id=context.conversation_id,
                         message_id=context.message_id,
+                        model_override=model_override,
+                        temperature_override=temperature_override,
+                        reasoning_effort=reasoning_effort,
                     ):
                         yield event  # Always return reflection response to client
                         # Capture reflection call_id for result checking

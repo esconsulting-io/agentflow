@@ -7,10 +7,17 @@ from typing import Any
 import yaml
 from pydantic import BaseModel, Field
 
-# Optional imports - gracefully handle missing dependencies
+# Use LiteLLM for token counting instead of tiktoken for better performance
+try:
+    import litellm
+    LITELLM_AVAILABLE = True
+except ImportError:
+    LITELLM_AVAILABLE = False
+    litellm = None
+
+# Legacy tiktoken fallback (deprecated - prefer LiteLLM)
 try:
     import tiktoken
-
     TIKTOKEN_AVAILABLE = True
 except ImportError:
     TIKTOKEN_AVAILABLE = False
@@ -44,6 +51,34 @@ from framework.knowledge.base.document import Document
 from framework.knowledge.metadata_extractor import DocumentMetadata, metadata_extractor
 
 logger = logging.getLogger(__name__)
+
+
+def _count_tokens_optimized(text: str, model: str = "gpt-4") -> int:
+    """
+    Optimized token counting using LiteLLM (preferred) or tiktoken (fallback).
+    
+    🚀 PERFORMANCE: Uses LiteLLM's fast token counting when available.
+    """
+    if not text:
+        return 0
+        
+    # Prefer LiteLLM for performance
+    if LITELLM_AVAILABLE and litellm:
+        try:
+            return litellm.token_counter(model=model, text=text)
+        except Exception as e:
+            logger.debug(f"LiteLLM token counting failed: {e}")
+    
+    # Fallback to tiktoken if LiteLLM fails
+    if TIKTOKEN_AVAILABLE and tiktoken:
+        try:
+            encoding = tiktoken.get_encoding("cl100k_base")
+            return len(encoding.encode(text))
+        except Exception as e:
+            logger.debug(f"Tiktoken counting failed: {e}")
+    
+    # Final fallback: character estimation
+    return max(1, len(text) // 4)
 
 
 def extract_chunk_provenance(
@@ -187,18 +222,24 @@ class BaseChunker(ABC):
         self.config = config if config is not None else ChunkingConfig(**kwargs)
         self.tokenizer = None
         if self.config.length_function == LengthFunction.TOKEN:
-            if TIKTOKEN_AVAILABLE and tiktoken:
+            # 🚀 PREFER LiteLLM for fast token counting (supports all providers)
+            if LITELLM_AVAILABLE and litellm:
+                # LiteLLM handles tokenization internally - no need for explicit tokenizer
+                logger.debug("Using LiteLLM for token-based chunking (high performance)")
+                self.tokenizer = "litellm"  # Flag to use LiteLLM
+            elif TIKTOKEN_AVAILABLE and tiktoken:
                 try:
                     self.tokenizer = tiktoken.get_encoding(self.config.encoding_name)
+                    logger.warning("Using tiktoken fallback (slower than LiteLLM) - consider installing LiteLLM")
                 except Exception as e:
                     logger.warning(
-                        f"Failed to load tokenizer {config.encoding_name}: {e}"
+                        f"Failed to load tokenizer {self.config.encoding_name}: {e}"
                     )
                     logger.warning("Falling back to character-based length function")
                     self.config.length_function = LengthFunction.CHARACTER
             else:
                 logger.warning(
-                    "tiktoken not available. Falling back to character-based length function"
+                    "Neither LiteLLM nor tiktoken available. Falling back to character-based length function"
                 )
                 self.config.length_function = LengthFunction.CHARACTER
 
@@ -366,7 +407,12 @@ class BaseChunker(ABC):
     def _get_length_function(self):
         """Get the appropriate length function based on configuration."""
         if self.config.length_function == LengthFunction.TOKEN and self.tokenizer:
-            return lambda x: len(self.tokenizer.encode(x))
+            if self.tokenizer == "litellm":
+                # Use optimized LiteLLM token counting
+                return lambda x: _count_tokens_optimized(x, "gpt-4")
+            else:
+                # Legacy tiktoken fallback
+                return lambda x: len(self.tokenizer.encode(x))
         elif self.config.length_function == LengthFunction.WORD:
             return lambda x: len(x.split())
         else:
@@ -381,7 +427,12 @@ class BaseChunker(ABC):
 
     def _calculate_quality_metrics(self, text: str) -> ChunkQualityMetrics:
         """Calculate quality metrics for a chunk."""
-        token_count = len(self.tokenizer.encode(text)) if self.tokenizer else 0
+        if self.tokenizer == "litellm":
+            token_count = _count_tokens_optimized(text, "gpt-4")
+        elif self.tokenizer:
+            token_count = len(self.tokenizer.encode(text))
+        else:
+            token_count = 0
         character_count = len(text)
         word_count = len(text.split())
         sentence_count = len([s for s in text.split(".") if s.strip()])
@@ -400,7 +451,10 @@ class BaseChunker(ABC):
     ) -> bool:
         """Validate if chunk meets quality requirements."""
         if self.tokenizer:
-            token_count = len(self.tokenizer.encode(chunk))
+            if self.tokenizer == "litellm":
+                token_count = _count_tokens_optimized(chunk, "gpt-4")
+            else:
+                token_count = len(self.tokenizer.encode(chunk))
             if token_count < self.config.min_tokens_per_chunk:
                 return False
             # Only check max tokens if requested (TokenAwareChunker handles this differently)
@@ -441,10 +495,16 @@ class BaseChunker(ABC):
         current_chunk = ""
 
         for chunk in chunks:
-            chunk_tokens = len(self.tokenizer.encode(chunk))
-            current_tokens = (
-                len(self.tokenizer.encode(current_chunk)) if current_chunk else 0
-            )
+            if self.tokenizer == "litellm":
+                chunk_tokens = _count_tokens_optimized(chunk, "gpt-4")
+                current_tokens = (
+                    _count_tokens_optimized(current_chunk, "gpt-4") if current_chunk else 0
+                )
+            else:
+                chunk_tokens = len(self.tokenizer.encode(chunk))
+                current_tokens = (
+                    len(self.tokenizer.encode(current_chunk)) if current_chunk else 0
+                )
 
             # If current chunk is empty, start with this chunk
             if not current_chunk:
@@ -714,7 +774,10 @@ class TokenAwareChunker(BaseChunker):
 
         while chunks_to_process:
             chunk, original_index, split_depth = chunks_to_process.pop(0)
-            token_count = len(self.tokenizer.encode(chunk))
+            if self.tokenizer == "litellm":
+                token_count = _count_tokens_optimized(chunk, "gpt-4")
+            else:
+                token_count = len(self.tokenizer.encode(chunk))
 
             # Skip chunks that don't meet minimum requirements
             if self._should_skip_chunk(token_count):

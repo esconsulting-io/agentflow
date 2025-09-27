@@ -118,8 +118,15 @@ async def _create_litellm_service():
 
     # LiteLLM service configuration
     request_timeout = int(os.getenv("LITELLM_TIMEOUT", "60"))
+    
+    # 🚀 NEW: Advanced caching configuration via environment variables
+    enable_response_caching = os.getenv("LITELLM_RESPONSE_CACHING", "true").lower() == "true"
+    enable_prompt_caching = os.getenv("LITELLM_PROMPT_CACHING", "true").lower() == "true"
+    cache_ttl = int(os.getenv("LITELLM_CACHE_TTL", "3600"))  # 1 hour default
+    cache_max_size = int(os.getenv("LITELLM_CACHE_MAX_SIZE", "1000"))
 
     logger.debug(f"Creating LiteLLM service with model: {default_model}")
+    logger.debug(f"Caching config: response={enable_response_caching}, prompt={enable_prompt_caching}, TTL={cache_ttl}s, max_size={cache_max_size}")
 
     # Validate required API keys for the primary model
     _validate_litellm_api_keys(default_model, [])
@@ -127,6 +134,10 @@ async def _create_litellm_service():
     llm_service = LiteLLMService(
         default_model=default_model,
         request_timeout=request_timeout,
+        enable_response_caching=enable_response_caching,
+        enable_prompt_caching=enable_prompt_caching,
+        cache_ttl=cache_ttl,
+        cache_max_size=cache_max_size,
     )
 
     ServiceRegistry.register("llm_service", llm_service)
