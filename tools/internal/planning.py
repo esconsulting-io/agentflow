@@ -175,6 +175,7 @@ async def planning(
         temperature=params.temperature,
         response_format=params.response_format,
         stream=True,
+        reasoning_effort=kwargs.get("reasoning_effort"),
     )
 
     # ---------------------------------------------------------------------

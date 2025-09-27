@@ -151,27 +151,39 @@ async def chat_with_agent(
 ):
     """Execute an agent with the given message. Stream/verbose behavior controlled by request parameters."""
     try:
+        # 🚀 PERFORMANCE PROFILER: Track execution timing for optimization
         handler_start = time.perf_counter()
+        
+        # STEP 1: Agent lookup
+        agent_lookup_start = time.perf_counter()
         agent = get_agent_by_id(agent_id)
+        agent_lookup_ms = (time.perf_counter() - agent_lookup_start) * 1000.0
 
-        # Extract client IDs
+        # STEP 2: Extract client IDs  
+        ids_start = time.perf_counter()
         conversation_id, message_id = extract_client_ids(request)
+        ids_ms = (time.perf_counter() - ids_start) * 1000.0
 
         # Conversation history used for execution context
         conversation_history = request.conversation_history or []
 
-        # Handle file attachments - assemble context if attachments are provided
+        # STEP 3: File attachment processing
+        attachments_start = time.perf_counter()
         enhanced_message = request.message
         has_images = False
         vision_message_parts = None
-
+        file_contents = []
+        
         if request.attachment_ids:
-            # Get file contents
-            file_contents = []
+            # Get file contents - THIS CAN BE VERY SLOW
             for file_id in request.attachment_ids:
+                file_start = time.perf_counter()
                 file_content = await get_attachment_content(file_id)
+                file_ms = (time.perf_counter() - file_start) * 1000.0
+                
                 if file_content:
                     file_contents.append(file_content)
+                    logger.debug(f"⚡ Loaded attachment {file_id} in {file_ms:.1f}ms")
 
                     # Check if this attachment is an image
                     metadata = file_content.get("metadata", {})
@@ -180,12 +192,14 @@ async def chat_with_agent(
                         has_images = True
                         logger.debug(f"Detected image attachment: {file_id}")
                 else:
-                    logger.warning(f"Attachment {file_id} not found, skipping")
+                    logger.warning(f"Attachment {file_id} not found, skipping (took {file_ms:.1f}ms)")
 
             if not file_contents:
                 raise HTTPException(
                     status_code=400, detail="No valid attachments found"
                 )
+        
+        attachments_ms = (time.perf_counter() - attachments_start) * 1000.0
 
         # Auto-select vision model if images are present and no model override specified
         if has_images and not request.model_override:
@@ -239,9 +253,12 @@ async def chat_with_agent(
 
             logger.info(f"Enhanced message with {len(file_contents)} attachments")
 
-        # Handle knowledge base search - search and add results if knowledge_base_ids are provided
+        # STEP 4: Handle knowledge base search - search and add results if knowledge_base_ids are provided
+        kb_search_start = time.perf_counter()
         kb_results = None
         kb_metadata_info = None  # NEW: Store KB metadata for enhanced messages
+        kb_search_ms = 0.0  # Initialize timing variable
+        
         if request.knowledge_base_ids:
             try:
                 # Import centralized retrieval functionality
@@ -282,6 +299,7 @@ async def chat_with_agent(
                 )
 
                 # Perform knowledge base search using centralized defaults (supports sync/async)
+                kb_search_start = time.perf_counter()
                 _result = search_knowledge_bases(
                     query=request.message,  # Use the user's message as the search query
                     top_k=DEFAULT_RETRIEVAL_TOP_K,
@@ -299,23 +317,27 @@ async def chat_with_agent(
                 search_result = (
                     await _result if hasattr(_result, "__await__") else _result
                 )
+                kb_search_ms = (time.perf_counter() - kb_search_start) * 1000.0
 
                 # Store results for later formatting
                 if search_result.get("results") and search_result["total_results"] > 0:
                     kb_results = search_result
                     logger.info(
-                        f"Found {search_result['total_results']} knowledge base results "
-                        f"from {len(request.knowledge_base_ids)} knowledge bases"
+                        f"⚡ Found {search_result['total_results']} knowledge base results "
+                        f"from {len(request.knowledge_base_ids)} knowledge bases in {kb_search_ms:.1f}ms"
                     )
                 else:
                     logger.info(
-                        "No relevant results found in specified knowledge bases"
+                        f"⚡ No relevant results found in specified knowledge bases (took {kb_search_ms:.1f}ms)"
                     )
 
             except Exception as e:
-                logger.error(f"Error searching knowledge bases: {e}")
+                kb_search_ms = (time.perf_counter() - kb_search_start) * 1000.0
+                logger.error(f"Error searching knowledge bases: {e} (took {kb_search_ms:.1f}ms)")
                 # Don't fail the entire request - just log the error and continue without KB context
                 # This ensures the chat functionality continues to work even if KB search fails
+        else:
+            kb_search_ms = (time.perf_counter() - kb_search_start) * 1000.0
 
         # NEW: Transform @ mentions in the message with KB context
         transformed_user_message = enhanced_message
@@ -587,6 +609,17 @@ Guidance: When referencing the above knowledge base material, include inline cit
                     or "Analyze the provided image"
                 )
 
+                # 🚀 PERFORMANCE SUMMARY: Log preparation timing breakdown
+                prep_total_ms = (time.perf_counter() - handler_start) * 1000.0
+                logger.info(
+                    f"⚡ Request prep breakdown: "
+                    f"agent_lookup={agent_lookup_ms:.1f}ms, "
+                    f"ids={ids_ms:.1f}ms, "
+                    f"attachments={attachments_ms:.1f}ms, "
+                    f"kb_search={kb_search_ms if 'kb_search_ms' in locals() else 0:.1f}ms, "
+                    f"TOTAL_PREP={prep_total_ms:.1f}ms"
+                )
+
                 event_generator = agent.run(
                     input=text_input,
                     stream=request.stream,
@@ -598,6 +631,17 @@ Guidance: When referencing the above knowledge base material, include inline cit
                     **kwargs,
                 )
             else:
+                # 🚀 PERFORMANCE SUMMARY: Log preparation timing breakdown
+                prep_total_ms = (time.perf_counter() - handler_start) * 1000.0
+                logger.info(
+                    f"⚡ Request prep breakdown: "
+                    f"agent_lookup={agent_lookup_ms:.1f}ms, "
+                    f"ids={ids_ms:.1f}ms, "
+                    f"attachments={attachments_ms:.1f}ms, "
+                    f"kb_search={kb_search_ms if 'kb_search_ms' in locals() else 0:.1f}ms, "
+                    f"TOTAL_PREP={prep_total_ms:.1f}ms"
+                )
+                
                 # Text-only or KB/combined context message - pass the fully enhanced message
                 event_generator = agent.run(
                     input=enhanced_message,
@@ -795,20 +839,28 @@ async def run_sub_agent_directly(
         if getattr(request, "reset_conversation_history", None) is not None:
             kwargs["reset_conversation_history"] = request.reset_conversation_history
 
-        # Extract capability overrides and apply them temporarily
+        # NOTE: Sub-agents use their instance configuration capabilities and ignore overrides
+        # This ensures sub-agents maintain their designed behavior regardless of calling context
+        # Extract capability overrides from request (if any) but don't apply them to sub-agents
         capability_overrides = build_capability_overrides(request)
-
-        with temporary_capability_overrides(sub_agent.config, capability_overrides):
-            # Execute the sub-agent
-            event_generator = sub_agent.run(
-                input=request.message,
-                stream=request.stream,
-                verbose=request.verbose,  # Fixed: Pass verbose from request
-                conversation_id=conversation_id,
-                message_id=message_id,
-                conversation_history=request.conversation_history or [],
-                **kwargs,
+        
+        # Log if capability overrides were attempted but ignored for sub-agents
+        if capability_overrides:
+            logger.info(
+                f"Sub-agent '{subagent_id}' ignoring capability overrides: {capability_overrides}. "
+                "Sub-agents use only their instance configuration capabilities."
             )
+
+        # Execute the sub-agent without capability overrides
+        event_generator = sub_agent.run(
+            input=request.message,
+            stream=request.stream,
+            verbose=request.verbose,  # Fixed: Pass verbose from request
+            conversation_id=conversation_id,
+            message_id=message_id,
+            conversation_history=request.conversation_history or [],
+            **kwargs,
+        )
 
         # Return streaming or collected response based on user preference
         if request.stream:
