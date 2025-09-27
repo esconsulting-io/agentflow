@@ -17,14 +17,14 @@ import io
 import uuid
 
 import pytest
+
+# Mark all tests in this module
+pytestmark = [pytest.mark.api, pytest.mark.slow, pytest.mark.streaming]
 import requests
 
 # Test configuration
 BASE_URL = "http://localhost:8000"
 TIMEOUT = 30
-
-# Requires live server
-pytestmark = pytest.mark.integration
 
 
 def test_universal_endpoints_available():

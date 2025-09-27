@@ -9,6 +9,9 @@ import asyncio
 
 import pytest
 
+# Mark all tests in this module as unit tests
+pytestmark = [pytest.mark.unit, pytest.mark.smoke]
+
 from framework import tool
 from framework.agents.agent import Agent
 from framework.registry import global_tool_registry  # Fix: Import instance, not class

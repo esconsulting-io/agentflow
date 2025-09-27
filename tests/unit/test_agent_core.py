@@ -9,6 +9,9 @@ import asyncio
 
 import pytest
 
+# Mark all tests in this module as unit tests
+pytestmark = [pytest.mark.unit, pytest.mark.smoke]
+
 from framework import tool
 from framework.agents.agent import Agent
 from framework.services import ServiceRegistry
@@ -24,9 +27,10 @@ class TestAgentInitialization:
         agent = Agent(name="TestAgent")
 
         assert agent.name == "TestAgent"
-        assert agent.description is not None
-        assert agent.config is not None
-        assert agent.tool_manager is not None
+        assert len(agent.description) > 0, "Agent should have a meaningful description"
+        assert agent.config is not None, "Agent should have configuration"
+        assert agent.tool_manager is not None, "Agent should have tool manager"
+        assert hasattr(agent, 'llm_service'), "Agent should have LLM service access"
 
         # Use unified assertions
         test_assertions.assert_service_registered("llm_service")
@@ -112,8 +116,7 @@ class TestAgentToolManagement:
         for i in range(3):
 
             @tool(name=f"test_tool_{i}")
-            @pytest.mark.asyncio
-        async def test_function():
+            async def test_function():
                 return f"result_{i}"
 
             tool_instance = create_unique_tool_copy(test_function)

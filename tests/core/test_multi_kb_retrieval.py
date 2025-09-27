@@ -15,6 +15,14 @@ from typing import Any
 
 import pytest
 
+# Mark all tests in this module
+pytestmark = [
+    pytest.mark.core,
+    pytest.mark.critical,
+    pytest.mark.slow,
+    pytest.mark.sub_agents,
+]
+
 from framework.knowledge.knowledge_base import KnowledgeBase
 from tools.internal.retrieval import list_knowledge_bases, retrieval
 

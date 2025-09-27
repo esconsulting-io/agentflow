@@ -4,6 +4,14 @@ import re
 from typing import Any
 
 import pytest
+
+# Mark all tests in this module
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.real_api,
+    pytest.mark.slow,
+    pytest.mark.streaming,
+]
 from fastapi.testclient import TestClient
 
 from main import app

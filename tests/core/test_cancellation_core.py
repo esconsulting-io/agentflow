@@ -20,6 +20,9 @@ import uuid
 
 import pytest
 
+# Mark all tests in this module
+pytestmark = [pytest.mark.core, pytest.mark.slow]
+
 # Import the cancellation module
 from framework.cancellation import (
     ACTIVE_CALLS,

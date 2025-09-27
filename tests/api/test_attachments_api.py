@@ -14,14 +14,14 @@ This is a minimal test suite to validate the API endpoints work correctly.
 import io
 
 import pytest
+
+# Mark all tests in this module
+pytestmark = [pytest.mark.api, pytest.mark.slow]
 import requests
 
 # Test configuration
 BASE_URL = "http://localhost:8000"
 TIMEOUT = 30
-
-# Requires a live server; classify as integration
-pytestmark = pytest.mark.integration
 
 
 def test_attachment_endpoints_available():

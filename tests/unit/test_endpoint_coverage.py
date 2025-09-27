@@ -8,6 +8,9 @@ requiring a running server.
 
 import pytest
 
+# Mark all tests in this module as unit tests
+pytestmark = [pytest.mark.unit, pytest.mark.smoke]
+
 # Import endpoint modules to test - using correct imports
 from app.endpoints.shared import BaseAgentRequest, CapabilityRequest, ToolCallRequest
 from framework.models.enums import SupportedModel

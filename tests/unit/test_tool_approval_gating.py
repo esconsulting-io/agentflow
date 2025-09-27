@@ -2,6 +2,14 @@ import json
 
 import pytest
 
+# Mark all tests in this module
+pytestmark = [
+    pytest.mark.slow,
+    pytest.mark.smoke,
+    pytest.mark.streaming,
+    pytest.mark.unit,
+]
+
 from framework.decorators import tool
 from framework.models.executable import EventType, ExecutionContext
 from framework.services.approval_manager import get_approval_manager
@@ -42,11 +50,19 @@ async def test_tool_emits_approval_required_and_waits():
     ):
         from framework.models.approval_models import ApprovalStatus
 
-        await mgr.respond_to_approval(req_id, status=ApprovalStatus.APPROVED, approver_id="tester")  # type: ignore
+        await mgr.respond_to_approval(
+            req_id, status=ApprovalStatus.APPROVED, approver_id="tester"
+        )  # type: ignore
     else:
         # If respond API differs, simulate approved result by setting future
         try:
-            await mgr.respond_to_approval(req_id, __import__("framework.models.approval_models").framework.models.approval_models.ApprovalStatus.APPROVED, "tester")  # type: ignore
+            await mgr.respond_to_approval(
+                req_id,
+                __import__(
+                    "framework.models.approval_models"
+                ).framework.models.approval_models.ApprovalStatus.APPROVED,
+                "tester",
+            )  # type: ignore
         except Exception:
             pass
 

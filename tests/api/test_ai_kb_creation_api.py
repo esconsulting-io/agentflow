@@ -7,6 +7,9 @@ backend properly handles enhanced AI parameters and ML processing settings.
 
 import pytest
 
+# Mark all tests in this module
+pytestmark = [pytest.mark.api, pytest.mark.slow]
+
 # Test framework imports
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.utils.file_utils import SUPPORTED_FILE_TYPES

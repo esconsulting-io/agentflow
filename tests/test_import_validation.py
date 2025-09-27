@@ -10,6 +10,9 @@ import importlib
 import sys
 from typing import Any
 
+# Mark all tests in this module
+pytestmark = [pytest.mark.critical, pytest.mark.slow]
+
 
 class ImportValidator:
     """Validates that critical imports work correctly."""

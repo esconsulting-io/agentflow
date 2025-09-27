@@ -8,6 +8,15 @@ a running server, focusing on request/response validation and error handling.
 from unittest.mock import Mock, patch
 
 import pytest
+
+# Mark all tests in this module
+pytestmark = [
+    pytest.mark.mock_only,
+    pytest.mark.slow,
+    pytest.mark.smoke,
+    pytest.mark.sub_agents,
+    pytest.mark.unit,
+]
 from fastapi import HTTPException
 
 # Import endpoint modules
@@ -197,7 +206,6 @@ class TestPromptConfigurationEndpoints:
             patch("app.endpoints.prompts.list_prompt_blocks") as mock_list_blocks,
             patch("app.endpoints.prompts.get_agent_defaults") as mock_get_defaults,
         ):
-
             mock_get_agent.return_value = mock_agent
 
             # Mock the blocks data
@@ -224,7 +232,6 @@ class TestPromptConfigurationEndpoints:
             patch("app.endpoints.prompts.get_agent_by_id") as mock_get_agent,
             patch("app.endpoints.prompts._get_saved_config") as mock_get_config,
         ):
-
             mock_get_agent.return_value = mock_agent
             mock_response = PromptConfigurationResponse(
                 agent_name="TestAgent",
@@ -251,7 +258,6 @@ class TestPromptConfigurationEndpoints:
             patch("app.endpoints.prompts.get_agent_by_id") as mock_get_agent,
             patch("app.endpoints.prompts._save_config") as mock_save_config,
         ):
-
             mock_get_agent.return_value = mock_agent
             mock_response = PromptConfigurationResponse(
                 agent_name="TestAgent",
@@ -282,7 +288,6 @@ class TestPromptConfigurationEndpoints:
             patch("app.endpoints.prompts.get_agent_by_id") as mock_get_agent,
             patch("app.endpoints.prompts.build_prompt_preview") as mock_build_preview,
         ):
-
             mock_get_agent.return_value = mock_agent
             mock_preview_data = {
                 "preview": "Preview text...",
@@ -318,7 +323,6 @@ class TestPromptConfigurationEndpoints:
             patch("app.endpoints.prompts.list_prompt_blocks") as mock_list_blocks,
             patch("app.endpoints.prompts._get_default_blocks") as mock_get_defaults,
         ):
-
             mock_get_agent.return_value = mock_agent
             mock_agent.get_sub_agent_by_identifier.return_value = mock_sub_agent
 
@@ -374,7 +378,6 @@ class TestPromptConfigurationEndpoints:
             patch("app.endpoints.prompts.get_agent_by_id") as mock_get_agent,
             patch("app.endpoints.prompts._get_saved_config") as mock_get_config,
         ):
-
             mock_get_agent.return_value = mock_agent
             mock_response = PromptConfigurationResponse(
                 agent_name="TestAgent",

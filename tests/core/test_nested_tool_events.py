@@ -8,6 +8,9 @@ are properly streamed to the client for full observability.
 
 import pytest
 
+# Mark all tests in this module as core tests
+pytestmark = [pytest.mark.core, pytest.mark.streaming]
+
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.models.executable import Event, EventType, ExecutionContext
@@ -180,9 +183,7 @@ class TestNestedToolEventStreaming:
                 has_math_result = any(
                     indicator in result_str for indicator in math_indicators
                 )
-                assert (
-                    has_math_result
-                ), f"Final result should contain evidence of math calculation, got: {result}"
+                assert has_math_result, f"Final result should contain evidence of math calculation, got: {result}"
 
         # Test 5: EVENT ORDERING - Verify proper hierarchical execution
         # Events should follow a logical order: Sub-agent START → Tool START → Tool END → Sub-agent END

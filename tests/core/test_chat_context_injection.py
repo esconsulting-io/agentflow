@@ -3,6 +3,16 @@ import types
 
 import pytest
 
+# Mark all tests in this module
+pytestmark = [
+    pytest.mark.core,
+    pytest.mark.flaky,
+    pytest.mark.mock_only,
+    pytest.mark.real_api,
+    pytest.mark.slow,
+    pytest.mark.streaming,
+]
+
 # Pre-stub heavy/optional modules before importing anything that may transitively load them
 sys.modules.setdefault("fitz", types.SimpleNamespace())  # PyMuPDF
 sys.modules.setdefault(
@@ -106,7 +116,10 @@ async def test_text_only_attachments_injected(monkeypatch):
     monkeypatch.setattr(
         exec_mod,
         "build_execution_kwargs",
-        lambda request, include_ids=False, include_capabilities=False, additional_overrides=None: {},
+        lambda request,
+        include_ids=False,
+        include_capabilities=False,
+        additional_overrides=None: {},
     )
     monkeypatch.setattr(exec_mod, "build_capability_overrides", lambda request: {})
 
@@ -165,7 +178,10 @@ async def test_text_only_docx_attachments_injected(monkeypatch):
     monkeypatch.setattr(
         exec_mod,
         "build_execution_kwargs",
-        lambda request, include_ids=False, include_capabilities=False, additional_overrides=None: {},
+        lambda request,
+        include_ids=False,
+        include_capabilities=False,
+        additional_overrides=None: {},
     )
     monkeypatch.setattr(exec_mod, "build_capability_overrides", lambda request: {})
 
@@ -219,7 +235,10 @@ async def test_processing_placeholder_injection(monkeypatch):
     monkeypatch.setattr(
         exec_mod,
         "build_execution_kwargs",
-        lambda request, include_ids=False, include_capabilities=False, additional_overrides=None: {},
+        lambda request,
+        include_ids=False,
+        include_capabilities=False,
+        additional_overrides=None: {},
     )
     monkeypatch.setattr(exec_mod, "build_capability_overrides", lambda request: {})
 
@@ -272,7 +291,10 @@ async def test_kb_only_context_injected(monkeypatch):
     monkeypatch.setattr(
         exec_mod,
         "build_execution_kwargs",
-        lambda request, include_ids=False, include_capabilities=False, additional_overrides=None: {},
+        lambda request,
+        include_ids=False,
+        include_capabilities=False,
+        additional_overrides=None: {},
     )
     monkeypatch.setattr(exec_mod, "build_capability_overrides", lambda request: {})
 
@@ -283,13 +305,13 @@ async def test_kb_only_context_injected(monkeypatch):
         f.write(
             (
                 """
-Widgets are versatile components used in many systems. KB fact about widgets and helpful details for retrieval tests. 
-They can be configured, customized, and combined with other elements to build complex interfaces and workflows. 
-In modern applications, widgets often represent reusable UI or data units with clearly defined responsibilities. 
-Widgets enable dashboards, widgets support status indicators, widgets provide filters and interactive controls. 
-When integrating widgets, developers consider accessibility, performance, and modularity across the stack. 
-A widget library might include charts, tables, forms, buttons, inputs, cards, lists, and panels. 
-Widgets can be themed and localized; widgets can be extended and composed; widgets power dynamic layouts. 
+Widgets are versatile components used in many systems. KB fact about widgets and helpful details for retrieval tests.
+They can be configured, customized, and combined with other elements to build complex interfaces and workflows.
+In modern applications, widgets often represent reusable UI or data units with clearly defined responsibilities.
+Widgets enable dashboards, widgets support status indicators, widgets provide filters and interactive controls.
+When integrating widgets, developers consider accessibility, performance, and modularity across the stack.
+A widget library might include charts, tables, forms, buttons, inputs, cards, lists, and panels.
+Widgets can be themed and localized; widgets can be extended and composed; widgets power dynamic layouts.
 This paragraph repeats the keyword widgets multiple times so that keyword search finds relevant chunks about widgets and more widgets.
 """
             ).strip()
@@ -344,7 +366,10 @@ async def test_combined_files_and_kb_injected(monkeypatch):
     monkeypatch.setattr(
         exec_mod,
         "build_execution_kwargs",
-        lambda request, include_ids=False, include_capabilities=False, additional_overrides=None: {},
+        lambda request,
+        include_ids=False,
+        include_capabilities=False,
+        additional_overrides=None: {},
     )
     monkeypatch.setattr(exec_mod, "build_capability_overrides", lambda request: {})
 
@@ -374,10 +399,10 @@ async def test_combined_files_and_kb_injected(monkeypatch):
         f.write(
             (
                 """
-KB content here for combined context test. This knowledge base contains details about product docs and references. 
-Product documentation often includes setup guides, API references, troubleshooting tips, and examples. 
-The knowledge base should return at least one matching chunk for queries that mention KB content here or product docs. 
-By including multiple descriptive sentences, we ensure token counts exceed minimum thresholds for chunk validation and indexing. 
+KB content here for combined context test. This knowledge base contains details about product docs and references.
+Product documentation often includes setup guides, API references, troubleshooting tips, and examples.
+The knowledge base should return at least one matching chunk for queries that mention KB content here or product docs.
+By including multiple descriptive sentences, we ensure token counts exceed minimum thresholds for chunk validation and indexing.
 This ensures combined context formatting includes a knowledge_base_context block with formatted_kb_documents content.
 """
             ).strip()
@@ -428,7 +453,10 @@ async def test_image_attachment_uses_vision_parts(monkeypatch):
     monkeypatch.setattr(
         exec_mod,
         "build_execution_kwargs",
-        lambda request, include_ids=False, include_capabilities=False, additional_overrides=None: {},
+        lambda request,
+        include_ids=False,
+        include_capabilities=False,
+        additional_overrides=None: {},
     )
     monkeypatch.setattr(exec_mod, "build_capability_overrides", lambda request: {})
 
@@ -553,9 +581,9 @@ async def test_llm_receives_combined_context(monkeypatch):
         f.write(
             (
                 """
-Tech info and KB content here for combined context LLM test. The repository includes examples, guides, and API details. 
-This text ensures the vector database has content sufficient for chunking and retrieval for the test query. 
-When users ask about Tech info or API details, the knowledge base should provide background context with relevant content. 
+Tech info and KB content here for combined context LLM test. The repository includes examples, guides, and API details.
+This text ensures the vector database has content sufficient for chunking and retrieval for the test query.
+When users ask about Tech info or API details, the knowledge base should provide background context with relevant content.
 Including multiple sentences and keywords like Tech info, API, guides, and examples helps BM25 keyword search return results.
 """
             ).strip()

@@ -23,6 +23,9 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from framework.logging.enhanced_logger import get_logger
 
+# Mark all tests in this module
+pytestmark = [pytest.mark.critical, pytest.mark.evaluation, pytest.mark.very_slow]
+
 logger = get_logger()
 
 

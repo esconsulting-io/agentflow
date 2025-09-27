@@ -11,6 +11,15 @@ from typing import Any
 
 import pytest
 
+# Mark all tests in this module
+pytestmark = [
+    pytest.mark.critical,
+    pytest.mark.flaky,
+    pytest.mark.integration,
+    pytest.mark.mock_only,
+    pytest.mark.slow,
+]
+
 
 class TestAdvancedSearchFeatures:
     """Test advanced search features and UI components."""

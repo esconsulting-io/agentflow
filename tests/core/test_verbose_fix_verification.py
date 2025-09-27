@@ -10,6 +10,14 @@ from typing import Any
 
 import pytest
 
+# Mark all tests in this module
+pytestmark = [
+    pytest.mark.core,
+    pytest.mark.slow,
+    pytest.mark.streaming,
+    pytest.mark.sub_agents,
+]
+
 from app.endpoints.shared import BaseAgentRequest
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent

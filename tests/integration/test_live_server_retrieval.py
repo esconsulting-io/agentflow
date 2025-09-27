@@ -14,6 +14,14 @@ import json
 from typing import Any
 
 import pytest
+
+# Mark all tests in this module
+pytestmark = [
+    pytest.mark.flaky,
+    pytest.mark.integration,
+    pytest.mark.slow,
+    pytest.mark.streaming,
+]
 import requests
 
 

@@ -18,6 +18,14 @@ import tempfile
 
 import pytest
 
+# Mark all tests in this module
+pytestmark = [
+    pytest.mark.critical,
+    pytest.mark.integration,
+    pytest.mark.real_api,
+    pytest.mark.slow,
+]
+
 
 class TestMetadataEnhancement:
     """Integration tests for metadata enhancement pipeline."""

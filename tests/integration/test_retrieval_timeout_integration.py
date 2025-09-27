@@ -10,6 +10,15 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+# Mark all tests in this module
+pytestmark = [
+    pytest.mark.flaky,
+    pytest.mark.integration,
+    pytest.mark.mock_only,
+    pytest.mark.slow,
+    pytest.mark.streaming,
+]
+
 from framework.knowledge.internals.timeout_utils import TimeoutCategory, timeout_manager
 from framework.models.agent_models import RetrievalResult
 

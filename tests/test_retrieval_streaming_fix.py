@@ -10,6 +10,9 @@ import time
 
 import pytest
 
+# Mark all tests in this module
+pytestmark = [pytest.mark.slow, pytest.mark.streaming]
+
 from framework.agents.agent import Agent
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import RetrievalResult

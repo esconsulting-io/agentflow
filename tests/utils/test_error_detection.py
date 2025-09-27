@@ -11,6 +11,9 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
+# Mark all tests in this module
+pytestmark = [pytest.mark.critical, pytest.mark.real_api, pytest.mark.streaming]
+
 
 class ErrorSeverity(Enum):
     """Severity levels for detected errors."""

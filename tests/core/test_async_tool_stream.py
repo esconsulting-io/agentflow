@@ -3,6 +3,9 @@ import asyncio
 from framework.models.executable import EventType
 from framework.tools.tool import Tool
 
+# Mark all tests in this module
+pytestmark = [pytest.mark.core, pytest.mark.medium, pytest.mark.streaming]
+
 
 async def _gen_steps(steps: int = 3):
     """Example async generator that yields step dicts."""

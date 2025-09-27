@@ -9,6 +9,14 @@ from unittest.mock import Mock
 
 import pytest
 
+# Mark all tests in this module
+pytestmark = [
+    pytest.mark.mock_only,
+    pytest.mark.smoke,
+    pytest.mark.sub_agents,
+    pytest.mark.unit,
+]
+
 from framework.prompts import get_modular_system_prompt
 from framework.prompts.api import (
     build_prompt_preview,

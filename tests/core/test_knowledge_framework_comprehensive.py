@@ -23,6 +23,9 @@ from typing import Any
 
 import pytest
 
+# Mark all tests in this module
+pytestmark = [pytest.mark.core, pytest.mark.critical, pytest.mark.slow]
+
 # Load environment variables from .env file
 try:
     from dotenv import load_dotenv

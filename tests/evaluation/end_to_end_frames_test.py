@@ -19,6 +19,9 @@ from tests.evaluation.frames_benchmark import FramesBenchmarkRunner
 from tests.evaluation.rag_evaluator import RAGEvaluator
 from tools.internal.retrieval import search_knowledge_bases
 
+# Mark all tests in this module
+pytestmark = [pytest.mark.evaluation, pytest.mark.real_api, pytest.mark.very_slow]
+
 logger = get_logger()
 
 

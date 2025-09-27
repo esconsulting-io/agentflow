@@ -10,6 +10,9 @@ import os
 
 import pytest
 
+# Mark all tests in this module
+pytestmark = [pytest.mark.core, pytest.mark.slow]
+
 
 def _chroma_available() -> bool:
     try:

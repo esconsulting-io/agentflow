@@ -8,6 +8,11 @@ cause 404 errors on API endpoints.
 This test is optimized for CI/CD environments and avoids heavy dependencies.
 """
 
+import pytest
+
+# Mark all tests in this module
+pytestmark = [pytest.mark.unit, pytest.mark.smoke, pytest.mark.critical]
+
 import sys
 
 

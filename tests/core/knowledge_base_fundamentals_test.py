@@ -31,6 +31,14 @@ sys.path.append(str(agentflow_root))
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.search_models import SearchType
 
+# Mark all tests in this module
+pytestmark = [
+    pytest.mark.core,
+    pytest.mark.critical,
+    pytest.mark.slow,
+    pytest.mark.streaming,
+]
+
 # Test data paths
 TEST_FILES_DIR = Path(__file__).parent.parent / "fixtures" / "sample_documents"
 SAMPLE_FILES = ["sample1.txt", "sample2.md", "sample3.txt"]

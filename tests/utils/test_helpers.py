@@ -8,6 +8,9 @@ and more consistent across the test suite.
 import asyncio
 from typing import Any
 
+# Mark all tests in this module
+pytestmark = [pytest.mark.medium, pytest.mark.streaming]
+
 from .test_assertions import TestAssertions
 from .unified_test_utils import TestServiceFactory
 

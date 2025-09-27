@@ -10,6 +10,9 @@ from pathlib import Path
 
 import pytest
 
+# Mark all tests in this module
+pytestmark = [pytest.mark.knowledge, pytest.mark.slow]
+
 from framework.knowledge.ml.layout_recognizer import MLLayoutDetector
 from framework.knowledge.ml.model_manager import ModelManager
 from framework.knowledge.ml.table_recognizer import MLTableExtractor

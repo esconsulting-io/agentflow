@@ -26,6 +26,15 @@ from typing import Any
 import numpy as np
 import pandas as pd
 import pytest
+
+# Mark all tests in this module
+pytestmark = [
+    pytest.mark.critical,
+    pytest.mark.flaky,
+    pytest.mark.integration,
+    pytest.mark.mock_only,
+    pytest.mark.slow,
+]
 from agentflow.tools.data.load_data import load_data
 from agentflow.tools.data.python_analysis import python_analysis, python_stats
 

@@ -1,6 +1,9 @@
 from app.endpoints.shared import safe_json_serialize
 from framework.models.executable import Event
 
+# Mark all tests in this module
+pytestmark = [pytest.mark.core]
+
 
 def test_safe_json_serialize_dict_and_list():
     """safe_json_serialize should return full structures, not just keys."""

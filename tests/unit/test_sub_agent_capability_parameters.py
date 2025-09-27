@@ -12,6 +12,15 @@ parameters were passed.
 
 import pytest
 
+# Mark all tests in this module
+pytestmark = [
+    pytest.mark.slow,
+    pytest.mark.smoke,
+    pytest.mark.streaming,
+    pytest.mark.sub_agents,
+    pytest.mark.unit,
+]
+
 from framework.agents.sub_agent import SubAgent
 from framework.decorators.sub_agent import sub_agent
 from framework.models.executable import ExecutionContext

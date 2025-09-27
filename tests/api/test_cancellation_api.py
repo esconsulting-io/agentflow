@@ -32,6 +32,14 @@ from typing import Any
 
 import requests
 
+# Mark all tests in this module
+pytestmark = [
+    pytest.mark.api,
+    pytest.mark.flaky,
+    pytest.mark.slow,
+    pytest.mark.streaming,
+]
+
 # Test configuration
 TEST_CONFIG = {
     "base_url": "http://localhost:8000",

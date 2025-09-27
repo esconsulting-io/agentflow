@@ -4,6 +4,16 @@ import uuid
 
 import pytest
 
+# Mark all tests in this module
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.mock_only,
+    pytest.mark.real_api,
+    pytest.mark.slow,
+    pytest.mark.streaming,
+    pytest.mark.sub_agents,
+]
+
 
 @pytest.mark.integration
 @pytest.mark.asyncio

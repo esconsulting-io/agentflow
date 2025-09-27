@@ -15,6 +15,9 @@ from pathlib import Path
 import httpx
 import pytest
 
+# Mark all tests in this module
+pytestmark = [pytest.mark.integration, pytest.mark.slow]
+
 # Load environment variables for any real API testing
 from dotenv import load_dotenv
 

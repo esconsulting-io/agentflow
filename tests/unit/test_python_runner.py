@@ -1,4 +1,9 @@
+import pytest
+
 from tools.data.python_runner import python_runner
+
+# Mark all tests in this module
+pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 
 
 def test_python_runner_basic(tmp_path):

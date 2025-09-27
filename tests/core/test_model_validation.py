@@ -17,6 +17,14 @@ import os
 import sys
 
 import pytest
+
+# Mark all tests in this module
+pytestmark = [
+    pytest.mark.core,
+    pytest.mark.flaky,
+    pytest.mark.real_api,
+    pytest.mark.slow,
+]
 from pydantic import ValidationError
 
 # Add parent directory to path for imports

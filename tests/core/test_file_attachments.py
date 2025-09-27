@@ -18,6 +18,9 @@ from typing import Any
 
 import pytest
 
+# Mark all tests in this module
+pytestmark = [pytest.mark.core]
+
 from framework.attachments.ingestion import estimate_tokens
 from framework.attachments.parsers import (
     CSVParser,

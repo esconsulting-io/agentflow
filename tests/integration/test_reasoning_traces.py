@@ -10,13 +10,18 @@ import time
 from typing import Any
 
 import pytest
+
+# Mark all tests in this module
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.real_api,
+    pytest.mark.slow,
+    pytest.mark.streaming,
+]
 import requests
 
 # Base URL for API calls
 BASE_URL = "http://localhost:8000"
-
-# Requires live server
-pytestmark = pytest.mark.integration
 
 
 def validate_reasoning_trace_accuracy(

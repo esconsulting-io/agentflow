@@ -56,6 +56,15 @@ from framework.llm.llm_service import OpenAICompletionService
 from framework.models.executable import EventType
 from framework.services import ServiceRegistry
 
+# Mark all tests in this module
+pytestmark = [
+    pytest.mark.critical,
+    pytest.mark.mock_only,
+    pytest.mark.real_api,
+    pytest.mark.streaming,
+    pytest.mark.sub_agents,
+]
+
 print("🚀 REAL End-to-End Integration Tests")
 print("=" * 80)
 print("⚠️  CRITICAL: These tests use REAL services and MUST be allowed to fail!")

@@ -82,13 +82,21 @@ shell-root: ## Access shell as root user
 	@echo -e "$(BLUE)Accessing AgentFlow container shell as root...$(NC)"
 	@$(DOCKER_COMPOSE) exec --user root agentflow bash || $(DOCKER_COMPOSE) exec --user root agentflow-dev bash
 
-test: ## Run tests inside container
-	@echo -e "$(BLUE)Running tests...$(NC)"
-	@$(DOCKER_COMPOSE) exec agentflow-dev pytest || echo -e "$(RED)Development container not running. Start with 'make dev' first.$(NC)"
+test: ## Run core tests using unified runner
+	@echo -e "$(BLUE)Running core tests...$(NC)"
+	@$(DOCKER_COMPOSE) exec agentflow-dev python tests/unified_test_runner.py --profile core || echo -e "$(RED)Development container not running. Start with 'make dev' first.$(NC)"
+
+test-quick: ## Run quick tests for development feedback
+	@echo -e "$(BLUE)Running quick tests...$(NC)"
+	@$(DOCKER_COMPOSE) exec agentflow-dev python tests/unified_test_runner.py --profile quick || echo -e "$(RED)Development container not running. Start with 'make dev' first.$(NC)"
+
+test-ci: ## Run CI-safe comprehensive tests
+	@echo -e "$(BLUE)Running CI tests...$(NC)"
+	@$(DOCKER_COMPOSE) exec agentflow-dev python tests/unified_test_runner.py --profile ci || echo -e "$(RED)Development container not running. Start with 'make dev' first.$(NC)"
 
 test-verbose: ## Run tests with verbose output
 	@echo -e "$(BLUE)Running tests (verbose)...$(NC)"
-	@$(DOCKER_COMPOSE) exec agentflow-dev pytest -v || echo -e "$(RED)Development container not running. Start with 'make dev' first.$(NC)"
+	@$(DOCKER_COMPOSE) exec agentflow-dev python tests/unified_test_runner.py --profile core --verbose || echo -e "$(RED)Development container not running. Start with 'make dev' first.$(NC)"
 
 format: ## Format code with black
 	@echo -e "$(BLUE)Formatting code...$(NC)"
@@ -186,4 +194,4 @@ urls: ## Show application URLs
 	@echo -e "Development:  $(GREEN)http://localhost:8001$(NC)"
 	@echo -e "PostgreSQL:   $(GREEN)postgresql://agentflow:agentflow123@localhost:5432/agentflow$(NC)"
 	@echo -e "Redis:        $(GREEN)redis://localhost:6379$(NC)"
-	@echo -e "Health Check: $(GREEN)curl http://localhost:8000/$(NC)" 
+	@echo -e "Health Check: $(GREEN)curl http://localhost:8000/$(NC)"

@@ -15,6 +15,9 @@ import tempfile
 
 import pytest
 
+# Mark all tests in this module
+pytestmark = [pytest.mark.core, pytest.mark.critical, pytest.mark.slow]
+
 from framework.knowledge.knowledge_base import Document, KnowledgeBase
 
 
@@ -209,7 +212,9 @@ class TestKnowledgeBaseline:
         # Test invalid KB creation
         with pytest.raises((ValueError, AssertionError)):
             KnowledgeBase(
-                name="", description="Invalid KB", source_paths=[]  # Invalid empty name
+                name="",
+                description="Invalid KB",
+                source_paths=[],  # Invalid empty name
             )
 
         # Test with valid KB for search error testing

@@ -10,6 +10,14 @@ making it more reliable than trying to import all routers in the test environmen
 
 import pytest
 
+# Mark all tests in this module
+pytestmark = [
+    pytest.mark.critical,
+    pytest.mark.slow,
+    pytest.mark.smoke,
+    pytest.mark.unit,
+]
+
 
 class TestFrameworkToolsExceptions:
     """Test the framework.tools.exceptions module exists and works correctly."""

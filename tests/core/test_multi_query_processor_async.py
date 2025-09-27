@@ -2,6 +2,14 @@ import types
 
 import pytest
 
+# Mark all tests in this module
+pytestmark = [
+    pytest.mark.core,
+    pytest.mark.mock_only,
+    pytest.mark.slow,
+    pytest.mark.streaming,
+]
+
 
 class FakeChoice:
     def __init__(self, content: str):
