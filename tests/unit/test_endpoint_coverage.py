@@ -319,7 +319,7 @@ class TestResponseModels:
 
     def test_agent_info_model(self):
         """Test AgentInfo response model."""
-        from app.endpoints.shared import AgentInfo
+        from framework.models.agent_models import AgentInfo
 
         agent_info = AgentInfo(
             id="agent-123",
@@ -356,7 +356,7 @@ class TestResponseModels:
 
     def test_sub_agent_info_model(self):
         """Test SubAgentInfo response model."""
-        from app.endpoints.shared import SubAgentInfo
+        from framework.models.agent_models import SubAgentInfo
 
         sub_agent_info = SubAgentInfo(
             id="sub-agent-123",
@@ -376,7 +376,8 @@ class TestUtilityFunctions:
     def test_sse_utilities_available(self):
         """Test that SSE utilities are properly imported."""
         # Test that SSE functions are available
-        from app.endpoints.shared import create_sse_response, safe_json_serialize
+        from app.endpoints.shared import safe_json_serialize
+        from framework.utils.sse import create_sse_response
 
         # These should be callable
         assert callable(create_sse_response)
