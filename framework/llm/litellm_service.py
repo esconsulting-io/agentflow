@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import threading
 import time
 from dataclasses import dataclass
 from types import SimpleNamespace
@@ -20,6 +21,7 @@ from typing import Any, Dict, Optional
 
 import litellm
 
+from framework.constants import CHARS_PER_TOKEN_ESTIMATE
 from framework.logging.enhanced_logger import get_logger
 from framework.models.core_models import LLMParams
 
@@ -48,6 +50,7 @@ class ResponseCache:
         self.default_ttl = default_ttl
         self._cache: Dict[str, Dict[str, Any]] = {}
         self._access_times: Dict[str, float] = {}
+        self._lock = threading.RLock()  # Reentrant lock for thread safety
     
     def _generate_cache_key(self, messages: list, model: str, temperature: float, 
                           tools: list | None = None, **kwargs) -> str:
@@ -72,22 +75,23 @@ class ResponseCache:
         """Get cached response if available and not expired."""
         cache_key = self._generate_cache_key(messages, model, temperature, tools, **kwargs)
         
-        if cache_key not in self._cache:
-            return None
+        with self._lock:
+            if cache_key not in self._cache:
+                return None
+                
+            cached_entry = self._cache[cache_key]
+            current_time = time.time()
             
-        cached_entry = self._cache[cache_key]
-        current_time = time.time()
-        
-        # Check if expired
-        if current_time > cached_entry["expires_at"]:
-            del self._cache[cache_key]
-            self._access_times.pop(cache_key, None)
-            return None
-        
-        # Update access time
-        self._access_times[cache_key] = current_time
-        logger.debug(f"Cache HIT for key {cache_key}")
-        return cached_entry["response"]
+            # Check if expired
+            if current_time > cached_entry["expires_at"]:
+                del self._cache[cache_key]
+                self._access_times.pop(cache_key, None)
+                return None
+            
+            # Update access time
+            self._access_times[cache_key] = current_time
+            logger.debug(f"Cache HIT for key {cache_key}")
+            return cached_entry["response"]
     
     def set(self, messages: list, model: str, temperature: float, response: Any,
             tools: list | None = None, ttl: Optional[int] = None, **kwargs):
@@ -96,17 +100,18 @@ class ResponseCache:
         current_time = time.time()
         ttl = ttl or self.default_ttl
         
-        # Evict old entries if at max size
-        if len(self._cache) >= self.max_size:
-            self._evict_oldest()
-        
-        self._cache[cache_key] = {
-            "response": response,
-            "expires_at": current_time + ttl,
-            "created_at": current_time
-        }
-        self._access_times[cache_key] = current_time
-        logger.debug(f"Cache SET for key {cache_key} (TTL: {ttl}s)")
+        with self._lock:
+            # Evict old entries if at max size
+            if len(self._cache) >= self.max_size:
+                self._evict_oldest()
+            
+            self._cache[cache_key] = {
+                "response": response,
+                "expires_at": current_time + ttl,
+                "created_at": current_time
+            }
+            self._access_times[cache_key] = current_time
+            logger.debug(f"Cache SET for key {cache_key} (TTL: {ttl}s)")
     
     def _evict_oldest(self):
         """Evict the least recently accessed entry."""
@@ -120,23 +125,25 @@ class ResponseCache:
     
     def clear(self):
         """Clear all cached responses."""
-        self._cache.clear()
-        self._access_times.clear()
-        logger.info("Response cache cleared")
+        with self._lock:
+            self._cache.clear()
+            self._access_times.clear()
+            logger.info("Response cache cleared")
     
     def stats(self) -> Dict[str, Any]:
         """Get cache statistics."""
-        current_time = time.time()
-        expired_count = sum(1 for entry in self._cache.values() 
-                          if current_time > entry["expires_at"])
-        
-        return {
-            "total_entries": len(self._cache),
-            "expired_entries": expired_count, 
-            "active_entries": len(self._cache) - expired_count,
-            "max_size": self.max_size,
-            "default_ttl": self.default_ttl
-        }
+        with self._lock:
+            current_time = time.time()
+            expired_count = sum(1 for entry in self._cache.values() 
+                              if current_time > entry["expires_at"])
+            
+            return {
+                "total_entries": len(self._cache),
+                "expired_entries": expired_count, 
+                "active_entries": len(self._cache) - expired_count,
+                "max_size": self.max_size,
+                "default_ttl": self.default_ttl
+            }
 
 
 def _mark_cacheable_messages(messages: list[dict]) -> list[dict]:
@@ -321,6 +328,8 @@ class LiteLLMService:
         cache_ttl: int = 3600,  # 1 hour default TTL
         cache_max_size: int = 1000,
         enable_prompt_caching: bool = True,  # LiteLLM prompt caching
+        # Performance monitoring
+        enable_overhead_monitoring: bool = True,  # Monitor LiteLLM processing overhead
     ):
         """
         Initialize LiteLLM service with advanced caching capabilities.
@@ -332,6 +341,7 @@ class LiteLLMService:
             cache_ttl: Cache time-to-live in seconds (default: 1 hour)
             cache_max_size: Maximum number of cached responses (default: 1000)
             enable_prompt_caching: Enable LiteLLM prompt caching for system prompts
+            enable_overhead_monitoring: Enable monitoring of LiteLLM processing overhead
             Other args: Same as OpenAICompletionService for compatibility
         """
         self.default_model = default_model
@@ -345,6 +355,7 @@ class LiteLLMService:
         # Token counting and cost tracking (same as OpenAI service)
         self.enable_token_counting = enable_token_counting
         self.enable_cost_tracking = enable_cost_tracking
+        self.enable_overhead_monitoring = enable_overhead_monitoring
         self.token_counter = token_counter or default_token_counter
         self.cost_calculator = cost_calculator or default_cost_calculator
 
@@ -569,9 +580,9 @@ class LiteLLMService:
                         and hasattr(choice.delta, "content")
                         and choice.delta.content
                     ):
-                        # Quick estimation for streaming chunks (~4 chars per token)
+                        # Quick estimation for streaming chunks (average chars per token)
                         # This is much faster than tiktoken for small chunks
-                        token_count = max(1, len(choice.delta.content) // 4)
+                        token_count = max(1, len(choice.delta.content) // CHARS_PER_TOKEN_ESTIMATE)
                         output_tokens += token_count
 
                         # Add incremental output metrics to context immediately
@@ -871,8 +882,9 @@ class LiteLLMService:
                     except Exception:
                         pass
             
-            # 🚀 NEW: Monitor LiteLLM overhead from headers
-            self._monitor_overhead_header(result)
+            # 🚀 NEW: Monitor LiteLLM overhead from headers (conditionally)
+            if self.enable_overhead_monitoring:
+                self._monitor_overhead_header(result)
             
             # 🚀 NEW: Cache successful non-streaming responses  
             if (not stream and self.enable_response_caching and 

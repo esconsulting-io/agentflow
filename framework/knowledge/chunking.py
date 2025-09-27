@@ -49,6 +49,7 @@ import hashlib
 
 from framework.knowledge.base.document import Document
 from framework.knowledge.metadata_extractor import DocumentMetadata, metadata_extractor
+from framework.constants import CHARS_PER_TOKEN_ESTIMATE
 
 logger = logging.getLogger(__name__)
 
@@ -78,7 +79,7 @@ def _count_tokens_optimized(text: str, model: str = "gpt-4") -> int:
             logger.debug(f"Tiktoken counting failed: {e}")
     
     # Final fallback: character estimation
-    return max(1, len(text) // 4)
+    return max(1, len(text) // CHARS_PER_TOKEN_ESTIMATE)
 
 
 def extract_chunk_provenance(

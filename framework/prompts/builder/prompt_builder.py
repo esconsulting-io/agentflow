@@ -10,6 +10,7 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
+from ...constants import CHARS_PER_TOKEN_ESTIMATE
 from ...logging.enhanced_logger import get_logger
 
 # Import all blocks from the main blocks module
@@ -465,8 +466,8 @@ class PromptBuilder:
         # Assemble final prompt with proper spacing between sections
         final_prompt = "\n\n".join(prompt_parts).strip()
 
-        # Estimate tokens (rough approximation: 1 token ≈ 4 characters)
-        estimated_tokens = len(final_prompt) // 4
+        # Estimate tokens (rough approximation: 1 token ≈ average characters per token)
+        estimated_tokens = len(final_prompt) // CHARS_PER_TOKEN_ESTIMATE
 
         return PromptAssemblyResult(
             prompt=final_prompt,

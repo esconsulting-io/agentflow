@@ -13,6 +13,7 @@ from typing import Any
 
 import litellm
 
+from framework.constants import CHARS_PER_TOKEN_ESTIMATE
 from .model_registry import get_model_context_window
 
 logger = logging.getLogger(__name__)
@@ -46,8 +47,8 @@ class TokenCounter:
         except Exception as e:
             # Fallback to length estimation if LiteLLM token counting fails
             logger.debug(f"LiteLLM token counting failed for model {model}: {e}")
-            # Quick estimation: ~4 characters per token (rough but fast)
-            return max(1, len(text) // 4)
+            # Quick estimation: average characters per token (rough but fast)
+            return max(1, len(text) // CHARS_PER_TOKEN_ESTIMATE)
 
     def count_message_tokens(self, messages: list, model: str = "gpt-4") -> int:
         """
@@ -71,9 +72,9 @@ class TokenCounter:
                     content = str(message.get("content", ""))
                     role = str(message.get("role", ""))
                     # Quick estimation
-                    total_tokens += len(content) // 4 + len(role) // 4 + 4
+                    total_tokens += len(content) // CHARS_PER_TOKEN_ESTIMATE + len(role) // CHARS_PER_TOKEN_ESTIMATE + 4
                 elif isinstance(message, str):
-                    total_tokens += len(message) // 4
+                    total_tokens += len(message) // CHARS_PER_TOKEN_ESTIMATE
             
             return max(total_tokens, 1)
 
