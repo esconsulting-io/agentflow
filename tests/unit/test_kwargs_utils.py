@@ -5,17 +5,13 @@ Tests the utility functions used for building execution kwargs from requests,
 especially focusing on LLM override functionality that was fixed.
 """
 
+import pytest
 from pydantic import BaseModel
 
-from framework.utils.kwargs_utils import build_execution_kwargs, build_llm_overrides
-
 # Mark all tests in this module
-pytestmark = [
-    pytest.mark.mock_only,
-    pytest.mark.smoke,
-    pytest.mark.streaming,
-    pytest.mark.unit,
-]
+pytestmark = [pytest.mark.unit, pytest.mark.smoke]
+
+from framework.utils.kwargs_utils import build_execution_kwargs, build_llm_overrides
 
 
 class MockRequest(BaseModel):

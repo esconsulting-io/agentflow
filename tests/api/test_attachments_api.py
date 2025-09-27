@@ -23,9 +23,6 @@ import requests
 BASE_URL = "http://localhost:8000"
 TIMEOUT = 30
 
-# Requires a live server; classify as integration
-pytestmark = pytest.mark.integration
-
 
 def test_attachment_endpoints_available():
     """Test that attachment endpoints are properly configured"""

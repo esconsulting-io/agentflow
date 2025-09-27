@@ -20,18 +20,9 @@ import pytest
 pytestmark = [
     pytest.mark.critical,
     pytest.mark.integration,
-    pytest.mark.medium,
-    pytest.mark.mock_only,
-    pytest.mark.real_api,
-    pytest.mark.streaming,
-]
-
-# Mark all tests in this module appropriately
-pytestmark = [
-    pytest.mark.integration,
     pytest.mark.real_api,
     pytest.mark.slow,
-    pytest.mark.critical,
+    pytest.mark.streaming,
 ]
 
 import asyncio

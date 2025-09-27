@@ -1,3 +1,5 @@
+import pytest
+
 from tools.data.python_analysis import python_analysis
 
 # Mark all tests in this module

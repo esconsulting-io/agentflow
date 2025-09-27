@@ -26,9 +26,6 @@ import requests
 # Base URL for API calls
 BASE_URL = "http://localhost:8000"
 
-# Requires live server
-pytestmark = pytest.mark.integration
-
 
 class TestCapabilityOverridesPositive:
     """Test capability overrides work when explicitly enabled."""

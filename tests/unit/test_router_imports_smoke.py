@@ -8,15 +8,12 @@ cause 404 errors on API endpoints.
 This test is optimized for CI/CD environments and avoids heavy dependencies.
 """
 
-import sys
+import pytest
 
 # Mark all tests in this module
-pytestmark = [
-    pytest.mark.critical,
-    pytest.mark.smoke,
-    pytest.mark.sub_agents,
-    pytest.mark.unit,
-]
+pytestmark = [pytest.mark.unit, pytest.mark.smoke, pytest.mark.critical]
+
+import sys
 
 
 def test_framework_tools_exceptions_exists():

@@ -1,4 +1,9 @@
+import pytest
+
 from tools.data.python_runner import python_runner
+
+# Mark all tests in this module
+pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 
 
 def test_python_runner_basic(tmp_path):
@@ -32,8 +37,6 @@ def test_python_runner_injects_files(tmp_path):
     resp = python_runner(
         code="""
 import json
-# Mark all tests in this module
-pytestmark = [pytest.mark.smoke, pytest.mark.unit]
 with open('data/input.json', 'r') as f:
     obj = json.load(f)
 print(obj['a'] + obj['b'])

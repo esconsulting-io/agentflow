@@ -23,9 +23,6 @@ import requests
 # Base URL for API calls
 BASE_URL = "http://localhost:8000"
 
-# Requires live server
-pytestmark = pytest.mark.integration
-
 
 def validate_reasoning_trace_accuracy(
     response_data: dict, expected_answer_elements: list, question_topic: str

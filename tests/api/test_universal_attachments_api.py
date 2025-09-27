@@ -26,9 +26,6 @@ import requests
 BASE_URL = "http://localhost:8000"
 TIMEOUT = 30
 
-# Requires live server
-pytestmark = pytest.mark.integration
-
 
 def test_universal_endpoints_available():
     """Test that universal attachment endpoints are properly configured"""
