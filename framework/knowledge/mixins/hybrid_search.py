@@ -134,9 +134,7 @@ class HybridSearchMixin(MetadataFilterMixin):
 
         # Sort source documents by chunk number for context expansion
         for source_file in self.source_doc_map:
-            self.source_doc_map[source_file].sort(
-                key=lambda d: d.metadata.get("chunk_number", 0)
-            )
+            self.source_doc_map[source_file].sort(key=lambda d: d.metadata.get("chunk_number", 0))
 
     async def _keyword_search(
         self, query: str, top_k: int, metadata_filters: dict | None = None
@@ -183,9 +181,7 @@ class HybridSearchMixin(MetadataFilterMixin):
                     doc = await self._create_document_from_id(doc_id)
 
                     # Apply metadata filtering
-                    if not metadata_filters or self.matches_metadata_filters(
-                        doc.metadata, metadata_filters
-                    ):
+                    if not metadata_filters or self.matches_metadata_filters(doc.metadata, metadata_filters):
                         # Normalize BM25 score to 0-1 range using centralized function
                         normalized_score = normalize_bm25_score(score)
 
@@ -283,17 +279,11 @@ class HybridSearchMixin(MetadataFilterMixin):
             )
             keyword_task = self._keyword_search(query, top_k * 2, metadata_filters)
 
-            semantic_results, keyword_results = await asyncio.gather(
-                semantic_task, keyword_task
-            )
+            semantic_results, keyword_results = await asyncio.gather(semantic_task, keyword_task)
 
             # Optional secondary field fusion: title embeddings
             # If backend has a title index and alpha_title specified via kwargs, we can blend
-            if (
-                title_alpha is not None
-                and hasattr(self, "title_index")
-                and self.title_index is not None
-            ):
+            if title_alpha is not None and hasattr(self, "title_index") and self.title_index is not None:
                 try:
                     import numpy as np
 
@@ -309,11 +299,7 @@ class HybridSearchMixin(MetadataFilterMixin):
 
                     for fid, dist in zip(faiss_ids[0], distances[0], strict=False):
                         if fid != -1:
-                            doc = (
-                                self.doc_map.get(int(fid))
-                                if hasattr(self, "doc_map")
-                                else None
-                            )
+                            doc = self.doc_map.get(int(fid)) if hasattr(self, "doc_map") else None
                             if doc is not None:
                                 title_scores[doc.id] = max(
                                     title_scores.get(doc.id, 0.0),
@@ -352,28 +338,20 @@ class HybridSearchMixin(MetadataFilterMixin):
                 try:
                     local_field_alphas = dict(field_alphas or {})
                     ta = float(title_alpha) if title_alpha is not None else 0.0
-                    total = sum(float(v) for v in local_field_alphas.values()) + max(
-                        0.0, ta
-                    )
+                    total = sum(float(v) for v in local_field_alphas.values()) + max(0.0, ta)
                     if total > 1.0 and total > 0.0:
                         scale = (1.0 - max(0.0, ta)) / max(1e-6, (total - max(0.0, ta)))
-                        logger.debug(
-                            f"Normalizing field alphas: total={total:.3f}, scale={scale:.3f}"
-                        )
+                        logger.debug(f"Normalizing field alphas: total={total:.3f}, scale={scale:.3f}")
                         for k in list(local_field_alphas.keys()):
                             try:
-                                local_field_alphas[k] = max(
-                                    0.0, float(local_field_alphas[k]) * scale
-                                )
+                                local_field_alphas[k] = max(0.0, float(local_field_alphas[k]) * scale)
                             except Exception:
                                 local_field_alphas[k] = 0.0
                     field_alphas = local_field_alphas
                 except Exception:
                     pass
                 # FAISS per-field indices path
-                if hasattr(self, "field_indices") and isinstance(
-                    self.field_indices, dict
-                ):
+                if hasattr(self, "field_indices") and isinstance(self.field_indices, dict):
                     try:
                         import numpy as np
 
@@ -386,25 +364,16 @@ class HybridSearchMixin(MetadataFilterMixin):
                             if not idx:
                                 continue
                             q_emb = None
-                            if (
-                                query_field_embeddings
-                                and field in query_field_embeddings
-                            ):
+                            if query_field_embeddings and field in query_field_embeddings:
                                 q_emb = query_field_embeddings[field]
                             if q_emb is None:
                                 q_emb = query_embedding
                             q_arr = np.array([q_emb], dtype=np.float32)
                             distances, faiss_ids = idx.search(q_arr, top_k * 2)
                             field_scores = {}
-                            for fid, dist in zip(
-                                faiss_ids[0], distances[0], strict=False
-                            ):
+                            for fid, dist in zip(faiss_ids[0], distances[0], strict=False):
                                 if fid != -1:
-                                    doc = (
-                                        self.doc_map.get(int(fid))
-                                        if hasattr(self, "doc_map")
-                                        else None
-                                    )
+                                    doc = self.doc_map.get(int(fid)) if hasattr(self, "doc_map") else None
                                     if doc is not None:
                                         field_scores[doc.id] = max(
                                             field_scores.get(doc.id, 0.0),
@@ -418,17 +387,12 @@ class HybridSearchMixin(MetadataFilterMixin):
                     except Exception:
                         pass
                 # PGVector per-field columns path via helper method
-                elif hasattr(self, "get_field_scores") and callable(
-                    self.get_field_scores
-                ):
+                elif hasattr(self, "get_field_scores") and callable(self.get_field_scores):
                     try:
                         # For each field, fetch scores from DB and blend
                         for field, alpha_field in field_alphas.items():
                             q_emb = None
-                            if (
-                                query_field_embeddings
-                                and field in query_field_embeddings
-                            ):
+                            if query_field_embeddings and field in query_field_embeddings:
                                 q_emb = query_field_embeddings[field]
                             if q_emb is None:
                                 q_emb = query_embedding
@@ -444,9 +408,7 @@ class HybridSearchMixin(MetadataFilterMixin):
                         pass
 
             # Fuse results with runtime knobs
-            results = self.fusion_strategy.fuse(
-                semantic_results, keyword_results, alpha=alpha, rrf_k=rrf_k
-            )
+            results = self.fusion_strategy.fuse(semantic_results, keyword_results, alpha=alpha, rrf_k=rrf_k)
             # Ensure metadata reflects source contributions
             try:
                 enriched = []
@@ -469,19 +431,13 @@ class HybridSearchMixin(MetadataFilterMixin):
                         srcs.append("keyword")
                     md = getattr(doc, "metadata", {}) or {}
                     if hasattr(doc, "metadata"):
-                        md_copy = (
-                            md.model_copy() if hasattr(md, "model_copy") else dict(md)
-                        )
+                        md_copy = md.model_copy() if hasattr(md, "model_copy") else dict(md)
                     else:
                         md_copy = {}
                     source_val = (
                         "both"
                         if len(srcs) > 1
-                        else (
-                            srcs[0]
-                            if srcs
-                            else (md.get("source") if hasattr(md, "get") else "unknown")
-                        )
+                        else (srcs[0] if srcs else (md.get("source") if hasattr(md, "get") else "unknown"))
                     )
                     if hasattr(md_copy, "custom"):
                         custom = dict(getattr(md_copy, "custom", {}) or {})
@@ -550,11 +506,7 @@ class HybridSearchMixin(MetadataFilterMixin):
 
                 # Find the primary document in source chunks
                 primary_index = next(
-                    (
-                        i
-                        for i, source_doc in enumerate(source_chunks)
-                        if source_doc.id == doc.id
-                    ),
+                    (i for i, source_doc in enumerate(source_chunks) if source_doc.id == doc.id),
                     -1,
                 )
 
@@ -571,9 +523,7 @@ class HybridSearchMixin(MetadataFilterMixin):
                                 chunk_score = score
                             else:
                                 distance_from_match = abs(i - primary_index)
-                                chunk_score = get_context_score(
-                                    score, distance_from_match
-                                )
+                                chunk_score = get_context_score(score, distance_from_match)
 
                             # Mark context chunks in metadata using efficient lazy copying
                             from framework.knowledge.internals.metadata_utils import (

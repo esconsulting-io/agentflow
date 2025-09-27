@@ -32,9 +32,7 @@ class TableExtractor:
             r"^\s*[-\+\|]+\s*$",  # Table borders
         ]
 
-    async def extract_tables(
-        self, image_data: dict[str, Any], vision_content: dict[str, Any]
-    ) -> list[LayoutElement]:
+    async def extract_tables(self, image_data: dict[str, Any], vision_content: dict[str, Any]) -> list[LayoutElement]:
         """
         Extract table structures from vision analysis results.
 
@@ -113,9 +111,7 @@ class TableExtractor:
 
         return False
 
-    def _parse_table_region(
-        self, lines: list[str], start_line: int
-    ) -> LayoutElement | None:
+    def _parse_table_region(self, lines: list[str], start_line: int) -> LayoutElement | None:
         """Parse a table region into a structured LayoutElement."""
         try:
             # Clean and filter lines

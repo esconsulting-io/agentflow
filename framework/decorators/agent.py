@@ -119,9 +119,7 @@ def agent(
 
         # Validate that the class inherits from Agent (not SubAgent)
         if not issubclass(cls, Agent):
-            raise InvalidAgentDefinitionError(
-                agent_name, f"Class '{cls.__name__}' must inherit from Agent"
-            )
+            raise InvalidAgentDefinitionError(agent_name, f"Class '{cls.__name__}' must inherit from Agent")
 
         # Check if it's trying to use @agent on a SubAgent
         from ..agents.sub_agent import SubAgent
@@ -189,10 +187,7 @@ def get_agent_config(cls: type) -> dict[str, Any] | None:
 
 def is_agent_class(cls: type) -> bool:
     """Check if a class is decorated with @agent."""
-    return (
-        hasattr(cls, "_agent_config")
-        and getattr(cls, "_agent_config", {}).get("agent_type") == "agent"
-    )
+    return hasattr(cls, "_agent_config") and getattr(cls, "_agent_config", {}).get("agent_type") == "agent"
 
 
 def get_agent_name(cls: type) -> str | None:

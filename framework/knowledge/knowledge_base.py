@@ -208,9 +208,7 @@ class KnowledgeBase:
         # Multi-vector configuration
         self.enable_multi_vector: bool = bool(kwargs.get("enable_multi_vector", False))
         # field weights like {"title": 0.3, "section_title": 0.1, "summary": 0.2}
-        self.multi_vector_weights: dict[str, float] = kwargs.get(
-            "multi_vector_weights", {"title": 0.3, "body": 0.7}
-        )
+        self.multi_vector_weights: dict[str, float] = kwargs.get("multi_vector_weights", {"title": 0.3, "body": 0.7})
         # fields to embed in addition to body
         self.multi_vector_fields: list[str] = kwargs.get(
             "multi_vector_fields", ["title", "section_title", "summary", "description"]
@@ -219,39 +217,28 @@ class KnowledgeBase:
         # Retrieval presets and KB-level defaults
         self.retrieval_preset: str | None = kwargs.get("retrieval_preset")
         self.default_title_alpha: float | None = kwargs.get("default_title_alpha")
-        self.default_field_alphas: dict[str, float] = kwargs.get(
-            "default_field_alphas", {}
-        )
+        self.default_field_alphas: dict[str, float] = kwargs.get("default_field_alphas", {})
 
         # Sensible defaults for multi-vector weighting
         try:
             mv_fields = set(self.multi_vector_fields or [])
             # Default a small title weight if title/section_title present and not explicitly provided
-            if self.default_title_alpha is None and (
-                "title" in mv_fields or "section_title" in mv_fields
-            ):
+            if self.default_title_alpha is None and ("title" in mv_fields or "section_title" in mv_fields):
                 self.default_title_alpha = 0.1
             # Default small weights for summary/description if present and not set
             field_defaults: dict[str, float] = {}
             for candidate, w in [("summary", 0.05), ("description", 0.05)]:
-                if (
-                    candidate in mv_fields
-                    and candidate not in self.default_field_alphas
-                ):
+                if candidate in mv_fields and candidate not in self.default_field_alphas:
                     field_defaults[candidate] = w
             if field_defaults:
                 merged = {**field_defaults, **self.default_field_alphas}
                 # Normalize cap: keep total extra weight <= 0.3 (so body keeps majority)
-                total_extra = float(self.default_title_alpha or 0.0) + sum(
-                    merged.values()
-                )
+                total_extra = float(self.default_title_alpha or 0.0) + sum(merged.values())
                 cap = 0.3
                 if total_extra > cap and total_extra > 0:
                     scale = cap / total_extra
                     if self.default_title_alpha:
-                        self.default_title_alpha = (
-                            float(self.default_title_alpha) * scale
-                        )
+                        self.default_title_alpha = float(self.default_title_alpha) * scale
                     merged = {k: float(v) * scale for k, v in merged.items()}
                 self.default_field_alphas = merged
         except Exception as e:
@@ -275,9 +262,7 @@ class KnowledgeBase:
         self.enable_reranking = enable_reranking
         self.enable_query_rewriting = enable_query_rewriting
         # Normalize reranker model to known-good identifiers for FlashRank
-        if isinstance(reranker_model, str) and reranker_model.startswith(
-            "sentence-transformers/"
-        ):
+        if isinstance(reranker_model, str) and reranker_model.startswith("sentence-transformers/"):
             logger.warning(
                 f"Unsupported reranker model '{reranker_model}' detected; defaulting to 'ms-marco-TinyBERT-L-2-v2'"
             )
@@ -287,15 +272,11 @@ class KnowledgeBase:
         self.reranker_top_n = reranker_top_n
 
         # Query processing features - sensible default ON
-        self.enable_query_processors = (
-            True if enable_query_processors is None else enable_query_processors
-        )
+        self.enable_query_processors = True if enable_query_processors is None else enable_query_processors
         self.query_processor_config = query_processor_config or {}
 
         # Contextual retrieval features - sensible default ON
-        self.enable_contextual_retrieval = (
-            True if enable_contextual_retrieval is None else enable_contextual_retrieval
-        )
+        self.enable_contextual_retrieval = True if enable_contextual_retrieval is None else enable_contextual_retrieval
         self.contextual_model = contextual_model
         self.contextual_batch_size = contextual_batch_size
         # Metadata and enrichment
@@ -350,15 +331,11 @@ class KnowledgeBase:
                 return SearchType(search_type)
             except ValueError:
                 valid_types = [t.value for t in SearchType]
-                raise ValueError(
-                    f"Invalid search type '{search_type}'. Valid types: {valid_types}"
-                )
+                raise ValueError(f"Invalid search type '{search_type}'. Valid types: {valid_types}")
         elif isinstance(search_type, SearchType):
             return search_type
         else:
-            raise ValueError(
-                f"Search type must be string or SearchType enum, got {type(search_type)}"
-            )
+            raise ValueError(f"Search type must be string or SearchType enum, got {type(search_type)}")
 
     def _get_config_hash(self) -> str:
         """Creates a hash of the config to use as a cache key.
@@ -406,9 +383,7 @@ class KnowledgeBase:
         # Derive embedder signature
         embedder_model = None
         try:
-            embedder_model = getattr(self.embedder, "model_name", None) or getattr(
-                self.embedder, "model", None
-            )
+            embedder_model = getattr(self.embedder, "model_name", None) or getattr(self.embedder, "model", None)
             if hasattr(embedder_model, "model_name"):
                 embedder_model = getattr(embedder_model, "model_name", None)
         except Exception:
@@ -421,24 +396,18 @@ class KnowledgeBase:
         elif self.vector_db_type == "chroma":
             # Store Chroma data alongside other KB caches under uploads
             path = os.path.join("uploads", ".cache", "knowledge", "chroma", self.name)
-            return ChromaVectorDB(
-                path=path, collection_name=collection_name, embedder=self.embedder
-            )
+            return ChromaVectorDB(path=path, collection_name=collection_name, embedder=self.embedder)
         elif self.vector_db_type == "pgvector":
             # Provide kb_id namespaced by collection name and embedder signature for stable reuse across runs
             kb_partition = f"{self.collection_name}__{embedder_tag}"
-            return PGVectorDB(
-                kb_id=kb_partition, additional_vector_fields=self.multi_vector_fields
-            )
+            return PGVectorDB(kb_id=kb_partition, additional_vector_fields=self.multi_vector_fields)
         else:
             raise ValueError(f"Unsupported vector DB type: {self.vector_db_type}")
 
     def _create_source(self) -> BaseKnowledgeSource:
         """Factory method to create the appropriate knowledge source."""
         if not self.source_paths:
-            raise ValueError(
-                f"No source paths provided for knowledge base '{self.name}'"
-            )
+            raise ValueError(f"No source paths provided for knowledge base '{self.name}'")
 
         # Import the knowledge sources here to avoid circular imports
         from framework.knowledge.chunking import get_document_type_config
@@ -568,9 +537,7 @@ class KnowledgeBase:
         elif self.source_type == "website":
             # Website crawling support - expect single URL in source_paths
             if not self.source_paths or len(self.source_paths) != 1:
-                raise ValueError(
-                    "Website source type requires exactly one starting URL"
-                )
+                raise ValueError("Website source type requires exactly one starting URL")
 
             # Get website-specific parameters from the KnowledgeBase instance
             max_depth = getattr(self, "max_crawl_depth", 3)
@@ -669,9 +636,7 @@ class KnowledgeBase:
                     from .query_processors.base import QueryProcessorConfig
 
                     if not ServiceRegistry.has("llm_service"):
-                        logger.info(
-                            "LLM service not available; skipping MultiQueryProcessor"
-                        )
+                        logger.info("LLM service not available; skipping MultiQueryProcessor")
                     else:
                         processor_config = QueryProcessorConfig(
                             enabled=True,
@@ -687,14 +652,10 @@ class KnowledgeBase:
 
                 if not self._query_pipeline.processors:
                     # If no processors were added, avoid returning a pipeline to prevent warnings downstream
-                    logger.info(
-                        "Query pipeline has no processors; disabling query processors for this KB instance"
-                    )
+                    logger.info("Query pipeline has no processors; disabling query processors for this KB instance")
                     self._query_pipeline = None
                 else:
-                    logger.info(
-                        f"Initialized query pipeline with {len(self._query_pipeline.processors)} processors"
-                    )
+                    logger.info(f"Initialized query pipeline with {len(self._query_pipeline.processors)} processors")
 
             except Exception as e:
                 logger.warning(f"Failed to initialize query pipeline: {e}")
@@ -711,9 +672,7 @@ class KnowledgeBase:
                     enable_prompt_caching=True,
                 )
                 self._contextual_processor = ContxtProcessor(config)
-                logger.info(
-                    f"Initialized contextual retrieval with model: {self.contextual_model}"
-                )
+                logger.info(f"Initialized contextual retrieval with model: {self.contextual_model}")
             except Exception as e:
                 logger.warning(f"Failed to initialize contextual processor: {e}")
         return self._contextual_processor
@@ -741,9 +700,7 @@ class KnowledgeBase:
                         f"Failed to initialize embedder for KB '{self.name}': {e}",
                         exc_info=True,
                     )
-                    raise RuntimeError(
-                        f"Embedder initialization failed for KB '{self.name}': {e}"
-                    ) from e
+                    raise RuntimeError(f"Embedder initialization failed for KB '{self.name}': {e}") from e
                 # If no sources are provided, skip build/load but still initialize orchestrator
                 if self.source_paths:
                     await self.build_or_load()
@@ -754,17 +711,13 @@ class KnowledgeBase:
                 # Initialize query pipeline during startup (not lazily during first search)
                 if self.enable_query_processors:
                     try:
-                        _ = (
-                            self.query_pipeline
-                        )  # This triggers initialization and logging
+                        _ = self.query_pipeline  # This triggers initialization and logging
                         if self._query_pipeline:
                             logger.info(
                                 f"Initialized query pipeline for KB '{self.name}' with {len(self._query_pipeline.processors)} processors"
                             )
                     except Exception as e:
-                        logger.warning(
-                            f"Failed to initialize query pipeline for KB '{self.name}': {e}"
-                        )
+                        logger.warning(f"Failed to initialize query pipeline for KB '{self.name}': {e}")
 
                 self._initialized = True
                 logger.info(f"Initialized knowledge base: {self.name}")
@@ -783,9 +736,7 @@ class KnowledgeBase:
         if not self.source_paths:
             self._source = None
             self._vector_db = self._create_vector_db()
-            logger.info(
-                f"Knowledge base '{self.name}' has no source documents; initialized empty index."
-            )
+            logger.info(f"Knowledge base '{self.name}' has no source documents; initialized empty index.")
             return
 
         cache_path = self._get_cache_path()
@@ -821,11 +772,7 @@ class KnowledgeBase:
                 if self.enable_multi_vector:
                     titles = []
                     for d in final_docs:
-                        t = (
-                            d.metadata.get("title")
-                            or d.metadata.get("section_title")
-                            or ""
-                        )
+                        t = d.metadata.get("title") or d.metadata.get("section_title") or ""
                         titles.append(t)
                     try:
                         title_embeddings = await self.embedder.embed_documents(titles)
@@ -850,15 +797,11 @@ class KnowledgeBase:
                     additional_field_embeddings=additional_field_embeddings or None,
                 )
                 await self.vector_db.save(cache_path)
-                logger.info(
-                    f"Knowledge base '{self.name}' built and cached successfully."
-                )
+                logger.info(f"Knowledge base '{self.name}' built and cached successfully.")
             else:
                 # No documents: ensure empty index state and mark as ready
                 self._vector_db = self._create_vector_db()
-                logger.info(
-                    f"Knowledge base '{self.name}' has no source documents; initialized empty index."
-                )
+                logger.info(f"Knowledge base '{self.name}' has no source documents; initialized empty index.")
 
     # --- Incremental update helpers ---
     async def append_files(self, new_paths: list[str]) -> None:
@@ -882,9 +825,7 @@ class KnowledgeBase:
         self._source = self._create_source() if self.source_paths else None
         await self.build_or_load()
 
-    async def _apply_contextual_processing(
-        self, documents: list[BaseDocument]
-    ) -> list[BaseDocument]:
+    async def _apply_contextual_processing(self, documents: list[BaseDocument]) -> list[BaseDocument]:
         """
         Apply contextual processing to documents if enabled.
 
@@ -920,25 +861,17 @@ class KnowledgeBase:
                 # If we don't have full document content, reconstruct from chunks
                 if not document_content:
                     # Sort chunks by chunk_number to reconstruct document order
-                    sorted_chunks = sorted(
-                        chunks, key=lambda x: x.metadata.get("chunk_number", 0)
-                    )
-                    document_content = "\n\n".join(
-                        [chunk.content for chunk in sorted_chunks]
-                    )
-                    logger.debug(
-                        f"Reconstructed document content from {len(sorted_chunks)} chunks for {source_file}"
-                    )
+                    sorted_chunks = sorted(chunks, key=lambda x: x.metadata.get("chunk_number", 0))
+                    document_content = "\n\n".join([chunk.content for chunk in sorted_chunks])
+                    logger.debug(f"Reconstructed document content from {len(sorted_chunks)} chunks for {source_file}")
 
                 if document_content:
                     try:
                         # Process chunks with contextual information
-                        processed_chunks = (
-                            await self.contextual_processor.process_document(
-                                document_content=document_content,
-                                chunks=chunks,
-                                document_id=source_file,
-                            )
+                        processed_chunks = await self.contextual_processor.process_document(
+                            document_content=document_content,
+                            chunks=chunks,
+                            document_id=source_file,
                         )
                         contextualized_docs.extend(processed_chunks)
 
@@ -946,8 +879,7 @@ class KnowledgeBase:
                         if len(chunks) > 5:  # Only for larger documents
                             cost_info = self.contextual_processor.get_cost_estimate(
                                 num_chunks=len(chunks),
-                                avg_document_tokens=len(document_content.split())
-                                * 1.3,  # Rough token estimate
+                                avg_document_tokens=len(document_content.split()) * 1.3,  # Rough token estimate
                             )
                             logger.info(
                                 f"Processed {len(chunks)} chunks for {source_file}. "
@@ -955,26 +887,18 @@ class KnowledgeBase:
                             )
 
                     except Exception as e:
-                        logger.error(
-                            f"Failed to process document {source_file} with contextual retrieval: {e}"
-                        )
+                        logger.error(f"Failed to process document {source_file} with contextual retrieval: {e}")
                         # Fall back to original chunks
                         contextualized_docs.extend(chunks)
                 else:
-                    logger.warning(
-                        f"No document content available for contextual processing: {source_file}"
-                    )
+                    logger.warning(f"No document content available for contextual processing: {source_file}")
                     contextualized_docs.extend(chunks)
 
-            logger.info(
-                f"Contextual processing completed. Processed {len(contextualized_docs)} chunks"
-            )
+            logger.info(f"Contextual processing completed. Processed {len(contextualized_docs)} chunks")
             return contextualized_docs
 
         except Exception as e:
-            logger.error(
-                f"Error in contextual processing, falling back to original documents: {e}"
-            )
+            logger.error(f"Error in contextual processing, falling back to original documents: {e}")
             return documents
 
     async def search(
@@ -1064,9 +988,7 @@ class KnowledgeBase:
             query=query,
             top_k=top_k or self.top_k,
             similarity_threshold=(
-                similarity_threshold
-                if similarity_threshold is not None
-                else self.similarity_threshold
+                similarity_threshold if similarity_threshold is not None else self.similarity_threshold
             ),
             search_type=search_type or self.search_type,
             enable_query_rewrite=enable_query_rewrite,
@@ -1086,18 +1008,10 @@ class KnowledgeBase:
                 **(kwargs or {}),
                 **({"filters_sql": filters_sql} if filters_sql is not None else {}),
                 **({"rerank": rerank} if rerank is not None else {}),
-                **(
-                    {"reranker_model": reranker_model}
-                    if reranker_model is not None
-                    else {}
-                ),
+                **({"reranker_model": reranker_model} if reranker_model is not None else {}),
                 **({"alpha": alpha} if alpha is not None else {}),
                 **({"rrf_k": rrf_k} if rrf_k is not None else {}),
-                **(
-                    {"freshness_boost": freshness_boost}
-                    if freshness_boost is not None
-                    else {}
-                ),
+                **({"freshness_boost": freshness_boost} if freshness_boost is not None else {}),
                 **(
                     {"freshness_half_life_days": freshness_half_life_days}
                     if freshness_half_life_days is not None
@@ -1105,22 +1019,14 @@ class KnowledgeBase:
                 ),
                 # Apply KB-level defaults if not provided
                 **(
-                    {
-                        "title_alpha": (
-                            title_alpha
-                            if title_alpha is not None
-                            else self.default_title_alpha
-                        )
-                    }
+                    {"title_alpha": (title_alpha if title_alpha is not None else self.default_title_alpha)}
                     if (title_alpha is not None or self.default_title_alpha is not None)
                     else {}
                 ),
                 **(
                     {
                         "field_alphas": (
-                            field_alphas
-                            if field_alphas is not None
-                            else (self.default_field_alphas or None)
+                            field_alphas if field_alphas is not None else (self.default_field_alphas or None)
                         )
                     }
                     if (field_alphas is not None or self.default_field_alphas)
@@ -1149,9 +1055,7 @@ class KnowledgeBase:
                 query_embedding = await self.embedder.embed_query(query)
                 if query_embedding:
                     # Convert Document results to (Document, score) tuples
-                    document_score_tuples = [
-                        (doc, doc.metadata.get("score", 1.0)) for doc in final_documents
-                    ]
+                    document_score_tuples = [(doc, doc.metadata.get("score", 1.0)) for doc in final_documents]
 
                     # Apply MMR and return the documents
                     mmr_results = apply_maximal_marginal_relevance(
@@ -1200,22 +1104,14 @@ class KnowledgeBase:
                 expanded_query = completion.choices[0].message.content.strip()
 
                 # If expansion looks reasonable, use it; otherwise fall back to original
-                if (
-                    expanded_query
-                    and len(expanded_query) > len(query)
-                    and len(expanded_query) < len(query) * 3
-                ):
+                if expanded_query and len(expanded_query) > len(query) and len(expanded_query) < len(query) * 3:
                     logger.debug(f"Query expanded from '{query}' to '{expanded_query}'")
                     return expanded_query
                 else:
-                    logger.debug(
-                        "Query expansion produced invalid result, using original query"
-                    )
+                    logger.debug("Query expansion produced invalid result, using original query")
                     return query
             else:
-                logger.debug(
-                    "LLM service returned invalid completion for query expansion"
-                )
+                logger.debug("LLM service returned invalid completion for query expansion")
                 return query
 
         except Exception as e:
@@ -1257,14 +1153,10 @@ class KnowledgeBase:
                 # Combine original query with hypothetical document for better retrieval
                 if hypothetical_doc and len(hypothetical_doc) > 20:
                     combined_query = f"{current_query} {hypothetical_doc}"
-                    logger.debug(
-                        f"HyDE applied: generated hypothetical document of {len(hypothetical_doc)} characters"
-                    )
+                    logger.debug(f"HyDE applied: generated hypothetical document of {len(hypothetical_doc)} characters")
                     return combined_query
                 else:
-                    logger.debug(
-                        "HyDE generated insufficient content, using original query"
-                    )
+                    logger.debug("HyDE generated insufficient content, using original query")
                     return current_query
             else:
                 logger.debug("LLM service returned invalid completion for HyDE")
@@ -1274,9 +1166,7 @@ class KnowledgeBase:
             logger.warning(f"Error during HyDE processing: {e}")
             return current_query
 
-    async def search_multiple_queries(
-        self, queries: list[str], **kwargs
-    ) -> list[Document]:
+    async def search_multiple_queries(self, queries: list[str], **kwargs) -> list[Document]:
         """
         Search with multiple queries, merge and deduplicate results.
 
@@ -1293,9 +1183,7 @@ class KnowledgeBase:
             all_results.extend(results)
         return self._deduplicate_results(all_results)
 
-    def _apply_reciprocal_rank_fusion(
-        self, all_results: list[tuple], k: float = 60.0
-    ) -> list[tuple]:
+    def _apply_reciprocal_rank_fusion(self, all_results: list[tuple], k: float = 60.0) -> list[tuple]:
         """
         Apply Reciprocal Rank Fusion (RRF) to merge results from multiple queries.
 
@@ -1381,9 +1269,7 @@ class KnowledgeBase:
         except Exception:
             multi_backend_supported = False
 
-        multi_vector_effective = bool(
-            getattr(self, "enable_multi_vector", False) and multi_backend_supported
-        )
+        multi_vector_effective = bool(getattr(self, "enable_multi_vector", False) and multi_backend_supported)
         return {
             "name": self.name,
             "description": self.description,
@@ -1428,9 +1314,7 @@ class KnowledgeBase:
 
     def __str__(self) -> str:
         """String representation of the knowledge base."""
-        return (
-            f"KnowledgeBase(name='{self.name}', search_type='{self.search_type.value}')"
-        )
+        return f"KnowledgeBase(name='{self.name}', search_type='{self.search_type.value}')"
 
     def __repr__(self) -> str:
         """Detailed string representation."""
@@ -1463,15 +1347,9 @@ class KnowledgeBase:
                             stats["total_chunks"] = len(all_docs)
 
                             if all_docs:
-                                total_content_length = sum(
-                                    len(doc.content) for doc in all_docs
-                                )
-                                stats["avg_chunk_size"] = total_content_length // len(
-                                    all_docs
-                                )
-                                stats["index_size_mb"] = round(
-                                    total_content_length / (1024 * 1024), 2
-                                )
+                                total_content_length = sum(len(doc.content) for doc in all_docs)
+                                stats["avg_chunk_size"] = total_content_length // len(all_docs)
+                                stats["index_size_mb"] = round(total_content_length / (1024 * 1024), 2)
 
                     elif hasattr(self._vector_db, "index"):
                         # FAISS index
@@ -1519,14 +1397,10 @@ class KnowledgeBase:
                         ctime = getattr(stat, "st_ctime", None)
                         mtime = getattr(stat, "st_mtime", None)
                         if ctime:
-                            dt = _dt.datetime.fromtimestamp(
-                                ctime, _dt.timezone.utc
-                            ).isoformat()
+                            dt = _dt.datetime.fromtimestamp(ctime, _dt.timezone.utc).isoformat()
                             created_ts = created_ts or dt
                         if mtime:
-                            dtm = _dt.datetime.fromtimestamp(
-                                mtime, _dt.timezone.utc
-                            ).isoformat()
+                            dtm = _dt.datetime.fromtimestamp(mtime, _dt.timezone.utc).isoformat()
                             updated_ts = updated_ts or dtm
                     except Exception:
                         continue
@@ -1538,9 +1412,7 @@ class KnowledgeBase:
             return stats
 
         except Exception as e:
-            logger.error(
-                f"Error getting stats for KB '{self.name}': {e}", exc_info=True
-            )
+            logger.error(f"Error getting stats for KB '{self.name}': {e}", exc_info=True)
             return {
                 "total_documents": 0,
                 "total_chunks": 0,
@@ -1554,9 +1426,7 @@ class KnowledgeBase:
     # ===================================================================
 
     @classmethod
-    async def register(
-        cls, knowledge_base: "KnowledgeBase", auto_initialize: bool = True
-    ) -> None:
+    async def register(cls, knowledge_base: "KnowledgeBase", auto_initialize: bool = True) -> None:
         """Register a knowledge base in the global registry."""
         # Initialize lock if needed
         if cls._lock is None:
@@ -1568,16 +1438,12 @@ class KnowledgeBase:
             kb_name = knowledge_base.name
 
             if kb_id in cls._knowledge_bases:
-                logger.warning(
-                    f"Knowledge base ID '{kb_id}' already registered, overwriting"
-                )
+                logger.warning(f"Knowledge base ID '{kb_id}' already registered, overwriting")
 
             if kb_name in cls._name_to_id:
                 old_id = cls._name_to_id[kb_name]
                 if old_id != kb_id:
-                    logger.warning(
-                        f"Knowledge base name '{kb_name}' was mapped to different ID, updating mapping"
-                    )
+                    logger.warning(f"Knowledge base name '{kb_name}' was mapped to different ID, updating mapping")
 
             cls._knowledge_bases[kb_id] = knowledge_base
             cls._name_to_id[kb_name] = kb_id
@@ -1587,9 +1453,7 @@ class KnowledgeBase:
                     await knowledge_base.initialize()
                     logger.debug(f"Initialized knowledge base: {kb_name} (ID: {kb_id})")
                 except Exception as e:
-                    logger.warning(
-                        f"Failed to initialize knowledge base '{kb_name}': {e}"
-                    )
+                    logger.warning(f"Failed to initialize knowledge base '{kb_name}': {e}")
 
             logger.info(f"Registered knowledge base: {kb_name} (ID: {kb_id})")
 
@@ -1706,23 +1570,16 @@ class KnowledgeBase:
         # Apply description filter
         if "description" in search_params:
             desc_filter = search_params["description"].lower()
-            filtered_kbs = [
-                kb for kb in filtered_kbs if desc_filter in kb.description.lower()
-            ]
+            filtered_kbs = [kb for kb in filtered_kbs if desc_filter in kb.description.lower()]
 
         # Apply tags filter
         if "tags" in search_params:
-            tag_filters = [
-                tag.strip().lower() for tag in search_params["tags"].split(",")
-            ]
+            tag_filters = [tag.strip().lower() for tag in search_params["tags"].split(",")]
             filtered_kbs = [
                 kb
                 for kb in filtered_kbs
                 if kb.tags
-                and any(
-                    any(tag_filter in kb_tag.lower() for kb_tag in kb.tags)
-                    for tag_filter in tag_filters
-                )
+                and any(any(tag_filter in kb_tag.lower() for kb_tag in kb.tags) for tag_filter in tag_filters)
             ]
 
         # Apply group filter

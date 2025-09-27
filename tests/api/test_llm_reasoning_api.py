@@ -46,26 +46,18 @@ class _StubLLMService:
 
             async def gen():
                 # Yield content delta
-                yield {
-                    "choices": [{"delta": {"content": "Hello"}, "finish_reason": None}]
-                }
+                yield {"choices": [{"delta": {"content": "Hello"}, "finish_reason": None}]}
                 # Yield reasoning delta to simulate live reasoning
                 yield {
                     "choices": [
                         {
-                            "delta": {
-                                "reasoning_content": "Thinking about greeting the user."
-                            },
+                            "delta": {"reasoning_content": "Thinking about greeting the user."},
                             "finish_reason": None,
                         }
                     ]
                 }
                 # Yield more content
-                yield {
-                    "choices": [
-                        {"delta": {"content": ", world!"}, "finish_reason": None}
-                    ]
-                }
+                yield {"choices": [{"delta": {"content": ", world!"}, "finish_reason": None}]}
                 # Final chunk with full message + reasoning fields (LiteLLM/OpenAI-like)
                 yield {
                     "choices": [
@@ -174,9 +166,7 @@ def test_llm_chat_stream_reasoning_live_deltas():
         headers = {"Accept": "text/event-stream"}
 
         # Stream SSE and look for live reasoning deltas in standardized metadata
-        with client.stream(
-            "POST", "/api/llm/chat", json=body, headers=headers, timeout=5
-        ) as resp:
+        with client.stream("POST", "/api/llm/chat", json=body, headers=headers, timeout=5) as resp:
             assert resp.status_code == 200
             found_reasoning = False
             start_time = time.time()
@@ -185,9 +175,7 @@ def test_llm_chat_stream_reasoning_live_deltas():
             for line in resp.iter_lines():
                 # Timeout protection
                 if time.time() - start_time > 3:
-                    print(
-                        f"TIMEOUT: processed {line_count} lines, found_reasoning={found_reasoning}"
-                    )
+                    print(f"TIMEOUT: processed {line_count} lines, found_reasoning={found_reasoning}")
                     break
 
                 line_count += 1
@@ -224,9 +212,5 @@ def test_llm_chat_stream_reasoning_live_deltas():
                     print("Found reasoning and finish_reason=stop, breaking")
                     break
 
-            print(
-                f"Final state: found_reasoning={found_reasoning}, line_count={line_count}"
-            )
-            assert (
-                found_reasoning
-            ), "Did not receive real-time reasoning delta in stream"
+            print(f"Final state: found_reasoning={found_reasoning}, line_count={line_count}")
+            assert found_reasoning, "Did not receive real-time reasoning delta in stream"

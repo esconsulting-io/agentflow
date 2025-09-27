@@ -82,9 +82,7 @@ class TestServiceRegistryInterface:
         assert "Service 'nonexistent_service' not found" in error_msg
         assert "Available services: []" in error_msg
 
-    def test_service_lifecycle_methods(
-        self, isolated_service_registry, test_assertions
-    ):
+    def test_service_lifecycle_methods(self, isolated_service_registry, test_assertions):
         """Test has(), all(), and clear() methods."""
         # Test empty state
         test_assertions.assert_service_not_registered("test_service")

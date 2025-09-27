@@ -26,9 +26,7 @@ def _load_service_account_credentials():
     # Load .env from the agentflow package root to be robust against varying CWDs
     # Only load from the explicit agentflow/.env if it exists; otherwise rely on process env
     try:
-        agentflow_root = (
-            Path(__file__).resolve().parents[2]
-        )  # .../agentflow/tools/gdrive -> agentflow
+        agentflow_root = Path(__file__).resolve().parents[2]  # .../agentflow/tools/gdrive -> agentflow
         env_path = agentflow_root / ".env"
         if env_path.exists():
             load_dotenv(dotenv_path=str(env_path), override=True)
@@ -82,15 +80,11 @@ class GDriveClient:
 
         self._credentials = _load_service_account_credentials()
         # cache_discovery False to avoid cache filesystem writes
-        self._service = build(
-            "drive", "v3", credentials=self._credentials, cache_discovery=False
-        )
+        self._service = build("drive", "v3", credentials=self._credentials, cache_discovery=False)
 
         # shared drives defaults
         self._default_drive_id: str | None = os.getenv("GDRIVE_DEFAULT_DRIVE_ID")
-        self._include_all_drives: bool = (
-            os.getenv("GDRIVE_INCLUDE_ALL_DRIVES", "true").lower() == "true"
-        )
+        self._include_all_drives: bool = os.getenv("GDRIVE_INCLUDE_ALL_DRIVES", "true").lower() == "true"
 
     # ---------- Helpers ----------
     def _drive_flags(self, drive_id: str | None = None) -> dict[str, Any]:
@@ -140,9 +134,7 @@ class GDriveClient:
             media = MediaFileUpload(content_path, mimetype=mime_type, resumable=False)
         else:
             raw = base64.b64decode(content_base64 or "")
-            media = MediaIoBaseUpload(
-                io.BytesIO(raw), mimetype=mime_type, resumable=False
-            )
+            media = MediaIoBaseUpload(io.BytesIO(raw), mimetype=mime_type, resumable=False)
 
         body: dict[str, Any] = {"name": name}
         if parent_id:
@@ -207,22 +199,14 @@ class GDriveClient:
                 }
 
         # Fallback: require dest_path
-        raise ValueError(
-            "File too large for inline return; provide dest_path to save to disk"
-        )
+        raise ValueError("File too large for inline return; provide dest_path to save to disk")
 
-    async def delete_file(
-        self, file_id: str, permanently: bool = False
-    ) -> dict[str, Any]:
+    async def delete_file(self, file_id: str, permanently: bool = False) -> dict[str, Any]:
         def _trash() -> None:
-            self._service.files().update(
-                fileId=file_id, body={"trashed": True}, supportsAllDrives=True
-            ).execute()
+            self._service.files().update(fileId=file_id, body={"trashed": True}, supportsAllDrives=True).execute()
 
         def _delete() -> None:
-            self._service.files().delete(
-                fileId=file_id, supportsAllDrives=True
-            ).execute()
+            self._service.files().delete(fileId=file_id, supportsAllDrives=True).execute()
 
         if permanently:
             await asyncio.to_thread(_delete)
@@ -280,17 +264,13 @@ class GDriveClient:
         if export_format_l == "csv" and not is_sheets:
             raise ValueError("csv export is only supported for Google Sheets")
         if export_format_l == "pdf" and not (is_docs or is_sheets or is_slides):
-            raise ValueError(
-                "pdf export is only supported for Google Docs/Sheets/Slides"
-            )
+            raise ValueError("pdf export is only supported for Google Docs/Sheets/Slides")
 
         export_mime = format_map[export_format_l]
 
         def _export_to_bytes() -> bytes:
             buf = io.BytesIO()
-            request = self._service.files().export_media(
-                fileId=file_id, mimeType=export_mime
-            )
+            request = self._service.files().export_media(fileId=file_id, mimeType=export_mime)
             downloader = MediaIoBaseDownload(buf, request)
             done = False
             while not done:
@@ -321,9 +301,7 @@ class GDriveClient:
                     "export_format": export_format_l,
                 }
 
-        raise ValueError(
-            "Export too large for inline return; provide dest_path to save to disk"
-        )
+        raise ValueError("Export too large for inline return; provide dest_path to save to disk")
 
 
 @client(name="gdrive")

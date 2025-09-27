@@ -89,20 +89,14 @@ class TestVerboseIntegration:
 
         return TestSubAgent()
 
-    async def collect_events_with_metadata(
-        self, event_generator
-    ) -> list[dict[str, Any]]:
+    async def collect_events_with_metadata(self, event_generator) -> list[dict[str, Any]]:
         """Collect events and extract metadata for analysis."""
         events = []
 
         async for event in event_generator:
             if isinstance(event, Event):
                 event_data = {
-                    "type": (
-                        event.type.value
-                        if hasattr(event.type, "value")
-                        else str(event.type)
-                    ),
+                    "type": (event.type.value if hasattr(event.type, "value") else str(event.type)),
                     "call_id": event.call_id,
                     "parent_call_id": event.parent_call_id,
                     "root_call_id": event.root_call_id,
@@ -216,15 +210,11 @@ class TestVerboseIntegration:
 
         # Assertions for verbose=True
         assert analysis["total_events"] > 0, "Should receive events"
-        assert (
-            analysis["by_type"]["start"] > 0
-        ), "Should see START events with verbose=True"
+        assert analysis["by_type"]["start"] > 0, "Should see START events with verbose=True"
         assert analysis["by_type"]["end"] > 0, "Should see END events"
 
         # Should see events from multiple sources if tools were called
-        sources_with_events = sum(
-            1 for count in analysis["by_source"].values() if count > 0
-        )
+        sources_with_events = sum(1 for count in analysis["by_source"].values() if count > 0)
         assert sources_with_events >= 1, "Should see events from at least the agent"
 
         # If tools were actually called, we should see tool events too
@@ -271,9 +261,7 @@ class TestVerboseIntegration:
 
         # Assertions for verbose=False
         assert analysis["total_events"] > 0, "Should still receive some events"
-        assert (
-            analysis["by_type"]["start"] == 0
-        ), "Should NOT see START events with verbose=False"
+        assert analysis["by_type"]["start"] == 0, "Should NOT see START events with verbose=False"
         assert analysis["by_type"]["end"] > 0, "Should still see END events"
 
         # Should primarily see agent events, not tool START events
@@ -282,9 +270,7 @@ class TestVerboseIntegration:
     @pytest.mark.asyncio
     async def test_real_sub_agent_verbose_behavior(self):
         """Test verbose behavior with real sub-agent execution."""
-        print(
-            "\n🧪 Testing real sub-agent execution with different verbose settings..."
-        )
+        print("\n🧪 Testing real sub-agent execution with different verbose settings...")
 
         # Create master agent
         master_agent = Agent(
@@ -332,21 +318,14 @@ class TestVerboseIntegration:
 
         # Assertions
         assert (
-            verbose_true_analysis["by_type"]["start"]
-            >= verbose_false_analysis["by_type"]["start"]
+            verbose_true_analysis["by_type"]["start"] >= verbose_false_analysis["by_type"]["start"]
         ), "verbose=True should show more or equal START events"
 
-        assert (
-            verbose_false_analysis["by_type"]["start"] == 0
-        ), "verbose=False should show no START events"
+        assert verbose_false_analysis["by_type"]["start"] == 0, "verbose=False should show no START events"
 
         # Both should have some END events
-        assert (
-            verbose_true_analysis["by_type"]["end"] > 0
-        ), "Should see END events in verbose=True"
-        assert (
-            verbose_false_analysis["by_type"]["end"] > 0
-        ), "Should see END events in verbose=False"
+        assert verbose_true_analysis["by_type"]["end"] > 0, "Should see END events in verbose=True"
+        assert verbose_false_analysis["by_type"]["end"] > 0, "Should see END events in verbose=False"
 
         print("✅ Sub-agent verbose behavior works correctly")
 
@@ -414,9 +393,7 @@ class TestVerboseIntegration:
             "stream_verbose": self.analyze_events(streaming_verbose_events),
             "no_stream_verbose": self.analyze_events(non_streaming_verbose_events),
             "stream_no_verbose": self.analyze_events(streaming_non_verbose_events),
-            "no_stream_no_verbose": self.analyze_events(
-                non_streaming_non_verbose_events
-            ),
+            "no_stream_no_verbose": self.analyze_events(non_streaming_non_verbose_events),
         }
 
         for name, analysis in analyses.items():
@@ -424,18 +401,10 @@ class TestVerboseIntegration:
 
         # Key assertions based on the event filtering logic
         # START events should only appear when verbose=True
-        assert (
-            analyses["stream_verbose"]["by_type"]["start"] > 0
-        ), "Stream + verbose should show START"
-        assert (
-            analyses["no_stream_verbose"]["by_type"]["start"] > 0
-        ), "No-stream + verbose should show START"
-        assert (
-            analyses["stream_no_verbose"]["by_type"]["start"] == 0
-        ), "Stream + no-verbose should hide START"
-        assert (
-            analyses["no_stream_no_verbose"]["by_type"]["start"] == 0
-        ), "No-stream + no-verbose should hide START"
+        assert analyses["stream_verbose"]["by_type"]["start"] > 0, "Stream + verbose should show START"
+        assert analyses["no_stream_verbose"]["by_type"]["start"] > 0, "No-stream + verbose should show START"
+        assert analyses["stream_no_verbose"]["by_type"]["start"] == 0, "Stream + no-verbose should hide START"
+        assert analyses["no_stream_no_verbose"]["by_type"]["start"] == 0, "No-stream + no-verbose should hide START"
 
         # DELTA events should only appear when stream=True
         # Note: This might not always be true if the agent doesn't generate DELTA events
@@ -511,9 +480,7 @@ class TestVerboseIntegration:
 
         # Assertions
         assert len(conversation_history) > 0, "Conversation history should be built up"
-        assert (
-            turn1_analysis["by_type"]["start"] == 0
-        ), "Turn 1 should hide START events"
+        assert turn1_analysis["by_type"]["start"] == 0, "Turn 1 should hide START events"
         assert turn2_analysis["by_type"]["start"] > 0, "Turn 2 should show START events"
 
         # Both turns should produce END events

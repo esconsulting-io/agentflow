@@ -86,9 +86,7 @@ class TestMeetingsAgentSimple:
 
         # Verify execution capabilities settings
         assert config.enable_planning is False
-        assert (
-            config.enable_reasoning is False
-        )  # Meetings agent has capabilities disabled
+        assert config.enable_reasoning is False  # Meetings agent has capabilities disabled
         assert config.enable_reflection is False
 
         # Tool manager should exist
@@ -115,13 +113,9 @@ class TestMeetingsAgentSimple:
 
         # Test prompt efficiency
         prompt_length = len(system_prompt)
-        assert (
-            prompt_length < 8000
-        ), f"Prompt should be efficient, got {prompt_length} characters"
+        assert prompt_length < 8000, f"Prompt should be efficient, got {prompt_length} characters"
 
-        print(
-            f"✅ Modular prompt system working: {prompt_length} chars, meetings-optimized"
-        )
+        print(f"✅ Modular prompt system working: {prompt_length} chars, meetings-optimized")
 
     # Test 3: Tool Registration
     @pytest.mark.asyncio
@@ -142,19 +136,13 @@ class TestMeetingsAgentSimple:
             meetings_tools = [
                 name
                 for name in tool_names
-                if "meeting" in name.lower()
-                or "calendar" in name.lower()
-                or "attendee" in name.lower()
+                if "meeting" in name.lower() or "calendar" in name.lower() or "attendee" in name.lower()
             ]
 
-            print(
-                f"✅ Tool registration verified: {len(tools)} tools, {len(meetings_tools)} meetings-specific"
-            )
+            print(f"✅ Tool registration verified: {len(tools)} tools, {len(meetings_tools)} meetings-specific")
         else:
             # Tools didn't load - this is expected in test environment without all dependencies
-            print(
-                "⚠️  Tool registration: No tools loaded (expected in test environment without dependencies)"
-            )
+            print("⚠️  Tool registration: No tools loaded (expected in test environment without dependencies)")
 
         # At minimum, verify the tool manager exists and functions
         assert hasattr(meetings_agent, "tool_manager")
@@ -227,9 +215,7 @@ class TestMeetingsAgentSimple:
         # Test calling non-existent tool
         with pytest.raises(Exception):
             events = []
-            async for event in meetings_agent.call_tool(
-                "non_existent_tool", {}, execution_context
-            ):
+            async for event in meetings_agent.call_tool("non_existent_tool", {}, execution_context):
                 events.append(event)
 
         # Test invalid agent creation (should not raise during creation)
@@ -252,9 +238,7 @@ class TestMeetingsAgentSimple:
             _ = meetings_agent.system_prompt
         prompt_time = time.time() - start_time
 
-        assert (
-            prompt_time < 1.0
-        ), f"Prompt generation should be fast, took {prompt_time:.3f}s"
+        assert prompt_time < 1.0, f"Prompt generation should be fast, took {prompt_time:.3f}s"
 
         # Test tool listing speed
         start_time = time.time()
@@ -266,13 +250,9 @@ class TestMeetingsAgentSimple:
 
         # Test prompt efficiency
         prompt_length = len(meetings_agent.system_prompt)
-        assert (
-            prompt_length < 30000
-        ), f"Prompt should be reasonable, got {prompt_length} chars"
+        assert prompt_length < 30000, f"Prompt should be reasonable, got {prompt_length} chars"
 
-        print(
-            f"✅ Performance verified: prompt={prompt_time:.3f}s, tools={tools_time:.3f}s"
-        )
+        print(f"✅ Performance verified: prompt={prompt_time:.3f}s, tools={tools_time:.3f}s")
 
     # Test 8: Agent Configuration
     @pytest.mark.asyncio
@@ -282,15 +262,9 @@ class TestMeetingsAgentSimple:
         config = meetings_agent.config
 
         # Verify execution settings
-        assert (
-            config.enable_planning is False
-        ), "Planning should be disabled for direct operations"
-        assert (
-            config.enable_reasoning is False
-        ), "Reasoning should be disabled for meetings operations"
-        assert (
-            config.enable_reflection is False
-        ), "Reflection should be disabled for direct operations"
+        assert config.enable_planning is False, "Planning should be disabled for direct operations"
+        assert config.enable_reasoning is False, "Reasoning should be disabled for meetings operations"
+        assert config.enable_reflection is False, "Reflection should be disabled for direct operations"
 
         # Verify custom instructions exist
         assert config.custom_instructions is not None
@@ -298,10 +272,7 @@ class TestMeetingsAgentSimple:
 
         # Should contain meetings-specific guidance
         instructions = config.custom_instructions
-        assert any(
-            keyword in instructions.lower()
-            for keyword in ["meeting", "calendar", "attendee", "agenda"]
-        )
+        assert any(keyword in instructions.lower() for keyword in ["meeting", "calendar", "attendee", "agenda"])
 
         print("✅ Agent configuration verified: optimized for meetings operations")
 
@@ -318,23 +289,17 @@ class TestMeetingsAgentSimple:
         tools_objects = tool_manager.list_tools(format="objects")
 
         # Verify formats - note that list_tools() might return empty dict or list depending on implementation
-        assert isinstance(
-            tools_dict, (dict, list)
-        )  # Allow both dict and list for empty case
+        assert isinstance(tools_dict, (dict, list))  # Allow both dict and list for empty case
         assert isinstance(tools_openai, list)
         assert isinstance(tools_objects, list)
 
         # Convert tools_dict to consistent format for count comparison
-        dict_count = (
-            len(tools_dict) if isinstance(tools_dict, dict) else len(tools_dict)
-        )
+        dict_count = len(tools_dict) if isinstance(tools_dict, dict) else len(tools_dict)
 
         # Should have consistent counts
         assert dict_count == len(tools_openai) == len(tools_objects)
 
-        print(
-            f"✅ Tool manager functionality verified: {dict_count} tools in multiple formats"
-        )
+        print(f"✅ Tool manager functionality verified: {dict_count} tools in multiple formats")
 
     # Test 10: System Prompt Comparison
     @pytest.mark.asyncio
@@ -362,9 +327,7 @@ class TestMeetingsAgentSimple:
         # Avoid brittle assertions about arbitrary words in generic prompts
         assert len(generic_prompt) > 0
 
-        print(
-            f"✅ Prompt efficiency verified: Meetings={mtg_length} chars, Generic={generic_length} chars"
-        )
+        print(f"✅ Prompt efficiency verified: Meetings={mtg_length} chars, Generic={generic_length} chars")
 
 
 # Standalone test runner

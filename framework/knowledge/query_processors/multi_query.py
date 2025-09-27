@@ -98,9 +98,7 @@ Output (newline-separated, exactly {num_queries} lines):"""
                 self.llm_service = ServiceRegistry.get("llm_service", LLMService)
             except Exception as e:
                 logger.error(f"Failed to get LLM service from registry: {e}")
-                raise QueryProcessorError(
-                    "LLM service not available", self.processor_type, "initialization"
-                )
+                raise QueryProcessorError("LLM service not available", self.processor_type, "initialization")
 
     async def process_query(self, query: str, **kwargs) -> QueryProcessorResult:
         """
@@ -118,15 +116,11 @@ Output (newline-separated, exactly {num_queries} lines):"""
         try:
             # Validate input
             if not query or not query.strip():
-                raise QueryProcessorError(
-                    "Query cannot be empty", self.processor_type, query
-                )
+                raise QueryProcessorError("Query cannot be empty", self.processor_type, query)
 
             # Get configuration (kwargs can override config)
             num_queries = kwargs.get("num_queries", self.get_config("num_queries", 3))
-            include_original = kwargs.get(
-                "include_original", self.get_config("include_original", True)
-            )
+            include_original = kwargs.get("include_original", self.get_config("include_original", True))
             model = kwargs.get("model", self.get_config("model", "gpt-4o-mini"))
             temperature = kwargs.get("temperature", self.get_config("temperature", 0.3))
             max_tokens = kwargs.get("max_tokens", self.get_config("max_tokens", 200))
@@ -154,14 +148,8 @@ Output (newline-separated, exactly {num_queries} lines):"""
             )
 
             # Parse the response
-            if (
-                not completion
-                or not hasattr(completion, "choices")
-                or not completion.choices
-            ):
-                raise QueryProcessorError(
-                    "LLM returned invalid response", self.processor_type, query
-                )
+            if not completion or not hasattr(completion, "choices") or not completion.choices:
+                raise QueryProcessorError("LLM returned invalid response", self.processor_type, query)
 
             response_text = completion.choices[0].message.content.strip()
 
@@ -197,9 +185,7 @@ Output (newline-separated, exactly {num_queries} lines):"""
 
             processing_time = (time.time() - start_time) * 1000
 
-            logger.debug(
-                f"Generated {len(unique_queries)} unique query variants in {processing_time:.1f}ms"
-            )
+            logger.debug(f"Generated {len(unique_queries)} unique query variants in {processing_time:.1f}ms")
 
             return QueryProcessorResult(
                 queries=unique_queries,
@@ -238,11 +224,7 @@ Output (newline-separated, exactly {num_queries} lines):"""
                 return False
 
             temperature = self.get_config("temperature", 0.3)
-            if (
-                not isinstance(temperature, (int, float))
-                or temperature < 0
-                or temperature > 1
-            ):
+            if not isinstance(temperature, (int, float)) or temperature < 0 or temperature > 1:
                 logger.warning(f"Invalid temperature: {temperature}. Should be 0-1.")
                 return False
 

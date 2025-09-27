@@ -145,9 +145,7 @@ class TestSearchFixes:
         After: keyword search uses pure keyword mode
         """
         # Test semantic search
-        semantic_results = await test_kb_faiss.search(
-            "machine learning algorithms", search_type="semantic", top_k=3
-        )
+        semantic_results = await test_kb_faiss.search("machine learning algorithms", search_type="semantic", top_k=3)
 
         # Verify semantic results have semantic source
         assert len(semantic_results) > 0
@@ -155,9 +153,7 @@ class TestSearchFixes:
             assert doc.metadata.get("source") == "semantic"
 
         # Test keyword search - should now use pure keyword mode
-        keyword_results = await test_kb_faiss.search(
-            "API authentication bearer", search_type="keyword", top_k=3
-        )
+        keyword_results = await test_kb_faiss.search("API authentication bearer", search_type="keyword", top_k=3)
 
         # Verify keyword results have keyword source (not hybrid)
         assert len(keyword_results) > 0
@@ -168,9 +164,7 @@ class TestSearchFixes:
             ]  # context for surrounding chunks
 
         # Test hybrid search combines both
-        hybrid_results = await test_kb_faiss.search(
-            "machine learning API", search_type="hybrid", top_k=5
-        )
+        hybrid_results = await test_kb_faiss.search("machine learning API", search_type="hybrid", top_k=5)
 
         # Verify hybrid results can have both sources
         sources = {doc.metadata.get("source") for doc in hybrid_results}
@@ -198,18 +192,14 @@ class TestSearchFixes:
             (Document(id="doc3", content="test3", metadata={}), 0.6, "query2"),
         ]
 
-        fused_results = test_kb_faiss._apply_reciprocal_rank_fusion(
-            test_results, k=60.0
-        )
+        fused_results = test_kb_faiss._apply_reciprocal_rank_fusion(test_results, k=60.0)
 
         # Verify RRF scoring
         assert len(fused_results) == 3  # Should deduplicate doc1
 
         # doc1 should have highest RRF score (appeared in both rankings)
         doc_scores = {result[0].id: result[1] for result in fused_results}
-        assert (
-            doc_scores["doc1"] > doc_scores["doc2"]
-        )  # doc1 benefits from multiple appearances
+        assert doc_scores["doc1"] > doc_scores["doc2"]  # doc1 benefits from multiple appearances
         assert doc_scores["doc1"] > doc_scores["doc3"]
 
         # Verify scores are properly calculated (RRF: 1/(k+rank))
@@ -234,9 +224,7 @@ class TestSearchFixes:
 
         # Add initial documents
         initial_docs = sample_documents[:3]
-        initial_embeddings = await embedder.embed_documents(
-            [doc.content for doc in initial_docs]
-        )
+        initial_embeddings = await embedder.embed_documents([doc.content for doc in initial_docs])
 
         start_time = time.time()
         await faiss_db.add_documents(initial_docs, initial_embeddings)
@@ -248,9 +236,7 @@ class TestSearchFixes:
 
         # Add more documents - should be incremental
         additional_docs = sample_documents[3:]
-        additional_embeddings = await embedder.embed_documents(
-            [doc.content for doc in additional_docs]
-        )
+        additional_embeddings = await embedder.embed_documents([doc.content for doc in additional_docs])
 
         start_time = time.time()
         await faiss_db.add_documents(additional_docs, additional_embeddings)
@@ -279,21 +265,15 @@ class TestSearchFixes:
         # Test that ChromaDB now supports all search types
 
         # Test semantic search
-        semantic_results = await test_kb_chroma.search(
-            "machine learning algorithms", search_type="semantic", top_k=3
-        )
+        semantic_results = await test_kb_chroma.search("machine learning algorithms", search_type="semantic", top_k=3)
         assert len(semantic_results) > 0
 
         # Test keyword search (now supported via BM25)
-        keyword_results = await test_kb_chroma.search(
-            "API authentication", search_type="keyword", top_k=3
-        )
+        keyword_results = await test_kb_chroma.search("API authentication", search_type="keyword", top_k=3)
         assert len(keyword_results) > 0
 
         # Test hybrid search (new functionality)
-        hybrid_results = await test_kb_chroma.search(
-            "machine learning API", search_type="hybrid", top_k=5
-        )
+        hybrid_results = await test_kb_chroma.search("machine learning API", search_type="hybrid", top_k=5)
         assert len(hybrid_results) > 0
 
         # Test enhanced metadata filtering
@@ -320,12 +300,8 @@ class TestSearchFixes:
         test_query = "machine learning algorithms"
 
         # Test semantic search consistency
-        faiss_semantic = await test_kb_faiss.search(
-            test_query, search_type="semantic", top_k=3
-        )
-        chroma_semantic = await test_kb_chroma.search(
-            test_query, search_type="semantic", top_k=3
-        )
+        faiss_semantic = await test_kb_faiss.search(test_query, search_type="semantic", top_k=3)
+        chroma_semantic = await test_kb_chroma.search(test_query, search_type="semantic", top_k=3)
 
         # Both should return results
         assert len(faiss_semantic) > 0
@@ -333,24 +309,16 @@ class TestSearchFixes:
 
         # Test keyword search consistency
         keyword_query = "API authentication"
-        faiss_keyword = await test_kb_faiss.search(
-            keyword_query, search_type="keyword", top_k=3
-        )
-        chroma_keyword = await test_kb_chroma.search(
-            keyword_query, search_type="keyword", top_k=3
-        )
+        faiss_keyword = await test_kb_faiss.search(keyword_query, search_type="keyword", top_k=3)
+        chroma_keyword = await test_kb_chroma.search(keyword_query, search_type="keyword", top_k=3)
 
         # Both should return results
         assert len(faiss_keyword) > 0
         assert len(chroma_keyword) > 0
 
         # Test hybrid search consistency
-        faiss_hybrid = await test_kb_faiss.search(
-            test_query, search_type="hybrid", top_k=3
-        )
-        chroma_hybrid = await test_kb_chroma.search(
-            test_query, search_type="hybrid", top_k=3
-        )
+        faiss_hybrid = await test_kb_faiss.search(test_query, search_type="hybrid", top_k=3)
+        chroma_hybrid = await test_kb_chroma.search(test_query, search_type="hybrid", top_k=3)
 
         # Both should return results
         assert len(faiss_hybrid) > 0

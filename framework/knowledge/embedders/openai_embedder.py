@@ -61,17 +61,13 @@ class OpenAIEmbedder(BaseEmbedder):
 
         # Validate model
         if model not in self.MODEL_DIMENSIONS:
-            logger.warning(
-                f"Model {model} not in known models: {list(self.MODEL_DIMENSIONS.keys())}"
-            )
+            logger.warning(f"Model {model} not in known models: {list(self.MODEL_DIMENSIONS.keys())}")
 
         # Validate dimensions for models that support it
         if dimensions and model in ["text-embedding-3-small", "text-embedding-3-large"]:
             max_dim = self.MODEL_DIMENSIONS[model]
             if dimensions > max_dim:
-                raise ValueError(
-                    f"Dimensions {dimensions} exceed maximum {max_dim} for model {model}"
-                )
+                raise ValueError(f"Dimensions {dimensions} exceed maximum {max_dim} for model {model}")
 
         # Initialize client
         if client:
@@ -83,8 +79,7 @@ class OpenAIEmbedder(BaseEmbedder):
 
             if not api_key:
                 raise ValueError(
-                    "OpenAI API key not provided. "
-                    "Set OPENAI_API_KEY environment variable or pass api_key parameter."
+                    "OpenAI API key not provided. " "Set OPENAI_API_KEY environment variable or pass api_key parameter."
                 )
 
             self.client = AsyncOpenAI(api_key=api_key)
@@ -93,15 +88,11 @@ class OpenAIEmbedder(BaseEmbedder):
         if dimensions:
             logger.info(f"Using custom dimensions: {dimensions}")
         if enable_request_coalescing:
-            logger.info(
-                f"Request coalescing enabled with {coalescing_window_ms}ms window"
-            )
+            logger.info(f"Request coalescing enabled with {coalescing_window_ms}ms window")
 
     async def _run_with_timeout(self, func, *args, **kwargs):
         """Helper to run an async function with timeout."""
-        return await run_with_timeout(
-            func, timeout_type="knowledge_embedding", *args, **kwargs
-        )
+        return await run_with_timeout(func, timeout_type="knowledge_embedding", *args, **kwargs)
 
     async def embed_documents(self, documents: list[str]) -> list[list[float]]:
         """
@@ -117,9 +108,7 @@ class OpenAIEmbedder(BaseEmbedder):
             return []
 
         # Check cache for frequently accessed content
-        cached_results, uncached_documents, uncached_indices = await self._check_cache(
-            documents
-        )
+        cached_results, uncached_documents, uncached_indices = await self._check_cache(documents)
 
         if not uncached_documents:
             # All documents were cached
@@ -127,14 +116,10 @@ class OpenAIEmbedder(BaseEmbedder):
 
         # Embed uncached documents
         if self.enable_request_coalescing and len(uncached_documents) < 10:
-            uncached_embeddings = await self._coalesce_embedding_request(
-                uncached_documents
-            )
+            uncached_embeddings = await self._coalesce_embedding_request(uncached_documents)
         else:
             # Use dynamic batching for large document sets
-            uncached_embeddings = await self._embed_with_dynamic_batching(
-                uncached_documents
-            )
+            uncached_embeddings = await self._embed_with_dynamic_batching(uncached_documents)
 
         # Update cache with new embeddings
         await self._update_cache(uncached_documents, uncached_embeddings)
@@ -153,9 +138,7 @@ class OpenAIEmbedder(BaseEmbedder):
 
         return final_embeddings
 
-    async def _embed_with_dynamic_batching(
-        self, documents: list[str]
-    ) -> list[list[float]]:
+    async def _embed_with_dynamic_batching(self, documents: list[str]) -> list[list[float]]:
         """
         Embed documents using dynamic batch sizing based on content length and API limits.
 
@@ -179,9 +162,7 @@ class OpenAIEmbedder(BaseEmbedder):
             doc_tokens = len(doc) // 4
 
             # If adding this document would exceed token limit, process current batch
-            if current_batch and (
-                current_token_count + doc_tokens > max_tokens_per_request
-            ):
+            if current_batch and (current_token_count + doc_tokens > max_tokens_per_request):
                 batch_embeddings = await self._embed_batch(current_batch)
                 all_embeddings.extend(batch_embeddings)
                 current_batch = []
@@ -204,9 +185,7 @@ class OpenAIEmbedder(BaseEmbedder):
 
         return all_embeddings
 
-    async def _check_cache(
-        self, documents: list[str]
-    ) -> tuple[list[list[float]], list[str], list[int]]:
+    async def _check_cache(self, documents: list[str]) -> tuple[list[list[float]], list[str], list[int]]:
         """
         Check cache for existing embeddings and return uncached documents.
 
@@ -229,9 +208,7 @@ class OpenAIEmbedder(BaseEmbedder):
                     # Document is cached
                     cached_embeddings.append(self._embedding_cache[cache_key])
                     # Update access count for cache management
-                    self._cache_access_counts[cache_key] = (
-                        self._cache_access_counts.get(cache_key, 0) + 1
-                    )
+                    self._cache_access_counts[cache_key] = self._cache_access_counts.get(cache_key, 0) + 1
                 else:
                     # Document not cached
                     uncached_documents.append(doc)
@@ -252,14 +229,9 @@ class OpenAIEmbedder(BaseEmbedder):
                 cache_key = str(hash(doc))
 
                 # Only cache if we have space or this document is accessed frequently
-                if (
-                    len(self._embedding_cache) < self._cache_max_size
-                    or cache_key in self._embedding_cache
-                ):
+                if len(self._embedding_cache) < self._cache_max_size or cache_key in self._embedding_cache:
                     self._embedding_cache[cache_key] = embedding
-                    self._cache_access_counts[cache_key] = (
-                        self._cache_access_counts.get(cache_key, 0) + 1
-                    )
+                    self._cache_access_counts[cache_key] = self._cache_access_counts.get(cache_key, 0) + 1
 
             # Evict least frequently used items if cache is full
             if len(self._embedding_cache) > self._cache_max_size:
@@ -275,9 +247,7 @@ class OpenAIEmbedder(BaseEmbedder):
                     del self._embedding_cache[key]
                     del self._cache_access_counts[key]
 
-    async def _coalesce_embedding_request(
-        self, documents: list[str]
-    ) -> list[list[float]]:
+    async def _coalesce_embedding_request(self, documents: list[str]) -> list[list[float]]:
         """
         Coalesce small embedding requests to improve API efficiency.
 
@@ -319,14 +289,10 @@ class OpenAIEmbedder(BaseEmbedder):
             ]:
                 params["dimensions"] = self.dimensions
 
-            logger.debug(
-                f"Embedding batch of {len(batch)} documents with OpenAI model {self.model}"
-            )
+            logger.debug(f"Embedding batch of {len(batch)} documents with OpenAI model {self.model}")
 
             # Make API call with timeout
-            response = await self._run_with_timeout(
-                self.client.embeddings.create, **params
-            )
+            response = await self._run_with_timeout(self.client.embeddings.create, **params)
 
             # Extract embeddings from response
             embeddings = [data.embedding for data in response.data]
@@ -368,9 +334,7 @@ class OpenAIEmbedder(BaseEmbedder):
             logger.debug(f"Embedding query with OpenAI model {self.model}")
 
             # Make API call with timeout
-            response = await self._run_with_timeout(
-                self.client.embeddings.create, **params
-            )
+            response = await self._run_with_timeout(self.client.embeddings.create, **params)
 
             # Extract single embedding from response
             embedding = response.data[0].embedding
@@ -409,9 +373,7 @@ class OpenAIEmbedder(BaseEmbedder):
             return embedding_func
 
         except ImportError:
-            logger.warning(
-                "ChromaDB not available, cannot create ChromaDB embedding function"
-            )
+            logger.warning("ChromaDB not available, cannot create ChromaDB embedding function")
             return None
         except Exception as e:
             logger.warning(f"Failed to create ChromaDB embedding function: {str(e)}")

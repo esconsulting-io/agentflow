@@ -35,9 +35,7 @@ def get_duckdb_connection():
     global _duckdb_connection
 
     # Determine persistent DB path
-    db_path = os.getenv("DUCKDB_PATH") or os.path.join(
-        "uploads", ".cache", "duckdb", "agent_analysis.duckdb"
-    )
+    db_path = os.getenv("DUCKDB_PATH") or os.path.join("uploads", ".cache", "duckdb", "agent_analysis.duckdb")
     try:
         Path(os.path.dirname(db_path)).mkdir(parents=True, exist_ok=True)
     except Exception:
@@ -125,18 +123,12 @@ def load_data(file_ids: list[str], table_prefix: str = "data") -> dict[str, Any]
                     conn.register(table_name, df)
 
                 else:
-                    logger.warning(
-                        f"Unsupported file type for data loading: {file_type}"
-                    )
+                    logger.warning(f"Unsupported file type for data loading: {file_type}")
                     continue
 
                 # Get table information
-                row_count = conn.execute(
-                    f"SELECT COUNT(*) FROM {table_name}"
-                ).fetchone()[0]
-                columns = [
-                    col[0] for col in conn.execute(f"DESCRIBE {table_name}").fetchall()
-                ]
+                row_count = conn.execute(f"SELECT COUNT(*) FROM {table_name}").fetchone()[0]
+                columns = [col[0] for col in conn.execute(f"DESCRIBE {table_name}").fetchall()]
 
                 loaded_tables.append(table_name)
                 total_rows += row_count
@@ -149,9 +141,7 @@ def load_data(file_ids: list[str], table_prefix: str = "data") -> dict[str, Any]
                     "columns": columns,
                 }
 
-                logger.info(
-                    f"Successfully loaded '{table_name}': {row_count:,} rows, {len(columns)} columns"
-                )
+                logger.info(f"Successfully loaded '{table_name}': {row_count:,} rows, {len(columns)} columns")
 
             except Exception as e:
                 logger.error(f"Failed to load {file_name}: {e}")
@@ -222,10 +212,7 @@ def list_tables() -> dict[str, Any]:
             row_count = conn.execute(f"SELECT COUNT(*) FROM {table_name}").fetchone()[0]
 
             schemas[table_name] = {
-                "columns": [
-                    {"name": col[0], "type": col[1], "nullable": col[2] == "YES"}
-                    for col in columns_info
-                ],
+                "columns": [{"name": col[0], "type": col[1], "nullable": col[2] == "YES"} for col in columns_info],
                 "row_count": row_count,
                 "column_count": len(columns_info),
             }

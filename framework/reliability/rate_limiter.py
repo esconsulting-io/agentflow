@@ -54,9 +54,7 @@ class RateLimiter:
         self.total_wait_time = 0.0
         self.rate_limited_requests = 0
 
-        logger.info(
-            f"{self.name} initialized: {requests_per_second} req/s, burst: {self.burst_size}"
-        )
+        logger.info(f"{self.name} initialized: {requests_per_second} req/s, burst: {self.burst_size}")
 
     async def acquire(self, tokens: int = 1) -> bool:
         """
@@ -78,9 +76,7 @@ class RateLimiter:
 
             return False
 
-    async def wait_for_tokens(
-        self, tokens: int = 1, timeout: float | None = None
-    ) -> float:
+    async def wait_for_tokens(self, tokens: int = 1, timeout: float | None = None) -> float:
         """
         Wait until tokens are available.
 
@@ -109,9 +105,7 @@ class RateLimiter:
         if total_wait_time > 0:
             self.total_wait_time += total_wait_time
             self.rate_limited_requests += 1
-            logger.debug(
-                f"{self.name} rate limited request, waited {total_wait_time:.2f}s"
-            )
+            logger.debug(f"{self.name} rate limited request, waited {total_wait_time:.2f}s")
 
         return total_wait_time
 
@@ -139,14 +133,10 @@ class RateLimiter:
                 "rate_limited_requests": self.rate_limited_requests,
                 "total_wait_time": self.total_wait_time,
                 "avg_wait_time": (
-                    self.total_wait_time / self.rate_limited_requests
-                    if self.rate_limited_requests > 0
-                    else 0.0
+                    self.total_wait_time / self.rate_limited_requests if self.rate_limited_requests > 0 else 0.0
                 ),
                 "rate_limit_percentage": (
-                    (self.rate_limited_requests / self.total_requests * 100)
-                    if self.total_requests > 0
-                    else 0.0
+                    (self.rate_limited_requests / self.total_requests * 100) if self.total_requests > 0 else 0.0
                 ),
             }
 
@@ -169,9 +159,7 @@ class GlobalRateLimiter:
         self._limiters: dict[str, RateLimiter] = {}
         self._lock = asyncio.Lock()
 
-    async def get_limiter(
-        self, name: str, requests_per_second: float, burst_size: int | None = None
-    ) -> RateLimiter:
+    async def get_limiter(self, name: str, requests_per_second: float, burst_size: int | None = None) -> RateLimiter:
         """Get or create a rate limiter by name."""
         async with self._lock:
             if name not in self._limiters:
@@ -191,9 +179,7 @@ class GlobalRateLimiter:
 
         return await self._limiters[name].acquire(tokens)
 
-    async def wait_for_tokens(
-        self, name: str, tokens: int = 1, timeout: float | None = None
-    ) -> float:
+    async def wait_for_tokens(self, name: str, tokens: int = 1, timeout: float | None = None) -> float:
         """Wait for tokens from named rate limiter."""
         if name not in self._limiters:
             raise ValueError(f"Rate limiter '{name}' not found")
@@ -224,9 +210,7 @@ global_rate_limiter = GlobalRateLimiter()
 
 
 # Convenience functions
-async def create_rate_limiter(
-    name: str, requests_per_second: float, burst_size: int | None = None
-) -> RateLimiter:
+async def create_rate_limiter(name: str, requests_per_second: float, burst_size: int | None = None) -> RateLimiter:
     """Create a global rate limiter."""
     return await global_rate_limiter.get_limiter(name, requests_per_second, burst_size)
 

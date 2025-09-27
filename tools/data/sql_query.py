@@ -33,9 +33,7 @@ def ensure_results_directory() -> str:
     return str(results_path)
 
 
-async def save_query_result(
-    df, query: str, format: Literal["json", "csv"] = "json"
-) -> dict[str, Any] | None:
+async def save_query_result(df, query: str, format: Literal["json", "csv"] = "json") -> dict[str, Any] | None:
     """
     Save query results to file and return file info + summary.
     Now includes S3 integration for cloud storage.
@@ -111,9 +109,7 @@ async def save_query_result(
             "columns": columns,
             "sample_data": sample_data,
             "numeric_stats": stats_summary,
-            "query": (
-                query[:200] + "..." if len(query) > 200 else query
-            ),  # Truncate long queries
+            "query": (query[:200] + "..." if len(query) > 200 else query),  # Truncate long queries
         }
 
         logger.info(f"Saved query result to {file_path} with UUID {result_uuid}")
@@ -133,9 +129,7 @@ async def save_query_result(
     tags=["data", "sql", "duckdb", "query"],
     group="data_analysis",
 )
-async def sql_query(
-    query: str, limit: int | None = 100, save_results: bool = True
-) -> dict[str, Any]:
+async def sql_query(query: str, limit: int | None = 100, save_results: bool = True) -> dict[str, Any]:
     """
     Execute a SQL query on DuckDB tables.
 
@@ -203,9 +197,7 @@ async def sql_query(
             execution_time = time.time() - start_time
 
             if execution_time > MAX_QUERY_TIME:
-                logger.warning(
-                    f"Query took {execution_time:.2f}s (longer than {MAX_QUERY_TIME}s)"
-                )
+                logger.warning(f"Query took {execution_time:.2f}s (longer than {MAX_QUERY_TIME}s)")
 
         except Exception as e:
             return {
@@ -251,9 +243,7 @@ async def sql_query(
         summary_data = {
             "row_count": row_count,
             "columns": list(result_df.columns),
-            "sample_data": (
-                result_df.head(3).to_dict("records") if row_count > 0 else []
-            ),
+            "sample_data": (result_df.head(3).to_dict("records") if row_count > 0 else []),
         }
 
         return {

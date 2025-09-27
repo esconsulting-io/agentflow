@@ -164,9 +164,7 @@ class AgentRegistry:
         if agent.name in self._name_to_id:
             existing_id = self._name_to_id[agent.name]
             if existing_id != agent_id:
-                raise ValueError(
-                    f"Agent name '{agent.name}' already exists with ID '{existing_id}'"
-                )
+                raise ValueError(f"Agent name '{agent.name}' already exists with ID '{existing_id}'")
 
         self._agents[agent_id] = agent
         self._name_to_id[agent.name] = agent_id
@@ -306,9 +304,7 @@ def get_agent_by_id(agent_id: str) -> Agent:
     """Get agent by ID or raise HTTPException."""
     agent = agent_registry.get_by_id(agent_id)
     if not agent:
-        raise HTTPException(
-            status_code=404, detail=f"Agent with ID '{agent_id}' not found"
-        )
+        raise HTTPException(status_code=404, detail=f"Agent with ID '{agent_id}' not found")
     return agent
 
 
@@ -324,14 +320,10 @@ def get_master_agent() -> tuple[str, Agent]:
     """Get the master agent by name and return (id, agent)."""
     agent = agent_registry.get_by_name(MASTER_AGENT_NAME)
     if not agent:
-        raise HTTPException(
-            status_code=404, detail=f"Master agent '{MASTER_AGENT_NAME}' not found"
-        )
+        raise HTTPException(status_code=404, detail=f"Master agent '{MASTER_AGENT_NAME}' not found")
     agent_id = agent_registry.get_id_by_name(MASTER_AGENT_NAME)
     if not agent_id:
-        raise HTTPException(
-            status_code=500, detail=f"Master agent '{MASTER_AGENT_NAME}' has no ID"
-        )
+        raise HTTPException(status_code=500, detail=f"Master agent '{MASTER_AGENT_NAME}' has no ID")
     return agent_id, agent
 
 
@@ -370,9 +362,7 @@ async def lifespan(app: FastAPI):
         master_agent = services["master_agent"]
         if isinstance(master_agent, Agent):
             agent_id = agent_registry.register(master_agent)
-            logger.info(
-                f"Registered master agent '{MASTER_AGENT_NAME}' with ID '{agent_id}'"
-            )
+            logger.info(f"Registered master agent '{MASTER_AGENT_NAME}' with ID '{agent_id}'")
 
             # Process pending sub-agent auto-registrations BEFORE complete_initialization
             # This ensures sub-agents are available when tools try to register with them
@@ -386,17 +376,11 @@ async def lifespan(app: FastAPI):
             for sub_agent in sub_agents:
                 if isinstance(sub_agent, Agent):
                     sub_agent_id = agent_registry.register(sub_agent)
-                    logger.info(
-                        f"Registered sub-agent '{sub_agent.name}' with ID '{sub_agent_id}'"
-                    )
+                    logger.info(f"Registered sub-agent '{sub_agent.name}' with ID '{sub_agent_id}'")
                 else:
-                    logger.warning(
-                        f"Sub-agent '{sub_agent.name}' is not an Agent instance: {type(sub_agent)}"
-                    )
+                    logger.warning(f"Sub-agent '{sub_agent.name}' is not an Agent instance: {type(sub_agent)}")
         else:
-            logger.warning(
-                f"Master agent is not an Agent instance: {type(master_agent)}"
-            )
+            logger.warning(f"Master agent is not an Agent instance: {type(master_agent)}")
     else:
         logger.warning("Master agent not found in services during startup")
 
@@ -405,9 +389,7 @@ async def lifespan(app: FastAPI):
     complete_initialization(services, agent_registry, skip_sub_agent_registration=True)
 
     # Initialize knowledge bases if configured
-    logger.debug(
-        f"GLOBAL_KNOWLEDGE_BASES configured: {len(GLOBAL_KNOWLEDGE_BASES) if GLOBAL_KNOWLEDGE_BASES else 0}"
-    )
+    logger.debug(f"GLOBAL_KNOWLEDGE_BASES configured: {len(GLOBAL_KNOWLEDGE_BASES) if GLOBAL_KNOWLEDGE_BASES else 0}")
 
     if GLOBAL_KNOWLEDGE_BASES and len(GLOBAL_KNOWLEDGE_BASES) > 0:
         from framework.knowledge.knowledge_base import KnowledgeBase
@@ -429,9 +411,7 @@ async def lifespan(app: FastAPI):
                         logger.debug(f"File exists: {path}")
                     else:
                         logger.error(f"File missing: {path}")
-                        raise FileNotFoundError(
-                            f"Knowledge base source file not found: {path}"
-                        )
+                        raise FileNotFoundError(f"Knowledge base source file not found: {path}")
 
                 logger.debug("Creating KnowledgeBase instance...")
                 kb = KnowledgeBase(**kb_config)
@@ -454,9 +434,7 @@ async def lifespan(app: FastAPI):
                 logger.debug(f"Successfully loaded knowledge base: {kb.name}")
 
             except asyncio.TimeoutError:
-                logger.error(
-                    f"TIMEOUT: Knowledge base '{kb_name}' initialization took longer than 60 seconds"
-                )
+                logger.error(f"TIMEOUT: Knowledge base '{kb_name}' initialization took longer than 60 seconds")
                 kb_failure_count += 1
             except Exception as e:
                 logger.error(f"Failed to initialize knowledge base '{kb_name}': {e}")
@@ -465,20 +443,12 @@ async def lifespan(app: FastAPI):
         # Verify final registry state
         all_kbs = KnowledgeBase.list()
         for kb in all_kbs:
-            logger.debug(
-                f"- {kb.name} (ID: {kb.id[:8]}...) - initialized: {kb._initialized}"
-            )
+            logger.debug(f"- {kb.name} (ID: {kb.id[:8]}...) - initialized: {kb._initialized}")
 
-        if (
-            kb_success_count == 0
-            and GLOBAL_KNOWLEDGE_BASES
-            and len(GLOBAL_KNOWLEDGE_BASES) > 0
-        ):
+        if kb_success_count == 0 and GLOBAL_KNOWLEDGE_BASES and len(GLOBAL_KNOWLEDGE_BASES) > 0:
             logger.error("No knowledge bases loaded successfully!")
         elif kb_success_count > 0:
-            logger.info(
-                f"Knowledge base loading completed: {kb_success_count} loaded successfully"
-            )
+            logger.info(f"Knowledge base loading completed: {kb_success_count} loaded successfully")
 
     else:
         logger.info(
@@ -511,38 +481,23 @@ async def lifespan(app: FastAPI):
                         kb = KnowledgeBase(
                             name=kb_name,
                             description=(
-                                manifest.get(kb_name, {}).get("description")
-                                or f"Auto-discovered KB '{kb_name}'"
+                                manifest.get(kb_name, {}).get("description") or f"Auto-discovered KB '{kb_name}'"
                             ),
                             source_paths=source_paths,
-                            search_type=manifest.get(kb_name, {}).get(
-                                "search_type", "semantic"
-                            ),
-                            vector_db_type=manifest.get(kb_name, {}).get(
-                                "vector_db_type", "faiss"
-                            ),
-                            chunk_size=int(
-                                manifest.get(kb_name, {}).get("chunk_size", 500)
-                            ),
-                            chunk_overlap=int(
-                                manifest.get(kb_name, {}).get("chunk_overlap", 50)
-                            ),
+                            search_type=manifest.get(kb_name, {}).get("search_type", "semantic"),
+                            vector_db_type=manifest.get(kb_name, {}).get("vector_db_type", "faiss"),
+                            chunk_size=int(manifest.get(kb_name, {}).get("chunk_size", 500)),
+                            chunk_overlap=int(manifest.get(kb_name, {}).get("chunk_overlap", 50)),
                         )
                         await KnowledgeBase.register(kb, auto_initialize=True)
                         discovered += 1
-                        logger.info(
-                            f"Auto-registered KB '{kb_name}' with {len(source_paths)} files"
-                        )
+                        logger.info(f"Auto-registered KB '{kb_name}' with {len(source_paths)} files")
                     except Exception as _kb_err:
-                        logger.warning(
-                            f"Failed to auto-register KB at '{kb_dir}': {_kb_err}"
-                        )
+                        logger.warning(f"Failed to auto-register KB at '{kb_dir}': {_kb_err}")
                 if discovered == 0:
                     logger.info("No KBs discovered on disk.")
             else:
-                logger.info(
-                    "No uploads/knowledge_bases directory found for auto-discovery."
-                )
+                logger.info("No uploads/knowledge_bases directory found for auto-discovery.")
         except Exception as _auto_err:
             logger.warning(f"KB auto-discovery failed: {_auto_err}")
 
@@ -574,9 +529,7 @@ async def lifespan(app: FastAPI):
             try:
                 persistent_uuids = agent_registry.get_persistent_uuids()
                 if persistent_uuids:
-                    logger.debug(
-                        f"Persisting {len(persistent_uuids)} UUID mappings before shutdown"
-                    )
+                    logger.debug(f"Persisting {len(persistent_uuids)} UUID mappings before shutdown")
             except Exception as e:
                 logger.warning(f"Failed to persist UUIDs during shutdown: {e}")
 
@@ -593,9 +546,7 @@ async def lifespan(app: FastAPI):
 
             logger.info("Application shutdown cleanup complete.")
         except Exception as cleanup_error:
-            logger.error(
-                f"Error during shutdown cleanup: {cleanup_error}", exc_info=True
-            )
+            logger.error(f"Error during shutdown cleanup: {cleanup_error}", exc_info=True)
 
 
 async def _cleanup_knowledge_bases():
@@ -606,9 +557,7 @@ async def _cleanup_knowledge_bases():
             try:
                 logger.debug(f"Cleaning up knowledge base: {kb.name}")
             except Exception as kb_error:
-                logger.error(
-                    f"Error cleaning up knowledge base: {kb_error}", exc_info=True
-                )
+                logger.error(f"Error cleaning up knowledge base: {kb_error}", exc_info=True)
 
         KnowledgeBase.clear()
         logger.debug("Knowledge base cleanup completed")
@@ -814,9 +763,7 @@ if documentation_available:
     add_documentation_routes(app)
     logger.info("Enhanced documentation routes added successfully")
 else:
-    logger.warning(
-        "Enhanced documentation not available - using default FastAPI docs only"
-    )
+    logger.warning("Enhanced documentation not available - using default FastAPI docs only")
 
 # =============================================================================
 # CORE ENDPOINTS
@@ -916,16 +863,12 @@ async def list_agents():
             from core.startup import complete_initialization, initialize_app
 
             services = await initialize_app()
-            if "master_agent" in services and isinstance(
-                services["master_agent"], Agent
-            ):
+            if "master_agent" in services and isinstance(services["master_agent"], Agent):
                 agent_registry.register(services["master_agent"])  # type: ignore
                 from framework.registry import process_pending_sub_agent_registrations
 
                 process_pending_sub_agent_registrations(agent_registry)
-                complete_initialization(
-                    services, agent_registry, skip_sub_agent_registration=True
-                )
+                complete_initialization(services, agent_registry, skip_sub_agent_registration=True)
     except Exception:
         pass
 
@@ -937,9 +880,7 @@ async def list_agents():
             agent_dict["status"] = "active"
             response_agents.append(agent_dict)
         except Exception as e:
-            logger.error(
-                f"Error fetching info for agent '{agent.name}': {e}", exc_info=True
-            )
+            logger.error(f"Error fetching info for agent '{agent.name}': {e}", exc_info=True)
 
     logger.info(f"Returning {len(response_agents)} agents via /agents endpoint")
     return response_agents
@@ -1072,9 +1013,7 @@ async def list_available_models():
                 continue
 
             # Extract display name from model value
-            model_name = (
-                model.value.split("/")[-1] if "/" in model.value else model.value
-            )
+            model_name = model.value.split("/")[-1] if "/" in model.value else model.value
             display_name = format_model_display_name(model_name, provider)
 
             model_info = {
@@ -1120,9 +1059,7 @@ if __name__ == "__main__":
     port = 8000
     try:
         _kill_process_on_port(port)
-        logger.info(
-            f"Starting Uvicorn server on port {port}...", event=LogEventType.SYSTEM_INFO
-        )
+        logger.info(f"Starting Uvicorn server on port {port}...", event=LogEventType.SYSTEM_INFO)
         uvicorn.run("app:app", host="0.0.0.0", port=port, reload=False)
     except Exception as e:
         logger.exception(f"Error starting server: {e}", event=LogEventType.SYSTEM_ERROR)

@@ -152,9 +152,7 @@ class TestDocumentSplitter:
         assert isinstance(chunker, TokenAwareChunker)
 
     @pytest.mark.skipif(
-        not hasattr(
-            __import__("framework.knowledge.chunking"), "SEMANTIC_CHUNKING_AVAILABLE"
-        ),
+        not hasattr(__import__("framework.knowledge.chunking"), "SEMANTIC_CHUNKING_AVAILABLE"),
         reason="Semantic chunking dependencies not available",
     )
     def test_create_semantic_chunker(self, semantic_config):
@@ -192,9 +190,7 @@ class TestRecursiveChunker:
 
         assert len(chunks) > 1
         assert all(isinstance(chunk, EnhancedDocument) for chunk in chunks)
-        assert all(
-            len(chunk.content) <= basic_config.chunk_size + 100 for chunk in chunks
-        )  # Allow some tolerance
+        assert all(len(chunk.content) <= basic_config.chunk_size + 100 for chunk in chunks)  # Allow some tolerance
 
     def test_quality_metrics(self, basic_config, sample_text):
         """Test chunk quality metrics calculation."""
@@ -231,14 +227,8 @@ class TestTokenAwareChunker:
         # Verify token limits are respected
         for chunk in chunks:
             if chunk.quality_metrics and chunk.quality_metrics.token_count:
-                assert (
-                    chunk.quality_metrics.token_count
-                    >= token_aware_config.min_tokens_per_chunk
-                )
-                assert (
-                    chunk.quality_metrics.token_count
-                    <= token_aware_config.max_tokens_per_chunk
-                )
+                assert chunk.quality_metrics.token_count >= token_aware_config.min_tokens_per_chunk
+                assert chunk.quality_metrics.token_count <= token_aware_config.max_tokens_per_chunk
 
     def test_fallback_without_tokenizer(self, sample_text):
         """Test fallback when tokenizer is not available."""
@@ -257,9 +247,7 @@ class TestSemanticChunker:
     """Tests for SemanticChunker."""
 
     @pytest.mark.skipif(
-        not hasattr(
-            __import__("framework.knowledge.chunking"), "SEMANTIC_CHUNKING_AVAILABLE"
-        ),
+        not hasattr(__import__("framework.knowledge.chunking"), "SEMANTIC_CHUNKING_AVAILABLE"),
         reason="Semantic chunking dependencies not available",
     )
     def test_semantic_chunking(self, semantic_config, sample_text):
@@ -272,9 +260,7 @@ class TestSemanticChunker:
         assert all(isinstance(chunk, EnhancedDocument) for chunk in chunks)
 
     @pytest.mark.skipif(
-        not hasattr(
-            __import__("framework.knowledge.chunking"), "SEMANTIC_CHUNKING_AVAILABLE"
-        ),
+        not hasattr(__import__("framework.knowledge.chunking"), "SEMANTIC_CHUNKING_AVAILABLE"),
         reason="Semantic chunking dependencies not available",
     )
     def test_fallback_on_error(self, semantic_config, sample_text):
@@ -329,9 +315,7 @@ class TestFileKnowledgeSourceIntegration:
 
         try:
             # Create file source with enhanced chunking
-            source = FileKnowledgeSource(
-                paths=[temp_file], chunking_config=basic_config
-            )
+            source = FileKnowledgeSource(paths=[temp_file], chunking_config=basic_config)
 
             # Load documents
             documents = []
@@ -392,9 +376,7 @@ class TestOverlapStrategies:
 
     def test_fixed_overlap(self, sample_text):
         """Test fixed overlap."""
-        config = ChunkingConfig(
-            overlap_strategy=OverlapStrategy.FIXED, chunk_overlap=150
-        )
+        config = ChunkingConfig(overlap_strategy=OverlapStrategy.FIXED, chunk_overlap=150)
         chunker = RecursiveChunker(config)
         overlap = chunker._calculate_overlap(500)
         assert overlap == 150
@@ -415,10 +397,7 @@ class TestEdgeCases:
         chunks = chunker.chunk_text("Short text.")
 
         if basic_config.discard_short_chunks:
-            assert (
-                len(chunks) == 0
-                or len(chunks[0].content) >= basic_config.min_chunk_size
-            )
+            assert len(chunks) == 0 or len(chunks[0].content) >= basic_config.min_chunk_size
         else:
             assert len(chunks) >= 0
 

@@ -152,9 +152,7 @@ class BaseReranker(ABC):
 
 class BaseQueryRewriter(ABC):
     @abstractmethod
-    async def rewrite(
-        self, query: str, history: list[dict[str, Any]] | None = None
-    ) -> str:
+    async def rewrite(self, query: str, history: list[dict[str, Any]] | None = None) -> str:
         pass
 
 

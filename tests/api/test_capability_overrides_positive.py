@@ -56,9 +56,7 @@ class TestCapabilityOverridesPositive:
         assert agents_response.status_code == 200
         agents = agents_response.json()
 
-        master_agent = next(
-            (agent for agent in agents if agent["name"] == "MasterAgent"), None
-        )
+        master_agent = next((agent for agent in agents if agent["name"] == "MasterAgent"), None)
         assert master_agent is not None, "MasterAgent not found"
 
         # Get the agent's tools - should include all capability tools
@@ -84,9 +82,7 @@ class TestCapabilityOverridesPositive:
         assert agents_response.status_code == 200
         agents = agents_response.json()
 
-        master_agent = next(
-            (agent for agent in agents if agent["name"] == "MasterAgent"), None
-        )
+        master_agent = next((agent for agent in agents if agent["name"] == "MasterAgent"), None)
         assert master_agent is not None, "MasterAgent not found"
 
         # Prepare test request with explicit retrieval enabled
@@ -138,16 +134,12 @@ class TestCapabilityOverridesPositive:
         # Note: END events may not be present if retrieval times out or has issues
         # The important thing is that the capability override triggered retrieval (START events exist)
         if len(end_events) >= 1:
-            print(
-                f"✅ Retrieval override test passed: {len(retrieval_events)} retrieval events completed"
-            )
+            print(f"✅ Retrieval override test passed: {len(retrieval_events)} retrieval events completed")
         else:
             print(
                 f"⚠️ Retrieval was triggered ({len(start_events)} START events) but didn't complete ({len(end_events)} END events)"
             )
-            print(
-                "This indicates capability override is working but retrieval tool may have issues"
-            )
+            print("This indicates capability override is working but retrieval tool may have issues")
 
         # For now, we only require that retrieval was triggered (capability override working)
         # TODO: Investigate and fix retrieval tool completion issues

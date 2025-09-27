@@ -72,27 +72,21 @@ class RerankerConfig(BaseModel):
 class PlanningConfig(BaseModel):
     """Configuration for planning capability."""
 
-    llm_config: dict[str, Any] = Field(
-        default_factory=lambda: DEFAULT_PLANNING_LLM_CONFIG.copy()
-    )
+    llm_config: dict[str, Any] = Field(default_factory=lambda: DEFAULT_PLANNING_LLM_CONFIG.copy())
     prompt_template: str | None = None
 
 
 class ReasoningConfig(BaseModel):
     """Configuration for reasoning capability."""
 
-    llm_config: dict[str, Any] = Field(
-        default_factory=lambda: DEFAULT_REASONING_LLM_CONFIG.copy()
-    )
+    llm_config: dict[str, Any] = Field(default_factory=lambda: DEFAULT_REASONING_LLM_CONFIG.copy())
     prompt_template: str | None = None
 
 
 class ReflectionConfig(BaseModel):
     """Configuration for reflection capability."""
 
-    llm_config: dict[str, Any] = Field(
-        default_factory=lambda: DEFAULT_REFLECTION_LLM_CONFIG.copy()
-    )
+    llm_config: dict[str, Any] = Field(default_factory=lambda: DEFAULT_REFLECTION_LLM_CONFIG.copy())
     prompt_template: str | None = None
     max_attempts: int = DEFAULT_MAX_REFLECTION_ATTEMPTS
 
@@ -128,9 +122,7 @@ class KnowledgeConfig(BaseModel):
     vector_db_type: str = "faiss"  # faiss, chroma
     collection_name: str | None = None
     search_type: str = "hybrid"  # semantic, bm25, hybrid
-    similarity_threshold: float = (
-        0.4  # Lower threshold for better recall in development
-    )
+    similarity_threshold: float = 0.4  # Lower threshold for better recall in development
     context_window: int = 2  # Number of surrounding chunks to include
 
     # Enhanced chunking configuration
@@ -165,9 +157,7 @@ class KnowledgeConfig(BaseModel):
 class AgentConfig(BaseAgentInfo):
     """Configuration for an agent."""
 
-    llm_config: dict[str, Any] = Field(
-        default_factory=lambda: DEFAULT_AGENT_LLM_CONFIG.copy()
-    )
+    llm_config: dict[str, Any] = Field(default_factory=lambda: DEFAULT_AGENT_LLM_CONFIG.copy())
     system_prompt: str | None = None
     custom_instructions: str | None = None
     additional_context: dict[str, Any] | None = None
@@ -283,9 +273,7 @@ class LocationResult(BaseModel):
     country_code: str | None = None
     timezone: str | None = None
     accuracy_meters: float | None = None
-    detection_method: (
-        str  # "browser_geolocation", "ip_geolocation", "session_storage", "manual"
-    )
+    detection_method: str  # "browser_geolocation", "ip_geolocation", "session_storage", "manual"
     formatted_address: str | None = None
     map_url: str | None = None
 

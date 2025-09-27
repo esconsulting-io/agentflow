@@ -74,17 +74,11 @@ def temporary_capability_overrides(target_config, capability_overrides: dict[str
 
 def extract_text_parts_from_vision_content(vision_content: list[dict[str, Any]]) -> str:
     """Extract text parts from vision content and join them."""
-    text_parts = [
-        part["text"]
-        for part in vision_content
-        if isinstance(part, dict) and part.get("type") == "text"
-    ]
+    text_parts = [part["text"] for part in vision_content if isinstance(part, dict) and part.get("type") == "text"]
     return "\n".join(text_parts)
 
 
-def transform_kb_mentions_in_message(
-    message: str, kb_metadata: list[dict[str, Any]]
-) -> str:
+def transform_kb_mentions_in_message(message: str, kb_metadata: list[dict[str, Any]]) -> str:
     """
     Transform @ mentions in the message to provide better context to the agent.
 
@@ -133,9 +127,7 @@ def transform_kb_mentions_in_message(
                 new_reference = f"<{mentioned_name} knowledge base: {short_uuid}>"
 
                 enhanced_message = enhanced_message.replace(old_mention, new_reference)
-                logger.info(
-                    f"Transformed @ mention: '{old_mention}' -> '{new_reference}'"
-                )
+                logger.info(f"Transformed @ mention: '{old_mention}' -> '{new_reference}'")
 
     return enhanced_message
 
@@ -146,9 +138,7 @@ def transform_kb_mentions_in_message(
 
 
 @router.post("/{agent_id}/chat")
-async def chat_with_agent(
-    request: BaseAgentRequest, agent_id: str = Path(..., description="The agent ID")
-):
+async def chat_with_agent(request: BaseAgentRequest, agent_id: str = Path(..., description="The agent ID")):
     """Execute an agent with the given message. Stream/verbose behavior controlled by request parameters."""
     try:
         handler_start = time.perf_counter()
@@ -183,16 +173,12 @@ async def chat_with_agent(
                     logger.warning(f"Attachment {file_id} not found, skipping")
 
             if not file_contents:
-                raise HTTPException(
-                    status_code=400, detail="No valid attachments found"
-                )
+                raise HTTPException(status_code=400, detail="No valid attachments found")
 
         # Auto-select vision model if images are present and no model override specified
         if has_images and not request.model_override:
             default_vision_model = get_default_vision_model()
-            logger.info(
-                f"Images detected, automatically using vision model: {default_vision_model}"
-            )
+            logger.info(f"Images detected, automatically using vision model: {default_vision_model}")
             # Update the request to use vision model
             request.model_override = default_vision_model
         elif has_images and request.model_override:
@@ -229,13 +215,13 @@ async def chat_with_agent(
                 vision_message_parts = enhanced_content
 
                 # Extract text parts only for token counting and display
-                enhanced_message = extract_text_parts_from_vision_content(
-                    enhanced_content
-                )
+                enhanced_message = extract_text_parts_from_vision_content(enhanced_content)
 
                 # Add a note about image attachments for display
                 if has_images:
-                    enhanced_message += "\n\n[Note: This message includes image attachments that will be processed by the vision model]"
+                    enhanced_message += (
+                        "\n\n[Note: This message includes image attachments that will be processed by the vision model]"
+                    )
 
             logger.info(f"Enhanced message with {len(file_contents)} attachments")
 
@@ -265,9 +251,7 @@ async def chat_with_agent(
                                 "name": kb.name,
                                 "description": kb.description,
                                 "chunk_count": kb_stats.get("total_chunks", 0),
-                                "file_count": (
-                                    len(kb.source_paths) if kb.source_paths else 0
-                                ),
+                                "file_count": (len(kb.source_paths) if kb.source_paths else 0),
                                 "tags": kb.tags if kb.tags else [],
                                 "group": kb.group,
                             }
@@ -277,9 +261,7 @@ async def chat_with_agent(
                     except Exception as e:
                         logger.warning(f"Error getting metadata for KB {kb_id}: {e}")
 
-                logger.info(
-                    f"Retrieved metadata for {len(kb_metadata_info)} knowledge bases"
-                )
+                logger.info(f"Retrieved metadata for {len(kb_metadata_info)} knowledge bases")
 
                 # Perform knowledge base search using centralized defaults (supports sync/async)
                 _result = search_knowledge_bases(
@@ -296,9 +278,7 @@ async def chat_with_agent(
                     kb_filter=request.knowledge_base_ids,  # Search only specified KBs
                     agent_name=agent.name if hasattr(agent, "name") else None,
                 )
-                search_result = (
-                    await _result if hasattr(_result, "__await__") else _result
-                )
+                search_result = await _result if hasattr(_result, "__await__") else _result
 
                 # Store results for later formatting
                 if search_result.get("results") and search_result["total_results"] > 0:
@@ -308,9 +288,7 @@ async def chat_with_agent(
                         f"from {len(request.knowledge_base_ids)} knowledge bases"
                     )
                 else:
-                    logger.info(
-                        "No relevant results found in specified knowledge bases"
-                    )
+                    logger.info("No relevant results found in specified knowledge bases")
 
             except Exception as e:
                 logger.error(f"Error searching knowledge bases: {e}")
@@ -321,9 +299,7 @@ async def chat_with_agent(
         transformed_user_message = enhanced_message
         if request.knowledge_base_ids and kb_metadata_info:
             logger.info(f"Original message with mentions: {enhanced_message}")
-            transformed_user_message = transform_kb_mentions_in_message(
-                transformed_user_message, kb_metadata_info
-            )
+            transformed_user_message = transform_kb_mentions_in_message(transformed_user_message, kb_metadata_info)
             logger.info(f"Transformed message: {transformed_user_message}")
 
         # REMOVED: tracked data points processing for simplified unified mention system
@@ -373,11 +349,7 @@ async def chat_with_agent(
                         kb_desc += f" Tags: {', '.join(kb_info['tags'])}"
                     kb_descriptions.append(kb_desc)
 
-                kb_info_section = (
-                    "\n\n**Knowledge Base Sources:**\n"
-                    + "\n".join(kb_descriptions)
-                    + "\n"
-                )
+                kb_info_section = "\n\n**Knowledge Base Sources:**\n" + "\n".join(kb_descriptions) + "\n"
 
             # Use enhanced combined context prompt with KB metadata
             enhanced_message = f"""<combined_context>
@@ -438,11 +410,7 @@ Guidance: When referencing the above knowledge base material, include inline cit
                         kb_desc += f" Tags: {', '.join(kb_info['tags'])}"
                     kb_descriptions.append(kb_desc)
 
-                kb_info_section = (
-                    "\n\n**Knowledge Base Sources:**\n"
-                    + "\n".join(kb_descriptions)
-                    + "\n"
-                )
+                kb_info_section = "\n\n**Knowledge Base Sources:**\n" + "\n".join(kb_descriptions) + "\n"
 
             # Use enhanced retrieval context prompt with metadata
             kb_context = f"""<knowledge_base_context source="automatic_retrieval" type="background_knowledge">
@@ -466,9 +434,7 @@ Guidance: When referencing the above knowledge base material, include inline cit
             if request.attachment_ids and file_contents:
                 context_details.append(f"{len(file_contents)} file attachments")
             if kb_results:
-                context_details.append(
-                    f"{kb_results['total_results']} knowledge base results"
-                )
+                context_details.append(f"{kb_results['total_results']} knowledge base results")
 
             raise HTTPException(
                 status_code=400,
@@ -485,9 +451,7 @@ Guidance: When referencing the above knowledge base material, include inline cit
         # REMOVED: tracked data points from context summary
 
         if context_summary:
-            logger.info(
-                f"Final enhanced message with {', '.join(context_summary)} ({total_tokens:,} tokens total)"
-            )
+            logger.info(f"Final enhanced message with {', '.join(context_summary)} ({total_tokens:,} tokens total)")
 
         # Build execution kwargs WITHOUT capability overrides (they need special handling)
         kwargs = build_execution_kwargs(
@@ -534,39 +498,19 @@ Guidance: When referencing the above knowledge base material, include inline cit
             or hasattr(request, "frequency_penalty_override")
             or hasattr(request, "presence_penalty_override")
         ):
-            if (
-                hasattr(request, "max_tokens_override")
-                and request.max_tokens_override is not None
-            ):
+            if hasattr(request, "max_tokens_override") and request.max_tokens_override is not None:
                 kwargs["max_tokens_override"] = request.max_tokens_override
-            if (
-                hasattr(request, "top_p_override")
-                and request.top_p_override is not None
-            ):
+            if hasattr(request, "top_p_override") and request.top_p_override is not None:
                 kwargs["top_p_override"] = request.top_p_override
-            if (
-                hasattr(request, "frequency_penalty_override")
-                and request.frequency_penalty_override is not None
-            ):
-                kwargs["frequency_penalty_override"] = (
-                    request.frequency_penalty_override
-                )
-            if (
-                hasattr(request, "presence_penalty_override")
-                and request.presence_penalty_override is not None
-            ):
+            if hasattr(request, "frequency_penalty_override") and request.frequency_penalty_override is not None:
+                kwargs["frequency_penalty_override"] = request.frequency_penalty_override
+            if hasattr(request, "presence_penalty_override") and request.presence_penalty_override is not None:
                 kwargs["presence_penalty_override"] = request.presence_penalty_override
 
         # Add reasoning parameters if provided
-        if (
-            hasattr(request, "reasoning_effort")
-            and request.reasoning_effort is not None
-        ):
+        if hasattr(request, "reasoning_effort") and request.reasoning_effort is not None:
             kwargs["reasoning_effort"] = request.reasoning_effort
-        if (
-            hasattr(request, "include_reasoning")
-            and request.include_reasoning is not None
-        ):
+        if hasattr(request, "include_reasoning") and request.include_reasoning is not None:
             kwargs["include_reasoning"] = request.include_reasoning
 
         with temporary_capability_overrides(agent.config, capability_overrides):
@@ -583,8 +527,7 @@ Guidance: When referencing the above knowledge base material, include inline cit
 
                 # Pass the text portion as input (agent won't duplicate since user message already exists)
                 text_input = (
-                    extract_text_parts_from_vision_content(vision_message_parts)
-                    or "Analyze the provided image"
+                    extract_text_parts_from_vision_content(vision_message_parts) or "Analyze the provided image"
                 )
 
                 event_generator = agent.run(
@@ -671,9 +614,7 @@ Guidance: When referencing the above knowledge base material, include inline cit
                 except Exception:
                     pass
                 _collected = collect_events_to_json(event_generator)
-                events = (
-                    await _collected if hasattr(_collected, "__await__") else _collected
-                )
+                events = await _collected if hasattr(_collected, "__await__") else _collected
                 try:
                     total_ms = (time.perf_counter() - ns_start) * 1000.0
                     logger.info(
@@ -727,9 +668,7 @@ async def run_tool_directly(
             return create_sse_response(event_generator)
         else:
             _collected = collect_events_to_json(event_generator)
-            events = (
-                await _collected if hasattr(_collected, "__await__") else _collected
-            )
+            events = await _collected if hasattr(_collected, "__await__") else _collected
             return {"events": events}
 
     except HTTPException:
@@ -768,9 +707,7 @@ async def run_sub_agent_directly(
         sub_agent = agent.get_sub_agent_by_identifier(subagent_id)
 
         if not sub_agent:
-            raise HTTPException(
-                status_code=404, detail=f"Sub-agent '{subagent_id}' not found"
-            )
+            raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
 
         # Extract client IDs
         conversation_id, message_id = extract_client_ids(request)
@@ -815,9 +752,7 @@ async def run_sub_agent_directly(
             return create_sse_response(event_generator)
         else:
             _collected = collect_events_to_json(event_generator)
-            events = (
-                await _collected if hasattr(_collected, "__await__") else _collected
-            )
+            events = await _collected if hasattr(_collected, "__await__") else _collected
             return {"events": events}
     except HTTPException:
         raise
@@ -843,9 +778,7 @@ async def call_sub_agent_directly(
 
 
 @router.get("/conversations/{conversation_id}/title")
-async def get_conversation_title(
-    conversation_id: str = Path(..., description="The conversation ID")
-):
+async def get_conversation_title(conversation_id: str = Path(..., description="The conversation ID")):
     """Get the title for a specific conversation."""
     try:
         title = title_service.get_title(conversation_id)

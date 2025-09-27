@@ -18,9 +18,7 @@ pytestmark = [pytest.mark.mock_only, pytest.mark.slow, pytest.mark.streaming]
 logger = get_logger()
 
 
-async def mock_retrieval_tool_success(
-    query: str, **kwargs
-) -> AsyncGenerator[dict, None]:
+async def mock_retrieval_tool_success(query: str, **kwargs) -> AsyncGenerator[dict, None]:
     """Mock retrieval tool that succeeds and yields proper result."""
     from framework.models.agent_models import RetrievalResult
 
@@ -44,9 +42,7 @@ async def mock_retrieval_tool_success(
     yield result
 
 
-async def mock_retrieval_tool_failure(
-    query: str, **kwargs
-) -> AsyncGenerator[dict, None]:
+async def mock_retrieval_tool_failure(query: str, **kwargs) -> AsyncGenerator[dict, None]:
     """Mock retrieval tool that fails but still yields error result."""
 
     # Simulate processing then failure
@@ -56,9 +52,7 @@ async def mock_retrieval_tool_failure(
     raise RuntimeError(f"Mock search failure for query: {query}")
 
 
-async def mock_retrieval_tool_timeout(
-    query: str, **kwargs
-) -> AsyncGenerator[dict, None]:
+async def mock_retrieval_tool_timeout(query: str, **kwargs) -> AsyncGenerator[dict, None]:
     """Mock retrieval tool that hangs/times out."""
     # Simulate hanging indefinitely (but our timeout should catch this)
     await asyncio.sleep(120)  # Much longer than our timeout
@@ -84,9 +78,7 @@ class TestSSEStreamingCompleteness:
 
             # Yield results from mock tool
             async for result in mock_retrieval_tool_success("test query"):
-                yield Event(
-                    type=EventType.DELTA, call_id="test_call_123", content=result
-                )
+                yield Event(type=EventType.DELTA, call_id="test_call_123", content=result)
 
             yield Event(
                 type=EventType.END,
@@ -104,32 +96,21 @@ class TestSSEStreamingCompleteness:
             # SSE should be properly formatted data events
             assert isinstance(chunk, str), "SSE chunks should be strings"
             if chunk.strip():  # Skip empty chunks
-                assert chunk.startswith("data: ") or chunk.startswith(
-                    ": "
-                ), f"Invalid SSE format: {chunk[:50]}"
+                assert chunk.startswith("data: ") or chunk.startswith(": "), f"Invalid SSE format: {chunk[:50]}"
 
         # Verify we got data
         assert len(sse_data_chunks) > 0, "Should receive SSE data"
 
         # Verify proper termination (no hanging)
         last_chunk = sse_data_chunks[-1] if sse_data_chunks else ""
-        logger.info(
-            f"SSE stream completed with {len(sse_data_chunks)} chunks, last chunk: {last_chunk[:100]}..."
-        )
+        logger.info(f"SSE stream completed with {len(sse_data_chunks)} chunks, last chunk: {last_chunk[:100]}...")
 
         # Verify stream completed properly with meaningful data
-        assert (
-            len(sse_data_chunks) >= 3
-        ), f"Should have at least START, DELTA, END events, got {len(sse_data_chunks)}"
+        assert len(sse_data_chunks) >= 3, f"Should have at least START, DELTA, END events, got {len(sse_data_chunks)}"
 
         # Verify we have proper SSE event structure
-        start_found = any(
-            "START" in chunk or "start" in chunk for chunk in sse_data_chunks
-        )
-        end_found = any(
-            "END" in chunk or "end" in chunk or "completed" in chunk
-            for chunk in sse_data_chunks
-        )
+        start_found = any("START" in chunk or "start" in chunk for chunk in sse_data_chunks)
+        end_found = any("END" in chunk or "end" in chunk or "completed" in chunk for chunk in sse_data_chunks)
 
         assert start_found, "Should contain START event"
         assert end_found, "Should contain END/completion event"
@@ -152,9 +133,7 @@ class TestSSEStreamingCompleteness:
             try:
                 # This will raise an exception
                 async for result in mock_retrieval_tool_failure("failing query"):
-                    yield Event(
-                        type=EventType.DELTA, call_id="test_call_456", content=result
-                    )
+                    yield Event(type=EventType.DELTA, call_id="test_call_456", content=result)
             except Exception as e:
                 # Yield error event instead of hanging
                 yield Event(

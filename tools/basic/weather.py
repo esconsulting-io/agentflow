@@ -48,9 +48,7 @@ async def get_current_weather(location: str, units: str = "imperial") -> dict:
 
     api_key = os.getenv("OPENWEATHER_API_KEY")
     if not api_key:
-        return {
-            "error": "OpenWeatherMap API key not found. Please set OPENWEATHER_API_KEY environment variable."
-        }
+        return {"error": "OpenWeatherMap API key not found. Please set OPENWEATHER_API_KEY environment variable."}
 
     # Current weather endpoint
     weather_url = "https://api.openweathermap.org/data/2.5/weather"
@@ -58,27 +56,21 @@ async def get_current_weather(location: str, units: str = "imperial") -> dict:
     params = {"q": location, "appid": api_key, "units": units}
 
     # Configure headers and timeout to prevent connection issues
-    headers = {
-        "User-Agent": "AgentFlow-Weather-Tool/1.0 (https://github.com/agentflow/agentflow)"
-    }
+    headers = {"User-Agent": "AgentFlow-Weather-Tool/1.0 (https://github.com/agentflow/agentflow)"}
 
     # Create SSL context and connector for better reliability
     ssl_context = ssl.create_default_context()
     connector = aiohttp.TCPConnector(ssl=ssl_context, limit=10, limit_per_host=2)
     timeout = aiohttp.ClientTimeout(total=30, connect=10)
 
-    async with aiohttp.ClientSession(
-        headers=headers, timeout=timeout, connector=connector
-    ) as session:
+    async with aiohttp.ClientSession(headers=headers, timeout=timeout, connector=connector) as session:
         async with session.get(weather_url, params=params) as response:
             if response.status == 404:
                 return {
                     "error": f"Location '{location}' not found. Try using full state names for US cities (e.g., 'Boston, Massachusetts' instead of 'Boston, MA')"
                 }
             elif response.status == 401:
-                return {
-                    "error": "Invalid API key. Please check your OPENWEATHER_API_KEY environment variable."
-                }
+                return {"error": "Invalid API key. Please check your OPENWEATHER_API_KEY environment variable."}
             elif response.status != 200:
                 error_text = await response.text()
                 return {"error": f"Weather API error: {response.status} - {error_text}"}
@@ -94,11 +86,7 @@ async def get_current_weather(location: str, units: str = "imperial") -> dict:
                     "feels_like": data["main"]["feels_like"],
                     "min": data["main"]["temp_min"],
                     "max": data["main"]["temp_max"],
-                    "units": (
-                        "°C"
-                        if units == "metric"
-                        else "°F" if units == "imperial" else "K"
-                    ),
+                    "units": ("°C" if units == "metric" else "°F" if units == "imperial" else "K"),
                 },
                 "conditions": {
                     "main": data["weather"][0]["main"],
@@ -141,9 +129,7 @@ async def get_weather_forecast(location: str, units: str = "metric") -> dict:
 
     api_key = os.getenv("OPENWEATHER_API_KEY")
     if not api_key:
-        return {
-            "error": "OpenWeatherMap API key not found. Please set OPENWEATHER_API_KEY environment variable."
-        }
+        return {"error": "OpenWeatherMap API key not found. Please set OPENWEATHER_API_KEY environment variable."}
 
     # 5-day forecast endpoint
     forecast_url = "https://api.openweathermap.org/data/2.5/forecast"
@@ -151,27 +137,21 @@ async def get_weather_forecast(location: str, units: str = "metric") -> dict:
     params = {"q": location, "appid": api_key, "units": units}
 
     # Configure headers and timeout to prevent connection issues
-    headers = {
-        "User-Agent": "AgentFlow-Weather-Tool/1.0 (https://github.com/agentflow/agentflow)"
-    }
+    headers = {"User-Agent": "AgentFlow-Weather-Tool/1.0 (https://github.com/agentflow/agentflow)"}
 
     # Create SSL context and connector for better reliability
     ssl_context = ssl.create_default_context()
     connector = aiohttp.TCPConnector(ssl=ssl_context, limit=10, limit_per_host=2)
     timeout = aiohttp.ClientTimeout(total=30, connect=10)
 
-    async with aiohttp.ClientSession(
-        headers=headers, timeout=timeout, connector=connector
-    ) as session:
+    async with aiohttp.ClientSession(headers=headers, timeout=timeout, connector=connector) as session:
         async with session.get(forecast_url, params=params) as response:
             if response.status == 404:
                 return {
                     "error": f"Location '{location}' not found. Try using full state names for US cities (e.g., 'Boston, Massachusetts' instead of 'Boston, MA')"
                 }
             elif response.status == 401:
-                return {
-                    "error": "Invalid API key. Please check your OPENWEATHER_API_KEY environment variable."
-                }
+                return {"error": "Invalid API key. Please check your OPENWEATHER_API_KEY environment variable."}
             elif response.status != 200:
                 error_text = await response.text()
                 return {"error": f"Weather API error: {response.status} - {error_text}"}
@@ -182,9 +162,7 @@ async def get_weather_forecast(location: str, units: str = "metric") -> dict:
             forecasts = []
             daily_summaries = {}
 
-            units_symbol = (
-                "°C" if units == "metric" else "°F" if units == "imperial" else "K"
-            )
+            units_symbol = "°C" if units == "metric" else "°F" if units == "imperial" else "K"
 
             for item in data["list"]:
                 dt = datetime.fromtimestamp(item["dt"])
@@ -230,17 +208,13 @@ async def get_weather_forecast(location: str, units: str = "metric") -> dict:
                 daily["temp_max"] = max(daily["temp_max"], item["main"]["temp_max"])
                 daily["conditions"].append(item["weather"][0]["main"])
                 daily["avg_humidity"] += item["main"]["humidity"]
-                daily["max_precipitation"] = max(
-                    daily["max_precipitation"], item.get("pop", 0) * 100
-                )
+                daily["max_precipitation"] = max(daily["max_precipitation"], item.get("pop", 0) * 100)
                 daily["count"] += 1
 
             # Finalize daily summaries
             for daily in daily_summaries.values():
                 daily["avg_humidity"] = round(daily["avg_humidity"] / daily["count"])
-                daily["most_common_condition"] = max(
-                    set(daily["conditions"]), key=daily["conditions"].count
-                )
+                daily["most_common_condition"] = max(set(daily["conditions"]), key=daily["conditions"].count)
                 del daily["conditions"], daily["count"]
 
             return {
@@ -248,7 +222,5 @@ async def get_weather_forecast(location: str, units: str = "metric") -> dict:
                 "forecast_period": "5 days, 3-hour intervals",
                 "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                 "daily_summaries": list(daily_summaries.values()),
-                "detailed_forecast": forecasts[
-                    :20
-                ],  # Limit to first 20 entries (2.5 days) for readability
+                "detailed_forecast": forecasts[:20],  # Limit to first 20 entries (2.5 days) for readability
             }

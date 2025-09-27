@@ -95,9 +95,7 @@ def parse_tool_calls(tool_calls: list[dict] | None) -> dict[str, dict[str, str]]
 def convert_mcp_tools_to_openai_format(mcp_tools: list[dict]) -> list[dict]:
     """Convert MCP tools to OpenAI format, skipping malformed entries."""
     # This function is DEPRECATED as MCP is removed.
-    logger.warning(
-        "convert_mcp_tools_to_openai_format is deprecated and should not be called."
-    )
+    logger.warning("convert_mcp_tools_to_openai_format is deprecated and should not be called.")
     return []
 
 
@@ -129,9 +127,7 @@ def extract_tool_result(result: Any) -> str:
     if hasattr(result, "model_dump"):
         try:
             # Try using Pydantic's model_dump if available
-            return json.dumps(
-                result.model_dump(), indent=2, default=str, ensure_ascii=False
-            )
+            return json.dumps(result.model_dump(), indent=2, default=str, ensure_ascii=False)
         except Exception as e:
             logger.warning(f"Failed to serialize Pydantic model: {e}")
 
@@ -144,9 +140,7 @@ def extract_tool_result(result: Any) -> str:
 # Keeping them for now in case they are useful elsewhere.
 
 
-def create_pydantic_model_from_schema(
-    tool_name: str, schema: dict[str, Any]
-) -> type[BaseModel]:
+def create_pydantic_model_from_schema(tool_name: str, schema: dict[str, Any]) -> type[BaseModel]:
     """Create a Pydantic model from a JSON schema, using a cache."""
     cache_key = f"{tool_name}_{json.dumps(schema, sort_keys=True)}"
     if cache_key in tool_models_cache:
@@ -191,15 +185,11 @@ def create_pydantic_model_from_schema(
                 # If we have property info, we could create a nested model
                 # For simplicity, we'll use Dict[str, Any] but log the properties
                 prop_names = list(properties.keys())
-                logger.debug(
-                    f"Object property '{prop_name}' has sub-properties: {prop_names}"
-                )
+                logger.debug(f"Object property '{prop_name}' has sub-properties: {prop_names}")
             field_type = dict[str, Any]
 
         # Determine default value
-        default_value = prop_schema.get(
-            "default", ... if prop_name in required else None
-        )
+        default_value = prop_schema.get("default", ... if prop_name in required else None)
 
         fields[prop_name] = (
             field_type,
@@ -222,17 +212,11 @@ def create_pydantic_model_from_schema(
         tool_models_cache[cache_key] = model
         return model
     except Exception as e:
-        logger.error(
-            f"Failed to create Pydantic model '{model_name}' for tool '{tool_name}': {e}"
-        )
-        raise TypeError(
-            f"Could not create validation model for tool '{tool_name}'."
-        ) from e
+        logger.error(f"Failed to create Pydantic model '{model_name}' for tool '{tool_name}': {e}")
+        raise TypeError(f"Could not create validation model for tool '{tool_name}'.") from e
 
 
-def validate_tool_arguments(
-    tool_name: str, tool_args: dict[str, Any], schema: dict[str, Any]
-) -> dict[str, Any]:
+def validate_tool_arguments(tool_name: str, tool_args: dict[str, Any], schema: dict[str, Any]) -> dict[str, Any]:
     """Validate tool arguments against the schema using a dynamically created Pydantic model."""
     try:
         model_class = create_pydantic_model_from_schema(tool_name, schema)
@@ -240,17 +224,10 @@ def validate_tool_arguments(
         # Return validated data, excluding unset values if defaults were applied
         return model_instance.model_dump(exclude_unset=True)
     except ValidationError as e:
-        error_messages = [
-            f"{err.get('loc', ['unknown'])[0]}: {err.get('msg', 'Unknown error')}"
-            for err in e.errors()
-        ]
+        error_messages = [f"{err.get('loc', ['unknown'])[0]}: {err.get('msg', 'Unknown error')}" for err in e.errors()]
         error_text = ", ".join(error_messages)
-        logger.error(
-            f"Validation error for tool {tool_name} args {tool_args}: {error_text}"
-        )
+        logger.error(f"Validation error for tool {tool_name} args {tool_args}: {error_text}")
         raise ValueError(f"Invalid arguments for tool {tool_name}: {error_text}") from e
     except Exception as e:
         logger.error(f"Unexpected validation error for tool {tool_name}: {e}")
-        raise ValueError(
-            f"Unexpected validation error for tool {tool_name}: {e}"
-        ) from e
+        raise ValueError(f"Unexpected validation error for tool {tool_name}: {e}") from e

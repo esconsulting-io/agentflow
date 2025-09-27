@@ -51,17 +51,11 @@ class ProcessingResult(BaseModel):
     """
 
     success: bool = Field(description="Whether processing succeeded")
-    documents: list[Document] = Field(
-        default_factory=list, description="Processed documents"
-    )
+    documents: list[Document] = Field(default_factory=list, description="Processed documents")
 
     # Processing metrics
-    processing_time_ms: float = Field(
-        description="Total processing time in milliseconds"
-    )
-    stage_timings: dict[str, float] = Field(
-        default_factory=dict, description="Time per processing stage"
-    )
+    processing_time_ms: float = Field(description="Total processing time in milliseconds")
+    stage_timings: dict[str, float] = Field(default_factory=dict, description="Time per processing stage")
 
     # Error and warning information
     errors: list[str] = Field(default_factory=list, description="Processing errors")
@@ -72,12 +66,8 @@ class ProcessingResult(BaseModel):
     output_elements: int = Field(0, description="Number of output elements")
 
     # Quality metrics
-    confidence_scores: dict[str, float] = Field(
-        default_factory=dict, description="Confidence scores per stage"
-    )
-    quality_score: float | None = Field(
-        None, ge=0.0, le=1.0, description="Overall quality score"
-    )
+    confidence_scores: dict[str, float] = Field(default_factory=dict, description="Confidence scores per stage")
+    quality_score: float | None = Field(None, ge=0.0, le=1.0, description="Overall quality score")
 
 
 class BaseDocumentProcessor(ABC):
@@ -95,9 +85,7 @@ class BaseDocumentProcessor(ABC):
         self.logger = logging.getLogger(f"{__name__}.{name}")
 
     @abstractmethod
-    async def process(
-        self, source: str | bytes | Document, **kwargs
-    ) -> ProcessingResult:
+    async def process(self, source: str | bytes | Document, **kwargs) -> ProcessingResult:
         """
         Process a document from various source types.
 
@@ -114,9 +102,7 @@ class BaseDocumentProcessor(ABC):
         pass
 
     @abstractmethod
-    async def process_batch(
-        self, sources: list[str | bytes | Document], **kwargs
-    ) -> list[ProcessingResult]:
+    async def process_batch(self, sources: list[str | bytes | Document], **kwargs) -> list[ProcessingResult]:
         """
         Process multiple documents in batch for efficiency.
 
@@ -162,9 +148,7 @@ class BaseDocumentProcessor(ABC):
         """
         return [ProcessingStage.TEXT_EXTRACTION]
 
-    async def _measure_stage(
-        self, stage: ProcessingStage, func, *args, **kwargs
-    ) -> tuple:
+    async def _measure_stage(self, stage: ProcessingStage, func, *args, **kwargs) -> tuple:
         """
         Measure execution time of a processing stage.
 
@@ -178,35 +162,25 @@ class BaseDocumentProcessor(ABC):
         """
         start_time = time.perf_counter()
         try:
-            result = (
-                await func(*args, **kwargs)
-                if hasattr(func, "__await__")
-                else func(*args, **kwargs)
-            )
+            result = await func(*args, **kwargs) if hasattr(func, "__await__") else func(*args, **kwargs)
             end_time = time.perf_counter()
             execution_time = (end_time - start_time) * 1000
 
-            self.logger.debug(
-                f"Stage {stage.value} completed in {execution_time:.2f}ms"
-            )
+            self.logger.debug(f"Stage {stage.value} completed in {execution_time:.2f}ms")
             return result, execution_time
 
         except Exception as e:
             end_time = time.perf_counter()
             execution_time = (end_time - start_time) * 1000
 
-            self.logger.error(
-                f"Stage {stage.value} failed after {execution_time:.2f}ms: {e}"
-            )
+            self.logger.error(f"Stage {stage.value} failed after {execution_time:.2f}ms: {e}")
             raise ProcessingError(
                 message=f"Processing failed in stage {stage.value}: {str(e)}",
                 stage=stage,
                 recoverable=self.enable_fallback,
             )
 
-    def _create_error_result(
-        self, error: Exception, processing_time_ms: float = 0.0
-    ) -> ProcessingResult:
+    def _create_error_result(self, error: Exception, processing_time_ms: float = 0.0) -> ProcessingResult:
         """
         Create a ProcessingResult for error cases.
 
@@ -217,9 +191,7 @@ class BaseDocumentProcessor(ABC):
         Returns:
             ProcessingResult indicating failure
         """
-        return ProcessingResult(
-            success=False, processing_time_ms=processing_time_ms, errors=[str(error)]
-        )
+        return ProcessingResult(success=False, processing_time_ms=processing_time_ms, errors=[str(error)])
 
     def _should_retry(self, error: ProcessingError) -> bool:
         """
@@ -235,9 +207,7 @@ class BaseDocumentProcessor(ABC):
 
     def __str__(self) -> str:
         """String representation of the processor."""
-        return (
-            f"{self.__class__.__name__}(name='{self.name}', version='{self.version}')"
-        )
+        return f"{self.__class__.__name__}(name='{self.name}', version='{self.version}')"
 
     def __repr__(self) -> str:
         """Detailed representation for debugging."""
@@ -264,9 +234,7 @@ class CompositeProcessor(BaseDocumentProcessor):
         self.processors = processors
         self.stop_on_error = stop_on_error
 
-    async def process(
-        self, source: str | bytes | Document, **kwargs
-    ) -> ProcessingResult:
+    async def process(self, source: str | bytes | Document, **kwargs) -> ProcessingResult:
         """Process through the entire processor chain."""
         start_time = time.perf_counter()
 
@@ -314,18 +282,12 @@ class CompositeProcessor(BaseDocumentProcessor):
 
             return ProcessingResult(
                 success=len(current_documents) > 0,
-                documents=[
-                    doc for doc in current_documents if isinstance(doc, Document)
-                ],
+                documents=[doc for doc in current_documents if isinstance(doc, Document)],
                 processing_time_ms=total_time,
                 stage_timings=stage_timings,
                 errors=all_errors,
                 warnings=all_warnings,
-                output_elements=sum(
-                    len(doc.layout_elements)
-                    for doc in current_documents
-                    if isinstance(doc, Document)
-                ),
+                output_elements=sum(len(doc.layout_elements) for doc in current_documents if isinstance(doc, Document)),
             )
 
         except Exception as e:
@@ -333,9 +295,7 @@ class CompositeProcessor(BaseDocumentProcessor):
             total_time = (end_time - start_time) * 1000
             return self._create_error_result(e, total_time)
 
-    async def process_batch(
-        self, sources: list[str | bytes | Document], **kwargs
-    ) -> list[ProcessingResult]:
+    async def process_batch(self, sources: list[str | bytes | Document], **kwargs) -> list[ProcessingResult]:
         """Process batch through the processor chain."""
         results = []
         for source in sources:

@@ -8,7 +8,6 @@ while maintaining the exact same interface and features.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from types import SimpleNamespace
 from typing import Any
 
 import litellm
@@ -122,16 +121,12 @@ def normalize_llm_parameters(model_name: str, **params) -> dict[str, Any]:
         # If model requires temperature=1.0 and not bypassing override, enforce it
         if config.requires_temperature_1 and not bypass_override:
             if temp != 1.0:
-                logger.info(
-                    f"Model {model_name} requires temperature=1.0, overriding from {temp}"
-                )
+                logger.info(f"Model {model_name} requires temperature=1.0, overriding from {temp}")
                 normalized["temperature"] = 1.0
         else:
             # Clamp temperature to valid range (unless bypassing)
             if not bypass_override:
-                normalized["temperature"] = max(
-                    config.min_temperature, min(config.max_temperature, temp)
-                )
+                normalized["temperature"] = max(config.min_temperature, min(config.max_temperature, temp))
             # If bypassing, keep the original temperature
     else:
         # Set default temperature if not specified
@@ -222,17 +217,14 @@ class LiteLLMService:
             response_format=response_format,
         )
 
-    def _calculate_usage_metrics_from_response(
-        self, response, messages: list, model: str
-    ) -> dict[str, Any]:
+    def _calculate_usage_metrics_from_response(self, response, messages: list, model: str) -> dict[str, Any]:
         """Calculate usage metrics using LiteLLM's built-in functions."""
-        
+
         # Use LiteLLM's accurate token counting and cost calculation
-        if hasattr(response, 'usage') and response.usage:
+        if hasattr(response, "usage") and response.usage:
             input_tokens = response.usage.prompt_tokens or 0
             output_tokens = response.usage.completion_tokens or 0
-            total_tokens = (response.usage.total_tokens or 
-                          (input_tokens + output_tokens))
+            total_tokens = response.usage.total_tokens or (input_tokens + output_tokens)
         else:
             # Fallback to LiteLLM's token counter only if response lacks usage
             input_tokens = litellm.token_counter(model=model, messages=messages) if messages else 0
@@ -243,9 +235,9 @@ class LiteLLMService:
         cost = 0.0
         if self.enable_cost_tracking and response:
             # Ensure response has model field for cost calculation
-            if not hasattr(response, 'model') or not response.model:
+            if not hasattr(response, "model") or not response.model:
                 response.model = model
-            
+
             try:
                 cost = litellm.completion_cost(completion_response=response)
             except Exception as e:
@@ -274,16 +266,8 @@ class LiteLLMService:
             "total_requests": self.total_requests,
             "total_tokens": self.total_tokens,
             "total_cost": self.total_cost,
-            "avg_tokens_per_request": (
-                self.total_tokens / self.total_requests
-                if self.total_requests > 0
-                else 0
-            ),
-            "avg_cost_per_request": (
-                self.total_cost / self.total_requests
-                if self.total_requests > 0
-                else 0.0
-            ),
+            "avg_tokens_per_request": (self.total_tokens / self.total_requests if self.total_requests > 0 else 0),
+            "avg_cost_per_request": (self.total_cost / self.total_requests if self.total_requests > 0 else 0.0),
             "token_counting_enabled": self.enable_token_counting,
             "cost_tracking_enabled": self.enable_cost_tracking,
             "default_model": self.default_model,
@@ -296,10 +280,9 @@ class LiteLLMService:
         self.total_cost = 0.0
         logger.info("LiteLLM usage statistics reset")
 
-    async def _wrap_stream_with_metrics(
-        self, stream_generator, messages, model, context, litellm_params
-    ):
+    async def _wrap_stream_with_metrics(self, stream_generator, messages, model, context, litellm_params):
         import time
+
         first_token_time = None
         stream_start = time.time()
         """Wrap streaming response to calculate metrics and provide midstream fallback."""
@@ -309,13 +292,12 @@ class LiteLLMService:
         # Use LiteLLM's token counter for input tokens - much faster than our custom counting
         if self.enable_token_counting and messages:
             input_tokens = litellm.token_counter(model=model, messages=messages)
-            
+
             # Still need our logic for context window calculation
             from .model_registry import get_model_context_window
+
             context_window = get_model_context_window(model)
-            base_usage_percentage = (
-                (input_tokens / context_window * 100.0) if context_window else None
-            )
+            base_usage_percentage = (input_tokens / context_window * 100.0) if context_window else None
         else:
             input_tokens = 0
             context_window = None
@@ -325,11 +307,11 @@ class LiteLLMService:
         try:
             async for chunk in stream_generator:
                 # Track first token timing
-                if first_token_time is None and chunk and hasattr(chunk, 'choices') and chunk.choices:
+                if first_token_time is None and chunk and hasattr(chunk, "choices") and chunk.choices:
                     first_token_time = time.time()
                     ttft = first_token_time - stream_start
                     logger.info(f"⚡ First token received in {ttft:.3f}s (TTFT: {ttft:.3f}s)")
-                
+
                 # Always yield the raw chunk through
                 yield chunk
 
@@ -349,14 +331,22 @@ class LiteLLMService:
                         # Use LiteLLM's cost calculation for input tokens
                         try:
                             # Create a temporary response object for input cost calculation
-                            temp_response = type('obj', (object,), {
-                                'usage': type('usage', (object,), {
-                                    'prompt_tokens': input_tokens,
-                                    'completion_tokens': 0,
-                                    'total_tokens': input_tokens
-                                })(),
-                                'model': model
-                            })()
+                            temp_response = type(
+                                "obj",
+                                (object,),
+                                {
+                                    "usage": type(
+                                        "usage",
+                                        (object,),
+                                        {
+                                            "prompt_tokens": input_tokens,
+                                            "completion_tokens": 0,
+                                            "total_tokens": input_tokens,
+                                        },
+                                    )(),
+                                    "model": model,
+                                },
+                            )()
                             input_cost = litellm.completion_cost(completion_response=temp_response)
                         except Exception:
                             # Fallback to our cost calculator if LiteLLM fails
@@ -405,35 +395,35 @@ class LiteLLMService:
                             # Quick cost estimation for streaming chunks
                             # This avoids expensive per-chunk cost lookups
                             incremental_cost = token_count * 0.000002  # Rough estimate ~$2/1M output tokens
-                            context.add_llm_metrics(
-                                0, token_count, incremental_cost, model, None, None
-                            )
+                            context.add_llm_metrics(0, token_count, incremental_cost, model, None, None)
                         else:
-                            context.add_llm_metrics(
-                                0, token_count, 0.0, model, None, None
-                            )
+                            context.add_llm_metrics(0, token_count, 0.0, model, None, None)
         except Exception as stream_error:
             # Streaming failed - don't mask the issue with complex fallback chains
             logger.error(f"Streaming failed for model '{model}': {stream_error}")
-            
+
             # Re-raise the error to surface the real issue instead of masking it
             # This helps identify actual problems like network issues, API failures, etc.
             raise RuntimeError(f"Streaming failed for model '{model}': {stream_error}") from stream_error
-        
+
         # After streaming completes, finalize context window usage and add primary metrics
         # This ensures END events have complete metrics for frontend consumption
-        if (self.enable_token_counting and context_window is not None and 
-            context is not None and hasattr(context, "add_custom_metric")):
+        if (
+            self.enable_token_counting
+            and context_window is not None
+            and context is not None
+            and hasattr(context, "add_custom_metric")
+        ):
             try:
                 total_tokens_used = input_tokens + output_tokens
                 final_usage_percentage = (total_tokens_used / context_window) * 100.0
-                
+
                 # Update final context window metrics
                 context.add_llm_metrics(0, 0, 0.0, model, context_window, final_usage_percentage)
-                
+
                 # Add primary metrics for frontend consumption (same as OpenAI service)
                 context.add_custom_metric("primary_input_tokens", input_tokens)
-                context.add_custom_metric("primary_output_tokens", output_tokens)  
+                context.add_custom_metric("primary_output_tokens", output_tokens)
                 context.add_custom_metric("primary_total_tokens", total_tokens_used)
                 context.add_custom_metric("primary_model", model)
                 context.add_custom_metric("primary_context_window_size", context_window)
@@ -482,35 +472,33 @@ class LiteLLMService:
         )
 
         # Provider detection
-        is_xai = isinstance(target_model, str) and (
-            target_model.startswith("xai/") or ("grok" in target_model.lower())
-        )
+        is_xai = isinstance(target_model, str) and (target_model.startswith("xai/") or ("grok" in target_model.lower()))
 
         # Normalize messages for provider compatibility (ensure roles are strings, drop unsupported fields)
         normalized_messages: list[dict[str, Any]] = []
         for i, msg in enumerate(messages):
             if not isinstance(msg, dict):
                 raise ValueError(f"Message {i} must be a dictionary, got {type(msg)}: {msg}")
-            
+
             role = msg.get("role")
             if not role:
                 raise ValueError(f"Message {i} missing required 'role' field: {msg}")
-            
+
             # Convert Enum roles to plain strings
             if hasattr(role, "value"):
                 role = role.value  # type: ignore
-            
+
             if not isinstance(role, str):
                 raise ValueError(f"Message {i} role must be string, got {type(role)}: {role}")
-            
-            # Shallow copy & set normalized role  
+
+            # Shallow copy & set normalized role
             nm = dict(msg)
             nm["role"] = role
-            
+
             # Universally avoid 'name' on non-user roles for provider compatibility
             if role != "user" and "name" in nm:
                 nm.pop("name", None)
-                
+
             normalized_messages.append(nm)
 
         # Convert to LiteLLM parameters
@@ -554,7 +542,7 @@ class LiteLLMService:
 
         # Handle GPT-5 specific requirements
         if isinstance(target_model, str):
-            model_base = target_model.split("/")[-1] 
+            model_base = target_model.split("/")[-1]
             if model_base.startswith("gpt-5"):
                 # GPT-5 requires specific parameter handling
                 mt = litellm_params.pop("max_tokens", None)
@@ -568,31 +556,34 @@ class LiteLLMService:
         if reasoning_effort is not None:
             # Map reasoning effort for LiteLLM compatibility
             provider_prefix = target_model.split("/")[0] if "/" in target_model else "unknown"
-            
+
             if provider_prefix == "openai":
                 # OpenAI supports minimal, low, medium, high directly
                 litellm_params["reasoning_effort"] = reasoning_effort
             else:
                 # Other providers via LiteLLM only support: low, medium, high
                 effort_mapping = {
-                    "minimal": "low",     # Map minimal to low for non-OpenAI model providers
-                    "low": "low", 
+                    "minimal": "low",  # Map minimal to low for non-OpenAI model providers
+                    "low": "low",
                     "medium": "medium",
                     "high": "high",
                 }
                 mapped_effort = effort_mapping.get(reasoning_effort, "medium")
                 litellm_params["reasoning_effort"] = mapped_effort
-                
-                logger.debug(f"Mapped reasoning_effort '{reasoning_effort}' → '{mapped_effort}' for provider '{provider_prefix}'")
-            
+
+                logger.debug(
+                    f"Mapped reasoning_effort '{reasoning_effort}' → '{mapped_effort}' for provider '{provider_prefix}'"
+                )
+
         if include_reasoning is not None:
             litellm_params["include_reasoning"] = include_reasoning
-            
+
         # Configure LiteLLM to drop unsupported parameters instead of failing
         litellm_params["drop_params"] = True
 
         operation_type = "stream" if stream else "completion"
         import time
+
         request_start = time.time()
         logger.info(
             f"🚀 Starting {operation_type} request to LiteLLM model '{target_model}' at {request_start:.3f}s with temperature {litellm_params.get('temperature', 'default')}"
@@ -609,43 +600,40 @@ class LiteLLMService:
 
             request_end = time.time()
             request_duration = request_end - request_start
-            logger.info(f"✅ Successfully created {operation_type} with LiteLLM in {request_duration:.3f}s (TTFT: {request_duration:.3f}s)")
+            logger.info(
+                f"✅ Successfully created {operation_type} with LiteLLM in {request_duration:.3f}s (TTFT: {request_duration:.3f}s)"
+            )
 
             # Add metrics to context if available (same as OpenAI service)
             if stream:
                 # Always wrap streaming to support metrics and midstream fallback
-                return self._wrap_stream_with_metrics(
-                    result, messages, target_model, context, litellm_params
-                )
+                return self._wrap_stream_with_metrics(result, messages, target_model, context, litellm_params)
             else:
                 if context and hasattr(context, "add_llm_metrics"):
                     # Use LiteLLM's built-in metrics calculation
-                    metrics = self._calculate_usage_metrics_from_response(
-                        result, messages, target_model
-                    )
-                    
+                    metrics = self._calculate_usage_metrics_from_response(result, messages, target_model)
+
                     # Calculate context window usage (still need our logic for this)
                     context_window_size = None
                     context_usage_percentage = None
                     if self.enable_token_counting and metrics["input_tokens"] > 0:
                         from .model_registry import get_model_context_window
+
                         context_window = get_model_context_window(target_model)
                         if context_window is not None:
                             total_tokens_used = metrics["total_tokens"]
                             context_window_size = context_window
-                            context_usage_percentage = (
-                                total_tokens_used / context_window
-                            ) * 100.0
+                            context_usage_percentage = (total_tokens_used / context_window) * 100.0
 
                     context.add_llm_metrics(
                         metrics["input_tokens"],
-                        metrics["output_tokens"], 
+                        metrics["output_tokens"],
                         metrics["cost"],
                         target_model,
                         context_window_size,
                         context_usage_percentage,
                     )
-                    
+
                     # Add primary metrics for frontend consumption (same as OpenAI service)
                     try:
                         context.add_custom_metric("primary_input_tokens", metrics["input_tokens"])
@@ -662,10 +650,8 @@ class LiteLLMService:
             return result
 
         except Exception as e:
-            logger.error(
-                f"LiteLLM {operation_type} failed with model '{target_model}': {e}"
-            )
-            
+            logger.error(f"LiteLLM {operation_type} failed with model '{target_model}': {e}")
+
             # Don't mask the failure with fallback models - surface the real issue
             # If a model fails, we need to know why and fix it, not hide behind fallbacks
             raise RuntimeError(f"LLM request failed for model '{target_model}': {e}") from e

@@ -145,25 +145,17 @@ class TestSubAgentJSONStreaming:
         json_delta_events = [
             event
             for event in events
-            if (
-                event.type == EventType.DELTA
-                and isinstance(event.content, dict)
-                and "records" in event.content
-            )
+            if (event.type == EventType.DELTA and isinstance(event.content, dict) and "records" in event.content)
         ]
 
-        assert (
-            len(json_delta_events) > 0
-        ), "No JSON delta events found - fix not working!"
+        assert len(json_delta_events) > 0, "No JSON delta events found - fix not working!"
 
         # Validate the JSON structure is preserved
         json_event = json_delta_events[0]
         structured_data = json_event.content
 
         assert isinstance(structured_data, dict), "Content should be dict, not string"
-        assert (
-            structured_data == mock_salesforce_response
-        ), "JSON structure not preserved"
+        assert structured_data == mock_salesforce_response, "JSON structure not preserved"
         assert "records" in structured_data, "Missing records key"
         assert structured_data["totalSize"] == 1, "Missing totalSize"
         assert structured_data["done"] is True, "Missing done flag"
@@ -202,11 +194,7 @@ class TestSubAgentJSONStreaming:
         soql_events = [
             event
             for event in events
-            if (
-                event.type == EventType.DELTA
-                and isinstance(event.content, dict)
-                and "records" in event.content
-            )
+            if (event.type == EventType.DELTA and isinstance(event.content, dict) and "records" in event.content)
         ]
 
         assert len(soql_events) > 0, "No SOQL result events found"
@@ -224,9 +212,7 @@ class TestSubAgentJSONStreaming:
         logger.info("✅ SOQL structure validation passed")
 
     @pytest.mark.asyncio
-    async def test_mixed_content_streaming(
-        self, master_agent, mock_salesforce_sub_agent
-    ):
+    async def test_mixed_content_streaming(self, master_agent, mock_salesforce_sub_agent):
         """Test that both JSON and text content stream properly."""
         logger.info("Testing mixed content streaming")
 
@@ -251,16 +237,8 @@ class TestSubAgentJSONStreaming:
             events.append(event)
 
         # Categorize events
-        text_deltas = [
-            e
-            for e in events
-            if e.type == EventType.DELTA and isinstance(e.content, str)
-        ]
-        json_deltas = [
-            e
-            for e in events
-            if e.type == EventType.DELTA and isinstance(e.content, dict)
-        ]
+        text_deltas = [e for e in events if e.type == EventType.DELTA and isinstance(e.content, str)]
+        json_deltas = [e for e in events if e.type == EventType.DELTA and isinstance(e.content, dict)]
 
         assert len(text_deltas) > 0, "No text delta events found"
         assert len(json_deltas) > 0, "No JSON delta events found"
@@ -275,17 +253,13 @@ class TestSubAgentJSONStreaming:
         logger.info("✅ Mixed content streaming test passed")
 
     @pytest.mark.asyncio
-    async def test_backwards_compatibility(
-        self, master_agent, mock_salesforce_response
-    ):
+    async def test_backwards_compatibility(self, master_agent, mock_salesforce_response):
         """Test that text-only sub-agents still work correctly."""
         logger.info("Testing backwards compatibility")
 
         class TextOnlySubAgent(SubAgent):
             def __init__(self):
-                super().__init__(
-                    name="TextOnlyAgent", description="Text only sub-agent"
-                )
+                super().__init__(name="TextOnlyAgent", description="Text only sub-agent")
 
             async def _do(self, input: str, context: ExecutionContext, **kwargs):
                 yield Event.delta(
@@ -316,16 +290,8 @@ class TestSubAgentJSONStreaming:
             events.append(event)
 
         # Should only have text events
-        text_events = [
-            e
-            for e in events
-            if e.type == EventType.DELTA and isinstance(e.content, str)
-        ]
-        json_events = [
-            e
-            for e in events
-            if e.type == EventType.DELTA and isinstance(e.content, dict)
-        ]
+        text_events = [e for e in events if e.type == EventType.DELTA and isinstance(e.content, str)]
+        json_events = [e for e in events if e.type == EventType.DELTA and isinstance(e.content, dict)]
 
         assert len(text_events) > 0, "Text events should still work"
         assert len(json_events) == 0, "Should not have JSON events for text-only agent"
@@ -333,9 +299,7 @@ class TestSubAgentJSONStreaming:
         logger.info("✅ Backwards compatibility test passed")
 
     @pytest.mark.asyncio
-    async def test_tool_call_integration(
-        self, master_agent, mock_salesforce_sub_agent, mock_salesforce_response
-    ):
+    async def test_tool_call_integration(self, master_agent, mock_salesforce_sub_agent, mock_salesforce_response):
         """Test sub-agent called as tool preserves JSON structure."""
         logger.info("Testing sub-agent tool call integration")
 
@@ -343,9 +307,7 @@ class TestSubAgentJSONStreaming:
         master_agent.register_sub_agent(mock_salesforce_sub_agent)
 
         # Verify sub-agent is available as tool
-        assert (
-            "MockSalesforceAgent" in master_agent._sub_agents
-        ), "Sub-agent not registered"
+        assert "MockSalesforceAgent" in master_agent._sub_agents, "Sub-agent not registered"
 
         # Create mock tool call data
         tool_calls = [
@@ -354,9 +316,7 @@ class TestSubAgentJSONStreaming:
                 "type": "function",
                 "function": {
                     "name": "MockSalesforceAgent",
-                    "arguments": json.dumps(
-                        {"message": "Get first account", "additional_context": ""}
-                    ),
+                    "arguments": json.dumps({"message": "Get first account", "additional_context": ""}),
                 },
             }
         ]
@@ -381,19 +341,13 @@ class TestSubAgentJSONStreaming:
         json_events = [
             event
             for event in events
-            if (
-                event.type == EventType.DELTA
-                and isinstance(event.content, dict)
-                and "records" in event.content
-            )
+            if (event.type == EventType.DELTA and isinstance(event.content, dict) and "records" in event.content)
         ]
 
         assert len(json_events) > 0, "Tool call should preserve JSON structure"
 
         json_data = json_events[0].content
-        assert (
-            json_data == mock_salesforce_response
-        ), "JSON structure not preserved in tool call"
+        assert json_data == mock_salesforce_response, "JSON structure not preserved in tool call"
 
         logger.info("✅ Tool call integration test passed")
 

@@ -53,9 +53,7 @@ async def create_services() -> dict[str, Any]:
         ServiceRegistry.register("s3_service", s3_service)
         logger.info("S3Service successfully initialized and registered.")
     except Exception as e:
-        logger.warning(
-            f"S3Service not available: {e}. File operations will use local storage only."
-        )
+        logger.warning(f"S3Service not available: {e}. File operations will use local storage only.")
         s3_service = None
 
     # Create master agent with minimal setup
@@ -85,12 +83,8 @@ def _ensure_restricted_python_default():
 async def _create_openai_service():
     """Create and register OpenAI service."""
     if not settings or not settings.OPENAI_API_KEY:
-        logger.error(
-            "OpenAI API key not configured. Application cannot start LLM services."
-        )
-        raise ValueError(
-            "OpenAI API key not configured. Please set OPENAI_API_KEY environment variable."
-        )
+        logger.error("OpenAI API key not configured. Application cannot start LLM services.")
+        raise ValueError("OpenAI API key not configured. Please set OPENAI_API_KEY environment variable.")
 
     logger.debug("Creating OpenAI LLM service.")
     openai_client = AsyncOpenAI(api_key=settings.OPENAI_API_KEY)
@@ -107,9 +101,7 @@ async def _create_litellm_service():
         from framework.llm.litellm_service import LiteLLMService
     except ImportError:
         logger.error("LiteLLM not installed. Run: pip install litellm")
-        raise ValueError(
-            "LiteLLM not installed. Please install with: pip install litellm"
-        )
+        raise ValueError("LiteLLM not installed. Please install with: pip install litellm")
 
     # Get LiteLLM configuration - default model from config, overrides from environment
     from config.settings import DEFAULT_AGENT_LLM_MODEL
@@ -176,9 +168,7 @@ def _validate_litellm_api_keys(default_model: str, fallback_models: list):
             missing_keys.append(f"{key} (for {provider_name})")
 
     if missing_keys:
-        logger.warning(
-            f"Missing API keys for LiteLLM providers: {', '.join(missing_keys)}"
-        )
+        logger.warning(f"Missing API keys for LiteLLM providers: {', '.join(missing_keys)}")
         logger.warning("Some models may not work without proper API keys.")
 
 
@@ -215,9 +205,7 @@ def ensure_package_loaded(package_name: str, recursive: bool = True) -> None:
         recursive: Whether to recursively load subpackages
     """
     if package_name in _loaded_packages:
-        logger.debug(
-            f"Package '{package_name}' already loaded, skipping to prevent duplicates"
-        )
+        logger.debug(f"Package '{package_name}' already loaded, skipping to prevent duplicates")
         return
 
     logger.debug(f"Loading package '{package_name}' for the first time")
@@ -230,15 +218,11 @@ def load_modules(package_name: str, recursive: bool = True) -> None:
     try:
         package = importlib.import_module(package_name)
         if not hasattr(package, "__path__"):
-            logger.debug(
-                f"Skipping {package_name} as it's not a package (no __path__)."
-            )
+            logger.debug(f"Skipping {package_name} as it's not a package (no __path__).")
             return
 
         package_path = package.__path__[0]
-        logger.debug(
-            f"Loading modules from package: {package_name} (Path: {package_path})"
-        )
+        logger.debug(f"Loading modules from package: {package_name} (Path: {package_path})")
 
         # Load direct modules
         count_loaded = 0
@@ -254,9 +238,7 @@ def load_modules(package_name: str, recursive: bool = True) -> None:
                 if is_pkg and recursive:
                     load_modules(full_name, recursive=True)
             except Exception as e:
-                logger.warning(
-                    f"Failed to load module {package_name}.{name}: {e}", exc_info=False
-                )
+                logger.warning(f"Failed to load module {package_name}.{name}: {e}", exc_info=False)
         if count_loaded > 0:
             logger.info(f"Loaded {count_loaded} module(s) from {package_name}.")
         else:
@@ -265,9 +247,7 @@ def load_modules(package_name: str, recursive: bool = True) -> None:
     except ImportError:
         logger.warning(f"Package {package_name} not found for module loading.")
     except Exception as e:
-        logger.error(
-            f"Error loading modules from package {package_name}: {e}", exc_info=True
-        )
+        logger.error(f"Error loading modules from package {package_name}: {e}", exc_info=True)
 
 
 async def _reload_agent_tools(services: dict[str, Any]) -> None:
@@ -287,9 +267,7 @@ async def _reload_agent_tools(services: dict[str, Any]) -> None:
                 if hasattr(sub_agent, "reload_tools_from_registry"):
                     new_tools = sub_agent.reload_tools_from_registry()
                     if new_tools > 0:
-                        logger.info(
-                            f"Reloaded {new_tools} tools for sub-agent {sub_agent.name}"
-                        )
+                        logger.info(f"Reloaded {new_tools} tools for sub-agent {sub_agent.name}")
 
     except Exception as e:
         logger.warning(f"Error reloading agent tools: {e}")
@@ -318,14 +296,10 @@ async def _warm_agent_caches(services: dict[str, Any]) -> None:
                     _ = sub_agent.get_tool_definitions
                     logger.debug(f"Warmed caches for sub-agent {sub_agent.name}")
                 except Exception as e:
-                    logger.warning(
-                        f"Failed to warm cache for sub-agent {sub_agent.name}: {e}"
-                    )
+                    logger.warning(f"Failed to warm cache for sub-agent {sub_agent.name}: {e}")
 
             cache_count = 1 + len(sub_agent_objects)  # master + sub-agents
-            logger.info(
-                f"✅ Warmed caches for {cache_count} agent(s) - first requests will now be fast!"
-            )
+            logger.info(f"✅ Warmed caches for {cache_count} agent(s) - first requests will now be fast!")
 
     except Exception as e:
         logger.warning(f"Error warming agent caches: {e}")
@@ -388,9 +362,7 @@ def process_deferred_registrations(
     """
     master_agent = services.get("master_agent")
     if not master_agent:
-        logger.error(
-            "Master agent not found in services, skipping registration process"
-        )
+        logger.error("Master agent not found in services, skipping registration process")
         return
 
     logger.info("Processing deferred registrations...")
@@ -429,13 +401,9 @@ def process_deferred_registrations(
                 if not master_agent.tool_manager.has_tool_id(tool.id):
                     master_agent.tool_manager.register_tool(tool)
                     tools_registered += 1
-                    logger.debug(
-                        f"Registered tool '{tool.name}' (ID: {tool.id}) with MasterAgent"
-                    )
+                    logger.debug(f"Registered tool '{tool.name}' (ID: {tool.id}) with MasterAgent")
             except Exception as e:
-                logger.warning(
-                    f"Failed to register tool '{tool.name}' with MasterAgent: {e}"
-                )
+                logger.warning(f"Failed to register tool '{tool.name}' with MasterAgent: {e}")
         else:
             # Tool targeted to specific agents
             for agent_name in target_agents:
@@ -450,17 +418,11 @@ def process_deferred_registrations(
                         if not target_agent.tool_manager.has_tool_id(tool.id):
                             target_agent.tool_manager.register_tool(tool)
                             tools_registered += 1
-                            logger.debug(
-                                f"Registered tool '{tool.name}' (ID: {tool.id}) with agent '{agent_name}'"
-                            )
+                            logger.debug(f"Registered tool '{tool.name}' (ID: {tool.id}) with agent '{agent_name}'")
                     except Exception as e:
-                        logger.warning(
-                            f"Failed to register tool '{tool.name}' with agent '{agent_name}': {e}"
-                        )
+                        logger.warning(f"Failed to register tool '{tool.name}' with agent '{agent_name}': {e}")
                 else:
-                    logger.warning(
-                        f"Target agent '{agent_name}' not found for tool '{tool.name}'"
-                    )
+                    logger.warning(f"Target agent '{agent_name}' not found for tool '{tool.name}'")
 
     logger.info(f"Registered {tools_registered} tool instances with agents")
 
@@ -494,9 +456,7 @@ async def initialize_app() -> dict[str, Any]:
     # Register the master agent with the registry
     if services.get("master_agent"):
         agent_registry.register(services["master_agent"])
-    process_deferred_registrations(
-        services, agent_registry, skip_sub_agent_registration=False
-    )
+    process_deferred_registrations(services, agent_registry, skip_sub_agent_registration=False)
 
     # Reload tools for agents AFTER sub-agents are registered
     await _reload_agent_tools(services)

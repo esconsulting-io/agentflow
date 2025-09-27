@@ -5,14 +5,13 @@ This module provides sophisticated conversation history management for agents,
 including smart pruning, context preservation, summarization, and configurable limits.
 """
 
-import asyncio
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Any
 
+from ..logging.enhanced_logger import get_logger
 from ..models.enums import MessageRole
 from ..prompts.system_prompts import DEFAULT_CONVERSATION_SUMMARY_PROMPT
-from ..logging.enhanced_logger import get_logger
 
 logger = get_logger()
 
@@ -32,9 +31,7 @@ class MemoryConfig:
     # Context preservation settings
     preserve_recent_turns: int = 5  # Always preserve this many recent complete turns
     preserve_system_messages: bool = True  # Always preserve system messages
-    preserve_tool_call_context: bool = (
-        True  # Keep tool calls with their results together
-    )
+    preserve_tool_call_context: bool = True  # Keep tool calls with their results together
     max_consecutive_tool_calls: int = 5  # Limit consecutive tool calls to prevent bloat
 
     # Summarization settings
@@ -130,13 +127,9 @@ class SummarizerMixin:
 
     def _get_summary_prompt(self, existing_summary: str, new_lines: str) -> str:
         """Generate the summarization prompt (based on LangChain's approach)."""
-        return DEFAULT_CONVERSATION_SUMMARY_PROMPT.format(
-            existing_summary=existing_summary, new_lines=new_lines
-        )
+        return DEFAULT_CONVERSATION_SUMMARY_PROMPT.format(existing_summary=existing_summary, new_lines=new_lines)
 
-    def predict_new_summary(
-        self, messages: list[dict[str, Any]], existing_summary: str
-    ) -> str:
+    def predict_new_summary(self, messages: list[dict[str, Any]], existing_summary: str) -> str:
         """Generate a new summary from messages and existing summary."""
         if not self.llm_service:
             return existing_summary
@@ -159,9 +152,7 @@ class SummarizerMixin:
             # Don't mask LLM failures - raise so we know when summary generation is broken
             raise RuntimeError(f"Failed to generate conversation summary: {e}") from e
 
-    async def apredict_new_summary(
-        self, messages: list[dict[str, Any]], existing_summary: str
-    ) -> str:
+    async def apredict_new_summary(self, messages: list[dict[str, Any]], existing_summary: str) -> str:
         """Async version of summary prediction."""
         if not self.llm_service:
             return existing_summary
@@ -211,9 +202,7 @@ class ConversationMemoryManager(SummarizerMixin):
         self.token_counter = token_counter
         super().__init__(llm_service, self.config)
 
-    def manage_conversation_history(
-        self, history: list[dict[str, Any]]
-    ) -> list[dict[str, Any]]:
+    def manage_conversation_history(self, history: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """
         Manage conversation history with smart pruning if needed.
 
@@ -236,7 +225,7 @@ class ConversationMemoryManager(SummarizerMixin):
                     return self._smart_prune_token_based(history)
             except Exception as e:
                 logger.error(f"Token-based conversation management failed: {e}")
-                # Don't mask token counting failures - this hides real issues  
+                # Don't mask token counting failures - this hides real issues
                 raise RuntimeError(f"Conversation management failed: {e}") from e
 
         # Simple message-based management when no token counter configured
@@ -245,9 +234,7 @@ class ConversationMemoryManager(SummarizerMixin):
 
         return self._smart_prune_history(history)
 
-    async def amanage_conversation_history(
-        self, history: list[dict[str, Any]]
-    ) -> list[dict[str, Any]]:
+    async def amanage_conversation_history(self, history: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """
         Async version of conversation history management.
 
@@ -270,7 +257,7 @@ class ConversationMemoryManager(SummarizerMixin):
                     return await self._asmart_prune_token_based(history)
             except Exception as e:
                 logger.error(f"Token-based conversation management failed: {e}")
-                # Don't mask token counting failures - this hides real issues  
+                # Don't mask token counting failures - this hides real issues
                 raise RuntimeError(f"Conversation management failed: {e}") from e
 
         # Simple message-based management when no token counter configured
@@ -279,9 +266,7 @@ class ConversationMemoryManager(SummarizerMixin):
 
         return self._smart_prune_history(history)
 
-    def _smart_prune_with_summary(
-        self, history: list[dict[str, Any]]
-    ) -> list[dict[str, Any]]:
+    def _smart_prune_with_summary(self, history: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """
         Smart pruning with summarization (hybrid approach inspired by LangChain).
 
@@ -306,17 +291,11 @@ class ConversationMemoryManager(SummarizerMixin):
 
         # Find recent messages to preserve
         recent_messages = self._get_recent_messages(conversation_messages)
-        older_messages = (
-            conversation_messages[: -len(recent_messages)]
-            if recent_messages
-            else conversation_messages
-        )
+        older_messages = conversation_messages[: -len(recent_messages)] if recent_messages else conversation_messages
 
         # Calculate tokens for recent messages + system messages
         if self.token_counter:
-            recent_tokens = self.token_counter.count_tokens(
-                system_messages + recent_messages
-            )
+            recent_tokens = self.token_counter.count_tokens(system_messages + recent_messages)
 
             # If recent messages alone exceed limit, use aggressive pruning
             if recent_tokens >= self.config.max_token_limit:
@@ -325,9 +304,7 @@ class ConversationMemoryManager(SummarizerMixin):
         # Summarize older messages if they exist
         if older_messages:
             # Update summary with older messages
-            self.summary_buffer = self.predict_new_summary(
-                older_messages, self.summary_buffer
-            )
+            self.summary_buffer = self.predict_new_summary(older_messages, self.summary_buffer)
 
             # Create summary message
             if self.summary_buffer:
@@ -339,9 +316,7 @@ class ConversationMemoryManager(SummarizerMixin):
 
         return system_messages + recent_messages
 
-    async def _asmart_prune_with_summary(
-        self, history: list[dict[str, Any]]
-    ) -> list[dict[str, Any]]:
+    async def _asmart_prune_with_summary(self, history: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Async version of smart pruning with summary."""
         if not history:
             return history
@@ -359,17 +334,11 @@ class ConversationMemoryManager(SummarizerMixin):
 
         # Find recent messages to preserve
         recent_messages = self._get_recent_messages(conversation_messages)
-        older_messages = (
-            conversation_messages[: -len(recent_messages)]
-            if recent_messages
-            else conversation_messages
-        )
+        older_messages = conversation_messages[: -len(recent_messages)] if recent_messages else conversation_messages
 
         # Calculate tokens for recent messages + system messages
         if self.token_counter:
-            recent_tokens = await self.token_counter.acount_tokens(
-                system_messages + recent_messages
-            )
+            recent_tokens = await self.token_counter.acount_tokens(system_messages + recent_messages)
 
             # If recent messages alone exceed limit, use aggressive pruning
             if recent_tokens >= self.config.max_token_limit:
@@ -378,9 +347,7 @@ class ConversationMemoryManager(SummarizerMixin):
         # Summarize older messages if they exist
         if older_messages:
             # Update summary with older messages
-            self.summary_buffer = await self.apredict_new_summary(
-                older_messages, self.summary_buffer
-            )
+            self.summary_buffer = await self.apredict_new_summary(older_messages, self.summary_buffer)
 
             # Create summary message
             if self.summary_buffer:
@@ -392,9 +359,7 @@ class ConversationMemoryManager(SummarizerMixin):
 
         return system_messages + recent_messages
 
-    def _smart_prune_token_based(
-        self, history: list[dict[str, Any]]
-    ) -> list[dict[str, Any]]:
+    def _smart_prune_token_based(self, history: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Token-based pruning without summarization."""
         if not self.token_counter:
             return self._smart_prune_history(history)
@@ -408,10 +373,7 @@ class ConversationMemoryManager(SummarizerMixin):
         # Preserve recent messages and remove older ones
         result = history[:]
 
-        while (
-            len(result) > 1
-            and self.token_counter.count_tokens(result) > self.config.target_tokens
-        ):
+        while len(result) > 1 and self.token_counter.count_tokens(result) > self.config.target_tokens:
             # Remove oldest non-system message
             removed = False
             for i, msg in enumerate(result):
@@ -426,9 +388,7 @@ class ConversationMemoryManager(SummarizerMixin):
 
         return result
 
-    async def _asmart_prune_token_based(
-        self, history: list[dict[str, Any]]
-    ) -> list[dict[str, Any]]:
+    async def _asmart_prune_token_based(self, history: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Async token-based pruning without summarization."""
         if not self.token_counter:
             return self._smart_prune_history(history)
@@ -461,9 +421,7 @@ class ConversationMemoryManager(SummarizerMixin):
 
         return result
 
-    def _get_recent_messages(
-        self, messages: list[dict[str, Any]]
-    ) -> list[dict[str, Any]]:
+    def _get_recent_messages(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Get recent complete conversation turns."""
         if not messages:
             return []
@@ -496,20 +454,18 @@ class ConversationMemoryManager(SummarizerMixin):
     def prune_conversation(self, history: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """
         Prune conversation history - legacy method for backward compatibility.
-        
+
         This delegates to manage_conversation_history for the actual implementation.
-        
+
         Args:
             history: Current conversation history
-            
+
         Returns:
             Managed/pruned conversation history
         """
         return self.manage_conversation_history(history)
 
-    def _smart_prune_history(
-        self, history: list[dict[str, Any]]
-    ) -> list[dict[str, Any]]:
+    def _smart_prune_history(self, history: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """
         Smart pruning that preserves important context.
 
@@ -555,9 +511,7 @@ class ConversationMemoryManager(SummarizerMixin):
                 older_messages.append(msg)
 
         # If we still have too many messages, we need to be more aggressive
-        current_total = (
-            len(system_messages) + len(recent_messages) + len(older_messages)
-        )
+        current_total = len(system_messages) + len(recent_messages) + len(older_messages)
 
         if current_total > self.config.target_messages:
             # Remove older messages more aggressively
@@ -577,10 +531,7 @@ class ConversationMemoryManager(SummarizerMixin):
                 remaining_to_remove = messages_to_remove - len(older_messages)
                 older_messages = []
 
-                if (
-                    remaining_to_remove > 0
-                    and len(recent_messages) > remaining_to_remove
-                ):
+                if remaining_to_remove > 0 and len(recent_messages) > remaining_to_remove:
                     recent_messages = self._remove_oldest_preserving_context(
                         recent_messages, len(recent_messages) - remaining_to_remove
                     )
@@ -593,9 +544,7 @@ class ConversationMemoryManager(SummarizerMixin):
 
         return managed_history
 
-    def _reduce_tool_call_bloat(
-        self, messages: list[dict[str, Any]]
-    ) -> list[dict[str, Any]]:
+    def _reduce_tool_call_bloat(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """
         Reduce excessive consecutive tool calls to prevent memory bloat.
         """
@@ -641,10 +590,7 @@ class ConversationMemoryManager(SummarizerMixin):
         i = 0
         while i < len(result) and messages_to_remove > 0:
             # Check if this message is part of a tool call pair
-            is_part_of_pair = any(
-                i >= pair_start and i <= pair_end
-                for pair_start, pair_end in tool_call_pairs
-            )
+            is_part_of_pair = any(i >= pair_start and i <= pair_end for pair_start, pair_end in tool_call_pairs)
 
             if not is_part_of_pair:
                 # Safe to remove
@@ -675,9 +621,7 @@ class ConversationMemoryManager(SummarizerMixin):
 
         return result
 
-    def _identify_tool_call_pairs(
-        self, messages: list[dict[str, Any]]
-    ) -> list[tuple[int, int]]:
+    def _identify_tool_call_pairs(self, messages: list[dict[str, Any]]) -> list[tuple[int, int]]:
         """
         Identify tool call/result pairs that should be kept together.
 
@@ -701,10 +645,7 @@ class ConversationMemoryManager(SummarizerMixin):
                     next_msg = messages[j]
                     next_role = self._normalize_role(next_msg.get("role"))
 
-                    if (
-                        next_role == MessageRole.TOOL
-                        and next_msg.get("tool_call_id") in tool_call_ids
-                    ):
+                    if next_role == MessageRole.TOOL and next_msg.get("tool_call_id") in tool_call_ids:
                         pair_end = j
                     elif next_role in [MessageRole.USER, MessageRole.ASSISTANT]:
                         # Stop looking when we hit the next conversation turn
@@ -715,9 +656,7 @@ class ConversationMemoryManager(SummarizerMixin):
 
         return pairs
 
-    def _ensure_tool_call_consistency(
-        self, messages: list[dict[str, Any]]
-    ) -> list[dict[str, Any]]:
+    def _ensure_tool_call_consistency(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """
         Ensure no orphaned tool calls or tool results remain.
         """
@@ -747,9 +686,7 @@ class ConversationMemoryManager(SummarizerMixin):
         # (This is less critical but helps with consistency)
         final_result = []
         tool_result_ids = {
-            msg.get("tool_call_id")
-            for msg in result
-            if self._normalize_role(msg.get("role")) == MessageRole.TOOL
+            msg.get("tool_call_id") for msg in result if self._normalize_role(msg.get("role")) == MessageRole.TOOL
         }
 
         for msg in result:
@@ -757,9 +694,7 @@ class ConversationMemoryManager(SummarizerMixin):
 
             if role == MessageRole.ASSISTANT and msg.get("tool_calls"):
                 # Check if any tool calls have results
-                has_results = any(
-                    tc.get("id") in tool_result_ids for tc in msg.get("tool_calls", [])
-                )
+                has_results = any(tc.get("id") in tool_result_ids for tc in msg.get("tool_calls", []))
 
                 if has_results:
                     final_result.append(msg)

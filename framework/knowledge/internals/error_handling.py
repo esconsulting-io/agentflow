@@ -62,9 +62,7 @@ class StructuredError:
             "context": self.context,
             "recoverable": self.recoverable,
             "suggested_action": self.suggested_action,
-            "original_exception": (
-                str(self.original_exception) if self.original_exception else None
-            ),
+            "original_exception": (str(self.original_exception) if self.original_exception else None),
         }
 
 
@@ -278,15 +276,9 @@ class ErrorMetrics:
 
     def record_error(self, error: StructuredError):
         """Record an error for metrics."""
-        self.errors_by_category[error.category] = (
-            self.errors_by_category.get(error.category, 0) + 1
-        )
-        self.errors_by_severity[error.severity] = (
-            self.errors_by_severity.get(error.severity, 0) + 1
-        )
-        self.errors_by_operation[error.operation] = (
-            self.errors_by_operation.get(error.operation, 0) + 1
-        )
+        self.errors_by_category[error.category] = self.errors_by_category.get(error.category, 0) + 1
+        self.errors_by_severity[error.severity] = self.errors_by_severity.get(error.severity, 0) + 1
+        self.errors_by_operation[error.operation] = self.errors_by_operation.get(error.operation, 0) + 1
 
     def get_summary(self) -> dict[str, Any]:
         """Get error metrics summary."""
@@ -321,9 +313,7 @@ def log_structured_error(error: StructuredError):
 
 
 # Convenience functions for common error patterns
-async def handle_network_error(
-    error: Exception, operation: str, context: dict[str, Any] | None = None
-):
+async def handle_network_error(error: Exception, operation: str, context: dict[str, Any] | None = None):
     """Handle network-related errors."""
     return await handle_error_gracefully(
         error=error,
@@ -334,9 +324,7 @@ async def handle_network_error(
     )
 
 
-async def handle_api_error(
-    error: Exception, operation: str, context: dict[str, Any] | None = None
-):
+async def handle_api_error(error: Exception, operation: str, context: dict[str, Any] | None = None):
     """Handle external API errors."""
     return await handle_error_gracefully(
         error=error,
@@ -347,9 +335,7 @@ async def handle_api_error(
     )
 
 
-async def handle_resource_error(
-    error: Exception, operation: str, context: dict[str, Any] | None = None
-):
+async def handle_resource_error(error: Exception, operation: str, context: dict[str, Any] | None = None):
     """Handle resource-related errors (memory, disk, etc.)."""
     return await handle_error_gracefully(
         error=error,

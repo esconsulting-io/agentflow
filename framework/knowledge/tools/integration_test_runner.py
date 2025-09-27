@@ -71,9 +71,7 @@ class IntegrationTestRunner:
 
         # Test metadata extractor
         try:
-            result = inspector.inspect(
-                "metadata_extractor", content="# Test\n\nContent"
-            )
+            result = inspector.inspect("metadata_extractor", content="# Test\n\nContent")
             test_results["metadata_extractor"] = {
                 "success": True,
                 "data": result is not None,
@@ -84,9 +82,7 @@ class IntegrationTestRunner:
         # Test chunking strategies
         for strategy in ["recursive", "markdown"]:
             try:
-                result = inspector.inspect(
-                    "chunker", strategy=strategy, input_text="# Test\n\nContent"
-                )
+                result = inspector.inspect("chunker", strategy=strategy, input_text="# Test\n\nContent")
                 test_results[f"chunker_{strategy}"] = {
                     "success": True,
                     "chunks": len(result) if result else 0,
@@ -156,12 +152,7 @@ class IntegrationTestRunner:
         print("   Running unit integration test suite...")
 
         # Run the integration test file
-        test_file = (
-            Path(__file__).parent.parent.parent
-            / "tests"
-            / "core"
-            / "test_knowledge_integration.py"
-        )
+        test_file = Path(__file__).parent.parent.parent / "tests" / "core" / "test_knowledge_integration.py"
 
         if not test_file.exists():
             self.results["unit_integration"] = {
@@ -206,11 +197,7 @@ class IntegrationTestRunner:
                         # Parse something like "10 passed, 0 failed"
                         parts = line.split(",")
                         passed = int(parts[0].split()[0]) if "passed" in parts[0] else 0
-                        failed = (
-                            int(parts[1].split()[0])
-                            if len(parts) > 1 and "failed" in parts[1]
-                            else 0
-                        )
+                        failed = int(parts[1].split()[0]) if len(parts) > 1 and "failed" in parts[1] else 0
                         test_results["passed"] = passed
                         test_results["failed"] = failed
                         break
@@ -266,12 +253,8 @@ class IntegrationTestRunner:
                     success_rate = results.get("success_rate", 0)
                     total_tests = results.get("total_tests", 0)
                     successful = results.get("successful_tests", 0)
-                    success_rate = (
-                        (successful / total_tests * 100) if total_tests > 0 else 0
-                    )
-                    print(
-                        f"   {phase_name}: {successful}/{total_tests} tests passed ({success_rate:.1f}%)"
-                    )
+                    success_rate = (successful / total_tests * 100) if total_tests > 0 else 0
+                    print(f"   {phase_name}: {successful}/{total_tests} tests passed ({success_rate:.1f}%)")
                 elif phase_key == "unit_integration":
                     if results.get("success", False):
                         passed = results.get("passed", "unknown")
@@ -281,15 +264,9 @@ class IntegrationTestRunner:
                 else:
                     # Count successful sub-tests
                     if isinstance(results, dict):
-                        successful = sum(
-                            1 for r in results.values() if r.get("success", False)
-                        )
+                        successful = sum(1 for r in results.values() if r.get("success", False))
                         total = len(results)
-                        status = (
-                            "✅"
-                            if successful == total
-                            else "⚠️" if successful > 0 else "❌"
-                        )
+                        status = "✅" if successful == total else "⚠️" if successful > 0 else "❌"
                         print(f"   {phase_name}: {status} {successful}/{total} passed")
 
         # Performance metrics
@@ -311,9 +288,7 @@ class IntegrationTestRunner:
             for issue in all_issues:
                 issue_counts[issue] = issue_counts.get(issue, 0) + 1
 
-            for issue, count in sorted(
-                issue_counts.items(), key=lambda x: x[1], reverse=True
-            )[:5]:
+            for issue, count in sorted(issue_counts.items(), key=lambda x: x[1], reverse=True)[:5]:
                 print(f"   {count}x: {issue[:60]}...")
 
         # Recommendations
@@ -321,9 +296,7 @@ class IntegrationTestRunner:
         success_rates = {}
 
         if "pipeline_integration" in self.results:
-            success_rates["pipeline"] = self.results["pipeline_integration"].get(
-                "success_rate", 0
-            )
+            success_rates["pipeline"] = self.results["pipeline_integration"].get("success_rate", 0)
 
         if "unit_integration" in self.results:
             unit_results = self.results["unit_integration"]
@@ -331,9 +304,7 @@ class IntegrationTestRunner:
                 # Estimate success rate (simplified)
                 success_rates["unit"] = 100.0  # Assume success if tests passed
 
-        avg_success = (
-            sum(success_rates.values()) / len(success_rates) if success_rates else 0
-        )
+        avg_success = sum(success_rates.values()) / len(success_rates) if success_rates else 0
 
         if avg_success >= 95:
             print("   🎉 EXCELLENT: All systems working correctly")
@@ -394,22 +365,12 @@ class IntegrationTestRunner:
 
 
 async def main():
-    parser = argparse.ArgumentParser(
-        description="Knowledge Framework Integration Test Runner"
-    )
+    parser = argparse.ArgumentParser(description="Knowledge Framework Integration Test Runner")
     parser.add_argument("--all", action="store_true", help="Run all integration tests")
-    parser.add_argument(
-        "--data-inspect", action="store_true", help="Run data inspection tests"
-    )
-    parser.add_argument(
-        "--contracts", action="store_true", help="Run contract verification tests"
-    )
-    parser.add_argument(
-        "--pipeline", action="store_true", help="Run pipeline integration tests"
-    )
-    parser.add_argument(
-        "--unit", action="store_true", help="Run unit integration tests"
-    )
+    parser.add_argument("--data-inspect", action="store_true", help="Run data inspection tests")
+    parser.add_argument("--contracts", action="store_true", help="Run contract verification tests")
+    parser.add_argument("--pipeline", action="store_true", help="Run pipeline integration tests")
+    parser.add_argument("--unit", action="store_true", help="Run unit integration tests")
 
     args = parser.parse_args()
 

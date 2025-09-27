@@ -75,13 +75,9 @@ except Exception:
 
     _aiohttp_stub = _types.ModuleType("aiohttp")
     sys.modules["aiohttp"] = _aiohttp_stub
-sys.modules.setdefault(
-    "sentence_transformers", types.SimpleNamespace(SentenceTransformer=object)
-)
+sys.modules.setdefault("sentence_transformers", types.SimpleNamespace(SentenceTransformer=object))
 sys.modules.setdefault("bs4", types.SimpleNamespace(BeautifulSoup=object))
-sys.modules.setdefault(
-    "framework.knowledge.sources.url", types.SimpleNamespace(UrlKnowledgeSource=object)
-)
+sys.modules.setdefault("framework.knowledge.sources.url", types.SimpleNamespace(UrlKnowledgeSource=object))
 sys.modules.setdefault("docx", types.SimpleNamespace())
 sys.modules.setdefault("faiss", types.SimpleNamespace())
 # Proper chromadb package stub with utils submodule (must be a module, not a SimpleNamespace)
@@ -193,11 +189,7 @@ def mock_llm_service():
     This fixture creates and registers a mock LLM service that simulates
     realistic response patterns without requiring actual API calls.
     """
-    services = (
-        TestServiceFactory.setup_minimal_test_environment()
-        if TestServiceFactory
-        else None
-    )
+    services = TestServiceFactory.setup_minimal_test_environment() if TestServiceFactory else None
     yield services["llm_service"]
     # Cleanup handled by autouse fixture
 
@@ -209,11 +201,7 @@ def full_test_environment():
 
     Use this for integration tests that need multiple services.
     """
-    services = (
-        TestServiceFactory.setup_clean_test_environment()
-        if TestServiceFactory
-        else None
-    )
+    services = TestServiceFactory.setup_clean_test_environment() if TestServiceFactory else None
     yield services
     # Cleanup handled by autouse fixture
 
@@ -238,9 +226,7 @@ def mock_agent():
     Use this for tests that need a basic agent setup.
     """
     if TestServiceFactory:
-        agent = TestServiceFactory.create_test_agent(
-            name="TestAgent", enable_planning=False, enable_reasoning=False
-        )
+        agent = TestServiceFactory.create_test_agent(name="TestAgent", enable_planning=False, enable_reasoning=False)
     else:
         agent = None
     yield agent
@@ -414,9 +400,7 @@ def pytest_configure(config):
     # Add custom markers
     config.addinivalue_line("markers", "integration: marks tests as integration tests")
     config.addinivalue_line("markers", "slow: marks tests as slow running")
-    config.addinivalue_line(
-        "markers", "requires_llm: marks tests that need real LLM service"
-    )
+    config.addinivalue_line("markers", "requires_llm: marks tests that need real LLM service")
     config.addinivalue_line("markers", "unit: marks tests as unit tests")
     config.addinivalue_line("markers", "performance: marks tests as performance tests")
     # Register custom marks used in repo to avoid PytestUnknownMarkWarning
@@ -708,9 +692,7 @@ def results():
         def test_failed(self, test_name: str, error: str):
             """Record a failed test."""
             self.failed += 1
-            self.errors.append(
-                {"test": test_name, "error": error, "section": self.current_section}
-            )
+            self.errors.append({"test": test_name, "error": error, "section": self.current_section})
             self.logger.error(f"❌ {test_name}: {error}")
 
         def record_search_time(self, search_name: str, duration: float):
@@ -820,10 +802,7 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(pytest.mark.integration)
 
         # Auto-mark slow tests based on patterns
-        if any(
-            pattern in item.name.lower()
-            for pattern in ["comprehensive", "full", "end_to_end"]
-        ):
+        if any(pattern in item.name.lower() for pattern in ["comprehensive", "full", "end_to_end"]):
             item.add_marker(pytest.mark.slow)
 
 

@@ -78,9 +78,7 @@ def create_model_from_signature(
                 # Optional parameter with default
                 fields[field_name] = (
                     param_type,
-                    Field(
-                        default=param.default, description=description, **field_kwargs
-                    ),
+                    Field(default=param.default, description=description, **field_kwargs),
                 )
 
         # If no fields, return None
@@ -91,10 +89,7 @@ def create_model_from_signature(
         model_name = f"{func_name}Parameters"
 
         # Check if any fields have aliases (like schema -> schema_param)
-        has_aliases = any(
-            isinstance(field_def[1], FieldInfo) and field_def[1].alias
-            for field_def in fields.values()
-        )
+        has_aliases = any(isinstance(field_def[1], FieldInfo) and field_def[1].alias for field_def in fields.values())
 
         if has_aliases:
             # Configure model to allow population by field name for aliases
@@ -110,9 +105,7 @@ def create_model_from_signature(
         return None
 
 
-def validate_parameters_clean(
-    args: dict[str, Any], param_model: type[BaseModel], tool_name: str
-) -> dict[str, Any]:
+def validate_parameters_clean(args: dict[str, Any], param_model: type[BaseModel], tool_name: str) -> dict[str, Any]:
     """
     Validate parameters using clean validation.
 
@@ -159,16 +152,8 @@ def validate_parameters_clean(
             "tool_name": tool_name,
             "validation_errors": error_details,
             "provided_args": args,
-            "required_fields": [
-                name
-                for name, field in param_model.model_fields.items()
-                if field.is_required()
-            ],
-            "optional_fields": [
-                name
-                for name, field in param_model.model_fields.items()
-                if not field.is_required()
-            ],
+            "required_fields": [name for name, field in param_model.model_fields.items() if field.is_required()],
+            "optional_fields": [name for name, field in param_model.model_fields.items() if not field.is_required()],
         }
 
         # Create human-readable error message
@@ -179,13 +164,9 @@ def validate_parameters_clean(
             elif detail["error_type"] == "extra_forbidden":
                 error_messages.append(f"Unexpected parameter '{detail['field']}'")
             elif detail["error_type"] == "type_error":
-                error_messages.append(
-                    f"Parameter '{detail['field']}' has wrong type: {detail['message']}"
-                )
+                error_messages.append(f"Parameter '{detail['field']}' has wrong type: {detail['message']}")
             else:
-                error_messages.append(
-                    f"Parameter '{detail['field']}': {detail['message']}"
-                )
+                error_messages.append(f"Parameter '{detail['field']}': {detail['message']}")
 
         error_summary = "; ".join(error_messages)
 
@@ -200,9 +181,7 @@ You provided: {list(args.keys())}
 
 Please check the parameter names, types, and ensure all required parameters are provided."""
 
-        raise ToolValidationError(
-            message=llm_message, tool_name=tool_name, details=error_context
-        )
+        raise ToolValidationError(message=llm_message, tool_name=tool_name, details=error_context)
 
     except Exception as e:
         # Handle any other validation errors

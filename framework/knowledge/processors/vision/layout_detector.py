@@ -42,9 +42,7 @@ class LayoutDetector:
             r"Fig\.\s+\d+",  # Abbreviated figure captions
         ]
 
-    async def detect_layout(
-        self, image_data: dict[str, Any], vision_content: dict[str, Any]
-    ) -> list[LayoutElement]:
+    async def detect_layout(self, image_data: dict[str, Any], vision_content: dict[str, Any]) -> list[LayoutElement]:
         """
         Detect layout elements from vision analysis results.
 
@@ -102,9 +100,7 @@ class LayoutDetector:
         # Default to text
         return ContentType.TEXT
 
-    def _create_layout_element(
-        self, element_type: ContentType, text: str, line_number: int
-    ) -> LayoutElement:
+    def _create_layout_element(self, element_type: ContentType, text: str, line_number: int) -> LayoutElement:
         """Create a LayoutElement with estimated positioning."""
         # Estimate bounding box
         y_estimate = line_number * 20

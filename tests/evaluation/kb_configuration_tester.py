@@ -121,9 +121,7 @@ class MultiKBConfigurationTester:
         self.wikipedia_files = list(self.corpus_dir.glob("*.txt"))[:max_articles]
         self.wikipedia_paths = [str(f) for f in self.wikipedia_files]
 
-        logger.info(
-            f"Initialized tester with {len(self.wikipedia_files)} Wikipedia articles"
-        )
+        logger.info(f"Initialized tester with {len(self.wikipedia_files)} Wikipedia articles")
 
     def get_test_configurations(self) -> list[KBConfiguration]:
         """
@@ -251,9 +249,7 @@ class MultiKBConfigurationTester:
 
         return configurations
 
-    async def test_configuration(
-        self, config: KBConfiguration, evaluator: RAGEvaluator
-    ) -> ConfigurationTestResult:
+    async def test_configuration(self, config: KBConfiguration, evaluator: RAGEvaluator) -> ConfigurationTestResult:
         """
         Test a single KB configuration and return comprehensive results
         """
@@ -296,9 +292,7 @@ class MultiKBConfigurationTester:
             import pandas as pd
 
             questions_df = pd.read_csv(self.benchmark_file, sep="\t")
-            questions_df["reasoning_types_list"] = questions_df[
-                "reasoning_types"
-            ].apply(
+            questions_df["reasoning_types_list"] = questions_df["reasoning_types"].apply(
                 lambda x: [rt.strip() for rt in x.split("|")] if pd.notna(x) else []
             )
 
@@ -314,9 +308,7 @@ class MultiKBConfigurationTester:
                         return [x] if x else []
                 return []
 
-            questions_df["wiki_links_list"] = questions_df["wiki_links"].apply(
-                safe_json_parse
-            )
+            questions_df["wiki_links_list"] = questions_df["wiki_links"].apply(safe_json_parse)
 
             if self.max_questions:
                 questions_df = questions_df.head(self.max_questions)
@@ -347,9 +339,7 @@ class MultiKBConfigurationTester:
                 "evaluation_model": evaluator.evaluation_model,
             }
 
-            benchmark_results = evaluator.aggregate_results(
-                evaluation_results, evaluation_config
-            )
+            benchmark_results = evaluator.aggregate_results(evaluation_results, evaluation_config)
 
             evaluation_time = asyncio.get_event_loop().time() - eval_start_time
             logger.info(f"  📊 Evaluation completed in {evaluation_time:.2f}s")
@@ -369,10 +359,7 @@ class MultiKBConfigurationTester:
                 overall_score=benchmark_results.overall_accuracy,
                 context_relevance_score=benchmark_results.mean_context_relevance,
                 retrieval_precision=(
-                    sum(
-                        r.retrieval_precision
-                        for r in benchmark_results.individual_results
-                    )
+                    sum(r.retrieval_precision for r in benchmark_results.individual_results)
                     / len(benchmark_results.individual_results)
                     if benchmark_results.individual_results
                     else 0
@@ -408,9 +395,7 @@ class MultiKBConfigurationTester:
                 improvement_recommendations=["Fix configuration errors"],
             )
 
-    def _analyze_configuration_results(
-        self, config: KBConfiguration, results: BenchmarkResults
-    ) -> dict[str, Any]:
+    def _analyze_configuration_results(self, config: KBConfiguration, results: BenchmarkResults) -> dict[str, Any]:
         """Analyze configuration results for insights"""
 
         if not results or not results.individual_results:
@@ -432,15 +417,9 @@ class MultiKBConfigurationTester:
 
         # Analyze failure patterns
         failure_patterns = []
-        low_context_relevance = sum(
-            1 for r in results.individual_results if r.context_relevance < 0.3
-        )
-        high_hallucination = sum(
-            1 for r in results.individual_results if r.is_hallucinated
-        )
-        no_retrieval = sum(
-            1 for r in results.individual_results if len(r.retrieved_context) == 0
-        )
+        low_context_relevance = sum(1 for r in results.individual_results if r.context_relevance < 0.3)
+        high_hallucination = sum(1 for r in results.individual_results if r.is_hallucinated)
+        no_retrieval = sum(1 for r in results.individual_results if len(r.retrieved_context) == 0)
 
         if no_retrieval / len(results.individual_results) > 0.5:
             failure_patterns.append("High no-retrieval rate (>50%)")
@@ -515,9 +494,7 @@ class MultiKBConfigurationTester:
 
         return results
 
-    async def save_multi_config_results(
-        self, results: dict[str, ConfigurationTestResult]
-    ):
+    async def save_multi_config_results(self, results: dict[str, ConfigurationTestResult]):
         """Save comprehensive multi-configuration results"""
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
 
@@ -561,10 +538,7 @@ class MultiKBConfigurationTester:
                 "max_questions_per_config": self.max_questions,
                 "benchmark_file": self.benchmark_file,
             },
-            "configuration_results": {
-                name: make_serializable(asdict(result))
-                for name, result in results.items()
-            },
+            "configuration_results": {name: make_serializable(asdict(result)) for name, result in results.items()},
             "comparative_analysis": self._generate_comparative_analysis(results),
             "optimization_insights": self._generate_optimization_insights(results),
             "question_level_analysis": self._generate_question_level_analysis(results),
@@ -592,12 +566,8 @@ class MultiKBConfigurationTester:
                     "generation_quality": result.generation_quality,
                     "kb_creation_time": result.kb_creation_time,
                     "evaluation_time": result.evaluation_time,
-                    "best_reasoning_types": "|".join(
-                        result.best_performing_reasoning_types
-                    ),
-                    "worst_reasoning_types": "|".join(
-                        result.worst_performing_reasoning_types
-                    ),
+                    "best_reasoning_types": "|".join(result.best_performing_reasoning_types),
+                    "worst_reasoning_types": "|".join(result.worst_performing_reasoning_types),
                     "recommendations": "|".join(result.improvement_recommendations),
                 }
             )
@@ -612,9 +582,7 @@ class MultiKBConfigurationTester:
 
         return analytics_file
 
-    def _generate_comparative_analysis(
-        self, results: dict[str, ConfigurationTestResult]
-    ) -> dict[str, Any]:
+    def _generate_comparative_analysis(self, results: dict[str, ConfigurationTestResult]) -> dict[str, Any]:
         """Generate comparative analysis across configurations"""
 
         if not results:
@@ -649,10 +617,7 @@ class MultiKBConfigurationTester:
                 "max_accuracy": max(accuracy_scores),
                 "min_accuracy": min(accuracy_scores),
                 "accuracy_std": (
-                    sum(
-                        (x - sum(accuracy_scores) / len(accuracy_scores)) ** 2
-                        for x in accuracy_scores
-                    )
+                    sum((x - sum(accuracy_scores) / len(accuracy_scores)) ** 2 for x in accuracy_scores)
                     / len(accuracy_scores)
                 )
                 ** 0.5,
@@ -667,9 +632,7 @@ class MultiKBConfigurationTester:
             },
         }
 
-    def _analyze_chunk_size_impact(
-        self, results: dict[str, ConfigurationTestResult]
-    ) -> dict[str, float]:
+    def _analyze_chunk_size_impact(self, results: dict[str, ConfigurationTestResult]) -> dict[str, float]:
         """Analyze the impact of chunk size on performance"""
         chunk_performance = {}
 
@@ -688,9 +651,7 @@ class MultiKBConfigurationTester:
 
         return avg_performance
 
-    def _analyze_search_type_impact(
-        self, results: dict[str, ConfigurationTestResult]
-    ) -> dict[str, float]:
+    def _analyze_search_type_impact(self, results: dict[str, ConfigurationTestResult]) -> dict[str, float]:
         """Analyze the impact of search type on performance"""
         search_performance = {}
 
@@ -709,9 +670,7 @@ class MultiKBConfigurationTester:
 
         return avg_performance
 
-    def _analyze_reranking_impact(
-        self, results: dict[str, ConfigurationTestResult]
-    ) -> dict[str, float]:
+    def _analyze_reranking_impact(self, results: dict[str, ConfigurationTestResult]) -> dict[str, float]:
         """Analyze the impact of reranking on performance"""
         rerank_performance = {"with_reranking": [], "without_reranking": []}
 
@@ -729,9 +688,7 @@ class MultiKBConfigurationTester:
 
         return avg_performance
 
-    def _generate_optimization_insights(
-        self, results: dict[str, ConfigurationTestResult]
-    ) -> list[str]:
+    def _generate_optimization_insights(self, results: dict[str, ConfigurationTestResult]) -> list[str]:
         """Generate optimization insights based on all results"""
         insights = []
 
@@ -758,20 +715,14 @@ class MultiKBConfigurationTester:
 
         # Performance vs FRAMES baselines
         baseline_comparison = (
-            best_result.benchmark_results.baseline_comparisons
-            if best_result.benchmark_results
-            else {}
+            best_result.benchmark_results.baseline_comparisons if best_result.benchmark_results else {}
         )
         if baseline_comparison:
             for baseline_name, comparison in baseline_comparison.items():
                 if comparison["difference"] > 0:
-                    insights.append(
-                        f"✅ Outperforms {baseline_name}: +{comparison['difference']:.1f}%"
-                    )
+                    insights.append(f"✅ Outperforms {baseline_name}: +{comparison['difference']:.1f}%")
                 else:
-                    insights.append(
-                        f"❌ Below {baseline_name}: {comparison['difference']:.1f}%"
-                    )
+                    insights.append(f"❌ Below {baseline_name}: {comparison['difference']:.1f}%")
 
         # Configuration recommendations
         chunk_sizes = [r.config_details.chunk_size for r in valid_results]
@@ -779,11 +730,7 @@ class MultiKBConfigurationTester:
             chunk_sizes.index(
                 max(
                     chunk_sizes,
-                    key=lambda cs: [
-                        r.overall_score
-                        for r in valid_results
-                        if r.config_details.chunk_size == cs
-                    ][0],
+                    key=lambda cs: [r.overall_score for r in valid_results if r.config_details.chunk_size == cs][0],
                 )
             )
         ].config_details.chunk_size
@@ -792,18 +739,13 @@ class MultiKBConfigurationTester:
 
         return insights
 
-    def _generate_question_level_analysis(
-        self, results: dict[str, ConfigurationTestResult]
-    ) -> dict[str, Any]:
+    def _generate_question_level_analysis(self, results: dict[str, ConfigurationTestResult]) -> dict[str, Any]:
         """Generate question-level analysis for dashboard drill-down"""
 
         question_analysis = {}
 
         for config_name, result in results.items():
-            if (
-                not result.benchmark_results
-                or not result.benchmark_results.individual_results
-            ):
+            if not result.benchmark_results or not result.benchmark_results.individual_results:
                 continue
 
             # Analyze each question's performance across configurations
@@ -833,14 +775,9 @@ class MultiKBConfigurationTester:
         high_variance_questions = []
         for q_id, q_data in question_analysis.items():
             if len(q_data["config_performances"]) >= 3:
-                scores = [
-                    perf["answer_correctness"]
-                    for perf in q_data["config_performances"].values()
-                ]
+                scores = [perf["answer_correctness"] for perf in q_data["config_performances"].values()]
                 if len(scores) > 1:
-                    variance = sum(
-                        (x - sum(scores) / len(scores)) ** 2 for x in scores
-                    ) / len(scores)
+                    variance = sum((x - sum(scores) / len(scores)) ** 2 for x in scores) / len(scores)
                     if variance > 0.1:  # High variance threshold
                         high_variance_questions.append(
                             {
@@ -854,9 +791,7 @@ class MultiKBConfigurationTester:
         return {
             "total_questions_analyzed": len(question_analysis),
             "questions_with_variance": len(high_variance_questions),
-            "high_variance_questions": sorted(
-                high_variance_questions, key=lambda x: x["variance"], reverse=True
-            )[:10],
+            "high_variance_questions": sorted(high_variance_questions, key=lambda x: x["variance"], reverse=True)[:10],
             "detailed_question_data": question_analysis,
         }
 
@@ -866,12 +801,8 @@ async def main():
     import argparse
 
     parser = argparse.ArgumentParser(description="Test multiple KB configurations")
-    parser.add_argument(
-        "--max-articles", type=int, default=100, help="Max Wikipedia articles"
-    )
-    parser.add_argument(
-        "--max-questions", type=int, default=20, help="Max questions per config"
-    )
+    parser.add_argument("--max-articles", type=int, default=100, help="Max Wikipedia articles")
+    parser.add_argument("--max-questions", type=int, default=20, help="Max questions per config")
     parser.add_argument(
         "--corpus-dir",
         default="frames_wikipedia_corpus/text_corpus",
@@ -910,23 +841,17 @@ async def main():
 
         if results:
             # Sort by performance
-            sorted_results = sorted(
-                results.items(), key=lambda x: x[1].overall_score, reverse=True
-            )
+            sorted_results = sorted(results.items(), key=lambda x: x[1].overall_score, reverse=True)
 
             print("\n📊 CONFIGURATION PERFORMANCE RANKING:")
             for i, (name, result) in enumerate(sorted_results, 1):
-                symbol = (
-                    "🥇" if i == 1 else "🥈" if i == 2 else "🥉" if i == 3 else "  "
-                )
+                symbol = "🥇" if i == 1 else "🥈" if i == 2 else "🥉" if i == 3 else "  "
                 print(f"{symbol} {i}. {name}")
                 print(f"      Accuracy: {result.overall_score:.1%}")
                 print(f"      Context Relevance: {result.context_relevance_score:.1%}")
                 print(f"      Chunk Size: {result.config_details.chunk_size}")
                 print(f"      Search Type: {result.config_details.search_type}")
-                print(
-                    f"      Reranking: {'Yes' if result.config_details.enable_reranking else 'No'}"
-                )
+                print(f"      Reranking: {'Yes' if result.config_details.enable_reranking else 'No'}")
                 print()
 
             # Show best configuration details

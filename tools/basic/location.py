@@ -62,9 +62,7 @@ async def get_user_location(
         # Handle manual location input
         if method == "manual" or (latitude is not None and longitude is not None):
             if latitude is None or longitude is None:
-                raise ValueError(
-                    "Both latitude and longitude required for manual location"
-                )
+                raise ValueError("Both latitude and longitude required for manual location")
 
             logger.info(f"Using manual location: {latitude}, {longitude}")
 
@@ -102,22 +100,18 @@ async def get_user_location(
             country=location_data.get("country"),
             country_code=location_data.get("country_code"),
             timezone=location_data.get("timezone"),
-            accuracy_meters=location_data.get(
-                "accuracy_meters", 10000.0
-            ),  # IP location is approximate
+            accuracy_meters=location_data.get("accuracy_meters", 10000.0),  # IP location is approximate
             detection_method="ip_geolocation",
             formatted_address=location_data.get("formatted_address"),
             map_url=f"https://www.openstreetmap.org/?mlat={location_data['latitude']}&mlon={location_data['longitude']}&zoom=10",
         )
 
-        logger.info(
-            f"Location detected: {result.city}, {result.country} ({result.latitude}, {result.longitude})"
-        )
+        logger.info(f"Location detected: {result.city}, {result.country} ({result.latitude}, {result.longitude})")
         yield result
 
     except Exception as e:
         logger.error(f"Location detection failed: {e}")
-        
+
         # Don't mask location detection failures with fake data
         # Return proper error so the user knows location is unavailable
         raise ToolError(
@@ -164,9 +158,7 @@ async def _get_ip_location() -> dict[str, Any]:
                 data = response.json()
 
                 if data.get("status") != "success":
-                    raise Exception(
-                        f"Backup IP geolocation failed: {data.get('message', 'Unknown error')}"
-                    )
+                    raise Exception(f"Backup IP geolocation failed: {data.get('message', 'Unknown error')}")
 
                 return {
                     "latitude": float(data.get("lat", 0)),
@@ -206,16 +198,12 @@ async def _reverse_geocode(latitude: float, longitude: float) -> dict[str, Any]:
             address = data.get("address", {})
 
             return {
-                "city": address.get("city")
-                or address.get("town")
-                or address.get("village"),
+                "city": address.get("city") or address.get("town") or address.get("village"),
                 "region": address.get("state") or address.get("province"),
                 "country": address.get("country"),
                 "country_code": address.get("country_code", "").upper(),
                 "timezone": None,  # Nominatim doesn't provide timezone
-                "formatted_address": data.get(
-                    "display_name", f"{latitude}, {longitude}"
-                ),
+                "formatted_address": data.get("display_name", f"{latitude}, {longitude}"),
             }
 
     except Exception as e:

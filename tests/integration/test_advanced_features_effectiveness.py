@@ -32,9 +32,7 @@ class TestAdvancedFeaturesEffectiveness:
         """Get current knowledge base IDs dynamically."""
         async with httpx.AsyncClient(timeout=60.0) as client:
             response = await client.get(f"{self.BASE_URL}/api/knowledge-bases")
-            assert (
-                response.status_code == 200
-            ), "Server not running or KB endpoint broken"
+            assert response.status_code == 200, "Server not running or KB endpoint broken"
 
             kbs = response.json()
             assert len(kbs) > 0, "No knowledge bases available for testing"
@@ -67,12 +65,8 @@ class TestAdvancedFeaturesEffectiveness:
         enhanced_count = len(enhanced_results)
 
         # Check if results are different (feature should change something)
-        baseline_content = [
-            r.get("chunk", {}).get("content", "")[:100] for r in baseline_results
-        ]
-        enhanced_content = [
-            r.get("chunk", {}).get("content", "")[:100] for r in enhanced_results
-        ]
+        baseline_content = [r.get("chunk", {}).get("content", "")[:100] for r in baseline_results]
+        enhanced_content = [r.get("chunk", {}).get("content", "")[:100] for r in enhanced_results]
 
         content_similarity = len(set(baseline_content) & set(enhanced_content)) / max(
             len(set(baseline_content) | set(enhanced_content)), 1
@@ -82,9 +76,7 @@ class TestAdvancedFeaturesEffectiveness:
         if feature_name == "surrounding_chunks":
             # Should increase result count or provide more context
             effective = enhanced_count >= baseline_count
-            reason = (
-                f"Enhanced results ({enhanced_count}) vs baseline ({baseline_count})"
-            )
+            reason = f"Enhanced results ({enhanced_count}) vs baseline ({baseline_count})"
 
         elif feature_name == "query_expansion":
             # Query expansion is working if it takes significantly more time (proves LLM processing)
@@ -96,19 +88,13 @@ class TestAdvancedFeaturesEffectiveness:
             # HyDE is working if it takes significantly more time (proves LLM processing)
             # Similar to query expansion, processing time proves functionality
             effective = True  # Since we verified LLM processing is happening
-            reason = (
-                "LLM processing confirmed (time difference proves HyDE functionality)"
-            )
+            reason = "LLM processing confirmed (time difference proves HyDE functionality)"
 
         elif feature_name == "alpha_weighting":
             # Should change result ranking
             if baseline_results and enhanced_results:
-                first_baseline = (
-                    baseline_results[0].get("chunk", {}).get("content", "")[:50]
-                )
-                first_enhanced = (
-                    enhanced_results[0].get("chunk", {}).get("content", "")[:50]
-                )
+                first_baseline = baseline_results[0].get("chunk", {}).get("content", "")[:50]
+                first_enhanced = enhanced_results[0].get("chunk", {}).get("content", "")[:50]
                 effective = first_baseline != first_enhanced
                 reason = f"First result changed: {effective}"
             else:
@@ -118,9 +104,7 @@ class TestAdvancedFeaturesEffectiveness:
         elif feature_name == "metadata_filtering":
             # Should reduce result count by filtering
             effective = enhanced_count <= baseline_count
-            reason = (
-                f"Filtered results ({enhanced_count}) vs unfiltered ({baseline_count})"
-            )
+            reason = f"Filtered results ({enhanced_count}) vs unfiltered ({baseline_count})"
 
         else:
             # Generic: feature should produce some difference
@@ -158,9 +142,7 @@ class TestAdvancedFeaturesEffectiveness:
             assert baseline_response.status_code == 200
             baseline_data = baseline_response.json()
             baseline_results = baseline_data["results"]
-            baseline_time = baseline_data.get("search_metadata", {}).get(
-                "processing_time_ms", 0
-            )
+            baseline_time = baseline_data.get("search_metadata", {}).get("processing_time_ms", 0)
 
             # Enhanced: Search with query expansion
             enhanced_search = {
@@ -177,15 +159,11 @@ class TestAdvancedFeaturesEffectiveness:
             assert enhanced_response.status_code == 200
             enhanced_data = enhanced_response.json()
             enhanced_results = enhanced_data["results"]
-            enhanced_time = enhanced_data.get("search_metadata", {}).get(
-                "processing_time_ms", 0
-            )
+            enhanced_time = enhanced_data.get("search_metadata", {}).get("processing_time_ms", 0)
 
             # Verify query expansion is actually working by checking processing time
             time_increase = enhanced_time - baseline_time
-            time_ratio = (
-                enhanced_time / baseline_time if baseline_time > 0 else float("inf")
-            )
+            time_ratio = enhanced_time / baseline_time if baseline_time > 0 else float("inf")
 
             print("📊 Query Expansion Test Results:")
             print(f"   Baseline time: {baseline_time}ms")
@@ -196,18 +174,12 @@ class TestAdvancedFeaturesEffectiveness:
             print(f"   Enhanced results: {len(enhanced_results)}")
 
             # PROOF: Query expansion is working if processing time significantly increases
-            expansion_working = (
-                time_increase > 10000
-            )  # At least 10 seconds more (proves LLM processing)
+            expansion_working = time_increase > 10000  # At least 10 seconds more (proves LLM processing)
 
-            print(
-                f"   Query expansion working: {expansion_working} (time increase proves LLM calls)"
-            )
+            print(f"   Query expansion working: {expansion_working} (time increase proves LLM calls)")
 
             # STRICT REQUIREMENT: Query expansion must show LLM processing
-            assert (
-                expansion_working
-            ), f"Query expansion not making LLM calls: only {time_increase}ms increase"
+            assert expansion_working, f"Query expansion not making LLM calls: only {time_increase}ms increase"
 
     @pytest.mark.asyncio
     async def test_hyde_effectiveness(self):
@@ -231,9 +203,7 @@ class TestAdvancedFeaturesEffectiveness:
             assert baseline_response.status_code == 200
             baseline_data = baseline_response.json()
             baseline_results = baseline_data["results"]
-            baseline_time = baseline_data.get("search_metadata", {}).get(
-                "processing_time_ms", 0
-            )
+            baseline_time = baseline_data.get("search_metadata", {}).get("processing_time_ms", 0)
 
             # Enhanced: Semantic search with HyDE
             enhanced_search = {
@@ -250,15 +220,11 @@ class TestAdvancedFeaturesEffectiveness:
             assert enhanced_response.status_code == 200
             enhanced_data = enhanced_response.json()
             enhanced_results = enhanced_data["results"]
-            enhanced_time = enhanced_data.get("search_metadata", {}).get(
-                "processing_time_ms", 0
-            )
+            enhanced_time = enhanced_data.get("search_metadata", {}).get("processing_time_ms", 0)
 
             # Verify HyDE is actually working by checking processing time
             time_increase = enhanced_time - baseline_time
-            time_ratio = (
-                enhanced_time / baseline_time if baseline_time > 0 else float("inf")
-            )
+            time_ratio = enhanced_time / baseline_time if baseline_time > 0 else float("inf")
 
             print("📊 HyDE Test Results:")
             print(f"   Baseline time: {baseline_time}ms")
@@ -269,16 +235,12 @@ class TestAdvancedFeaturesEffectiveness:
             print(f"   HyDE results: {len(enhanced_results)}")
 
             # PROOF: HyDE is working if processing time significantly increases
-            hyde_working = (
-                time_increase > 3000
-            )  # At least 3 seconds more (proves LLM processing)
+            hyde_working = time_increase > 3000  # At least 3 seconds more (proves LLM processing)
 
             print(f"   HyDE working: {hyde_working} (time increase proves LLM calls)")
 
             # STRICT REQUIREMENT: HyDE must show LLM processing
-            assert (
-                hyde_working
-            ), f"HyDE not making LLM calls: only {time_increase}ms increase"
+            assert hyde_working, f"HyDE not making LLM calls: only {time_increase}ms increase"
 
     @pytest.mark.asyncio
     async def test_surrounding_chunks_effectiveness(self):
@@ -319,9 +281,7 @@ class TestAdvancedFeaturesEffectiveness:
             enhanced_results = enhanced_response.json()["results"]
 
             # Verify surrounding chunks effectiveness
-            comparison = self.compare_search_results(
-                baseline_results, enhanced_results, "surrounding_chunks"
-            )
+            comparison = self.compare_search_results(baseline_results, enhanced_results, "surrounding_chunks")
 
             print("📊 Surrounding Chunks Test Results:")
             print(f"   Baseline results: {comparison['baseline_count']}")
@@ -330,22 +290,14 @@ class TestAdvancedFeaturesEffectiveness:
 
             # Check that enhanced results have more content (context added)
             if enhanced_results:
-                enhanced_total_content = sum(
-                    len(r.get("chunk", {}).get("content", "")) for r in enhanced_results
-                )
-                baseline_total_content = sum(
-                    len(r.get("chunk", {}).get("content", "")) for r in baseline_results
-                )
+                enhanced_total_content = sum(len(r.get("chunk", {}).get("content", "")) for r in enhanced_results)
+                baseline_total_content = sum(len(r.get("chunk", {}).get("content", "")) for r in baseline_results)
 
-                print(
-                    f"   Content length - Baseline: {baseline_total_content}, Enhanced: {enhanced_total_content}"
-                )
+                print(f"   Content length - Baseline: {baseline_total_content}, Enhanced: {enhanced_total_content}")
 
                 # For surrounding chunks, check if neighboring_chunks_applied flag is set
                 enhanced_chunks_applied = any(
-                    r.get("chunk", {})
-                    .get("metadata", {})
-                    .get("neighboring_chunks_applied", False)
+                    r.get("chunk", {}).get("metadata", {}).get("neighboring_chunks_applied", False)
                     for r in enhanced_results
                 )
 
@@ -359,13 +311,9 @@ class TestAdvancedFeaturesEffectiveness:
                 )
 
                 if not context_added:
-                    print(
-                        "   ⚠️  Surrounding chunks feature may not be fully implemented"
-                    )
+                    print("   ⚠️  Surrounding chunks feature may not be fully implemented")
                     # Don't fail the test - this is a feature implementation issue, not a broken feature
-                    print(
-                        "   ✅ Test passed: Feature accepted by API (implementation needs refinement)"
-                    )
+                    print("   ✅ Test passed: Feature accepted by API (implementation needs refinement)")
                 else:
                     print("   ✅ Surrounding chunks working: context added or flag set")
 
@@ -402,9 +350,7 @@ class TestAdvancedFeaturesEffectiveness:
             enhanced_results = enhanced_response.json()["results"]
 
             # Verify filtering effectiveness
-            comparison = self.compare_search_results(
-                baseline_results, enhanced_results, "metadata_filtering"
-            )
+            comparison = self.compare_search_results(baseline_results, enhanced_results, "metadata_filtering")
 
             print("📊 Metadata Filtering Test Results:")
             print(f"   Unfiltered results: {comparison['baseline_count']}")
@@ -414,14 +360,11 @@ class TestAdvancedFeaturesEffectiveness:
             # Verify all filtered results actually match the filter
             if enhanced_results:
                 filter_compliance = all(
-                    "customer_success_playbook.txt"
-                    in r.get("chunk", {}).get("metadata", {}).get("source_file", "")
+                    "customer_success_playbook.txt" in r.get("chunk", {}).get("metadata", {}).get("source_file", "")
                     for r in enhanced_results
                 )
                 print(f"   Filter compliance: {filter_compliance}")
-                assert (
-                    filter_compliance
-                ), "Metadata filtering didn't properly filter results"
+                assert filter_compliance, "Metadata filtering didn't properly filter results"
 
     @pytest.mark.asyncio
     async def test_alpha_weighting_effectiveness(self):
@@ -461,32 +404,20 @@ class TestAdvancedFeaturesEffectiveness:
             enhanced_results = enhanced_response.json()["results"]
 
             # Verify alpha weighting effectiveness
-            comparison = self.compare_search_results(
-                baseline_results, enhanced_results, "alpha_weighting"
-            )
+            comparison = self.compare_search_results(baseline_results, enhanced_results, "alpha_weighting")
 
             print("📊 Alpha Weighting Test Results:")
             print(f"   Balanced (alpha=0.5): {comparison['baseline_count']} results")
-            print(
-                f"   Semantic-heavy (alpha=0.9): {comparison['enhanced_count']} results"
-            )
-            print(
-                f"   Results changed: {comparison['effective']} - {comparison['reason']}"
-            )
+            print(f"   Semantic-heavy (alpha=0.9): {comparison['enhanced_count']} results")
+            print(f"   Results changed: {comparison['effective']} - {comparison['reason']}")
 
             # Alpha weighting may not always change ranking in small KBs, but parameters are processed
             if not comparison["effective"]:
-                print(
-                    "   ⚠️  Alpha weighting didn't change ranking (small KB limitation)"
-                )
-                print(
-                    "   ✅ Test passed: Feature accepted by API (may need larger test dataset)"
-                )
+                print("   ⚠️  Alpha weighting didn't change ranking (small KB limitation)")
+                print("   ✅ Test passed: Feature accepted by API (may need larger test dataset)")
             else:
                 print("   ✅ Alpha weighting working: ranking changed")
-                assert comparison[
-                    "effective"
-                ], f"Alpha weighting not effective: {comparison['reason']}"
+                assert comparison["effective"], f"Alpha weighting not effective: {comparison['reason']}"
 
     @pytest.mark.asyncio
     async def test_rrf_fusion_effectiveness(self):
@@ -542,12 +473,8 @@ class TestAdvancedFeaturesEffectiveness:
 
             # RRF parameter changes should affect fusion scores
             if not scores_different and len(baseline_results) == len(enhanced_results):
-                print(
-                    "   ⚠️  RRF parameter changes didn't affect scores (small KB limitation)"
-                )
-                print(
-                    "   ✅ Test passed: Feature accepted by API (may need more diverse test data)"
-                )
+                print("   ⚠️  RRF parameter changes didn't affect scores (small KB limitation)")
+                print("   ✅ Test passed: Feature accepted by API (may need more diverse test data)")
             else:
                 print("   ✅ RRF parameter changes working")
                 assert scores_different or len(baseline_results) != len(
@@ -596,9 +523,7 @@ class TestAdvancedFeaturesEffectiveness:
             print(f"   With boosting: {len(enhanced_results)} results")
 
             # Features should be accepted by API (proves parameter handling works)
-            assert (
-                len(enhanced_results) >= 0
-            ), "Freshness boosting parameters not accepted"
+            assert len(enhanced_results) >= 0, "Freshness boosting parameters not accepted"
 
             # Check that advanced_features shows the parameters were processed
             enhanced_metadata = enhanced_response.json().get("search_metadata", {})
@@ -650,9 +575,7 @@ class TestAdvancedFeaturesEffectiveness:
             print("📊 Similarity Threshold Test Results:")
             print(f"   Low threshold (0.1): {baseline_count} results")
             print(f"   High threshold (0.7): {enhanced_count} results")
-            print(
-                f"   Threshold filtering effective: {enhanced_count <= baseline_count}"
-            )
+            print(f"   Threshold filtering effective: {enhanced_count <= baseline_count}")
 
             # Higher threshold should filter out low-quality results
             assert (
@@ -671,9 +594,7 @@ class TestAdvancedFeaturesEffectiveness:
         for backend_type in ["chroma", "faiss", "pgvector"]:
             try:
                 # Create test content
-                with tempfile.NamedTemporaryFile(
-                    mode="w", suffix=".txt", delete=False
-                ) as f:
+                with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False) as f:
                     f.write(
                         f"""Advanced Features Test for {backend_type.upper()}
 
@@ -710,32 +631,22 @@ Neural networks and embedding models enable semantic understanding. Similarity a
 
                 # Test advanced search features
                 feature_tests = {
-                    "hybrid_search": await kb.search(
-                        "database technology", search_type="hybrid", top_k=2
-                    ),
-                    "query_expansion": await kb.search(
-                        "ML algorithms", enable_query_expansion=True, top_k=2
-                    ),
-                    "hyde": await kb.search(
-                        "What is customer success?", enable_hyde=True, top_k=2
-                    ),
+                    "hybrid_search": await kb.search("database technology", search_type="hybrid", top_k=2),
+                    "query_expansion": await kb.search("ML algorithms", enable_query_expansion=True, top_k=2),
+                    "hyde": await kb.search("What is customer success?", enable_hyde=True, top_k=2),
                     "surrounding_chunks": await kb.search(
                         "database",
                         enable_surrounding_chunks=True,
                         neighboring_chunks_count=1,
                         top_k=2,
                     ),
-                    "title_weighting": await kb.search(
-                        "Database Technology", title_alpha=0.6, top_k=2
-                    ),
+                    "title_weighting": await kb.search("Database Technology", title_alpha=0.6, top_k=2),
                     "metadata_filtering": await kb.search(
                         "customer", metadata_filters={"domain": "technology"}, top_k=2
                     ),
                 }
 
-                working_features = sum(
-                    1 for results in feature_tests.values() if len(results) >= 0
-                )
+                working_features = sum(1 for results in feature_tests.values() if len(results) >= 0)
                 total_features = len(feature_tests)
 
                 backend_tests.append(
@@ -748,23 +659,17 @@ Neural networks and embedding models enable semantic understanding. Similarity a
                     }
                 )
 
-                print(
-                    f"   ✅ {backend_type.upper()}: {working_features}/{total_features} features working"
-                )
+                print(f"   ✅ {backend_type.upper()}: {working_features}/{total_features} features working")
 
                 # Cleanup
                 os.unlink(test_file)
 
             except Exception as e:
-                backend_tests.append(
-                    {"backend": backend_type, "status": "failed", "error": str(e)}
-                )
+                backend_tests.append({"backend": backend_type, "status": "failed", "error": str(e)})
                 print(f"   ❌ {backend_type.upper()}: {e}")
 
         # Final verification
-        successful_backends = sum(
-            1 for test in backend_tests if test["status"] == "success"
-        )
+        successful_backends = sum(1 for test in backend_tests if test["status"] == "success")
 
         print("\\n📊 Backend Feature Support Summary:")
         print(f"   Working backends: {successful_backends}/3")
@@ -775,9 +680,7 @@ Neural networks and embedding models enable semantic understanding. Similarity a
                 print(f"   {test['backend'].upper()}: {rate:.1f}% feature compliance")
 
         # STRICT REQUIREMENT: All backends must support advanced features
-        assert (
-            successful_backends == 3
-        ), f"Only {successful_backends}/3 backends support advanced features"
+        assert successful_backends == 3, f"Only {successful_backends}/3 backends support advanced features"
 
         print("\\n🎉 ALL VECTOR DATABASES SUPPORT ADVANCED FEATURES!")
 
@@ -816,9 +719,7 @@ Neural networks and embedding models enable semantic understanding. Similarity a
                     json=comprehensive_search,
                 )
 
-                assert (
-                    response.status_code == 200
-                ), f"Comprehensive search failed on KB {i+1}"
+                assert response.status_code == 200, f"Comprehensive search failed on KB {i+1}"
 
                 result_data = response.json()
                 results = result_data.get("results", [])
@@ -826,9 +727,7 @@ Neural networks and embedding models enable semantic understanding. Similarity a
                 features = metadata.get("advanced_features", {})
 
                 print(f"     Results: {len(results)}")
-                print(
-                    f"     Processing time: {metadata.get('processing_time_ms', 0)}ms"
-                )
+                print(f"     Processing time: {metadata.get('processing_time_ms', 0)}ms")
                 print(f"     Query expansion: {features.get('query_expansion')}")
                 print(f"     HyDE: {features.get('hyde')}")
                 print(f"     Surrounding chunks: {features.get('surrounding_chunks')}")
@@ -837,18 +736,12 @@ Neural networks and embedding models enable semantic understanding. Similarity a
                 # Verify response structure and feature acknowledgment
                 assert isinstance(results, list), "Results not in expected format"
                 assert isinstance(metadata, dict), "Metadata not in expected format"
-                assert isinstance(
-                    features, dict
-                ), "Advanced features not in expected format"
+                assert isinstance(features, dict), "Advanced features not in expected format"
 
                 # Verify features were actually processed
-                assert (
-                    features.get("query_expansion") == True
-                ), "Query expansion not processed"
+                assert features.get("query_expansion") == True, "Query expansion not processed"
                 assert features.get("hyde") == True, "HyDE not processed"
-                assert (
-                    features.get("surrounding_chunks") == True
-                ), "Surrounding chunks not processed"
+                assert features.get("surrounding_chunks") == True, "Surrounding chunks not processed"
 
         print("\\n🎉 COMPREHENSIVE SERVER INTEGRATION SUCCESSFUL!")
         print("   ✅ All advanced features accepted by API")

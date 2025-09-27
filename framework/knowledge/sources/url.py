@@ -37,16 +37,12 @@ class UrlKnowledgeSource(BaseKnowledgeSource):
         self.per_file_metadata = per_file_metadata or {}
 
         # Use provided config or create default with legacy parameters
-        self.chunking_config = self._configure_chunking(
-            chunking_config, chunk_size, chunk_overlap, "html"
-        )
+        self.chunking_config = self._configure_chunking(chunking_config, chunk_size, chunk_overlap, "html")
 
         # Create appropriate chunker
         self.chunker = DocumentSplitter.create_chunker(self.chunking_config)
 
-    async def _fetch_url_content(
-        self, session: aiohttp.ClientSession, url: str
-    ) -> tuple[str, dict]:
+    async def _fetch_url_content(self, session: aiohttp.ClientSession, url: str) -> tuple[str, dict]:
         """Fetches content from a URL and returns text with metadata."""
         try:
             async with session.get(url) as response:
@@ -89,9 +85,7 @@ class UrlKnowledgeSource(BaseKnowledgeSource):
                     metadata["author"] = meta_author.get("content", "")
 
                 # Remove unwanted elements
-                for element in soup(
-                    ["script", "style", "nav", "footer", "header", "aside"]
-                ):
+                for element in soup(["script", "style", "nav", "footer", "header", "aside"]):
                     element.decompose()
 
                 # Extract main content with structure
@@ -186,15 +180,11 @@ class UrlKnowledgeSource(BaseKnowledgeSource):
                             metadata={
                                 **enhanced_doc.metadata,
                                 "chunk_quality": (
-                                    enhanced_doc.quality_metrics.dict()
-                                    if enhanced_doc.quality_metrics
-                                    else None
+                                    enhanced_doc.quality_metrics.dict() if enhanced_doc.quality_metrics else None
                                 ),
                                 "chunking_strategy": self.chunking_config.strategy.value,
                                 "token_count": (
-                                    enhanced_doc.quality_metrics.token_count
-                                    if enhanced_doc.quality_metrics
-                                    else None
+                                    enhanced_doc.quality_metrics.token_count if enhanced_doc.quality_metrics else None
                                 ),
                                 "character_count": (
                                     enhanced_doc.quality_metrics.character_count

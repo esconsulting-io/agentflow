@@ -38,9 +38,7 @@ class TestRAGEvaluator:
         mock_llm.create_chat_completion = AsyncMock()
 
         # Mock response structure that matches real LLM service
-        mock_response = SimpleNamespace(
-            choices=[SimpleNamespace(message=SimpleNamespace(content="85"))]
-        )
+        mock_response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="85"))])
         mock_llm.create_chat_completion.return_value = mock_response
 
         return RAGEvaluator(
@@ -83,9 +81,7 @@ class TestRAGEvaluator:
     async def test_answer_faithfulness_evaluation(self, evaluator):
         """Test answer faithfulness evaluation"""
         predicted = "The moon landing occurred in 1969"
-        contexts = [
-            {"content": "Apollo 11 landed on the moon on July 20, 1969", "score": 0.9}
-        ]
+        contexts = [{"content": "Apollo 11 landed on the moon on July 20, 1969", "score": 0.9}]
 
         score = await evaluator.evaluate_answer_faithfulness(predicted, contexts)
 
@@ -96,9 +92,7 @@ class TestRAGEvaluator:
     async def test_single_question_evaluation(self, evaluator):
         """Test complete single question evaluation pipeline"""
         # Mock the search function
-        with patch(
-            "tests.evaluation.rag_evaluator.search_knowledge_bases"
-        ) as mock_search:
+        with patch("tests.evaluation.rag_evaluator.search_knowledge_bases") as mock_search:
             mock_search.return_value = {
                 "results": [
                     {"content": "Machine learning is AI", "score": 0.9},
@@ -129,9 +123,7 @@ class TestRAGEvaluator:
 
     def test_semantic_similarity_calculation(self, evaluator):
         """Test semantic similarity calculation"""
-        sim1 = evaluator.calculate_semantic_similarity(
-            "machine learning", "artificial intelligence"
-        )
+        sim1 = evaluator.calculate_semantic_similarity("machine learning", "artificial intelligence")
         sim2 = evaluator.calculate_semantic_similarity("cat", "dog")
         sim3 = evaluator.calculate_semantic_similarity("hello world", "hello world")
 
@@ -247,9 +239,7 @@ class TestFramesBenchmarkRunner:
 
     def test_max_questions_limit(self, temp_benchmark_file):
         """Test question limit"""
-        runner = FramesBenchmarkRunner(
-            benchmark_file=temp_benchmark_file, max_questions=1
-        )
+        runner = FramesBenchmarkRunner(benchmark_file=temp_benchmark_file, max_questions=1)
 
         assert len(runner.questions_df) == 1
 
@@ -281,13 +271,8 @@ class TestEvaluationMetrics:
 
     def test_normalize_answer(self, metrics_calculator):
         """Test answer normalization"""
-        assert (
-            metrics_calculator.normalize_answer("The Answer is 42!") == "answer is 42"
-        )
-        assert (
-            metrics_calculator.normalize_answer("  Multiple   spaces  ")
-            == "multiple spaces"
-        )
+        assert metrics_calculator.normalize_answer("The Answer is 42!") == "answer is 42"
+        assert metrics_calculator.normalize_answer("  Multiple   spaces  ") == "multiple spaces"
 
     def test_f1_score_calculation(self, metrics_calculator):
         """Test F1 score calculation"""
@@ -305,9 +290,7 @@ class TestEvaluationMetrics:
 
     def test_token_overlap_calculation(self, metrics_calculator):
         """Test token overlap calculation"""
-        overlap = metrics_calculator.calculate_token_overlap(
-            "machine learning", "learning algorithms"
-        )
+        overlap = metrics_calculator.calculate_token_overlap("machine learning", "learning algorithms")
         assert 0.0 < overlap < 1.0  # Should have some overlap ("learning")
 
         no_overlap = metrics_calculator.calculate_token_overlap("cat", "dog")
@@ -321,9 +304,7 @@ class TestEvaluationMetrics:
         ]
         relevant_contexts = ["Machine learning is artificial intelligence"]
 
-        precision = metrics_calculator.calculate_context_precision(
-            retrieved_contexts, relevant_contexts
-        )
+        precision = metrics_calculator.calculate_context_precision(retrieved_contexts, relevant_contexts)
         assert 0.0 <= precision <= 1.0
 
     def test_comprehensive_metrics_calculation(self, metrics_calculator):
@@ -416,15 +397,11 @@ class TestIntegrationRAGEvaluation:
         try:
             # Mock the LLM service and search function
             with (
-                patch(
-                    "tests.evaluation.rag_evaluator.search_knowledge_bases"
-                ) as mock_search,
+                patch("tests.evaluation.rag_evaluator.search_knowledge_bases") as mock_search,
                 patch("framework.llm.llm_service.LLMService") as MockLLMService,
             ):
                 # Configure mocks
-                mock_search.return_value = {
-                    "results": [{"content": "2+2=4", "score": 1.0}]
-                }
+                mock_search.return_value = {"results": [{"content": "2+2=4", "score": 1.0}]}
 
                 mock_llm = AsyncMock()
                 mock_llm.generate_response = AsyncMock(
@@ -432,13 +409,7 @@ class TestIntegrationRAGEvaluation:
                         (
                             "90"
                             if "relevance" in prompt or "sufficiency" in prompt
-                            else (
-                                "85"
-                                if "correctness" in prompt
-                                else "95"
-                                if "faithfulness" in prompt
-                                else "4"
-                            )
+                            else ("85" if "correctness" in prompt else "95" if "faithfulness" in prompt else "4")
                         )  # Answer generation
                     }
                 )
@@ -446,14 +417,10 @@ class TestIntegrationRAGEvaluation:
 
                 # Create evaluator and runner
                 evaluator = RAGEvaluator(llm_service=mock_llm)
-                runner = FramesBenchmarkRunner(
-                    benchmark_file=benchmark_file, evaluator=evaluator, max_questions=1
-                )
+                runner = FramesBenchmarkRunner(benchmark_file=benchmark_file, evaluator=evaluator, max_questions=1)
 
                 # Run evaluation
-                results = await runner.run_evaluation(
-                    parallel_workers=1, save_results=False
-                )
+                results = await runner.run_evaluation(parallel_workers=1, save_results=False)
 
                 # Verify results
                 assert isinstance(results, BenchmarkResults)

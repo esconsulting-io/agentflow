@@ -30,7 +30,7 @@ class TestAgentInitialization:
         assert len(agent.description) > 0, "Agent should have a meaningful description"
         assert agent.config is not None, "Agent should have configuration"
         assert agent.tool_manager is not None, "Agent should have tool manager"
-        assert hasattr(agent, 'llm_service'), "Agent should have LLM service access"
+        assert hasattr(agent, "llm_service"), "Agent should have LLM service access"
 
         # Use unified assertions
         test_assertions.assert_service_registered("llm_service")

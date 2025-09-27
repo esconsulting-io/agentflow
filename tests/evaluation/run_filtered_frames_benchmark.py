@@ -92,9 +92,7 @@ async def run_filtered_evaluation(
 
     # Test global search works
     print("\n🔍 Testing retrieval system...")
-    test_result = await search_knowledge_bases(
-        query="Olympics", top_k=3, search_type="hybrid"
-    )
+    test_result = await search_knowledge_bases(query="Olympics", top_k=3, search_type="hybrid")
     test_results = test_result.get("results", [])
     print(f"Test search found: {len(test_results)} results")
 
@@ -172,11 +170,7 @@ async def run_filtered_evaluation(
 
     for name, baseline in baselines.items():
         diff = our_score - baseline
-        symbol = (
-            "🔥"
-            if diff > 10
-            else "⭐" if diff > 5 else "✅" if diff > 0 else "⚠️" if diff > -5 else "❌"
-        )
+        symbol = "🔥" if diff > 10 else "⭐" if diff > 5 else "✅" if diff > 0 else "⚠️" if diff > -5 else "❌"
         print(f"  {symbol} {name}: {baseline}% vs Our {our_score:.1f}% ({diff:+.1f}%)")
 
     # Performance analysis
@@ -193,9 +187,7 @@ async def run_filtered_evaluation(
 
     # Show best performing question if available
     if results.individual_results:
-        best_result = max(
-            results.individual_results, key=lambda x: x.answer_correctness
-        )
+        best_result = max(results.individual_results, key=lambda x: x.answer_correctness)
         if best_result.answer_correctness > 0.7:
             print("\n🏅 BEST PERFORMING QUESTION:")
             print(f"   Q: {best_result.question[:80]}...")
@@ -212,16 +204,10 @@ async def run_filtered_evaluation(
 
 async def main():
     """Main function for filtered FRAMES evaluation"""
-    parser = argparse.ArgumentParser(
-        description="Run filtered FRAMES benchmark evaluation"
-    )
+    parser = argparse.ArgumentParser(description="Run filtered FRAMES benchmark evaluation")
 
-    parser.add_argument(
-        "--max-questions", type=int, help="Maximum questions to evaluate"
-    )
-    parser.add_argument(
-        "--parallel-workers", type=int, default=3, help="Parallel workers"
-    )
+    parser.add_argument("--max-questions", type=int, help="Maximum questions to evaluate")
+    parser.add_argument("--parallel-workers", type=int, default=3, help="Parallel workers")
     parser.add_argument(
         "--filtered-file",
         default="frames_benchmark_filtered.tsv",
@@ -250,15 +236,9 @@ async def main():
             from tests.evaluation.frames_question_filter import FramesQuestionFilter
 
             filter_system = FramesQuestionFilter()
-            filtered_questions, stats = filter_system.filter_questions(
-                min_overlap_ratio=args.min_overlap
-            )
-            filter_system.save_filtered_benchmark(
-                filtered_questions, output_file=args.filtered_file
-            )
-            print(
-                f"✅ Created filtered benchmark with {stats['filtered_questions']} questions"
-            )
+            filtered_questions, stats = filter_system.filter_questions(min_overlap_ratio=args.min_overlap)
+            filter_system.save_filtered_benchmark(filtered_questions, output_file=args.filtered_file)
+            print(f"✅ Created filtered benchmark with {stats['filtered_questions']} questions")
 
         # Run evaluation
         results = await run_filtered_evaluation(

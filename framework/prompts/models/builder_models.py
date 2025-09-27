@@ -38,15 +38,9 @@ class PromptBlock(BaseModel):
     block_type: PromptBlockType = Field(..., description="Type of block")
     content: str | None = Field(None, description="Static content for static blocks")
     generator: str | None = Field(None, description="Function name for dynamic blocks")
-    description: str | None = Field(
-        None, description="Description of what this block does"
-    )
-    tags: list[str] = Field(
-        default_factory=list, description="Tags for filtering and search"
-    )
-    dependencies: list[str] = Field(
-        default_factory=list, description="IDs of blocks this depends on"
-    )
+    description: str | None = Field(None, description="Description of what this block does")
+    tags: list[str] = Field(default_factory=list, description="Tags for filtering and search")
+    dependencies: list[str] = Field(default_factory=list, description="IDs of blocks this depends on")
     priority: int = Field(0, description="Priority for ordering (higher = earlier)")
     enabled: bool = Field(True, description="Whether this block is enabled")
 
@@ -63,46 +57,26 @@ class PromptBlockMetadata(BaseModel):
     category: PromptBlockCategory = Field(..., description="Block category")
     block_type: PromptBlockType = Field(..., description="Type of block")
     tags: list[str] = Field(default_factory=list, description="Tags for filtering")
-    configurable: bool = Field(
-        False, description="Whether the block accepts configuration"
-    )
-    required_context: list[str] = Field(
-        default_factory=list, description="Required context types"
-    )
+    configurable: bool = Field(False, description="Whether the block accepts configuration")
+    required_context: list[str] = Field(default_factory=list, description="Required context types")
 
     # New fields for better dynamic/static communication
     is_dynamic: bool = Field(False, description="Whether content changes at runtime")
-    generator_function: str | None = Field(
-        None, description="Name of generator function for dynamic blocks"
-    )
-    context_dependencies: list[str] = Field(
-        default_factory=list, description="Context variables this block depends on"
-    )
-    sample_output: str | None = Field(
-        None, description="Sample of what dynamic content looks like"
-    )
-    variability_description: str | None = Field(
-        None, description="Description of how content varies"
-    )
+    generator_function: str | None = Field(None, description="Name of generator function for dynamic blocks")
+    context_dependencies: list[str] = Field(default_factory=list, description="Context variables this block depends on")
+    sample_output: str | None = Field(None, description="Sample of what dynamic content looks like")
+    variability_description: str | None = Field(None, description="Description of how content varies")
 
 
 class PromptBuilderConfig(BaseModel):
     """Configuration for the prompt builder."""
 
     agent_name: str = Field(..., description="Name of the agent")
-    blocks: list[PromptBlock] = Field(
-        default_factory=list, description="Blocks to include"
-    )
-    context_data: dict[str, PromptContext] = Field(
-        default_factory=dict, description="Context data"
-    )
-    include_datetime: bool = Field(
-        True, description="Whether to include datetime context"
-    )
+    blocks: list[PromptBlock] = Field(default_factory=list, description="Blocks to include")
+    context_data: dict[str, PromptContext] = Field(default_factory=dict, description="Context data")
+    include_datetime: bool = Field(True, description="Whether to include datetime context")
     include_tools: bool = Field(True, description="Whether to include tool information")
-    custom_instructions: str | None = Field(
-        None, description="Custom instructions to append"
-    )
+    custom_instructions: str | None = Field(None, description="Custom instructions to append")
 
     model_config = ConfigDict(extra="allow")
 
@@ -113,9 +87,7 @@ class PromptAssemblyResult(BaseModel):
     prompt: str = Field(..., description="The assembled prompt")
     blocks_used: list[str] = Field(..., description="IDs of blocks that were used")
     tokens_estimated: int | None = Field(None, description="Estimated token count")
-    metadata: dict[str, Any] = Field(
-        default_factory=dict, description="Additional metadata"
-    )
+    metadata: dict[str, Any] = Field(default_factory=dict, description="Additional metadata")
 
     def preview(self, max_length: int = 500) -> str:
         """Get a preview of the prompt."""

@@ -72,9 +72,7 @@ class SubAgent(Agent):
             **config_overrides: Additional configuration overrides
         """
         # Let Agent handle basic initialization
-        super().__init__(
-            name=name, description=description, icon=icon, **config_overrides
-        )
+        super().__init__(name=name, description=description, icon=icon, **config_overrides)
 
         # Generate unique ID for this sub-agent
         self._id = str(uuid.uuid4())
@@ -137,9 +135,7 @@ class SubAgent(Agent):
                     InMemoryConversationStore,
                 )
 
-                ServiceRegistry.register(
-                    "conversation_store", InMemoryConversationStore()
-                )
+                ServiceRegistry.register("conversation_store", InMemoryConversationStore())
                 return ServiceRegistry.get("conversation_store", ConversationStore)
             except Exception:
                 logger.warning("Failed to initialize conversation store for sub-agent")
@@ -169,8 +165,7 @@ class SubAgent(Agent):
                     str,
                     Field(
                         ...,
-                        description="The specific task, request, or question to delegate "
-                        "to this specialized agent.",
+                        description="The specific task, request, or question to delegate " "to this specialized agent.",
                     ),
                 ),
                 "additional_context": (
@@ -240,16 +235,12 @@ class SubAgent(Agent):
             # Create the model directly - no mock functions needed
             schema_model = create_model(schema_model_name, **fields)
 
-            logger.debug(
-                f"Generated clean schema for sub-agent '{self.name}' using direct field definition"
-            )
+            logger.debug(f"Generated clean schema for sub-agent '{self.name}' using direct field definition")
 
             return schema_model
 
         except Exception as e:
-            logger.error(
-                f"Failed to create tool schema for sub-agent '{self.name}': {e}"
-            )
+            logger.error(f"Failed to create tool schema for sub-agent '{self.name}': {e}")
             # Return a minimal schema as fallback
             return create_model(
                 f"{self.name.replace(' ', '_')}ToolInputModel",
@@ -295,9 +286,7 @@ class SubAgent(Agent):
                 },
             }
         except Exception as e:
-            logger.error(
-                f"Failed to generate tool definition for sub-agent '{self.name}': {e}"
-            )
+            logger.error(f"Failed to generate tool definition for sub-agent '{self.name}': {e}")
             return {
                 "type": "function",
                 "function": {
@@ -407,17 +396,13 @@ class SubAgent(Agent):
             "tool_definition": self.get_tool_definition(),
         }
 
-        logger.debug(
-            f"Registered sub-agent '{self.name}' with master agent '{master_agent_name}'"
-        )
+        logger.debug(f"Registered sub-agent '{self.name}' with master agent '{master_agent_name}'")
 
     def get_registration_metadata(self) -> dict[str, Any] | None:
         """Get the registration metadata for this sub-agent."""
         return self._registration_metadata
 
-    async def _do(
-        self, input: str, context: ExecutionContext, **kwargs
-    ) -> AsyncIterator[Event]:
+    async def _do(self, input: str, context: ExecutionContext, **kwargs) -> AsyncIterator[Event]:
         """
         Override Agent's _do method to handle JSON input arguments and conversation store management.
 
@@ -464,10 +449,8 @@ class SubAgent(Agent):
                         preserve_recent_turns=self.config.preserve_recent_turns,
                     )
                     memory_manager = ConversationMemoryManager(memory_config)
-                    context.conversation_history = (
-                        memory_manager.manage_conversation_history(
-                            context.conversation_history
-                        )
+                    context.conversation_history = memory_manager.manage_conversation_history(
+                        context.conversation_history
                     )
         except Exception:
             # If store not available, proceed with original history

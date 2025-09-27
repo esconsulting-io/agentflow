@@ -42,9 +42,7 @@ async def get_evaluation_overview():
 
         # Find available evaluation files
         if EVALUATION_RESULTS_DIR.exists():
-            analytics_files = list(
-                EVALUATION_RESULTS_DIR.glob("multi_kb_analytics_*.json")
-            )
+            analytics_files = list(EVALUATION_RESULTS_DIR.glob("multi_kb_analytics_*.json"))
 
             for analytics_file in sorted(analytics_files, reverse=True):
                 try:
@@ -66,26 +64,16 @@ async def get_evaluation_overview():
                     # Set latest evaluation
                     if overview_data["latest_evaluation"] is None:
                         overview_data["latest_evaluation"] = evaluation_info
-                        overview_data["total_configurations"] = evaluation_info[
-                            "total_configurations"
-                        ]
-                        overview_data["total_questions_evaluated"] = evaluation_info[
-                            "max_questions"
-                        ]
+                        overview_data["total_configurations"] = evaluation_info["total_configurations"]
+                        overview_data["total_questions_evaluated"] = evaluation_info["max_questions"]
 
                         # Get summary from latest evaluation
                         comparative_analysis = data.get("comparative_analysis", {})
                         if "best_configuration" in comparative_analysis:
                             overview_data["evaluation_summary"] = {
-                                "best_config": comparative_analysis[
-                                    "best_configuration"
-                                ],
-                                "performance_stats": comparative_analysis.get(
-                                    "performance_statistics", {}
-                                ),
-                                "optimization_insights": data.get(
-                                    "optimization_insights", []
-                                )[:5],
+                                "best_config": comparative_analysis["best_configuration"],
+                                "performance_stats": comparative_analysis.get("performance_statistics", {}),
+                                "optimization_insights": data.get("optimization_insights", [])[:5],
                             }
 
                 except Exception as e:
@@ -113,13 +101,9 @@ async def get_configuration_comparison(evaluation_file: str | None = None):
             analytics_file = EVALUATION_RESULTS_DIR / evaluation_file
         else:
             # Use latest file
-            analytics_files = list(
-                EVALUATION_RESULTS_DIR.glob("multi_kb_analytics_*.json")
-            )
+            analytics_files = list(EVALUATION_RESULTS_DIR.glob("multi_kb_analytics_*.json"))
             if not analytics_files:
-                raise HTTPException(
-                    status_code=404, detail="No evaluation results found"
-                )
+                raise HTTPException(status_code=404, detail="No evaluation results found")
             analytics_file = max(analytics_files, key=lambda f: f.stat().st_mtime)
 
         if not analytics_file.exists():
@@ -146,13 +130,9 @@ async def get_configuration_comparison(evaluation_file: str | None = None):
                     "chunk_overlap": config_details.get("chunk_overlap", 0),
                     "vector_db_type": config_details.get("vector_db_type", ""),
                     "search_type": config_details.get("search_type", ""),
-                    "similarity_threshold": config_details.get(
-                        "similarity_threshold", 0
-                    ),
+                    "similarity_threshold": config_details.get("similarity_threshold", 0),
                     "enable_reranking": config_details.get("enable_reranking", False),
-                    "enable_query_rewriting": config_details.get(
-                        "enable_query_rewriting", False
-                    ),
+                    "enable_query_rewriting": config_details.get("enable_query_rewriting", False),
                 },
                 "performance": {
                     "overall_accuracy": result_data.get("overall_score", 0),
@@ -165,24 +145,16 @@ async def get_configuration_comparison(evaluation_file: str | None = None):
                     "evaluation_time": result_data.get("evaluation_time", 0),
                 },
                 "insights": {
-                    "best_reasoning_types": result_data.get(
-                        "best_performing_reasoning_types", []
-                    ),
-                    "worst_reasoning_types": result_data.get(
-                        "worst_performing_reasoning_types", []
-                    ),
-                    "recommendations": result_data.get(
-                        "improvement_recommendations", []
-                    ),
+                    "best_reasoning_types": result_data.get("best_performing_reasoning_types", []),
+                    "worst_reasoning_types": result_data.get("worst_performing_reasoning_types", []),
+                    "recommendations": result_data.get("improvement_recommendations", []),
                 },
             }
 
             configurations.append(config_info)
 
         # Sort by performance
-        configurations.sort(
-            key=lambda x: x["performance"]["overall_accuracy"], reverse=True
-        )
+        configurations.sort(key=lambda x: x["performance"]["overall_accuracy"], reverse=True)
 
         response_data = {
             "configurations": configurations,
@@ -226,22 +198,16 @@ async def get_question_analysis(
         if evaluation_file:
             analytics_file = EVALUATION_RESULTS_DIR / evaluation_file
         else:
-            analytics_files = list(
-                EVALUATION_RESULTS_DIR.glob("multi_kb_analytics_*.json")
-            )
+            analytics_files = list(EVALUATION_RESULTS_DIR.glob("multi_kb_analytics_*.json"))
             if not analytics_files:
-                raise HTTPException(
-                    status_code=404, detail="No evaluation results found"
-                )
+                raise HTTPException(status_code=404, detail="No evaluation results found")
             analytics_file = max(analytics_files, key=lambda f: f.stat().st_mtime)
 
         with open(analytics_file) as f:
             data = json.load(f)
 
         # Extract question-level data
-        question_analysis = data.get("question_level_analysis", {}).get(
-            "detailed_question_data", {}
-        )
+        question_analysis = data.get("question_level_analysis", {}).get("detailed_question_data", {})
 
         # Filter and format questions
         filtered_questions = []
@@ -261,25 +227,19 @@ async def get_question_analysis(
                 continue
 
             if reasoning_type:
-                if not any(
-                    reasoning_type.lower() in rt.lower()
-                    for rt in question_info["reasoning_types"]
-                ):
+                if not any(reasoning_type.lower() in rt.lower() for rt in question_info["reasoning_types"]):
                     continue
 
             # Calculate metrics for filtering
             if question_info["config_performances"]:
                 if config_name:
                     # Filter by specific config
-                    config_perf = question_info["config_performances"].get(
-                        config_name, {}
-                    )
+                    config_perf = question_info["config_performances"].get(config_name, {})
                     accuracy = config_perf.get("answer_correctness", 0)
                 else:
                     # Use best performance across all configs
                     accuracies = [
-                        perf.get("answer_correctness", 0)
-                        for perf in question_info["config_performances"].values()
+                        perf.get("answer_correctness", 0) for perf in question_info["config_performances"].values()
                     ]
                     accuracy = max(accuracies) if accuracies else 0
 
@@ -293,10 +253,7 @@ async def get_question_analysis(
         # Sort by performance (best first)
         def get_best_accuracy(q):
             if q["config_performances"]:
-                return max(
-                    perf.get("answer_correctness", 0)
-                    for perf in q["config_performances"].values()
-                )
+                return max(perf.get("answer_correctness", 0) for perf in q["config_performances"].values())
             return 0
 
         filtered_questions.sort(key=get_best_accuracy, reverse=True)
@@ -328,27 +285,19 @@ async def get_question_detail(question_id: str, evaluation_file: str | None = No
         if evaluation_file:
             analytics_file = EVALUATION_RESULTS_DIR / evaluation_file
         else:
-            analytics_files = list(
-                EVALUATION_RESULTS_DIR.glob("multi_kb_analytics_*.json")
-            )
+            analytics_files = list(EVALUATION_RESULTS_DIR.glob("multi_kb_analytics_*.json"))
             if not analytics_files:
-                raise HTTPException(
-                    status_code=404, detail="No evaluation results found"
-                )
+                raise HTTPException(status_code=404, detail="No evaluation results found")
             analytics_file = max(analytics_files, key=lambda f: f.stat().st_mtime)
 
         with open(analytics_file) as f:
             data = json.load(f)
 
         # Find the specific question
-        question_analysis = data.get("question_level_analysis", {}).get(
-            "detailed_question_data", {}
-        )
+        question_analysis = data.get("question_level_analysis", {}).get("detailed_question_data", {})
 
         if question_id not in question_analysis:
-            raise HTTPException(
-                status_code=404, detail=f"Question {question_id} not found"
-            )
+            raise HTTPException(status_code=404, detail=f"Question {question_id} not found")
 
         question_data = question_analysis[question_id]
 
@@ -357,34 +306,22 @@ async def get_question_detail(question_id: str, evaluation_file: str | None = No
 
         # Calculate statistics across configurations
         if config_performances:
-            accuracies = [
-                perf.get("answer_correctness", 0)
-                for perf in config_performances.values()
-            ]
-            relevances = [
-                perf.get("context_relevance", 0)
-                for perf in config_performances.values()
-            ]
+            accuracies = [perf.get("answer_correctness", 0) for perf in config_performances.values()]
+            relevances = [perf.get("context_relevance", 0) for perf in config_performances.values()]
 
             stats = {
                 "best_accuracy": max(accuracies),
                 "worst_accuracy": min(accuracies),
                 "avg_accuracy": sum(accuracies) / len(accuracies),
-                "accuracy_variance": sum(
-                    (x - sum(accuracies) / len(accuracies)) ** 2 for x in accuracies
-                )
+                "accuracy_variance": sum((x - sum(accuracies) / len(accuracies)) ** 2 for x in accuracies)
                 / len(accuracies),
                 "best_context_relevance": max(relevances),
                 "avg_context_relevance": sum(relevances) / len(relevances),
                 "configs_with_correct_answer": sum(
-                    1
-                    for perf in config_performances.values()
-                    if perf.get("answer_correctness", 0) > 0.7
+                    1 for perf in config_performances.values() if perf.get("answer_correctness", 0) > 0.7
                 ),
                 "configs_with_good_retrieval": sum(
-                    1
-                    for perf in config_performances.values()
-                    if perf.get("retrieved_chunks", 0) > 0
+                    1 for perf in config_performances.values() if perf.get("retrieved_chunks", 0) > 0
                 ),
             }
         else:
@@ -412,16 +349,8 @@ async def get_question_detail(question_id: str, evaluation_file: str | None = No
             "wiki_links": question_data.get("wiki_links", []),
             "config_performances": config_performances,
             "statistics": stats,
-            "best_config": (
-                {"name": best_config[0], "performance": best_config[1]}
-                if best_config
-                else None
-            ),
-            "worst_config": (
-                {"name": worst_config[0], "performance": worst_config[1]}
-                if worst_config
-                else None
-            ),
+            "best_config": ({"name": best_config[0], "performance": best_config[1]} if best_config else None),
+            "worst_config": ({"name": worst_config[0], "performance": worst_config[1]} if worst_config else None),
             "analysis": {
                 "difficulty_level": (
                     "high"
@@ -434,10 +363,7 @@ async def get_question_detail(question_id: str, evaluation_file: str | None = No
                     else "medium" if stats.get("accuracy_variance", 0) > 0.05 else "low"
                 ),
                 "retrieval_success_rate": (
-                    stats.get("configs_with_good_retrieval", 0)
-                    / len(config_performances)
-                    if config_performances
-                    else 0
+                    stats.get("configs_with_good_retrieval", 0) / len(config_performances) if config_performances else 0
                 ),
             },
         }
@@ -515,13 +441,9 @@ async def get_baseline_comparison(evaluation_file: str | None = None):
         if evaluation_file:
             analytics_file = EVALUATION_RESULTS_DIR / evaluation_file
         else:
-            analytics_files = list(
-                EVALUATION_RESULTS_DIR.glob("multi_kb_analytics_*.json")
-            )
+            analytics_files = list(EVALUATION_RESULTS_DIR.glob("multi_kb_analytics_*.json"))
             if not analytics_files:
-                raise HTTPException(
-                    status_code=404, detail="No evaluation results found"
-                )
+                raise HTTPException(status_code=404, detail="No evaluation results found")
             analytics_file = max(analytics_files, key=lambda f: f.stat().st_mtime)
 
         with open(analytics_file) as f:
@@ -582,13 +504,9 @@ async def get_baseline_comparison(evaluation_file: str | None = None):
                 "baseline_score": baseline_score,
                 "our_score": our_best_score,
                 "difference": difference,
-                "percentage_improvement": (
-                    (difference / baseline_score * 100) if baseline_score > 0 else 0
-                ),
+                "percentage_improvement": ((difference / baseline_score * 100) if baseline_score > 0 else 0),
                 "performance_level": (
-                    "excellent"
-                    if difference > 10
-                    else "good" if difference > 0 else "needs_improvement"
+                    "excellent" if difference > 10 else "good" if difference > 0 else "needs_improvement"
                 ),
                 "description": baseline_data["description"],
             }
@@ -649,13 +567,9 @@ async def get_optimization_insights(evaluation_file: str | None = None):
         if evaluation_file:
             analytics_file = EVALUATION_RESULTS_DIR / evaluation_file
         else:
-            analytics_files = list(
-                EVALUATION_RESULTS_DIR.glob("multi_kb_analytics_*.json")
-            )
+            analytics_files = list(EVALUATION_RESULTS_DIR.glob("multi_kb_analytics_*.json"))
             if not analytics_files:
-                raise HTTPException(
-                    status_code=404, detail="No evaluation results found"
-                )
+                raise HTTPException(status_code=404, detail="No evaluation results found")
             analytics_file = max(analytics_files, key=lambda f: f.stat().st_mtime)
 
         with open(analytics_file) as f:
@@ -697,10 +611,7 @@ async def get_optimization_insights(evaluation_file: str | None = None):
 
         if "reranking_impact" in config_insights:
             rerank_impact = config_insights["reranking_impact"]
-            if (
-                "with_reranking" in rerank_impact
-                and "without_reranking" in rerank_impact
-            ):
+            if "with_reranking" in rerank_impact and "without_reranking" in rerank_impact:
                 with_rerank = rerank_impact["with_reranking"]
                 without_rerank = rerank_impact["without_reranking"]
                 if with_rerank > without_rerank:
@@ -721,9 +632,7 @@ async def get_optimization_insights(evaluation_file: str | None = None):
             "summary": {
                 "total_insights": len(optimization_insights),
                 "total_recommendations": len(recommendations),
-                "evaluation_timestamp": data.get("evaluation_metadata", {}).get(
-                    "timestamp"
-                ),
+                "evaluation_timestamp": data.get("evaluation_metadata", {}).get("timestamp"),
                 "configurations_tested": len(data.get("configuration_results", {})),
             },
         }
@@ -737,9 +646,7 @@ async def get_optimization_insights(evaluation_file: str | None = None):
 async def trigger_new_evaluation(
     max_articles: int = Query(100, description="Maximum Wikipedia articles to use"),
     max_questions: int = Query(20, description="Maximum questions per configuration"),
-    configurations_to_test: list[str] | None = Query(
-        None, description="Specific configurations to test"
-    ),
+    configurations_to_test: list[str] | None = Query(None, description="Specific configurations to test"),
 ):
     """
     Trigger a new multi-configuration evaluation
@@ -751,9 +658,7 @@ async def trigger_new_evaluation(
         from tests.evaluation.kb_configuration_tester import MultiKBConfigurationTester
 
         # Initialize tester
-        tester = MultiKBConfigurationTester(
-            max_articles=max_articles, max_questions=max_questions
-        )
+        tester = MultiKBConfigurationTester(max_articles=max_articles, max_questions=max_questions)
 
         # Run evaluation (this will take some time)
         results = await tester.run_all_configurations()
@@ -782,21 +687,15 @@ async def export_evaluation_data(
     """
     try:
         if format not in ["json", "csv", "xlsx"]:
-            raise HTTPException(
-                status_code=400, detail="Invalid format. Use: json, csv, or xlsx"
-            )
+            raise HTTPException(status_code=400, detail="Invalid format. Use: json, csv, or xlsx")
 
         # Load evaluation data
         if evaluation_file:
             analytics_file = EVALUATION_RESULTS_DIR / evaluation_file
         else:
-            analytics_files = list(
-                EVALUATION_RESULTS_DIR.glob("multi_kb_analytics_*.json")
-            )
+            analytics_files = list(EVALUATION_RESULTS_DIR.glob("multi_kb_analytics_*.json"))
             if not analytics_files:
-                raise HTTPException(
-                    status_code=404, detail="No evaluation results found"
-                )
+                raise HTTPException(status_code=404, detail="No evaluation results found")
             analytics_file = max(analytics_files, key=lambda f: f.stat().st_mtime)
 
         with open(analytics_file) as f:
@@ -805,9 +704,7 @@ async def export_evaluation_data(
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
 
         if format == "json":
-            export_file = (
-                EVALUATION_RESULTS_DIR / f"rag_analytics_export_{timestamp}.json"
-            )
+            export_file = EVALUATION_RESULTS_DIR / f"rag_analytics_export_{timestamp}.json"
             with open(export_file, "w") as f:
                 json.dump(data, f, indent=2)
 
@@ -824,29 +721,21 @@ async def export_evaluation_data(
                         "description": config_details.get("description", ""),
                         "chunk_size": config_details.get("chunk_size", 0),
                         "search_type": config_details.get("search_type", ""),
-                        "enable_reranking": config_details.get(
-                            "enable_reranking", False
-                        ),
+                        "enable_reranking": config_details.get("enable_reranking", False),
                         "overall_accuracy": result_data.get("overall_score", 0),
-                        "context_relevance": result_data.get(
-                            "context_relevance_score", 0
-                        ),
+                        "context_relevance": result_data.get("context_relevance_score", 0),
                         "generation_quality": result_data.get("generation_quality", 0),
                         "kb_creation_time": result_data.get("kb_creation_time", 0),
                         "evaluation_time": result_data.get("evaluation_time", 0),
                     }
                 )
 
-            export_file = (
-                EVALUATION_RESULTS_DIR / f"rag_analytics_export_{timestamp}.csv"
-            )
+            export_file = EVALUATION_RESULTS_DIR / f"rag_analytics_export_{timestamp}.csv"
             pd.DataFrame(summary_data).to_csv(export_file, index=False)
 
         elif format == "xlsx":
             # Create multi-sheet Excel file
-            export_file = (
-                EVALUATION_RESULTS_DIR / f"rag_analytics_export_{timestamp}.xlsx"
-            )
+            export_file = EVALUATION_RESULTS_DIR / f"rag_analytics_export_{timestamp}.xlsx"
 
             with pd.ExcelWriter(export_file, engine="openpyxl") as writer:
                 # Configuration summary sheet
@@ -863,23 +752,15 @@ async def export_evaluation_data(
                             "Search Type": config_details.get("search_type", ""),
                             "Reranking": config_details.get("enable_reranking", False),
                             "Overall Accuracy": result_data.get("overall_score", 0),
-                            "Context Relevance": result_data.get(
-                                "context_relevance_score", 0
-                            ),
-                            "Generation Quality": result_data.get(
-                                "generation_quality", 0
-                            ),
+                            "Context Relevance": result_data.get("context_relevance_score", 0),
+                            "Generation Quality": result_data.get("generation_quality", 0),
                         }
                     )
 
-                pd.DataFrame(config_summary).to_sheet(
-                    writer, sheet_name="Configuration Summary", index=False
-                )
+                pd.DataFrame(config_summary).to_sheet(writer, sheet_name="Configuration Summary", index=False)
 
                 # Question analysis sheet (if available)
-                question_data = data.get("question_level_analysis", {}).get(
-                    "detailed_question_data", {}
-                )
+                question_data = data.get("question_level_analysis", {}).get("detailed_question_data", {})
                 if question_data:
                     question_summary = []
                     for q_id, q_info in question_data.items():
@@ -888,18 +769,12 @@ async def export_evaluation_data(
                                 "Question ID": q_id,
                                 "Question": q_info.get("question", "")[:100] + "...",
                                 "Gold Answer": q_info.get("gold_answer", ""),
-                                "Reasoning Types": "|".join(
-                                    q_info.get("reasoning_types", [])
-                                ),
-                                "Config Count": len(
-                                    q_info.get("config_performances", {})
-                                ),
+                                "Reasoning Types": "|".join(q_info.get("reasoning_types", [])),
+                                "Config Count": len(q_info.get("config_performances", {})),
                             }
                         )
 
-                    pd.DataFrame(question_summary).to_sheet(
-                        writer, sheet_name="Question Analysis", index=False
-                    )
+                    pd.DataFrame(question_summary).to_sheet(writer, sheet_name="Question Analysis", index=False)
 
         return {
             "status": "success",

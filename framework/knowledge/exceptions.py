@@ -349,16 +349,12 @@ def log_and_handle_error(
         }
 
 
-def create_search_error(
-    query: str, search_type: str, kb_name: str, original_error: Exception
-) -> SearchError:
+def create_search_error(query: str, search_type: str, kb_name: str, original_error: Exception) -> SearchError:
     """Create a standardized search error from an original exception."""
     error_message = f"Search failed for query '{query}' using {search_type} search: {str(original_error)}"
 
     # Determine if the error is retryable
-    retryable = not isinstance(
-        original_error, (ValueError, TypeError, ConfigurationError)
-    )
+    retryable = not isinstance(original_error, (ValueError, TypeError, ConfigurationError))
 
     return SearchError(
         message=error_message,
@@ -421,16 +417,11 @@ def should_retry_error(error: Exception, attempt: int, max_attempts: int = 3) ->
         return getattr(error, "retryable", False)
 
     # Network/API errors are generally retryable
-    if any(
-        keyword in str(error).lower()
-        for keyword in ["timeout", "connection", "network", "api"]
-    ):
+    if any(keyword in str(error).lower() for keyword in ["timeout", "connection", "network", "api"]):
         return True
 
     # Resource errors might be retryable
-    if any(
-        keyword in str(error).lower() for keyword in ["memory", "resource", "quota"]
-    ):
+    if any(keyword in str(error).lower() for keyword in ["memory", "resource", "quota"]):
         return True
 
     # Configuration and validation errors are not retryable

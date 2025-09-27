@@ -103,9 +103,7 @@ class ExcelKnowledgeSource(BaseKnowledgeSource):
                 import pandas as pd
 
                 # Read all sheets
-                all_sheets = pd.read_excel(
-                    file_path, sheet_name=None, nrows=self.max_rows_per_sheet
-                )
+                all_sheets = pd.read_excel(file_path, sheet_name=None, nrows=self.max_rows_per_sheet)
 
                 content_parts = []
                 metadata = {"sheet_count": len(all_sheets), "sheets": []}
@@ -124,32 +122,24 @@ class ExcelKnowledgeSource(BaseKnowledgeSource):
 
                     # Convert DataFrame to readable text
                     sheet_content = [f"\n=== SHEET: {sheet_name} ==="]
-                    sheet_content.append(
-                        f"Dimensions: {len(df)} rows × {len(df.columns)} columns"
-                    )
+                    sheet_content.append(f"Dimensions: {len(df)} rows × {len(df.columns)} columns")
 
                     if not df.empty:
                         # Add column headers
-                        sheet_content.append(
-                            f"Columns: {', '.join(map(str, df.columns))}"
-                        )
+                        sheet_content.append(f"Columns: {', '.join(map(str, df.columns))}")
 
                         # Add sample of data (first few rows)
                         sheet_content.append("\nData preview:")
 
                         # Convert to string representation, handling various data types
-                        df_str = df.head(10).to_string(
-                            index=True, na_rep="", max_cols=20
-                        )
+                        df_str = df.head(10).to_string(index=True, na_rep="", max_cols=20)
                         sheet_content.append(df_str)
 
                         # Add summary statistics for numeric columns
                         numeric_cols = df.select_dtypes(include=["number"]).columns
                         if len(numeric_cols) > 0:
                             sheet_content.append("\nNumeric column summaries:")
-                            for col in numeric_cols[
-                                :5
-                            ]:  # Limit to first 5 numeric columns
+                            for col in numeric_cols[:5]:  # Limit to first 5 numeric columns
                                 series = df[col].dropna()
                                 if len(series) > 0:
                                     sheet_content.append(
@@ -160,9 +150,7 @@ class ExcelKnowledgeSource(BaseKnowledgeSource):
                     metadata["sheets"].append(sheet_metadata)
 
                 content = "\n\n".join(content_parts)
-                logger.debug(
-                    f"Extracted content from Excel: {len(content)} chars, {len(all_sheets)} sheets"
-                )
+                logger.debug(f"Extracted content from Excel: {len(content)} chars, {len(all_sheets)} sheets")
 
                 return content, metadata
 
@@ -226,13 +214,9 @@ class ExcelKnowledgeSource(BaseKnowledgeSource):
                         )
 
                         # Enhance content with ML results
-                        if ml_results.get("tables") or ml_results.get(
-                            "layout_elements"
-                        ):
-                            enhanced_content, ml_metadata = (
-                                await self.ml_processor.enhance_document_content(
-                                    content, file_path, ml_results
-                                )
+                        if ml_results.get("tables") or ml_results.get("layout_elements"):
+                            enhanced_content, ml_metadata = await self.ml_processor.enhance_document_content(
+                                content, file_path, ml_results
                             )
                             content = enhanced_content
                             chunking_metadata.update(ml_metadata)
@@ -262,9 +246,7 @@ class ExcelKnowledgeSource(BaseKnowledgeSource):
                             "chunk_quality": (
                                 (
                                     enhanced_doc.quality_metrics.model_dump()
-                                    if hasattr(
-                                        enhanced_doc.quality_metrics, "model_dump"
-                                    )
+                                    if hasattr(enhanced_doc.quality_metrics, "model_dump")
                                     else enhanced_doc.quality_metrics.dict()
                                 )
                                 if enhanced_doc.quality_metrics
@@ -272,25 +254,15 @@ class ExcelKnowledgeSource(BaseKnowledgeSource):
                             ),
                             "chunking_strategy": self.chunking_config.strategy.value,
                             "token_count": (
-                                enhanced_doc.quality_metrics.token_count
-                                if enhanced_doc.quality_metrics
-                                else None
+                                enhanced_doc.quality_metrics.token_count if enhanced_doc.quality_metrics else None
                             ),
                             "character_count": (
-                                enhanced_doc.quality_metrics.character_count
-                                if enhanced_doc.quality_metrics
-                                else None
+                                enhanced_doc.quality_metrics.character_count if enhanced_doc.quality_metrics else None
                             ),
                             # ML processing results
                             "ml_processing_applied": self.enable_ml_processing,
-                            "ml_tables_extracted": (
-                                len(ml_results.get("tables", [])) if ml_results else 0
-                            ),
-                            "ml_elements_extracted": (
-                                len(ml_results.get("layout_elements", []))
-                                if ml_results
-                                else 0
-                            ),
+                            "ml_tables_extracted": (len(ml_results.get("tables", [])) if ml_results else 0),
+                            "ml_elements_extracted": (len(ml_results.get("layout_elements", [])) if ml_results else 0),
                         },
                     )
 

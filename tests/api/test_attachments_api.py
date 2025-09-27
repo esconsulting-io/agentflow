@@ -85,9 +85,7 @@ def test_file_upload_endpoint():
             print("⚠️  File upload endpoint exists but has validation issues")
             assert True  # Test passed
         else:
-            print(
-                f"⚠️  File upload endpoint responded with status: {response.status_code}"
-            )
+            print(f"⚠️  File upload endpoint responded with status: {response.status_code}")
             assert True  # Test passed
 
     except Exception as e:
@@ -106,9 +104,7 @@ def test_file_list_endpoint():
             agent_id = response.json()[0]["id"]
 
             # Test file listing
-            response = requests.get(
-                f"{BASE_URL}/agents/{agent_id}/attachments", timeout=TIMEOUT
-            )
+            response = requests.get(f"{BASE_URL}/agents/{agent_id}/attachments", timeout=TIMEOUT)
 
             if response.status_code in [200, 404]:
                 print("✅ File list endpoint responds appropriately")

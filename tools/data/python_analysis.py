@@ -40,9 +40,7 @@ ALLOWED_IMPORTS = [
     group="data_analysis",
     icon="python_brand",
 )
-def python_analysis(
-    code: str, table_name: str | None = None, output_file: str | None = None
-) -> dict[str, Any]:
+def python_analysis(code: str, table_name: str | None = None, output_file: str | None = None) -> dict[str, Any]:
     """
     Execute Python code for data analysis in a secure environment.
 
@@ -129,9 +127,7 @@ def python_analysis(
                     "from scipy",
                 ]
 
-                is_safe_import = any(
-                    safe_import in code.lower() for safe_import in safe_imports
-                )
+                is_safe_import = any(safe_import in code.lower() for safe_import in safe_imports)
                 if not is_safe_import:
                     return {
                         "status": "error",
@@ -141,9 +137,7 @@ def python_analysis(
                     }
 
         # Additional checks for obfuscation attempts
-        if "+" in code and any(
-            keyword in code.lower() for keyword in ["import", "exec", "eval", "open"]
-        ):
+        if "+" in code and any(keyword in code.lower() for keyword in ["import", "exec", "eval", "open"]):
             return {
                 "status": "error",
                 "message": "String concatenation with potentially dangerous keywords is not allowed.",
@@ -167,20 +161,14 @@ def python_analysis(
         }
 
         # Execute code securely
-        logger.info(
-            f"Executing Python analysis code{'with table ' + table_name if table_name else ''}"
-        )
+        logger.info(f"Executing Python analysis code{'with table ' + table_name if table_name else ''}")
 
         # Inject globals into the execution code - skip conn as it can't be serialized
-        globals_code = "\n".join(
-            [f"{k} = {repr(v)}" for k, v in injected_globals.items() if k != "conn"]
-        )
+        globals_code = "\n".join([f"{k} = {repr(v)}" for k, v in injected_globals.items() if k != "conn"])
 
         full_code = globals_code + "\n\n" + execution_code
 
-        result = executor.execute_securely(
-            code=full_code, function_name="execute_analysis", args=(), kwargs={}
-        )
+        result = executor.execute_securely(code=full_code, function_name="execute_analysis", args=(), kwargs={})
 
         if not result.success:
             return {
@@ -216,11 +204,7 @@ def python_analysis(
         # Build success payload
         payload = {
             "status": "success",
-            "output": (
-                "\n".join([l for l in output_lines[:-1]])
-                if len(output_lines) > 1
-                else ""
-            ),
+            "output": ("\n".join([l for l in output_lines[:-1]]) if len(output_lines) > 1 else ""),
             "result": final_result,
             "execution_time": result.execution_time,
             "table_used": table_name,
@@ -249,9 +233,7 @@ def python_analysis(
         }
 
 
-def _prepare_python_execution_code(
-    code: str, table_name: str | None, output_file: str | None
-) -> str:
+def _prepare_python_execution_code(code: str, table_name: str | None, output_file: str | None) -> str:
     """
     Prepare Python code for secure execution with proper setup.
     """

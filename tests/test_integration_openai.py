@@ -110,16 +110,12 @@ class FastTestValidator:
             # Check for critical error patterns
             for pattern in self.critical_patterns:
                 if pattern.lower() in content_str.lower():
-                    self.detected_errors.append(
-                        f"{test_name}: {pattern} - {content_str[:100]}"
-                    )
+                    self.detected_errors.append(f"{test_name}: {pattern} - {content_str[:100]}")
                     return False
 
             # Check for error event types
             if event.type == EventType.ERROR:
-                self.detected_errors.append(
-                    f"{test_name}: ERROR event - {content_str[:100]}"
-                )
+                self.detected_errors.append(f"{test_name}: ERROR event - {content_str[:100]}")
                 return False
 
         return True
@@ -133,9 +129,7 @@ class FastTestValidator:
         if not self.detected_errors:
             return "No critical errors detected"
 
-        return "Critical errors detected:\n" + "\n".join(
-            f"  - {error}" for error in self.detected_errors
-        )
+        return "Critical errors detected:\n" + "\n".join(f"  - {error}" for error in self.detected_errors)
 
 
 # Global validator instance
@@ -147,9 +141,7 @@ validator = FastTestValidator()
 
 
 @tool
-def fast_calculator(
-    operation: Literal["add", "subtract", "multiply", "divide"], a: float, b: float
-) -> str:
+def fast_calculator(operation: Literal["add", "subtract", "multiply", "divide"], a: float, b: float) -> str:
     """Fast calculator tool for testing."""
     if operation == "add":
         result = a + b
@@ -168,9 +160,7 @@ def fast_calculator(
 
 
 @tool
-def fast_analyzer(
-    data: str, analysis_type: Literal["summary", "keywords"] = "summary"
-) -> str:
+def fast_analyzer(data: str, analysis_type: Literal["summary", "keywords"] = "summary") -> str:
     """Fast data analyzer tool."""
     if analysis_type == "summary":
         return f"Summary: {data[:50]}... (analyzed)"
@@ -399,9 +389,7 @@ async def test_fast_streaming():
         )
 
         events = await collect_events_fast(
-            agent.run(
-                input="Tell me about AI in 2 sentences", stream=True, verbose=True
-            )
+            agent.run(input="Tell me about AI in 2 sentences", stream=True, verbose=True)
         )
 
         # Validate events
@@ -630,9 +618,7 @@ async def test_fast_integration(ensure_tools_loaded):
         from framework.registry import global_tool_registry
 
         all_tools = global_tool_registry.list_all_tools()
-        planning_tool = next(
-            (tool for tool in all_tools if tool.name == "planning"), None
-        )
+        planning_tool = next((tool for tool in all_tools if tool.name == "planning"), None)
 
         if planning_tool and not agent.tool_manager.has_tool_id(planning_tool.id):
             agent.tool_manager.register_tool(planning_tool)
@@ -698,9 +684,7 @@ async def test_fast_performance():
 
         start_time = time.time()
 
-        events = await collect_events_fast(
-            agent.run(input="What is 2+2?", stream=False, verbose=False)
-        )
+        events = await collect_events_fast(agent.run(input="What is 2+2?", stream=False, verbose=False))
 
         duration = time.time() - start_time
 

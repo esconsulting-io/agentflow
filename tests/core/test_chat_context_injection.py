@@ -15,9 +15,7 @@ pytestmark = [
 
 # Pre-stub heavy/optional modules before importing anything that may transitively load them
 sys.modules.setdefault("fitz", types.SimpleNamespace())  # PyMuPDF
-sys.modules.setdefault(
-    "sentence_transformers", types.SimpleNamespace(SentenceTransformer=object)
-)
+sys.modules.setdefault("sentence_transformers", types.SimpleNamespace(SentenceTransformer=object))
 sys.modules.setdefault(
     "framework.knowledge.chunking",
     types.SimpleNamespace(
@@ -25,9 +23,7 @@ sys.modules.setdefault(
         ChunkingStrategy=object,
     ),
 )
-sys.modules.setdefault(
-    "framework.knowledge.embedders.sentence_transformer", types.SimpleNamespace()
-)
+sys.modules.setdefault("framework.knowledge.embedders.sentence_transformer", types.SimpleNamespace())
 sys.modules.setdefault(
     "framework.knowledge.embedders",
     types.SimpleNamespace(
@@ -70,9 +66,7 @@ class FakeAgent:
                 self.preserve_recent_turns = 10
 
         self.config = Cfg(self._config_overrides)
-        self.tool_manager = type(
-            "TM", (), {"list_tools": lambda _self, format="openai": []}
-        )()
+        self.tool_manager = type("TM", (), {"list_tools": lambda _self, format="openai": []})()
         self.last_input = None
         self.last_conversation_history = None
 
@@ -116,10 +110,7 @@ async def test_text_only_attachments_injected(monkeypatch):
     monkeypatch.setattr(
         exec_mod,
         "build_execution_kwargs",
-        lambda request,
-        include_ids=False,
-        include_capabilities=False,
-        additional_overrides=None: {},
+        lambda request, include_ids=False, include_capabilities=False, additional_overrides=None: {},
     )
     monkeypatch.setattr(exec_mod, "build_capability_overrides", lambda request: {})
 
@@ -178,10 +169,7 @@ async def test_text_only_docx_attachments_injected(monkeypatch):
     monkeypatch.setattr(
         exec_mod,
         "build_execution_kwargs",
-        lambda request,
-        include_ids=False,
-        include_capabilities=False,
-        additional_overrides=None: {},
+        lambda request, include_ids=False, include_capabilities=False, additional_overrides=None: {},
     )
     monkeypatch.setattr(exec_mod, "build_capability_overrides", lambda request: {})
 
@@ -235,10 +223,7 @@ async def test_processing_placeholder_injection(monkeypatch):
     monkeypatch.setattr(
         exec_mod,
         "build_execution_kwargs",
-        lambda request,
-        include_ids=False,
-        include_capabilities=False,
-        additional_overrides=None: {},
+        lambda request, include_ids=False, include_capabilities=False, additional_overrides=None: {},
     )
     monkeypatch.setattr(exec_mod, "build_capability_overrides", lambda request: {})
 
@@ -291,10 +276,7 @@ async def test_kb_only_context_injected(monkeypatch):
     monkeypatch.setattr(
         exec_mod,
         "build_execution_kwargs",
-        lambda request,
-        include_ids=False,
-        include_capabilities=False,
-        additional_overrides=None: {},
+        lambda request, include_ids=False, include_capabilities=False, additional_overrides=None: {},
     )
     monkeypatch.setattr(exec_mod, "build_capability_overrides", lambda request: {})
 
@@ -366,10 +348,7 @@ async def test_combined_files_and_kb_injected(monkeypatch):
     monkeypatch.setattr(
         exec_mod,
         "build_execution_kwargs",
-        lambda request,
-        include_ids=False,
-        include_capabilities=False,
-        additional_overrides=None: {},
+        lambda request, include_ids=False, include_capabilities=False, additional_overrides=None: {},
     )
     monkeypatch.setattr(exec_mod, "build_capability_overrides", lambda request: {})
 
@@ -453,10 +432,7 @@ async def test_image_attachment_uses_vision_parts(monkeypatch):
     monkeypatch.setattr(
         exec_mod,
         "build_execution_kwargs",
-        lambda request,
-        include_ids=False,
-        include_capabilities=False,
-        additional_overrides=None: {},
+        lambda request, include_ids=False, include_capabilities=False, additional_overrides=None: {},
     )
     monkeypatch.setattr(exec_mod, "build_capability_overrides", lambda request: {})
 
@@ -503,9 +479,7 @@ async def test_image_attachment_uses_vision_parts(monkeypatch):
     from framework.vision import message_formatter as _mf
 
     monkeypatch.setattr(_mf, "validate_image_file", lambda p: True, raising=False)
-    monkeypatch.setattr(
-        _mf, "encode_image_to_base64", lambda p: "base64", raising=False
-    )
+    monkeypatch.setattr(_mf, "encode_image_to_base64", lambda p: "base64", raising=False)
 
     req = exec_mod.BaseAgentRequest(
         message="What is in this image?",

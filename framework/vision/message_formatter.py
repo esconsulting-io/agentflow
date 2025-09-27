@@ -57,13 +57,9 @@ class VisionMessageFormatter:
         Returns:
             String for text-only or list of content parts for vision
         """
-        return create_vision_message(
-            text, file_contents, has_vision_model, image_detail
-        )
+        return create_vision_message(text, file_contents, has_vision_model, image_detail)
 
-    def create_image_content(
-        self, file_content: dict[str, Any], detail_level: str = "auto"
-    ) -> ImageContentPart | None:
+    def create_image_content(self, file_content: dict[str, Any], detail_level: str = "auto") -> ImageContentPart | None:
         """
         Create image content part for OpenAI vision API.
 
@@ -117,9 +113,7 @@ def create_vision_message(
             return format_file_attachments(file_contents, text)
 
     # Create vision-compatible message content
-    content_parts: list[TextContentPart | ImageContentPart] = [
-        {"type": "text", "text": text}
-    ]
+    content_parts: list[TextContentPart | ImageContentPart] = [{"type": "text", "text": text}]
 
     # Group attachments by type
     image_attachments = []
@@ -160,9 +154,7 @@ def create_vision_message(
     return content_parts
 
 
-def create_image_content(
-    file_content: dict[str, Any], detail_level: str = "auto"
-) -> ImageContentPart | None:
+def create_image_content(file_content: dict[str, Any], detail_level: str = "auto") -> ImageContentPart | None:
     """
     Create image content part for OpenAI vision API.
 
@@ -240,15 +232,12 @@ def get_image_count(file_contents: list[dict[str, Any]]) -> int:
         [
             content
             for content in file_contents
-            if content.get("metadata", {}).get("file_type", "").lower()
-            in VISION_FILE_TYPES
+            if content.get("metadata", {}).get("file_type", "").lower() in VISION_FILE_TYPES
         ]
     )
 
 
-def should_use_vision_model(
-    file_contents: list[dict[str, Any]], current_model: str | None = None
-) -> bool:
+def should_use_vision_model(file_contents: list[dict[str, Any]], current_model: str | None = None) -> bool:
     """
     Determine if a vision model should be used based on attachments.
 

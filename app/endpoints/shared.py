@@ -114,10 +114,7 @@ class BaseAgentRequest(BaseModel):
         """Validate that model_override is a supported model."""
         if v is not None and not SupportedModel.is_valid(v):
             supported_models = SupportedModel.get_supported_models()
-            raise ValueError(
-                f"Unsupported model '{v}'. "
-                f"Supported models are: {', '.join(supported_models)}"
-            )
+            raise ValueError(f"Unsupported model '{v}'. " f"Supported models are: {', '.join(supported_models)}")
         return v
 
     @field_validator("image_detail")
@@ -125,10 +122,7 @@ class BaseAgentRequest(BaseModel):
     def validate_image_detail(cls, v):
         """Validate that image_detail is a supported value."""
         if v is not None and v not in ["low", "high", "auto"]:
-            raise ValueError(
-                f"Unsupported image_detail '{v}'. "
-                f"Supported values are: 'low', 'high', 'auto'"
-            )
+            raise ValueError(f"Unsupported image_detail '{v}'. " f"Supported values are: 'low', 'high', 'auto'")
         return v
 
 
@@ -514,9 +508,7 @@ def get_agent_by_id(agent_id: str) -> Agent:
 
     agent = agent_registry.get_by_id(agent_id)
     if not agent:
-        raise HTTPException(
-            status_code=404, detail=f"Agent with ID '{agent_id}' not found"
-        )
+        raise HTTPException(status_code=404, detail=f"Agent with ID '{agent_id}' not found")
     return agent
 
 
@@ -538,19 +530,9 @@ async def collect_events_to_json(event_generator):
                             "timestamp": event.timestamp.isoformat(),
                             "metadata": (
                                 {
-                                    "icon": (
-                                        event.metadata.icon if event.metadata else None
-                                    ),
-                                    "display_name": (
-                                        event.metadata.display_name
-                                        if event.metadata
-                                        else None
-                                    ),
-                                    "description": (
-                                        event.metadata.description
-                                        if event.metadata
-                                        else None
-                                    ),
+                                    "icon": (event.metadata.icon if event.metadata else None),
+                                    "display_name": (event.metadata.display_name if event.metadata else None),
+                                    "description": (event.metadata.description if event.metadata else None),
                                     # Include additional data (e.g., reflection metadata)
                                     **(
                                         event.metadata.additional_data

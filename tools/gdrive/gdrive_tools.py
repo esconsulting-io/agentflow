@@ -24,9 +24,7 @@ from .client_singleton import get_gdrive_client
     group="Google Drive",
     icon="google_drive",
 )
-async def list_gdrive_files(
-    q: str | None = None, page_size: int = 50, drive_id: str | None = None
-) -> dict[str, Any]:
+async def list_gdrive_files(q: str | None = None, page_size: int = 50, drive_id: str | None = None) -> dict[str, Any]:
     """
     List Google Drive files using the Drive v3 `q` parameter.
 
@@ -218,13 +216,8 @@ async def export_gdrive_file(
         ext_map = {"pdf": ".pdf", "docx": ".docx", "txt": ".txt", "csv": ".csv"}
         ext = ext_map.get(export_format.lower(), "")
         # Build a safe filename
-        exported_name = filename or (
-            result.get("file", {}).get("name") or f"export_{file_id}"
-        )
-        safe_name = (
-            "".join(c for c in exported_name if c not in '\\/:*?"<>|\n\r\t').strip()
-            or f"export_{file_id}"
-        )
+        exported_name = filename or (result.get("file", {}).get("name") or f"export_{file_id}")
+        safe_name = "".join(c for c in exported_name if c not in '\\/:*?"<>|\n\r\t').strip() or f"export_{file_id}"
         temp_dir = Path("uploads/temp")
         temp_dir.mkdir(parents=True, exist_ok=True)
         temp_path = temp_dir / f"{uuid.uuid4().hex}_{safe_name}{ext}"
@@ -237,9 +230,7 @@ async def export_gdrive_file(
         return result
 
     # Prepare ingest metadata
-    exported_name = filename or (
-        result.get("file", {}).get("name") or f"export_{file_id}"
-    )
+    exported_name = filename or (result.get("file", {}).get("name") or f"export_{file_id}")
     ext_map = {"pdf": ".pdf", "docx": ".docx", "txt": ".txt", "csv": ".csv"}
     ext = ext_map.get(export_format.lower(), "")
     original_filename = f"{exported_name}{ext}"
@@ -265,12 +256,7 @@ async def export_gdrive_file(
     finally:
         # Clean up temp file if we created one
         try:
-            if (
-                isinstance(result, dict)
-                and result.get("content_base64")
-                and local_path
-                and os.path.exists(local_path)
-            ):
+            if isinstance(result, dict) and result.get("content_base64") and local_path and os.path.exists(local_path):
                 os.remove(local_path)
         except Exception:
             pass

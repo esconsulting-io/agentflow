@@ -40,9 +40,7 @@ class YouTubeClient:
         except Exception:
             pass
 
-    async def search_videos(
-        self, query: str, max_results: int = 10, order: str = "relevance"
-    ) -> dict[str, Any]:
+    async def search_videos(self, query: str, max_results: int = 10, order: str = "relevance") -> dict[str, Any]:
         params = {
             "part": "snippet",
             "q": query,

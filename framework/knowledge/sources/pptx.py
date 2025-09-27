@@ -63,9 +63,7 @@ class PowerPointKnowledgeSource(BaseKnowledgeSource):
 
                 self.ml_processor = UniversalMLProcessor()
                 if self.ml_processor.is_available():
-                    logger.info(
-                        "✅ ML processing enabled for PowerPointKnowledgeSource"
-                    )
+                    logger.info("✅ ML processing enabled for PowerPointKnowledgeSource")
                 else:
                     logger.warning("⚠️ ML processing requested but not available")
                     self.enable_ml_processing = False
@@ -101,9 +99,7 @@ class PowerPointKnowledgeSource(BaseKnowledgeSource):
                     slide_content = []
                     slide_metadata = {
                         "slide_number": slide_idx + 1,
-                        "layout_name": (
-                            slide.slide_layout.name if slide.slide_layout else "Unknown"
-                        ),
+                        "layout_name": (slide.slide_layout.name if slide.slide_layout else "Unknown"),
                     }
 
                     # Extract text from shapes
@@ -118,9 +114,8 @@ class PowerPointKnowledgeSource(BaseKnowledgeSource):
                             slide_content.append(f"[Speaker Notes: {notes_text}]")
 
                     if slide_content:
-                        slide_text = (
-                            f"\n=== SLIDE {slide_idx + 1}: {slide_metadata['layout_name']} ===\n"
-                            + "\n".join(slide_content)
+                        slide_text = f"\n=== SLIDE {slide_idx + 1}: {slide_metadata['layout_name']} ===\n" + "\n".join(
+                            slide_content
                         )
                         content_parts.append(slide_text)
                         metadata["slides"].append(slide_metadata)
@@ -137,9 +132,7 @@ class PowerPointKnowledgeSource(BaseKnowledgeSource):
                 # Fallback to basic text reading
                 with open(file_path, "rb") as f:
                     # Very basic fallback - just return file info
-                    return f"PowerPoint file: {os.path.basename(file_path)}", {
-                        "slide_count": 0
-                    }
+                    return f"PowerPoint file: {os.path.basename(file_path)}", {"slide_count": 0}
 
         except Exception as e:
             logger.error(f"Error reading PowerPoint file {file_path}: {e}")
@@ -196,13 +189,9 @@ class PowerPointKnowledgeSource(BaseKnowledgeSource):
                         )
 
                         # Enhance content with ML results
-                        if ml_results.get("tables") or ml_results.get(
-                            "layout_elements"
-                        ):
-                            enhanced_content, ml_metadata = (
-                                await self.ml_processor.enhance_document_content(
-                                    content, file_path, ml_results
-                                )
+                        if ml_results.get("tables") or ml_results.get("layout_elements"):
+                            enhanced_content, ml_metadata = await self.ml_processor.enhance_document_content(
+                                content, file_path, ml_results
                             )
                             content = enhanced_content
                             chunking_metadata.update(ml_metadata)
@@ -232,9 +221,7 @@ class PowerPointKnowledgeSource(BaseKnowledgeSource):
                             "chunk_quality": (
                                 (
                                     enhanced_doc.quality_metrics.model_dump()
-                                    if hasattr(
-                                        enhanced_doc.quality_metrics, "model_dump"
-                                    )
+                                    if hasattr(enhanced_doc.quality_metrics, "model_dump")
                                     else enhanced_doc.quality_metrics.dict()
                                 )
                                 if enhanced_doc.quality_metrics
@@ -242,25 +229,15 @@ class PowerPointKnowledgeSource(BaseKnowledgeSource):
                             ),
                             "chunking_strategy": self.chunking_config.strategy.value,
                             "token_count": (
-                                enhanced_doc.quality_metrics.token_count
-                                if enhanced_doc.quality_metrics
-                                else None
+                                enhanced_doc.quality_metrics.token_count if enhanced_doc.quality_metrics else None
                             ),
                             "character_count": (
-                                enhanced_doc.quality_metrics.character_count
-                                if enhanced_doc.quality_metrics
-                                else None
+                                enhanced_doc.quality_metrics.character_count if enhanced_doc.quality_metrics else None
                             ),
                             # ML processing results
                             "ml_processing_applied": self.enable_ml_processing,
-                            "ml_tables_extracted": (
-                                len(ml_results.get("tables", [])) if ml_results else 0
-                            ),
-                            "ml_elements_extracted": (
-                                len(ml_results.get("layout_elements", []))
-                                if ml_results
-                                else 0
-                            ),
+                            "ml_tables_extracted": (len(ml_results.get("tables", [])) if ml_results else 0),
+                            "ml_elements_extracted": (len(ml_results.get("layout_elements", [])) if ml_results else 0),
                         },
                     )
 

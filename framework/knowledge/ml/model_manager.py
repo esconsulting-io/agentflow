@@ -41,15 +41,11 @@ class ModelManager:
             self.models_available = True
             logger.info("✅ ONNX Runtime available - ML models enabled")
         except ImportError:
-            logger.warning(
-                "⚠️ ONNX Runtime not available - falling back to rule-based processing"
-            )
+            logger.warning("⚠️ ONNX Runtime not available - falling back to rule-based processing")
 
     def _get_default_model_dir(self):
         """Get default model directory following RAGFlow pattern."""
-        return os.path.join(
-            Path(__file__).parent.parent.parent.parent, "models", "deepdoc"
-        )
+        return os.path.join(Path(__file__).parent.parent.parent.parent, "models", "deepdoc")
 
     def is_available(self):
         """Check if ML models are available for use."""
@@ -70,8 +66,7 @@ class ModelManager:
 
         # Fallback to ONNX models if available
         return self.models_available and any(
-            os.path.exists(os.path.join(self.model_dir, f"{model}.onnx"))
-            for model in ["layout", "tsr"]
+            os.path.exists(os.path.join(self.model_dir, f"{model}.onnx")) for model in ["layout", "tsr"]
         )
 
     def get_model_info(self):
@@ -113,9 +108,7 @@ class ModelManager:
             import torch
 
             if device_id is not None:
-                return (
-                    torch.cuda.is_available() and torch.cuda.device_count() > device_id
-                )
+                return torch.cuda.is_available() and torch.cuda.device_count() > device_id
             return torch.cuda.is_available()
         except ImportError:
             return False

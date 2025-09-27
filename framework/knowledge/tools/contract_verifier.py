@@ -122,9 +122,7 @@ class ContractVerifier:
             results.append(result)
         return results
 
-    def verify_integration_contract(
-        self, producer: str, consumer: str
-    ) -> dict[str, Any]:
+    def verify_integration_contract(self, producer: str, consumer: str) -> dict[str, Any]:
         """Verify data contract between two components."""
         print(f"\n🔗 Verifying integration: {producer} → {consumer}")
 
@@ -184,9 +182,7 @@ class ContractVerifier:
                         f.write(test_case["content"])
 
                     try:
-                        metadata = await metadata_extractor.extract_metadata(
-                            temp_file, test_case["content"]
-                        )
+                        metadata = await metadata_extractor.extract_metadata(temp_file, test_case["content"])
                     finally:
                         # Clean up temp file
                         if os.path.exists(temp_file):
@@ -197,9 +193,9 @@ class ContractVerifier:
                     issues = []
 
                     # Check required fields exist
-                    for field, expected_type in self.contracts["metadata_extractor"][
-                        "output_contract"
-                    ]["required_fields"].items():
+                    for field, expected_type in self.contracts["metadata_extractor"]["output_contract"][
+                        "required_fields"
+                    ].items():
                         if not hasattr(metadata, field):
                             issues.append(f"Missing field: {field}")
                             contract_valid = False
@@ -207,9 +203,7 @@ class ContractVerifier:
                     # Check headers is a list of strings
                     if hasattr(metadata, "headers"):
                         if not isinstance(metadata.headers, list):
-                            issues.append(
-                                f"headers is {type(metadata.headers)}, expected list"
-                            )
+                            issues.append(f"headers is {type(metadata.headers)}, expected list")
                             contract_valid = False
                         elif not all(isinstance(h, str) for h in metadata.headers):
                             issues.append("headers contains non-string elements")
@@ -254,9 +248,7 @@ class ContractVerifier:
 
     def test_chunking_contract(self) -> dict[str, Any]:
         """Test chunking strategies contract compliance."""
-        test_content = (
-            "# Test Document\n\nThis is content.\n\n## Section\n\nMore content."
-        )
+        test_content = "# Test Document\n\nThis is content.\n\n## Section\n\nMore content."
         strategies = ["recursive", "markdown"]
 
         results = []
@@ -293,23 +285,17 @@ class ContractVerifier:
                         }
 
                     # Check each chunk has required fields
-                    required_fields = self.contracts["chunking_strategies"][
-                        "output_contract"
-                    ]["required_fields"]
+                    required_fields = self.contracts["chunking_strategies"]["output_contract"]["required_fields"]
 
                     for i, chunk in enumerate(chunks):
                         for field in required_fields.keys():
                             if isinstance(chunk.metadata, dict):
                                 if field not in chunk.metadata:
-                                    issues.append(
-                                        f"Chunk {i} missing dict field: {field}"
-                                    )
+                                    issues.append(f"Chunk {i} missing dict field: {field}")
                                     contract_valid = False
                             else:
                                 if not hasattr(chunk.metadata, field):
-                                    issues.append(
-                                        f"Chunk {i} missing object field: {field}"
-                                    )
+                                    issues.append(f"Chunk {i} missing object field: {field}")
                                     contract_valid = False
 
                     # Check neighbor pointer chain
@@ -363,13 +349,9 @@ class ContractVerifier:
                 actual_next = getattr(chunk.metadata, "next_chunk_id", None)
 
             if actual_prev != expected_prev:
-                issues.append(
-                    f"Chunk {i} prev pointer: expected {expected_prev}, got {actual_prev}"
-                )
+                issues.append(f"Chunk {i} prev pointer: expected {expected_prev}, got {actual_prev}")
             if actual_next != expected_next:
-                issues.append(
-                    f"Chunk {i} next pointer: expected {expected_next}, got {actual_next}"
-                )
+                issues.append(f"Chunk {i} next pointer: expected {expected_next}, got {actual_next}")
 
         return issues
 
@@ -394,16 +376,12 @@ class ContractVerifier:
 
     def test_metadata_to_chunking_integration(self) -> dict[str, Any]:
         """Test that metadata extractor output works with chunking strategies."""
-        test_content = (
-            "# Integration Test\n\nContent here.\n\n## Section\n\nMore content."
-        )
+        test_content = "# Integration Test\n\nContent here.\n\n## Section\n\nMore content."
 
         async def run_integration_test():
             try:
                 # Step 1: Extract metadata
-                metadata = await metadata_extractor.extract_metadata(
-                    "test.md", test_content
-                )
+                metadata = await metadata_extractor.extract_metadata("test.md", test_content)
 
                 # Step 2: Use metadata in chunking
                 config = ChunkingConfig(
@@ -422,9 +400,7 @@ class ContractVerifier:
                     "headers": getattr(metadata, "headers", []),
                 }
 
-                chunks = await chunker.chunk_text_with_metadata(
-                    test_content, metadata=doc_metadata
-                )
+                chunks = await chunker.chunk_text_with_metadata(test_content, metadata=doc_metadata)
 
                 # Verify integration worked
                 issues = []
@@ -503,11 +479,7 @@ class ContractVerifier:
         print(f"   Errors: {errors}")
         print(f"   Total: {passed + failed + errors}")
 
-        success_rate = (
-            (passed / (passed + failed + errors)) * 100
-            if (passed + failed + errors) > 0
-            else 0
-        )
+        success_rate = (passed / (passed + failed + errors)) * 100 if (passed + failed + errors) > 0 else 0
         print(f"   Success Rate: {success_rate:.1f}%")
         if success_rate == 100:
             print("   🎉 ALL CONTRACTS VERIFIED")
@@ -518,14 +490,10 @@ class ContractVerifier:
 
 
 def main():
-    parser = argparse.ArgumentParser(
-        description="Verify data contracts in knowledge framework"
-    )
+    parser = argparse.ArgumentParser(description="Verify data contracts in knowledge framework")
     parser.add_argument("--all", action="store_true", help="Verify all contracts")
     parser.add_argument("--component", help="Verify specific component contract")
-    parser.add_argument(
-        "--between", nargs=2, help="Verify integration between two components"
-    )
+    parser.add_argument("--between", nargs=2, help="Verify integration between two components")
 
     args = parser.parse_args()
 
@@ -536,9 +504,7 @@ def main():
     elif args.component:
         results = [verifier.verify_contract(args.component)]
     elif args.between:
-        results = [
-            verifier.verify_integration_contract(args.between[0], args.between[1])
-        ]
+        results = [verifier.verify_integration_contract(args.between[0], args.between[1])]
     else:
         print("❌ Specify --all, --component, or --between")
         return

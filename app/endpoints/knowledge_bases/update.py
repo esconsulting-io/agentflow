@@ -12,9 +12,7 @@ async def update_knowledge_base(request: dict[str, Any], id: str = Path(...)):
     try:
         kb = KnowledgeBase.get(id)
         if not kb:
-            raise HTTPException(
-                status_code=404, detail=f"Knowledge base '{id}' not found"
-            )
+            raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
 
         updated_fields: list[str] = []
         if (desc := request.get("description")) is not None:
@@ -73,11 +71,7 @@ async def update_knowledge_base(request: dict[str, Any], id: str = Path(...)):
                     "group": kb.group,
                     "tags": kb.tags,
                     "vector_db_type": kb.vector_db_type,
-                    "search_type": (
-                        kb.search_type.value
-                        if hasattr(kb.search_type, "value")
-                        else kb.search_type
-                    ),
+                    "search_type": (kb.search_type.value if hasattr(kb.search_type, "value") else kb.search_type),
                     "chunk_size": kb.chunk_size,
                     "chunk_overlap": kb.chunk_overlap,
                     "files": kb.source_paths,
@@ -98,9 +92,7 @@ async def update_knowledge_base(request: dict[str, Any], id: str = Path(...)):
         raise
     except Exception as e:
         logger.error(f"Error updating knowledge base '{id}': {e}", exc_info=True)
-        raise HTTPException(
-            status_code=500, detail=f"Error updating knowledge base: {str(e)}"
-        )
+        raise HTTPException(status_code=500, detail=f"Error updating knowledge base: {str(e)}")
 
 
 @router.post("/{id}/update-files")
@@ -113,9 +105,7 @@ async def update_kb_files(
     try:
         kb = KnowledgeBase.get(id)
         if not kb:
-            raise HTTPException(
-                status_code=404, detail=f"Knowledge base '{id}' not found"
-            )
+            raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
 
         # Materialize uploads if provided
         new_paths: list[str] = []
@@ -143,9 +133,7 @@ async def update_kb_files(
                         names = [parsed]
                 except Exception:
                     # Fallback: comma-separated
-                    names = [
-                        s.strip() for s in remove_filenames.split(",") if s.strip()
-                    ]
+                    names = [s.strip() for s in remove_filenames.split(",") if s.strip()]
             # Map basenames (with and without random prefix) to full paths in current kb
             from pathlib import Path as _Path
 
@@ -191,11 +179,7 @@ async def update_kb_files(
                     "group": kb.group,
                     "tags": kb.tags,
                     "vector_db_type": kb.vector_db_type,
-                    "search_type": (
-                        kb.search_type.value
-                        if hasattr(kb.search_type, "value")
-                        else kb.search_type
-                    ),
+                    "search_type": (kb.search_type.value if hasattr(kb.search_type, "value") else kb.search_type),
                     "chunk_size": kb.chunk_size,
                     "chunk_overlap": kb.chunk_overlap,
                     "files": kb.source_paths,
@@ -215,9 +199,7 @@ async def update_kb_files(
         raise
     except Exception as e:
         logger.error(f"Error updating files for KB '{id}': {e}", exc_info=True)
-        raise HTTPException(
-            status_code=500, detail=f"Error updating KB files: {str(e)}"
-        )
+        raise HTTPException(status_code=500, detail=f"Error updating KB files: {str(e)}")
 
 
 @router.post("/{id}/update-files-json")
@@ -238,9 +220,7 @@ async def update_kb_files_json(
     try:
         kb = KnowledgeBase.get(id)
         if not kb:
-            raise HTTPException(
-                status_code=404, detail=f"Knowledge base '{id}' not found"
-            )
+            raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
 
         action = str(request.get("action", "")).strip().lower()
 
@@ -301,15 +281,11 @@ async def update_kb_files_json(
                 try:
                     # Python 3.11: use is_relative_to for clarity
                     if not sp.is_relative_to(kb_root):
-                        raise HTTPException(
-                            status_code=400, detail=f"Path not allowed: {sp}"
-                        )
+                        raise HTTPException(status_code=400, detail=f"Path not allowed: {sp}")
                 except AttributeError:
                     # Fallback for older Python: manual check
                     if kb_root not in sp.parents and sp != kb_root:
-                        raise HTTPException(
-                            status_code=400, detail=f"Path not allowed: {sp}"
-                        )
+                        raise HTTPException(status_code=400, detail=f"Path not allowed: {sp}")
                 sanitized.append(str(sp))
 
             if action == "append":
@@ -335,11 +311,7 @@ async def update_kb_files_json(
                     "group": kb.group,
                     "tags": kb.tags,
                     "vector_db_type": kb.vector_db_type,
-                    "search_type": (
-                        kb.search_type.value
-                        if hasattr(kb.search_type, "value")
-                        else kb.search_type
-                    ),
+                    "search_type": (kb.search_type.value if hasattr(kb.search_type, "value") else kb.search_type),
                     "chunk_size": kb.chunk_size,
                     "chunk_overlap": kb.chunk_overlap,
                     "files": kb.source_paths,
@@ -360,6 +332,4 @@ async def update_kb_files_json(
         raise
     except Exception as e:
         logger.error(f"Error updating files (JSON) for KB '{id}': {e}", exc_info=True)
-        raise HTTPException(
-            status_code=500, detail=f"Error updating KB files: {str(e)}"
-        )
+        raise HTTPException(status_code=500, detail=f"Error updating KB files: {str(e)}")

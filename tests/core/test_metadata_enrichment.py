@@ -58,12 +58,8 @@ def validate_metadata_enrichment_accuracy(
     else:
         issues.append("No custom metadata found after enrichment")
 
-    enrichment_completeness = (
-        enriched_fields / total_expected if total_expected > 0 else 1.0
-    )
-    enrichment_accuracy = (
-        accurate_fields / enriched_fields if enriched_fields > 0 else 0.0
-    )
+    enrichment_completeness = enriched_fields / total_expected if total_expected > 0 else 1.0
+    enrichment_accuracy = accurate_fields / enriched_fields if enriched_fields > 0 else 0.0
 
     # Check enrichment quality (metadata structure and integrity)
     quality_score = 0
@@ -83,9 +79,7 @@ def validate_metadata_enrichment_accuracy(
             )
 
     # Check that enrichment is properly structured
-    if hasattr(enriched_doc.metadata, "custom") and isinstance(
-        enriched_doc.metadata.custom, dict
-    ):
+    if hasattr(enriched_doc.metadata, "custom") and isinstance(enriched_doc.metadata.custom, dict):
         quality_score += 0.3  # Custom field is proper dict
         quality_checks += 1
 
@@ -107,9 +101,7 @@ def validate_metadata_enrichment_accuracy(
         issues.append(f"Low enrichment accuracy: {enrichment_accuracy:.2f}")
 
     # Overall assessment
-    overall_score = (
-        enrichment_completeness + enrichment_accuracy + enrichment_quality
-    ) / 3
+    overall_score = (enrichment_completeness + enrichment_accuracy + enrichment_quality) / 3
 
     if overall_score >= 0.8 and len(issues) == 0:
         overall_quality = "excellent"
@@ -164,18 +156,14 @@ def validate_metadata_enrichment_effectiveness(
     total_original_metadata = 0
     total_enriched_metadata = 0
 
-    for i, (original, enriched) in enumerate(
-        zip(original_docs, enriched_docs, strict=False)
-    ):
+    for i, (original, enriched) in enumerate(zip(original_docs, enriched_docs, strict=False)):
         # Count original metadata fields
         original_count = 0
         if original.metadata:
             # Count basic fields
             basic_fields = ["title", "source_file", "chunk_id", "word_count"]
             for field in basic_fields:
-                if hasattr(original.metadata, field) and getattr(
-                    original.metadata, field
-                ):
+                if hasattr(original.metadata, field) and getattr(original.metadata, field):
                     original_count += 1
 
             # Count custom fields
@@ -189,9 +177,7 @@ def validate_metadata_enrichment_effectiveness(
         if enriched.metadata:
             # Count basic fields
             for field in basic_fields:
-                if hasattr(enriched.metadata, field) and getattr(
-                    enriched.metadata, field
-                ):
+                if hasattr(enriched.metadata, field) and getattr(enriched.metadata, field):
                     enriched_count += 1
 
             # Count custom fields
@@ -201,9 +187,7 @@ def validate_metadata_enrichment_effectiveness(
         total_enriched_metadata += enriched_count
 
     if total_original_metadata > 0:
-        enrichment_effectiveness = (
-            total_enriched_metadata - total_original_metadata
-        ) / total_original_metadata
+        enrichment_effectiveness = (total_enriched_metadata - total_original_metadata) / total_original_metadata
     else:
         enrichment_effectiveness = 0.5  # Some effectiveness if no original metadata
 
@@ -240,18 +224,13 @@ def validate_metadata_enrichment_effectiveness(
         # Check that enrichments follow consistent patterns
         first_custom = (
             enriched_docs[0].metadata.custom
-            if (
-                enriched_docs[0].metadata
-                and hasattr(enriched_docs[0].metadata, "custom")
-            )
+            if (enriched_docs[0].metadata and hasattr(enriched_docs[0].metadata, "custom"))
             else {}
         )
 
         for enriched in enriched_docs[1:]:
             current_custom = (
-                enriched.metadata.custom
-                if (enriched.metadata and hasattr(enriched.metadata, "custom"))
-                else {}
+                enriched.metadata.custom if (enriched.metadata and hasattr(enriched.metadata, "custom")) else {}
             )
 
             # Check for missing common fields
@@ -272,9 +251,7 @@ def validate_metadata_enrichment_effectiveness(
         issues.append(f"Low metadata richness: {metadata_richness:.2f}")
 
     # Overall assessment
-    overall_score = (
-        max(0, enrichment_effectiveness + 0.5) + metadata_richness + consistency_score
-    ) / 3
+    overall_score = (max(0, enrichment_effectiveness + 0.5) + metadata_richness + consistency_score) / 3
 
     if overall_score >= 0.7 and len(issues) == 0:
         overall_quality = "excellent"
@@ -320,9 +297,7 @@ def test_metadata_enrichment_with_pydantic_metadata():
     )
 
     print("📊 Metadata Enrichment Accuracy:")
-    print(
-        f"   Enrichment Completeness: {enrichment_accuracy['enrichment_completeness']:.3f}"
-    )
+    print(f"   Enrichment Completeness: {enrichment_accuracy['enrichment_completeness']:.3f}")
     print(f"   Enrichment Accuracy: {enrichment_accuracy['enrichment_accuracy']:.3f}")
     print(f"   Enrichment Quality: {enrichment_accuracy['enrichment_quality']:.3f}")
     print(f"   Overall Quality: {enrichment_accuracy['overall_quality'].upper()}")
@@ -339,9 +314,7 @@ def test_metadata_enrichment_with_pydantic_metadata():
     ), f"Enrichment accuracy too low: {enrichment_accuracy['enrichment_accuracy']:.3f}"
     assert (
         enrichment_accuracy["enrichment_quality"] >= 0.2
-    ), (
-        f"Enrichment quality too low: {enrichment_accuracy['enrichment_quality']:.3f}"
-    )  # Lower threshold for basic test
+    ), f"Enrichment quality too low: {enrichment_accuracy['enrichment_quality']:.3f}"  # Lower threshold for basic test
 
     # SUCCESS CRITERIA: Must pass all accuracy thresholds
     assert enrichment_accuracy["overall_quality"] in [

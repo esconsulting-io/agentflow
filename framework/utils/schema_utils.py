@@ -106,9 +106,7 @@ def extract_rich_type_information(param_type: Any, param_name: str) -> dict[str,
                         {"type": "null"},  # Accept null
                     ]
                 }
-                info["format_hints"].append(
-                    "Accepts arrays of mixed types (objects, primitives, etc.)"
-                )
+                info["format_hints"].append("Accepts arrays of mixed types (objects, primitives, etc.)")
             else:
                 # For non-object types, use the original logic but be more permissive
                 info["items"] = {
@@ -117,9 +115,7 @@ def extract_rich_type_information(param_type: Any, param_name: str) -> dict[str,
                 }
                 # Still include additionalProperties if present
                 if "additionalProperties" in item_info:
-                    info["items"]["additionalProperties"] = item_info[
-                        "additionalProperties"
-                    ]
+                    info["items"]["additionalProperties"] = item_info["additionalProperties"]
                 if item_info["enum_values"]:
                     info["items"]["enum"] = item_info["enum_values"]
 
@@ -133,13 +129,9 @@ def extract_rich_type_information(param_type: Any, param_name: str) -> dict[str,
         if len(args) >= 2:
             value_info = extract_rich_type_information(args[1], f"{param_name}_value")
             if value_info["base_type"] != "any":
-                info["format_hints"].append(
-                    f"Expected value type: {value_info['base_type']}, but accepts any type"
-                )
+                info["format_hints"].append(f"Expected value type: {value_info['base_type']}, but accepts any type")
 
-        info["format_hints"].append(
-            "Flexible object structure - accepts any key-value pairs"
-        )
+        info["format_hints"].append("Flexible object structure - accepts any key-value pairs")
 
     # Handle Enum types
     elif inspect.isclass(param_type) and issubclass(param_type, Enum):
@@ -166,9 +158,7 @@ def extract_rich_type_information(param_type: Any, param_name: str) -> dict[str,
     return info
 
 
-def create_enhanced_openai_schema(
-    func: Callable, func_name: str, param_descriptions: dict[str, str]
-) -> dict[str, Any]:
+def create_enhanced_openai_schema(func: Callable, func_name: str, param_descriptions: dict[str, str]) -> dict[str, Any]:
     """
     Create an OpenAI-compatible schema with maximum information extraction.
 
@@ -221,9 +211,7 @@ def create_enhanced_openai_schema(
             elif isinstance(param.default, (int, float)):
                 default_info["default_description"] += f" (number: {param.default})"
             elif param.default is None:
-                default_info["default_description"] = (
-                    "Optional parameter (defaults to None)"
-                )
+                default_info["default_description"] = "Optional parameter (defaults to None)"
         else:
             default_info = {
                 "has_default": False,
@@ -297,9 +285,7 @@ def create_enhanced_pydantic_model_from_signature(
     try:
         type_hints = get_type_hints(func)
     except Exception as e:
-        logger.warning(
-            f"Could not resolve type hints for {func_name}: {e}. Falling back to signature."
-        )
+        logger.warning(f"Could not resolve type hints for {func_name}: {e}. Falling back to signature.")
         type_hints = {p.name: p.annotation for p in sig.parameters.values()}
 
     for name, param in sig.parameters.items():
@@ -311,14 +297,9 @@ def create_enhanced_pydantic_model_from_signature(
             continue
 
         param_type = type_hints.get(name, Any)
-        if (
-            param_type is inspect.Parameter.empty
-            or param_type is inspect.Signature.empty
-        ):
+        if param_type is inspect.Parameter.empty or param_type is inspect.Signature.empty:
             param_type = Any
-            logger.warning(
-                f"Missing type hint for parameter '{name}' in tool '{func_name}'. Defaulting to Any."
-            )
+            logger.warning(f"Missing type hint for parameter '{name}' in tool '{func_name}'. Defaulting to Any.")
 
         if isinstance(param_type, str):
             logger.debug(
@@ -328,9 +309,7 @@ def create_enhanced_pydantic_model_from_signature(
         default_value = param.default
 
         # Use enhanced description from our schema generation
-        enhanced_description = (
-            enhanced_schema["properties"].get(name, {}).get("description", "")
-        )
+        enhanced_description = enhanced_schema["properties"].get(name, {}).get("description", "")
 
         if default_value is inspect.Parameter.empty:
             fields[name] = (param_type, Field(..., description=enhanced_description))

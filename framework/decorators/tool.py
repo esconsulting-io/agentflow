@@ -172,9 +172,7 @@ def _fallback_param_extraction(docstring: str) -> dict[str, str]:
     if args_match:
         args_text = args_match.group(1).strip()
         # Parse param: description lines
-        param_lines = re.findall(
-            r"^\s*(\w+):\s*(.+?)(?=\n\s*\w+:|$)", args_text, re.MULTILINE | re.DOTALL
-        )
+        param_lines = re.findall(r"^\s*(\w+):\s*(.+?)(?=\n\s*\w+:|$)", args_text, re.MULTILINE | re.DOTALL)
 
         for param_name, description in param_lines:
             param_descriptions[param_name.strip()] = description.strip()
@@ -221,9 +219,7 @@ def _parse_simple_example(example_text: str) -> dict[str, Any] | None:
         # Look for >>> function_call pattern
         import re
 
-        match = re.search(
-            r">>>(.+?)\n(.+?)(?=\n>>>|\n\s*\n|\Z)", example_text, re.DOTALL
-        )
+        match = re.search(r">>>(.+?)\n(.+?)(?=\n>>>|\n\s*\n|\Z)", example_text, re.DOTALL)
         if match:
             input_code, output_code = match.groups()
             input_dict = _parse_function_call(input_code.strip())
@@ -316,9 +312,7 @@ class DecoratedToolFunction:
         """Call the original function directly."""
         return self.func(*args, **kwargs)
 
-    def __get__(
-        self, instance: Any, owner: type | None = None
-    ) -> "DecoratedToolFunction":
+    def __get__(self, instance: Any, owner: type | None = None) -> "DecoratedToolFunction":
         """
         Descriptor protocol implementation for proper method binding.
 
@@ -482,9 +476,7 @@ def tool(
 
         # If docstring lacks an explicit returns section, append return type to description when available
         try:
-            parsed_for_returns = (
-                docstring_parser.parse(docstring) if docstring else None
-            )
+            parsed_for_returns = docstring_parser.parse(docstring) if docstring else None
             has_returns_in_doc = bool(getattr(parsed_for_returns, "returns", None))
         except Exception:
             # Fallback: basic substring check
@@ -495,9 +487,7 @@ def tool(
             return_annotation = None
             try:
                 hints = get_type_hints(func)
-                return_annotation = hints.get(
-                    "return", inspect.signature(func).return_annotation
-                )
+                return_annotation = hints.get("return", inspect.signature(func).return_annotation)
             except Exception:
                 try:
                     return_annotation = inspect.signature(func).return_annotation
@@ -506,9 +496,7 @@ def tool(
 
             return_type_str = _map_return_annotation_to_openai_type(return_annotation)
             if return_type_str:
-                func_description = (
-                    f"{func_description}\n\nReturns:\n- type: {return_type_str}"
-                )
+                func_description = f"{func_description}\n\nReturns:\n- type: {return_type_str}"
 
         # Extract parameter descriptions and examples from docstring
         param_descriptions = extract_param_descriptions(docstring)
@@ -529,17 +517,13 @@ def tool(
         if existing_tool:
             # Use existing shared tool instance
             tool_instance = existing_tool
-            logger.debug(
-                f"Using existing shared tool instance '{func_name}' (ID: {tool_instance.id})"
-            )
+            logger.debug(f"Using existing shared tool instance '{func_name}' (ID: {tool_instance.id})")
             # Ensure approval configuration is updated when redecorating with require_approval
             # Only overwrite if a new approval_config is provided
             try:
                 if approval_config is not None:
                     tool_instance.approval_config = approval_config
-                    logger.debug(
-                        f"Updated approval_config for existing tool '{func_name}'"
-                    )
+                    logger.debug(f"Updated approval_config for existing tool '{func_name}'")
             except Exception:
                 # Be resilient if the existing instance doesn't expose the attribute as expected
                 pass
@@ -553,19 +537,14 @@ def tool(
                 group=group,
                 icon=icon,
                 icon_color=icon_color,
-                examples=[
-                    ex.model_dump() if hasattr(ex, "model_dump") else ex
-                    for ex in tool_examples
-                ],
+                examples=[ex.model_dump() if hasattr(ex, "model_dump") else ex for ex in tool_examples],
                 param_descriptions=param_descriptions,
                 approval_config=approval_config,
             )
 
             # Register with global registry
             target_agents = [agent] if agent else None
-            tool_instance = global_tool_registry.register_tool(
-                tool_instance, target_agents
-            )
+            tool_instance = global_tool_registry.register_tool(tool_instance, target_agents)
 
             logger.debug(
                 f"Created and registered new tool '{func_name}' (ID: {tool_instance.id}) for agents: {target_agents or 'all'}"
@@ -594,9 +573,7 @@ def tool(
 # === Approval Configuration Helper ===
 
 
-def _process_approval_config(
-    require_approval: bool, tool_name: str
-) -> Optional["ApprovalConfig"]:
+def _process_approval_config(require_approval: bool, tool_name: str) -> Optional["ApprovalConfig"]:
     """
     Process approval configuration from decorator parameter.
 
@@ -642,9 +619,7 @@ def register_tool_with_agent(func: Callable, agent) -> None:
         if tool_instance:
             tool_instance.register_with_agent(agent)
         else:
-            raise ValueError(
-                f"Function '{func.__name__}' is not a decorated tool. Use @tool decorator first."
-            )
+            raise ValueError(f"Function '{func.__name__}' is not a decorated tool. Use @tool decorator first.")
 
 
 def register_tool_with_agents(func: Callable, agents: list) -> None:
@@ -658,6 +633,4 @@ def register_tool_with_agents(func: Callable, agents: list) -> None:
             for agent in agents:
                 tool_instance.register_with_agent(agent)
         else:
-            raise ValueError(
-                f"Function '{func.__name__}' is not a decorated tool. Use @tool decorator first."
-            )
+            raise ValueError(f"Function '{func.__name__}' is not a decorated tool. Use @tool decorator first.")

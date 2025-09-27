@@ -123,22 +123,11 @@ def build_prompt_preview(
                         for t in tools or []:
                             try:
                                 if isinstance(t, dict) and t.get("type") == "function":
-                                    fn = (
-                                        t.get("function", {})
-                                        if isinstance(t.get("function"), dict)
-                                        else {}
-                                    )
+                                    fn = t.get("function", {}) if isinstance(t.get("function"), dict) else {}
                                     name = fn.get("name")
-                                    if (
-                                        name
-                                        and global_tool_registry.is_capability_tool(
-                                            name
-                                        )
-                                    ):
+                                    if name and global_tool_registry.is_capability_tool(name):
                                         # Include only if enabled by agent config
-                                        if getattr(
-                                            self._agent.config, f"enable_{name}", False
-                                        ):
+                                        if getattr(self._agent.config, f"enable_{name}", False):
                                             filtered.append(t)
                                         continue
                                 filtered.append(t)
@@ -148,9 +137,7 @@ def build_prompt_preview(
                     except Exception:
                         return self._base.list_tools(format="openai")
 
-            tool_manager = _FilteredToolManagerForPrompt(
-                base_tool_manager, agent_instance
-            )
+            tool_manager = _FilteredToolManagerForPrompt(base_tool_manager, agent_instance)
         except Exception as e:
             logger.warning(f"Failed to prepare filtered tool manager for prompt: {e}")
 
@@ -168,15 +155,10 @@ def build_prompt_preview(
             "dynamic_sections": result.metadata.get("dynamic_sections", {}),
             "static_sections": result.metadata.get("static_sections", {}),
             "summary": {
-                "total_dynamic_sections": len(
-                    result.metadata.get("dynamic_sections", {})
-                ),
-                "total_static_sections": len(
-                    result.metadata.get("static_sections", {})
-                ),
+                "total_dynamic_sections": len(result.metadata.get("dynamic_sections", {})),
+                "total_static_sections": len(result.metadata.get("static_sections", {})),
                 "has_time_dependent_content": include_datetime,
-                "has_tool_dependent_content": include_tools
-                and tool_manager is not None,
+                "has_tool_dependent_content": include_tools and tool_manager is not None,
                 "has_user_content": bool(custom_instructions) or bool(custom_blocks),
                 "variability_score": _calculate_variability_score(
                     result.metadata.get("dynamic_sections", {}),
@@ -218,20 +200,14 @@ def _calculate_variability_score(
         score += 0.1  # Custom content is user-controlled
 
     # Add score for generator-based dynamic blocks
-    generator_blocks = [
-        section
-        for section in dynamic_sections.values()
-        if section.get("type") == "generator_block"
-    ]
+    generator_blocks = [section for section in dynamic_sections.values() if section.get("type") == "generator_block"]
     score += len(generator_blocks) * 0.15
 
     # Cap at 1.0
     return min(score, 1.0)
 
 
-def validate_prompt_configuration(
-    agent_name: str, blocks_config: dict[str, Any]
-) -> dict[str, Any]:
+def validate_prompt_configuration(agent_name: str, blocks_config: dict[str, Any]) -> dict[str, Any]:
     """
     Validate a prompt configuration.
 
@@ -249,9 +225,7 @@ def validate_prompt_configuration(
     from .builder.registry import list_all_agents
 
     if agent_name not in list_all_agents():
-        warnings.append(
-            f"Agent '{agent_name}' not in registry, using default configuration"
-        )
+        warnings.append(f"Agent '{agent_name}' not in registry, using default configuration")
 
     # Check block dependencies (simplified validation)
     selected_blocks = blocks_config.get("selected_blocks", [])
@@ -267,9 +241,7 @@ def validate_prompt_configuration(
     return {"valid": len(errors) == 0, "errors": errors, "warnings": warnings}
 
 
-def export_prompt_configuration(
-    agent_name: str, builder_config: dict[str, Any]
-) -> dict[str, Any]:
+def export_prompt_configuration(agent_name: str, builder_config: dict[str, Any]) -> dict[str, Any]:
     """
     Export a prompt configuration for saving/sharing.
 
@@ -324,9 +296,7 @@ def import_prompt_configuration(config_data: dict[str, Any]) -> dict[str, Any]:
         return {"success": False, "error": f"Failed to import configuration: {str(e)}"}
 
 
-def get_block_details(
-    block_id: str, agent_name: str = "default"
-) -> dict[str, Any] | None:
+def get_block_details(block_id: str, agent_name: str = "default") -> dict[str, Any] | None:
     """
     Get detailed information about a specific block.
 
@@ -351,21 +321,11 @@ def get_block_details(
         rendered_content = block.content or "Could not render content"
 
     # Normalize enum fields to plain strings for frontend compatibility
-    category_str = (
-        getattr(block.category, "value", str(block.category))
-        if block.category is not None
-        else None
-    )
-    type_str = (
-        getattr(block.block_type, "value", str(block.block_type))
-        if block.block_type is not None
-        else None
-    )
+    category_str = getattr(block.category, "value", str(block.category)) if block.category is not None else None
+    type_str = getattr(block.block_type, "value", str(block.block_type)) if block.block_type is not None else None
 
     # Ensure content is a string (never None) to avoid frontend loaders stalling
-    content_str = (
-        rendered_content if isinstance(rendered_content, str) else (block.content or "")
-    )
+    content_str = rendered_content if isinstance(rendered_content, str) else (block.content or "")
 
     return {
         "id": block.id,

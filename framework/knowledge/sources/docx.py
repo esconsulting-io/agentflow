@@ -41,9 +41,7 @@ class DocxKnowledgeSource(BaseKnowledgeSource):
         self.per_file_metadata = per_file_metadata or {}
 
         # Use provided config or create default with legacy parameters
-        self.chunking_config = self._configure_chunking(
-            chunking_config, chunk_size, chunk_overlap, "docx"
-        )
+        self.chunking_config = self._configure_chunking(chunking_config, chunk_size, chunk_overlap, "docx")
 
         # Create appropriate chunker
         self.chunker = DocumentSplitter.create_chunker(self.chunking_config)
@@ -66,13 +64,9 @@ class DocxKnowledgeSource(BaseKnowledgeSource):
             if doc.sections:
                 section = doc.sections[0]
                 if section.header.paragraphs:
-                    metadata["has_headers"] = any(
-                        p.text.strip() for p in section.header.paragraphs
-                    )
+                    metadata["has_headers"] = any(p.text.strip() for p in section.header.paragraphs)
                 if section.footer.paragraphs:
-                    metadata["has_footers"] = any(
-                        p.text.strip() for p in section.footer.paragraphs
-                    )
+                    metadata["has_footers"] = any(p.text.strip() for p in section.footer.paragraphs)
 
             # Extract text from paragraphs with structure preservation
             current_section = None
@@ -118,9 +112,7 @@ class DocxKnowledgeSource(BaseKnowledgeSource):
                 content, docx_metadata = await self._read_docx(file_path)
 
                 if not content.strip():
-                    logger.warning(
-                        f"No text content found in DOCX {file_path}. Skipping."
-                    )
+                    logger.warning(f"No text content found in DOCX {file_path}. Skipping.")
                     continue
 
                 # Get file metadata
@@ -166,20 +158,14 @@ class DocxKnowledgeSource(BaseKnowledgeSource):
                         metadata={
                             **enhanced_doc.metadata,
                             "chunk_quality": (
-                                enhanced_doc.quality_metrics.dict()
-                                if enhanced_doc.quality_metrics
-                                else None
+                                enhanced_doc.quality_metrics.dict() if enhanced_doc.quality_metrics else None
                             ),
                             "chunking_strategy": self.chunking_config.strategy.value,
                             "token_count": (
-                                enhanced_doc.quality_metrics.token_count
-                                if enhanced_doc.quality_metrics
-                                else None
+                                enhanced_doc.quality_metrics.token_count if enhanced_doc.quality_metrics else None
                             ),
                             "character_count": (
-                                enhanced_doc.quality_metrics.character_count
-                                if enhanced_doc.quality_metrics
-                                else None
+                                enhanced_doc.quality_metrics.character_count if enhanced_doc.quality_metrics else None
                             ),
                         },
                     )

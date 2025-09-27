@@ -37,27 +37,18 @@ def test_plan_update_scenario():
     # Debug: show all events
     print("🔍 Debugging all events:")
     for i, event in enumerate(result.get("events", [])):
-        print(
-            f"  Event {i+1}: type={event.get('type')}, display_name={event.get('metadata', {}).get('display_name')}"
-        )
+        print(f"  Event {i+1}: type={event.get('type')}, display_name={event.get('metadata', {}).get('display_name')}")
         if event.get("type") == "end":
             content = event.get("content", {})
             if "result" in content:
                 print(f"    - Has result field of type: {type(content['result'])}")
-                if isinstance(content["result"], str) and content["result"].startswith(
-                    "{"
-                ):
-                    print(
-                        f"    - Result starts with JSON: {content['result'][:100]}..."
-                    )
+                if isinstance(content["result"], str) and content["result"].startswith("{"):
+                    print(f"    - Result starts with JSON: {content['result'][:100]}...")
 
     # Extract plan UUID from planning tool result
     plan_uuid = None
     for event in result.get("events", []):
-        if (
-            event.get("metadata", {}).get("display_name") == "planning"
-            and event.get("type") == "end"
-        ):
+        if event.get("metadata", {}).get("display_name") == "planning" and event.get("type") == "end":
             result_content = event.get("content", {}).get("result")
             print(f"🔍 Planning tool result type: {type(result_content)}")
 
@@ -81,10 +72,7 @@ def test_plan_update_scenario():
         print("❌ Failed to extract plan UUID from first request")
         print("🔍 Checking what agent actually responded...")
         for event in result.get("events", []):
-            if (
-                event.get("metadata", {}).get("display_name") == "MainAgent"
-                and event.get("type") == "end"
-            ):
+            if event.get("metadata", {}).get("display_name") == "MainAgent" and event.get("type") == "end":
                 agent_response = event.get("content", {}).get("result", "")
                 print(f"🤖 Agent response: {agent_response[:300]}...")
                 break
@@ -122,16 +110,11 @@ def test_plan_update_scenario():
         print("❌ No update_plan tool calls found!")
         print("Agent response events:")
         for i, event in enumerate(result2.get("events", [])):
-            print(
-                f"  Event {i+1}: {event.get('type')} - {event.get('metadata', {}).get('display_name', 'N/A')}"
-            )
+            print(f"  Event {i+1}: {event.get('type')} - {event.get('metadata', {}).get('display_name', 'N/A')}")
 
         # Check agent's actual response
         for event in result2.get("events", []):
-            if (
-                event.get("metadata", {}).get("display_name") == "MainAgent"
-                and event.get("type") == "end"
-            ):
+            if event.get("metadata", {}).get("display_name") == "MainAgent" and event.get("type") == "end":
                 agent_response = event.get("content", {}).get("result", "")
                 print(f"\n🤖 Agent's actual response: {agent_response[:300]}...")
                 break
@@ -141,6 +124,4 @@ def test_plan_update_scenario():
 
 if __name__ == "__main__":
     success = test_plan_update_scenario()
-    print(
-        f"\n{'🎉 SUCCESS' if success else '❌ FAILED'}: Plan update workflow {'working' if success else 'broken'}"
-    )
+    print(f"\n{'🎉 SUCCESS' if success else '❌ FAILED'}: Plan update workflow {'working' if success else 'broken'}")

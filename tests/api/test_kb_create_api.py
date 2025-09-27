@@ -8,9 +8,7 @@ from fastapi.testclient import TestClient  # type: ignore
 client = TestClient(app)
 
 
-def validate_kb_creation_accuracy(
-    kb_response: dict, expected_config: dict, test_content: str
-) -> dict[str, Any]:
+def validate_kb_creation_accuracy(kb_response: dict, expected_config: dict, test_content: str) -> dict[str, Any]:
     """
     Validate that a created knowledge base is properly configured and searchable.
 
@@ -44,9 +42,7 @@ def validate_kb_creation_accuracy(
         if str(actual_value) == str(expected_value):
             config_passed += 1
         else:
-            issues.append(
-                f"Config mismatch {key}: expected {expected_value}, got {actual_value}"
-            )
+            issues.append(f"Config mismatch {key}: expected {expected_value}, got {actual_value}")
 
     config_accuracy = config_passed / config_checks if config_checks > 0 else 0.0
 
@@ -59,9 +55,7 @@ def validate_kb_creation_accuracy(
         }
 
         try:
-            search_resp = client.post(
-                f"/knowledge-bases/{kb_id}/search", json=search_body
-            )
+            search_resp = client.post(f"/knowledge-bases/{kb_id}/search", json=search_body)
             if search_resp.status_code == 200:
                 search_data = search_resp.json()
                 results = search_data.get("results", [])
@@ -178,9 +172,7 @@ def test_create_kb_with_metadata_multi_vector_and_icons():
     assert (
         accuracy_metrics["search_accuracy"] >= 0.5
     ), f"Search functionality accuracy too low: {accuracy_metrics['search_accuracy']:.3f}"
-    assert accuracy_metrics[
-        "valid"
-    ], f"KB creation issues: {accuracy_metrics['issues']}"
+    assert accuracy_metrics["valid"], f"KB creation issues: {accuracy_metrics['issues']}"
 
     # SUCCESS CRITERIA: Must pass all accuracy thresholds
     assert accuracy_metrics["overall_quality"] in [
@@ -491,9 +483,7 @@ def test_json_append_and_replace_flow(tmp_path):
     assert del_resp.status_code in (200, 404)
 
 
-@pytest.mark.skipif(
-    not os.getenv("PG_DSN"), reason="PG_DSN not configured for pgvector tests"
-)
+@pytest.mark.skipif(not os.getenv("PG_DSN"), reason="PG_DSN not configured for pgvector tests")
 def test_retrieval_filters_on_pgvector_when_available():
     kb_name = _kb_name("kb_pgvector")
     files = {"files": ("pg.txt", b"postgres vector test", "text/plain")}

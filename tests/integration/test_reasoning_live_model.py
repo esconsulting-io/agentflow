@@ -20,9 +20,7 @@ REASONING_MODEL = os.getenv("REASONING_TEST_MODEL")  # e.g., "openai/o3"
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 
 
-def validate_mathematical_reasoning_accuracy(
-    full_response: str, expected_answer: str, problem: str
-) -> dict[str, Any]:
+def validate_mathematical_reasoning_accuracy(full_response: str, expected_answer: str, problem: str) -> dict[str, Any]:
     """
     Validate mathematical reasoning accuracy and process quality.
 
@@ -47,9 +45,7 @@ def validate_mathematical_reasoning_accuracy(
         rf"result.*{re.escape(expected_answer)}",
     ]
 
-    found_correct_answer = any(
-        re.search(pattern, full_response, re.IGNORECASE) for pattern in answer_patterns
-    )
+    found_correct_answer = any(re.search(pattern, full_response, re.IGNORECASE) for pattern in answer_patterns)
 
     if found_correct_answer:
         answer_correctness = 1.0
@@ -66,9 +62,7 @@ def validate_mathematical_reasoning_accuracy(
         if re.search(r"1[02]\s*\+\s*7", full_response):  # Shows the addition
             steps_found.append("shows_addition")
 
-        if re.search(r"10\s*\+\s*2", full_response) or re.search(
-            r"carry|carrying", full_response
-        ):
+        if re.search(r"10\s*\+\s*2", full_response) or re.search(r"carry|carrying", full_response):
             steps_found.append("shows_carrying")
 
         if re.search(r"10\s*\+\s*9|17\s*\+\s*2", full_response):
@@ -94,9 +88,7 @@ def validate_mathematical_reasoning_accuracy(
         "total",
     ]
 
-    reasoning_words = sum(
-        1 for word in reasoning_indicators if word.lower() in full_response.lower()
-    )
+    reasoning_words = sum(1 for word in reasoning_indicators if word.lower() in full_response.lower())
     reasoning_quality = min(1.0, reasoning_words / 5)  # At least 5 reasoning indicators
 
     # Final assessment
@@ -122,9 +114,7 @@ def validate_mathematical_reasoning_accuracy(
     }
 
 
-def validate_reasoning_process_quality(
-    reasoning_deltas: list[str], final_answer: str
-) -> dict[str, Any]:
+def validate_reasoning_process_quality(reasoning_deltas: list[str], final_answer: str) -> dict[str, Any]:
     """
     Validate the quality of streaming reasoning deltas.
 
@@ -159,21 +149,15 @@ def validate_reasoning_process_quality(
     if len(sentences) >= 2:
         # Check for logical connectors between sentences
         connectors = ["so", "then", "therefore", "because", "and", "next", "first"]
-        connector_count = sum(
-            1 for conn in connectors if conn in full_reasoning.lower()
-        )
+        connector_count = sum(1 for conn in connectors if conn in full_reasoning.lower())
         coherence_score = min(1.0, connector_count / len(sentences))
     else:
         issues.append("Insufficient reasoning sentences")
 
     # Check logical progression (builds toward answer)
     progression_indicators = ["let me", "first", "then", "so", "therefore", "finally"]
-    progression_found = sum(
-        1 for ind in progression_indicators if ind in full_reasoning.lower()
-    )
-    logical_progression = min(
-        1.0, progression_found / 3
-    )  # At least 3 progression indicators
+    progression_found = sum(1 for ind in progression_indicators if ind in full_reasoning.lower())
+    logical_progression = min(1.0, progression_found / 3)  # At least 3 progression indicators
 
     # Check completeness (reasoning leads to final answer)
     if final_answer and final_answer.strip():
@@ -231,9 +215,7 @@ def test_live_reasoning_stream_deltas():
         final_answer = ""
         full_response = ""
 
-        with client.stream(
-            "POST", "/llm/chat", json=body, headers=headers, timeout=60
-        ) as resp:
+        with client.stream("POST", "/llm/chat", json=body, headers=headers, timeout=60) as resp:
             assert resp.status_code == 200
             for line in resp.iter_lines():
                 if not line:
@@ -265,9 +247,7 @@ def test_live_reasoning_stream_deltas():
                     found_reasoning = True
                     reasoning_deltas.append(reasoning_meta["delta"])
 
-        assert (
-            found_reasoning
-        ), "Expected live reasoning deltas from the reasoning-capable model"
+        assert found_reasoning, "Expected live reasoning deltas from the reasoning-capable model"
 
         # COMPREHENSIVE ACCURACY VALIDATION
         print("\n📊 Reasoning Model Response Analysis:")

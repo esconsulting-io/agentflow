@@ -188,9 +188,7 @@ class ErrorDetector:
         context_lower = context.lower()
 
         # Check if the error message contains any expected error patterns
-        message_expected = any(
-            expected.lower() in error_lower for expected in self.expected_errors
-        )
+        message_expected = any(expected.lower() in error_lower for expected in self.expected_errors)
 
         # Check if this is a validation test context
         is_validation_context = any(
@@ -245,9 +243,7 @@ class ErrorDetector:
         }
         return severity_map.get(category, ErrorSeverity.ERROR)
 
-    def validate_framework_health(
-        self, events: list[Event], test_name: str
-    ) -> list[DetectedError]:
+    def validate_framework_health(self, events: list[Event], test_name: str) -> list[DetectedError]:
         """Validate framework health from events."""
         errors = []
 
@@ -281,9 +277,7 @@ class ErrorDetector:
 
         return errors
 
-    def validate_business_logic(
-        self, events: list[Event], test_name: str
-    ) -> list[DetectedError]:
+    def validate_business_logic(self, events: list[Event], test_name: str) -> list[DetectedError]:
         """Validate business logic from events."""
         errors = []
 
@@ -295,10 +289,7 @@ class ErrorDetector:
 
                     # Check for mathematical operations
                     if "10 + 5" in content_str or "10+5" in content_str:
-                        if (
-                            "15" not in content_str
-                            and "fifteen" not in content_str.lower()
-                        ):
+                        if "15" not in content_str and "fifteen" not in content_str.lower():
                             errors.append(
                                 DetectedError(
                                     severity=ErrorSeverity.ERROR,
@@ -310,10 +301,7 @@ class ErrorDetector:
                             )
 
                     if "5 + 3" in content_str or "5+3" in content_str:
-                        if (
-                            "8" not in content_str
-                            and "eight" not in content_str.lower()
-                        ):
+                        if "8" not in content_str and "eight" not in content_str.lower():
                             errors.append(
                                 DetectedError(
                                     severity=ErrorSeverity.ERROR,
@@ -326,9 +314,7 @@ class ErrorDetector:
 
         return errors
 
-    def validate_mock_vs_real_consistency(
-        self, events: list[Event], test_name: str
-    ) -> list[DetectedError]:
+    def validate_mock_vs_real_consistency(self, events: list[Event], test_name: str) -> list[DetectedError]:
         """Validate that mock responses are realistic and not just passing tests."""
         errors = []
 
@@ -344,10 +330,7 @@ class ErrorDetector:
                 content_str = str(event.content)
 
                 # Check for overly programmatic responses
-                if any(
-                    indicator in content_str
-                    for indicator in perfect_response_indicators
-                ):
+                if any(indicator in content_str for indicator in perfect_response_indicators):
                     # This might be a mock response that's too artificial
                     errors.append(
                         DetectedError(
@@ -458,9 +441,7 @@ class MathHelperSubAgent(SubAgent):
         self.register_tool(edge_tool)
 
 
-@sub_agent(
-    name="DataAnalyzer", description="Specialized agent for data analysis and insights"
-)
+@sub_agent(name="DataAnalyzer", description="Specialized agent for data analysis and insights")
 class DataAnalyzerSubAgent(SubAgent):
     """Data analyzer sub-agent."""
 
@@ -482,9 +463,7 @@ class DataAnalyzerSubAgent(SubAgent):
 # ========================================
 
 
-def validate_mathematical_result(
-    content: str, expected_result: float, tolerance: float = 0.01
-) -> bool:
+def validate_mathematical_result(content: str, expected_result: float, tolerance: float = 0.01) -> bool:
     """Simple mathematical result validation."""
     numbers = re.findall(r"-?\d+\.?\d*", content)
 
@@ -549,9 +528,7 @@ async def test_basic_tool_functionality(
         """Weather tool that returns structured data."""
         return f"Weather in {city}: Sunny, 75°F, Humidity: 45%, Wind: 5mph"
 
-    tool = Tool(
-        name="weather", description="Get weather information", func=weather_tool
-    )
+    tool = Tool(name="weather", description="Get weather information", func=weather_tool)
 
     # Strong assertions: validate tool structure
     assert tool.name == "weather"
@@ -559,15 +536,11 @@ async def test_basic_tool_functionality(
     assert callable(tool.func)
 
     # Test 2: Tool execution with event validation
-    events = await collect_events(
-        tool.run(input='{"city": "Boston"}', stream=False, verbose=False)
-    )
+    events = await collect_events(tool.run(input='{"city": "Boston"}', stream=False, verbose=False))
 
     # Enhanced assertions for event sequence
     assert len(events) >= 1, f"Expected at least 1 event, got {len(events)}"
-    assert (
-        events[-1].type == EventType.END
-    ), f"Expected final event to be END, got {events[-1].type}"
+    assert events[-1].type == EventType.END, f"Expected final event to be END, got {events[-1].type}"
 
     # Validate event content structure
     final_event = events[-1]
@@ -659,9 +632,7 @@ async def test_basic_agent_functionality(
         )
 
         # Enhanced event sequence validation
-        assert (
-            len(events) >= 1
-        ), f"Expected at least 1 event for stream={stream}, verbose={verbose}"
+        assert len(events) >= 1, f"Expected at least 1 event for stream={stream}, verbose={verbose}"
 
         # Validate response structure
         if events:
@@ -670,9 +641,7 @@ async def test_basic_agent_functionality(
 
             # Content quality validation
             content = str(final_event.content)
-            assert (
-                len(content.strip()) >= 5
-            ), f"Response too short: {len(content)} characters"
+            assert len(content.strip()) >= 5, f"Response too short: {len(content)} characters"
 
     # Test 3: Decorated agent validation
     master_agent = MockMasterAgent()
@@ -695,18 +664,11 @@ async def test_sub_agent_functionality(
     # Validate sub-agent structure
     assert math_helper.name == "MathHelper"
     assert data_analyzer.name == "DataAnalyzer"
-    assert (
-        math_helper.description
-        == "Specialized agent for mathematical calculations and analysis"
-    )
-    assert (
-        data_analyzer.description == "Specialized agent for data analysis and insights"
-    )
+    assert math_helper.description == "Specialized agent for mathematical calculations and analysis"
+    assert data_analyzer.description == "Specialized agent for data analysis and insights"
 
     # Test 2: Sub-agent execution
-    events = await collect_events(
-        math_helper.run(input="Calculate 15 + 27", stream=False, verbose=False)
-    )
+    events = await collect_events(math_helper.run(input="Calculate 15 + 27", stream=False, verbose=False))
 
     assert len(events) >= 1
     assert events[-1].type == EventType.END
@@ -751,9 +713,7 @@ async def test_tool_agent_integration(
     assert "edge_case_calculator" in tool_names
 
     # Test agent with tool usage
-    events = await collect_events(
-        agent.run(input="Calculate 15 times 23", stream=True, verbose=True)
-    )
+    events = await collect_events(agent.run(input="Calculate 15 times 23", stream=True, verbose=True))
 
     # Should have multiple events including tool calls
     assert len(events) > 5
@@ -783,29 +743,19 @@ async def test_sub_agent_integration(
     # Test sub-agent directly to verify nested event streaming works
     # This bypasses the LLM prompt engineering issues and directly tests our core functionality
     math_helper = MathHelperSubAgent()
-    events = await collect_events(
-        math_helper.run(input="Calculate 15 times 23", stream=True, verbose=True)
-    )
+    events = await collect_events(math_helper.run(input="Calculate 15 times 23", stream=True, verbose=True))
 
     # Should have multiple events including nested tool calls from the sub-agent
     assert len(events) > 5
 
     # Verify we have START events for nested tools (this is what we fixed)
     start_events = [e for e in events if e.type == EventType.START]
-    tool_start_events = [
-        e
-        for e in start_events
-        if isinstance(e.content, dict) and e.content.get("role") == "tool"
-    ]
+    tool_start_events = [e for e in start_events if isinstance(e.content, dict) and e.content.get("role") == "tool"]
 
     # Should have at least one nested tool START event (this proves our fix works)
-    assert (
-        len(tool_start_events) > 0
-    ), f"Expected nested tool START events, got {len(tool_start_events)}"
+    assert len(tool_start_events) > 0, f"Expected nested tool START events, got {len(tool_start_events)}"
 
-    print(
-        f"✅ Sub-agent integration successful: {len(events)} events, {len(tool_start_events)} nested tool starts"
-    )
+    print(f"✅ Sub-agent integration successful: {len(events)} events, {len(tool_start_events)} nested tool starts")
 
 
 @pytest.mark.integration
@@ -852,9 +802,7 @@ async def test_hierarchical_agent_tool_delegation_regression(
             self.register_tool(create_unique_tool_copy(regression_calculator))
 
     # Create master agent
-    master_agent = Agent(
-        name="RegressionMasterAgent", description="Master agent for regression testing"
-    )
+    master_agent = Agent(name="RegressionMasterAgent", description="Master agent for regression testing")
 
     # Create and register sub-agent
     regression_sub_agent = RegressionTestSubAgent()
@@ -886,9 +834,7 @@ async def test_hierarchical_agent_tool_delegation_regression(
     print(f"   📊 Collected {len(events)} events from hierarchical execution")
 
     # Test 1: Must have multiple events (before fix: would have very few)
-    assert (
-        len(events) >= 3
-    ), f"Expected at least 3 events for full hierarchy, got {len(events)}"
+    assert len(events) >= 3, f"Expected at least 3 events for full hierarchy, got {len(events)}"
 
     # Test 2: Must have both START and DELTA events from different levels
     start_events = [e for e in events if e.type == EventType.START]
@@ -896,9 +842,7 @@ async def test_hierarchical_agent_tool_delegation_regression(
     end_events = [e for e in events if e.type == EventType.END]
 
     assert len(start_events) >= 1, f"Expected START events, got {len(start_events)}"
-    assert (
-        len(delta_events) >= 1
-    ), f"Expected DELTA events with content, got {len(delta_events)}"
+    assert len(delta_events) >= 1, f"Expected DELTA events with content, got {len(delta_events)}"
     assert len(end_events) >= 1, f"Expected END events, got {len(end_events)}"
 
     # Test 3: Verify nested tool execution is visible (Issue #1 - Event Streaming)
@@ -906,10 +850,7 @@ async def test_hierarchical_agent_tool_delegation_regression(
     calculator_mentioned = False
     for event in events:
         event_str = str(event.content).lower()
-        if any(
-            indicator in event_str
-            for indicator in ["calculator", "regression_calculator", "multiply"]
-        ):
+        if any(indicator in event_str for indicator in ["calculator", "regression_calculator", "multiply"]):
             calculator_mentioned = True
             break
 
@@ -932,13 +873,9 @@ async def test_hierarchical_agent_tool_delegation_regression(
     result_str = str(final_result).lower()
     # Should contain evidence of the calculation
     calculation_indicators = ["42", "7", "6", "result", "calculation"]
-    has_calculation_result = any(
-        indicator in result_str for indicator in calculation_indicators
-    )
+    has_calculation_result = any(indicator in result_str for indicator in calculation_indicators)
 
-    assert (
-        has_calculation_result
-    ), f"Result should contain calculation evidence, got: {final_result}"
+    assert has_calculation_result, f"Result should contain calculation evidence, got: {final_result}"
 
     # Test 5: Verify event hierarchy (parent/child relationships)
     call_ids = [event.call_id for event in events]
@@ -950,9 +887,7 @@ async def test_hierarchical_agent_tool_delegation_regression(
     ), f"Expected events from multiple execution levels, got {len(unique_call_ids)} unique call IDs"
 
     print("   ✅ Hierarchical delegation regression test PASSED!")
-    print(
-        f"   ✅ Validated: {len(events)} events, {len(start_events)} starts, {len(delta_events)} deltas"
-    )
+    print(f"   ✅ Validated: {len(events)} events, {len(start_events)} starts, {len(delta_events)} deltas")
     print("   ✅ Confirmed: Nested tool events visible + Results passed through")
 
     # Log what this test protects against
@@ -967,9 +902,7 @@ async def test_hierarchical_agent_tool_delegation_regression(
 # ========================================
 
 
-@pytest.mark.parametrize(
-    "stream,verbose", [(True, True), (True, False), (False, True), (False, False)]
-)
+@pytest.mark.parametrize("stream,verbose", [(True, True), (True, False), (False, True), (False, False)])
 @pytest.mark.integration
 async def test_streaming_modes_comprehensive(
     stream: bool,
@@ -993,9 +926,7 @@ async def test_streaming_modes_comprehensive(
 
     agent.register_tool(calc_tool)
 
-    events = await collect_events(
-        agent.run(input="Calculate 10 + 5", stream=stream, verbose=verbose)
-    )
+    events = await collect_events(agent.run(input="Calculate 10 + 5", stream=stream, verbose=verbose))
 
     # Validate event sequence based on settings
     is_valid = validate_event_sequence(events, stream, verbose)
@@ -1015,9 +946,7 @@ async def test_streaming_modes_comprehensive(
 
 
 @pytest.mark.unit
-async def test_error_handling_comprehensive(
-    isolated_service_registry, enhanced_mock_llm_service, error_tracker
-):
+async def test_error_handling_comprehensive(isolated_service_registry, enhanced_mock_llm_service, error_tracker):
     """Test comprehensive error handling."""
 
     # Test 1: Agent handles tool execution failures gracefully
@@ -1040,9 +969,7 @@ async def test_error_handling_comprehensive(
 
     # Test 2: Duplicate registrations
     try:
-        duplicate_agent = Agent(
-            name="DuplicateAgent", description="Agent for duplicate testing"
-        )
+        duplicate_agent = Agent(name="DuplicateAgent", description="Agent for duplicate testing")
         # Create a unique tool for the first registration
         calculator_tool = create_unique_tool_copy(enhanced_calculator)
         duplicate_agent.register_tool(calculator_tool)
@@ -1131,9 +1058,7 @@ async def test_invalid_input_handling(
 
     # All invalid inputs should raise exceptions
     with pytest.raises(Exception) as exc_info:
-        events = await collect_events(
-            calculator_tool.run(input=invalid_input, stream=False, verbose=False)
-        )
+        events = await collect_events(calculator_tool.run(input=invalid_input, stream=False, verbose=False))
 
     # Validate that appropriate error was raised
     error_message = str(exc_info.value).lower()
@@ -1283,9 +1208,7 @@ async def test_performance_benchmarks(performance_monitor, enhanced_mock_llm_ser
     baseline_calc_tool = create_unique_tool_copy(enhanced_calculator)
     baseline_agent.register_tool(baseline_calc_tool)
 
-    events = await collect_events(
-        baseline_agent.run(input="Calculate 10 + 5", stream=False, verbose=False)
-    )
+    events = await collect_events(baseline_agent.run(input="Calculate 10 + 5", stream=False, verbose=False))
 
     baseline_duration = time.time() - start_time
     assert len(events) >= 1
@@ -1431,15 +1354,11 @@ async def main():
     # Test 5: Streaming modes
     print("🧪 Testing: Streaming modes")
     try:
-        stream_agent = Agent(
-            name="StreamAgent", description="Agent for streaming tests"
-        )
+        stream_agent = Agent(name="StreamAgent", description="Agent for streaming tests")
 
         # Test streaming mode
         events = await collect_events(
-            stream_agent.run(
-                input="Please provide a brief response", stream=True, verbose=True
-            )
+            stream_agent.run(input="Please provide a brief response", stream=True, verbose=True)
         )
 
         assert len(events) >= 1

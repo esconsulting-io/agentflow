@@ -114,21 +114,13 @@ class RealEndToEndTester:
             from tests.utils.test_utils import MockLLMService as MockLLMService2
 
             if isinstance(llm_service, (MockLLMService, MockLLMService2)):
-                raise RuntimeError(
-                    "CRITICAL: Mock LLM service detected! Real testing compromised!"
-                )
+                raise RuntimeError("CRITICAL: Mock LLM service detected! Real testing compromised!")
 
             if not isinstance(llm_service, OpenAICompletionService):
-                raise RuntimeError(
-                    f"CRITICAL: Expected OpenAICompletionService, got {type(llm_service)}"
-                )
+                raise RuntimeError(f"CRITICAL: Expected OpenAICompletionService, got {type(llm_service)}")
 
-            if not hasattr(llm_service, "client") or not isinstance(
-                llm_service.client, AsyncOpenAI
-            ):
-                raise RuntimeError(
-                    "CRITICAL: Real OpenAI client not properly configured"
-                )
+            if not hasattr(llm_service, "client") or not isinstance(llm_service.client, AsyncOpenAI):
+                raise RuntimeError("CRITICAL: Real OpenAI client not properly configured")
 
             print("   ✅ No mock services detected")
             print(f"   ✅ Real LLM service type: {type(llm_service).__name__}")
@@ -181,9 +173,7 @@ class RealEndToEndTester:
             llm_service = ServiceRegistry.get("llm_service")
 
             # Make real API call
-            messages = [
-                {"role": "user", "content": "Respond with exactly: DIRECT_API_SUCCESS"}
-            ]
+            messages = [{"role": "user", "content": "Respond with exactly: DIRECT_API_SUCCESS"}]
 
             response = await llm_service.create_chat_completion(
                 messages=messages, model="gpt-4o-mini", temperature=0.1, stream=False
@@ -394,10 +384,7 @@ class RealEndToEndTester:
 
                 if not tool_called:
                     # More lenient check - if we got a meaningful mathematical response, tool likely worked
-                    if (
-                        any(char.isdigit() for char in final_content)
-                        and len(final_content.strip()) > 5
-                    ):
+                    if any(char.isdigit() for char in final_content) and len(final_content.strip()) > 5:
                         tool_called = True
 
                 if not tool_called:
@@ -500,14 +487,10 @@ class RealEndToEndTester:
                     "message_id": "real-http-msg",
                 }
 
-                response = await client.post(
-                    f"{self.base_url}/agent/{master_agent['id']}/chat", json=chat_data
-                )
+                response = await client.post(f"{self.base_url}/agent/{master_agent['id']}/chat", json=chat_data)
 
                 if response.status_code != 200:
-                    raise RuntimeError(
-                        f"Agent chat failed: {response.status_code} - {response.text}"
-                    )
+                    raise RuntimeError(f"Agent chat failed: {response.status_code} - {response.text}")
                 requests_made += 1
 
                 chat_result = response.json()
@@ -521,9 +504,7 @@ class RealEndToEndTester:
                     # Check if any event has meaningful content
                     has_content = False
                     for event in events:
-                        if event.get("type") == "end" and event.get("content", {}).get(
-                            "result"
-                        ):
+                        if event.get("type") == "end" and event.get("content", {}).get("result"):
                             has_content = True
                             break
 
@@ -606,9 +587,7 @@ class RealEndToEndTester:
                 )
 
                 if response.status_code != 200:
-                    raise RuntimeError(
-                        f"Workflow failed: {response.status_code} - {response.text}"
-                    )
+                    raise RuntimeError(f"Workflow failed: {response.status_code} - {response.text}")
 
                 result = response.json()
 
@@ -645,16 +624,12 @@ class RealEndToEndTester:
                         break
 
                 if not tool_usage_detected:
-                    print(
-                        "   ⚠️  Tool usage not clearly detected (may still be successful)"
-                    )
+                    print("   ⚠️  Tool usage not clearly detected (may still be successful)")
                 else:
                     print("   ✅ Tool usage detected in workflow")
 
             self.total_server_requests += 1
-            api_calls = max(
-                1, self.total_api_calls - initial_api_calls
-            )  # At least one call expected
+            api_calls = max(1, self.total_api_calls - initial_api_calls)  # At least one call expected
             duration = time.time() - start_time
 
             print(f"   ✅ Complete workflow in {duration:.1f}s")

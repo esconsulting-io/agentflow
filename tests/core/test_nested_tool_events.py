@@ -64,9 +64,7 @@ class TestNestedToolEventStreaming:
         # Create master agent
         class MockMasterAgent(Agent):
             def __init__(self):
-                super().__init__(
-                    name="MockMasterAgent", description="Test master agent"
-                )
+                super().__init__(name="MockMasterAgent", description="Test master agent")
 
         # Set up the agents
         master_agent = MockMasterAgent()
@@ -123,9 +121,7 @@ class TestNestedToolEventStreaming:
 
         # Test 2: Check for different event types
         event_types = [event.type for event in events]
-        assert (
-            EventType.START in event_types
-        ), "Should have START events for sub-agent execution"
+        assert EventType.START in event_types, "Should have START events for sub-agent execution"
         assert EventType.DELTA in event_types, "Should have DELTA events with content"
         assert EventType.END in event_types, "Should have END events for completion"
 
@@ -144,10 +140,7 @@ class TestNestedToolEventStreaming:
         for event in events:
             event_content_str = str(event.content).lower()
             # Look for tool names, math operations, or other tool-specific indicators
-            if any(
-                indicator in event_content_str
-                for indicator in ["math_tool", "add", "result:", "tool"]
-            ):
+            if any(indicator in event_content_str for indicator in ["math_tool", "add", "result:", "tool"]):
                 tool_related_events.append(event)
 
         assert (
@@ -159,9 +152,7 @@ class TestNestedToolEventStreaming:
         # After our fix: Results should be properly passed through
 
         # Check that we have actual meaningful content in DELTA events
-        delta_events = [
-            event for event in events if event.type == EventType.DELTA and event.content
-        ]
+        delta_events = [event for event in events if event.type == EventType.DELTA and event.content]
         assert len(delta_events) > 0, "Should have DELTA events with content"
 
         # Verify we get a meaningful result that indicates the tool was actually executed
@@ -180,9 +171,7 @@ class TestNestedToolEventStreaming:
                 result_str = str(result).lower()
                 # Should contain evidence that the math operation was performed
                 math_indicators = ["result", "8", "add", "calculation", "math"]
-                has_math_result = any(
-                    indicator in result_str for indicator in math_indicators
-                )
+                has_math_result = any(indicator in result_str for indicator in math_indicators)
                 assert has_math_result, f"Final result should contain evidence of math calculation, got: {result}"
 
         # Test 5: EVENT ORDERING - Verify proper hierarchical execution
@@ -197,28 +186,19 @@ class TestNestedToolEventStreaming:
                 sub_agent_end_index = i
 
         if sub_agent_start_index is not None and sub_agent_end_index is not None:
-            assert (
-                sub_agent_start_index < sub_agent_end_index
-            ), "Sub-agent START should come before END"
+            assert sub_agent_start_index < sub_agent_end_index, "Sub-agent START should come before END"
             # There should be tool events between sub-agent START and END
             tool_events_in_between = [
                 event
                 for event in events[sub_agent_start_index : sub_agent_end_index + 1]
-                if event.call_id
-                != events[
-                    sub_agent_start_index
-                ].call_id  # Different from sub-agent call_id
+                if event.call_id != events[sub_agent_start_index].call_id  # Different from sub-agent call_id
             ]
-            assert (
-                len(tool_events_in_between) > 0
-            ), "Should have tool events between sub-agent START and END"
+            assert len(tool_events_in_between) > 0, "Should have tool events between sub-agent START and END"
 
         # Print events for debugging
         print(f"\n📊 Collected {len(events)} events:")
         for i, event in enumerate(events):
-            print(
-                f"  {i+1}. {event.type} ({event.call_id[:8]}...): {str(event.content)[:100]}"
-            )
+            print(f"  {i+1}. {event.type} ({event.call_id[:8]}...): {str(event.content)[:100]}")
 
         print("✅ Nested tool event streaming AND result passthrough test passed!")
         print(
@@ -228,8 +208,6 @@ class TestNestedToolEventStreaming:
         # Summary of what this test validates:
         print("\n🎯 This test validates:")
         print("   1. Nested tool events are visible (Issue #1 - Event Streaming)")
-        print(
-            "   2. Sub-agent results reach master agent (Issue #2 - Result Passthrough)"
-        )
+        print("   2. Sub-agent results reach master agent (Issue #2 - Result Passthrough)")
         print("   3. Event ordering follows proper hierarchy")
         print("   4. Final results contain expected computation results")

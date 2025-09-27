@@ -110,9 +110,7 @@ class TestTemperatureCascade:
         print("\n🧪 Testing BaseAgentRequest temperature_override default...")
 
         # Create request with defaults
-        request = BaseAgentRequest(
-            message="Test message", conversation_id="test-conv", message_id="test-msg"
-        )
+        request = BaseAgentRequest(message="Test message", conversation_id="test-conv", message_id="test-msg")
 
         # Should default to None
         assert (
@@ -155,9 +153,7 @@ class TestTemperatureCascade:
         # Call execute_as_tool with temperature
         test_temperature = 0.3
         events = []
-        async for event in self.test_sub_agent.execute_as_tool(
-            message="Test message", temperature=test_temperature
-        ):
+        async for event in self.test_sub_agent.execute_as_tool(message="Test message", temperature=test_temperature):
             events.append(event)
 
         # Restore original method
@@ -225,9 +221,7 @@ class TestTemperatureCascade:
             print(f"   {i}. {step}")
 
         # Verify key components exist
-        test_request = BaseAgentRequest(
-            message="test", conversation_id="test", message_id="test"
-        )
+        test_request = BaseAgentRequest(message="test", conversation_id="test", message_id="test")
         assert hasattr(
             test_request, "temperature_override"
         ), "BaseAgentRequest instances should have temperature_override field"
@@ -295,9 +289,7 @@ class TestTemperatureCascade:
                 assert (
                     captured_config.get("temperature") == test_temp
                 ), f"Expected temperature {test_temp} in LLM config, got {captured_config.get('temperature')}"
-                print(
-                    f"✅ Temperature override {test_temp} correctly applied to LLM config"
-                )
+                print(f"✅ Temperature override {test_temp} correctly applied to LLM config")
             else:
                 print("ℹ️  LLM config capture test skipped (no service available)")
 

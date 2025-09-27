@@ -58,9 +58,7 @@ async def reasoning(
     # Apply LLM config override from tool context if provided
     llm_config_override = kwargs.get("_context", {}).get("llm_config_override")
     if llm_config_override:
-        logger.debug(
-            f"Applying LLM config override to reasoning: {llm_config_override}"
-        )
+        logger.debug(f"Applying LLM config override to reasoning: {llm_config_override}")
         llm_config.update(llm_config_override)
 
     # Add response format for JSON parsing
@@ -83,7 +81,9 @@ async def reasoning(
             [f"{i+1}. {step}" for i, step in enumerate(plan_steps)]
         )
 
-    reasoning_task_description = f"User Query to reason about:\n{query}\n\nConversation History:\n{conversation_text}{plan_context}"
+    reasoning_task_description = (
+        f"User Query to reason about:\n{query}\n\nConversation History:\n{conversation_text}{plan_context}"
+    )
     user_content = reasoning_task_description + "\n\n" + prompt_template
 
     messages = [
@@ -132,18 +132,11 @@ async def reasoning(
                         if '"reasoning_steps"' in response_content:
                             has_reasoning_steps = True
                             scenario_detected = True
-                            logger.debug(
-                                f"Reasoning scenario detected: has_reasoning_steps={has_reasoning_steps}"
-                            )
-                        elif (
-                            '"conclusions"' in response_content
-                            and '"reasoning_steps"' not in response_content
-                        ):
+                            logger.debug(f"Reasoning scenario detected: has_reasoning_steps={has_reasoning_steps}")
+                        elif '"conclusions"' in response_content and '"reasoning_steps"' not in response_content:
                             has_reasoning_steps = False
                             scenario_detected = True
-                            logger.debug(
-                                "Reasoning scenario detected: direct conclusions only"
-                            )
+                            logger.debug("Reasoning scenario detected: direct conclusions only")
 
                     # If scenario detected, extract and stream relevant content
                     if scenario_detected:
@@ -154,19 +147,13 @@ async def reasoning(
                                 steps_start = response_content.find('"reasoning_steps"')
                                 if steps_start != -1:
                                     # Find the start of the array
-                                    array_start = response_content.find(
-                                        "[", steps_start
-                                    )
+                                    array_start = response_content.find("[", steps_start)
                                     if array_start != -1:
                                         # Extract everything after the opening bracket
-                                        current_reasoning_content = response_content[
-                                            array_start + 1 :
-                                        ]
+                                        current_reasoning_content = response_content[array_start + 1 :]
                                         # Clean up by removing quotes and JSON formatting
-                                        cleaned_content = (
-                                            current_reasoning_content.replace(
-                                                '"', ""
-                                            ).replace("\\n", "\n")
+                                        cleaned_content = current_reasoning_content.replace('"', "").replace(
+                                            "\\n", "\n"
                                         )
                                         # Remove JSON closing elements if they exist
                                         cleaned_content = re.sub(
@@ -183,9 +170,7 @@ async def reasoning(
 
                                         # Stream only the new part
                                         if len(cleaned_content) > len(streamed_content):
-                                            new_content = cleaned_content[
-                                                len(streamed_content) :
-                                            ]
+                                            new_content = cleaned_content[len(streamed_content) :]
                                             streamed_content = cleaned_content
                                             if new_content.strip():
                                                 # Yield the streaming content
@@ -201,16 +186,12 @@ async def reasoning(
                                 full_conclusions_content = conclusions_match.group(1)
                                 # Clean up escape sequences
                                 cleaned_conclusions = (
-                                    full_conclusions_content.replace('\\"', '"')
-                                    .replace("\\n", "\n")
-                                    .strip()
+                                    full_conclusions_content.replace('\\"', '"').replace("\\n", "\n").strip()
                                 )
 
                                 # Stream only the new part
                                 if len(cleaned_conclusions) > len(streamed_content):
-                                    new_content = cleaned_conclusions[
-                                        len(streamed_content) :
-                                    ]
+                                    new_content = cleaned_conclusions[len(streamed_content) :]
                                     streamed_content = cleaned_conclusions
                                     if new_content.strip():
                                         # Yield the streaming content

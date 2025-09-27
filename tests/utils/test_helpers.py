@@ -15,9 +15,7 @@ from .test_assertions import TestAssertions
 from .unified_test_utils import TestServiceFactory
 
 
-async def quick_agent_test(
-    agent_config=None, message="Test message", expected_chunk_types=None
-):
+async def quick_agent_test(agent_config=None, message="Test message", expected_chunk_types=None):
     """
     Quick test utility for basic agent functionality.
 
@@ -130,9 +128,7 @@ def create_test_conversation_history(
     return [{"role": msg["role"], "content": msg["content"]} for msg in messages]
 
 
-async def run_agent_with_timeout(
-    agent, message: str, timeout: float = 30.0
-) -> list[dict]:
+async def run_agent_with_timeout(agent, message: str, timeout: float = 30.0) -> list[dict]:
     """
     Run an agent with a timeout to prevent hanging tests.
 

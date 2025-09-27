@@ -72,9 +72,7 @@ def estimate_tokens(text: str, model: str = "gpt-4o") -> int:
     return default_token_counter.count_tokens(text, model)
 
 
-async def ingest_file(
-    file_path: str, original_filename: str, agent_id: str, conversation_id: str
-) -> dict[str, Any]:
+async def ingest_file(file_path: str, original_filename: str, agent_id: str, conversation_id: str) -> dict[str, Any]:
     """
     Ingest file and return parsed content with metadata.
 
@@ -98,10 +96,7 @@ async def ingest_file(
     # Validate file size
     file_size = os.path.getsize(file_path)
     if file_size > MAX_FILE_SIZE:
-        raise ValueError(
-            f"File too large: {file_size / 1024 / 1024:.1f}MB "
-            f"(max: {MAX_FILE_SIZE / 1024 / 1024}MB)"
-        )
+        raise ValueError(f"File too large: {file_size / 1024 / 1024:.1f}MB " f"(max: {MAX_FILE_SIZE / 1024 / 1024}MB)")
 
     # Detect file type
     ext = Path(original_filename).suffix.lower()
@@ -118,10 +113,7 @@ async def ingest_file(
         # Estimate tokens and validate context size
         estimated_tokens = estimate_tokens(parsed_content["text"])
         if estimated_tokens > MAX_CONTEXT_TOKENS:
-            raise ValueError(
-                f"File content too large: {estimated_tokens:,} tokens "
-                f"(max: {MAX_CONTEXT_TOKENS:,})"
-            )
+            raise ValueError(f"File content too large: {estimated_tokens:,} tokens " f"(max: {MAX_CONTEXT_TOKENS:,})")
 
         # Generate unique file ID
         file_id = str(uuid.uuid4())
@@ -249,9 +241,7 @@ async def get_attachment_content(file_id: str) -> dict[str, Any] | None:
                     matches = glob.glob(pattern)
                     if matches:
                         recovered_path = matches[0]
-                        logger.info(
-                            f"Recovered local path for attachment {file_id}: {recovered_path}"
-                        )
+                        logger.info(f"Recovered local path for attachment {file_id}: {recovered_path}")
                         # Update metadata with recovered path for future calls
                         metadata["file_path"] = recovered_path
                         save_attachment_metadata(metadata)
@@ -411,9 +401,7 @@ def cleanup_old_attachments(days: int = 30) -> int:
             deleted_count += 1
 
     if deleted_count > 0:
-        logger.info(
-            f"Cleaned up {deleted_count} old attachments (older than {days} days)"
-        )
+        logger.info(f"Cleaned up {deleted_count} old attachments (older than {days} days)")
 
     return deleted_count
 

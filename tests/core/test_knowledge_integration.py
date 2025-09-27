@@ -30,9 +30,7 @@ from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.metadata_extractor import metadata_extractor
 
 
-def validate_chunking_quality(
-    chunks: list, original_content: str, expected_chunk_count: int = None
-) -> dict[str, Any]:
+def validate_chunking_quality(chunks: list, original_content: str, expected_chunk_count: int = None) -> dict[str, Any]:
     """
     Validate chunking quality and coherence.
 
@@ -68,9 +66,7 @@ def validate_chunking_quality(
         content_coverage = coverage
 
         if coverage < 0.8:
-            issues.append(
-                f"Only {coverage:.2f} of original content preserved in chunks"
-            )
+            issues.append(f"Only {coverage:.2f} of original content preserved in chunks")
 
     # Check chunk count expectations
     if expected_chunk_count and abs(len(chunks) - expected_chunk_count) > 2:
@@ -87,9 +83,7 @@ def validate_chunking_quality(
             issues.append(f"Chunk {i} is too short ({len(content)} chars)")
 
         # Check for incomplete sentences (chunks shouldn't break mid-sentence)
-        if content and not (
-            content.endswith(".") or content.endswith("?") or content.endswith("!")
-        ):
+        if content and not (content.endswith(".") or content.endswith("?") or content.endswith("!")):
             # Allow if it's the last chunk or contains complete sentences
             if i < len(chunks) - 1:  # Not the last chunk
                 sentences = re.split(r"[.!?]+", content)
@@ -111,17 +105,13 @@ def validate_chunking_quality(
     for i, chunk in enumerate(chunks):
         if hasattr(chunk, "metadata"):
             metadata = chunk.metadata or {}
-            missing_fields = [
-                field for field in required_metadata_fields if field not in metadata
-            ]
+            missing_fields = [field for field in required_metadata_fields if field not in metadata]
             if missing_fields:
                 metadata_issues += 1
                 issues.append(f"Chunk {i} missing metadata fields: {missing_fields}")
 
             # Check for reasonable metadata values
-            if "chunk_id" in metadata and not isinstance(
-                metadata["chunk_id"], (str, int)
-            ):
+            if "chunk_id" in metadata and not isinstance(metadata["chunk_id"], (str, int)):
                 metadata_issues += 1
                 issues.append(f"Chunk {i} has invalid chunk_id type")
         else:
@@ -191,11 +181,7 @@ def validate_search_result_accuracy(
         total_result_content = 0
 
         for result in results:
-            content = (
-                result.content.lower()
-                if hasattr(result, "content")
-                else str(result).lower()
-            )
+            content = result.content.lower() if hasattr(result, "content") else str(result).lower()
             content_terms = set(content.split())
             overlap = len(query_terms.intersection(content_terms))
 
@@ -208,16 +194,13 @@ def validate_search_result_accuracy(
         result_relevance = relevant_results / len(results)
 
         if result_relevance < expected_relevance:
-            issues.append(
-                f"Only {result_relevance:.2f} of results are relevant to query '{query}'"
-            )
+            issues.append(f"Only {result_relevance:.2f} of results are relevant to query '{query}'")
 
     # Check result completeness (should find relevant content if it exists)
     relevant_chunks_in_corpus = sum(
         1
         for chunk in original_chunks
-        if query_lower
-        in (chunk.content.lower() if hasattr(chunk, "content") else str(chunk).lower())
+        if query_lower in (chunk.content.lower() if hasattr(chunk, "content") else str(chunk).lower())
     )
 
     if relevant_chunks_in_corpus > 0 and not results:
@@ -228,12 +211,7 @@ def validate_search_result_accuracy(
         found_relevant = sum(
             1
             for result in results
-            if query_lower
-            in (
-                result.content.lower()
-                if hasattr(result, "content")
-                else str(result).lower()
-            )
+            if query_lower in (result.content.lower() if hasattr(result, "content") else str(result).lower())
         )
         result_completeness = min(1.0, found_relevant / relevant_chunks_in_corpus)
     else:
@@ -243,33 +221,21 @@ def validate_search_result_accuracy(
     if len(results) > 1:
         ranking_score = 0
         for i, result in enumerate(results):
-            content = (
-                result.content.lower()
-                if hasattr(result, "content")
-                else str(result).lower()
-            )
-            relevance_score = len(query_terms.intersection(set(content.split()))) / len(
-                query_terms
-            )
+            content = result.content.lower() if hasattr(result, "content") else str(result).lower()
+            relevance_score = len(query_terms.intersection(set(content.split()))) / len(query_terms)
 
             # Higher relevance should generally come first (with some tolerance)
             if i < len(results) - 1:
                 next_result = results[i + 1]
                 next_content = (
-                    next_result.content.lower()
-                    if hasattr(next_result, "content")
-                    else str(next_result).lower()
+                    next_result.content.lower() if hasattr(next_result, "content") else str(next_result).lower()
                 )
-                next_relevance = len(
-                    query_terms.intersection(set(next_content.split()))
-                ) / len(query_terms)
+                next_relevance = len(query_terms.intersection(set(next_content.split()))) / len(query_terms)
 
                 if relevance_score >= next_relevance:  # Allow equal relevance
                     ranking_score += 1
 
-        ranking_quality = (
-            ranking_score / (len(results) - 1) if len(results) > 1 else 1.0
-        )
+        ranking_quality = ranking_score / (len(results) - 1) if len(results) > 1 else 1.0
 
     # Overall assessment
     overall_score = (result_relevance + result_completeness + ranking_quality) / 3
@@ -296,9 +262,7 @@ def validate_search_result_accuracy(
     }
 
 
-def validate_metadata_extraction_accuracy(
-    metadata: dict, content: str, expected_fields: list[str]
-) -> dict[str, Any]:
+def validate_metadata_extraction_accuracy(metadata: dict, content: str, expected_fields: list[str]) -> dict[str, Any]:
     """
     Validate metadata extraction accuracy and completeness.
 
@@ -326,9 +290,7 @@ def validate_metadata_extraction_accuracy(
 
     # Check field completeness
     found_fields = [field for field in expected_fields if field in metadata]
-    field_completeness = (
-        len(found_fields) / len(expected_fields) if expected_fields else 1.0
-    )
+    field_completeness = len(found_fields) / len(expected_fields) if expected_fields else 1.0
 
     if field_completeness < 0.7:
         missing = [field for field in expected_fields if field not in metadata]
@@ -347,48 +309,34 @@ def validate_metadata_extraction_accuracy(
 
             if len(headers) != len(actual_headers):
                 accuracy_issues += 1
-                issues.append(
-                    f"Header count mismatch: extracted {len(headers)}, found {len(actual_headers)}"
-                )
+                issues.append(f"Header count mismatch: extracted {len(headers)}, found {len(actual_headers)}")
 
             # Check header content accuracy
             content_headers = set(h.lower() for h in actual_headers)
             extracted_headers = set(h.lower() for h in headers if isinstance(h, str))
 
             overlap = len(content_headers.intersection(extracted_headers))
-            if (
-                overlap < len(content_headers) * 0.8
-            ):  # Should extract at least 80% of headers
+            if overlap < len(content_headers) * 0.8:  # Should extract at least 80% of headers
                 accuracy_issues += 1
-                issues.append(
-                    f"Header extraction accuracy low: {overlap}/{len(content_headers)} correct"
-                )
+                issues.append(f"Header extraction accuracy low: {overlap}/{len(content_headers)} correct")
 
     # Check word count accuracy
     if "word_count" in metadata:
         actual_words = len(content.split())
         extracted_words = metadata["word_count"]
 
-        if abs(actual_words - extracted_words) > max(
-            5, actual_words * 0.1
-        ):  # Allow 10% variance or 5 words
+        if abs(actual_words - extracted_words) > max(5, actual_words * 0.1):  # Allow 10% variance or 5 words
             accuracy_issues += 1
-            issues.append(
-                f"Word count inaccurate: extracted {extracted_words}, actual {actual_words}"
-            )
+            issues.append(f"Word count inaccurate: extracted {extracted_words}, actual {actual_words}")
 
     # Check content length accuracy
     if "content_length" in metadata:
         actual_length = len(content)
         extracted_length = metadata["content_length"]
 
-        if (
-            abs(actual_length - extracted_length) > 10
-        ):  # Allow small variance for formatting
+        if abs(actual_length - extracted_length) > 10:  # Allow small variance for formatting
             accuracy_issues += 1
-            issues.append(
-                f"Content length inaccurate: extracted {extracted_length}, actual {actual_length}"
-            )
+            issues.append(f"Content length inaccurate: extracted {extracted_length}, actual {actual_length}")
 
     field_accuracy = 1.0 - (accuracy_issues / max(1, len(expected_fields)))
 
@@ -397,9 +345,7 @@ def validate_metadata_extraction_accuracy(
 
     if "summary" in metadata:
         summary = (
-            metadata["summary"].lower()
-            if isinstance(metadata["summary"], str)
-            else str(metadata["summary"]).lower()
+            metadata["summary"].lower() if isinstance(metadata["summary"], str) else str(metadata["summary"]).lower()
         )
         content_lower = content.lower()
 
@@ -408,15 +354,12 @@ def validate_metadata_extraction_accuracy(
         summary_words = set(summary.split())
 
         overlap = len(content_words.intersection(summary_words))
-        if overlap < max(
-            3, len(content_words) * 0.1
-        ):  # At least 3 words or 10% overlap
+        if overlap < max(3, len(content_words) * 0.1):  # At least 3 words or 10% overlap
             content_relevance_issues += 1
             issues.append("Summary doesn't reflect document content well")
 
     content_relevance = 1.0 - (
-        content_relevance_issues
-        / max(1, len([k for k in metadata if k in ["summary", "description", "title"]]))
+        content_relevance_issues / max(1, len([k for k in metadata if k in ["summary", "description", "title"]]))
     )
 
     # Overall assessment
@@ -558,9 +501,7 @@ class IntegrationTestBase:
             if isinstance(chunk.metadata, dict):
                 assert field in chunk.metadata, f"Chunk missing required field: {field}"
             else:
-                assert hasattr(
-                    chunk.metadata, field
-                ), f"Chunk missing required attribute: {field}"
+                assert hasattr(chunk.metadata, field), f"Chunk missing required attribute: {field}"
 
     def assert_neighbor_chain_integrity(self, chunks: list):
         """Assert neighbor pointer chain is correct."""
@@ -629,9 +570,7 @@ class TestDataFlowIntegration(IntegrationTestBase):
                 chunker = MarkdownChunker(config)
 
             # Process content
-            chunks = await chunker.chunk_text_with_metadata(
-                content, metadata={"source_file": "test.md"}
-            )
+            chunks = await chunker.chunk_text_with_metadata(content, metadata={"source_file": "test.md"})
 
             # Verify basic compatibility
             assert len(chunks) > 0, f"{strategy} produced no chunks"
@@ -652,18 +591,14 @@ class TestDataFlowIntegration(IntegrationTestBase):
         chunker = MarkdownChunker(config)
 
         # Create chunks
-        chunks = await chunker.chunk_text_with_metadata(
-            content, metadata={"source_file": "test.md"}
-        )
+        chunks = await chunker.chunk_text_with_metadata(content, metadata={"source_file": "test.md"})
 
         assert len(chunks) > 0, "No chunks for search testing"
 
         # Simulate search (would use vector DB in real implementation)
         # For this test, we'll do basic content matching
         query = "introduction"
-        matching_chunks = [
-            chunk for chunk in chunks if query.lower() in chunk.content.lower()
-        ]
+        matching_chunks = [chunk for chunk in chunks if query.lower() in chunk.content.lower()]
 
         # Verify search pipeline
         assert len(matching_chunks) > 0, "No chunks matched search query"
@@ -683,9 +618,7 @@ class TestDataFlowIntegration(IntegrationTestBase):
         print("📊 Chunking Quality:")
         print(f"   Content Coverage: {chunking_accuracy['content_coverage']:.3f}")
         print(f"   Chunk Coherence: {chunking_accuracy['chunk_coherence']:.3f}")
-        print(
-            f"   Metadata Completeness: {chunking_accuracy['metadata_completeness']:.3f}"
-        )
+        print(f"   Metadata Completeness: {chunking_accuracy['metadata_completeness']:.3f}")
         print(f"   Overall Quality: {chunking_accuracy['overall_quality'].upper()}")
 
         if chunking_accuracy["issues"]:
@@ -755,22 +688,16 @@ class TestComponentContracts(IntegrationTestBase):
         for doc_name, expected_headers in test_cases:
             content = test_data.get_test_documents()[doc_name]
 
-            metadata = await metadata_extractor.extract_metadata(
-                f"{doc_name}.md", content
-            )
+            metadata = await metadata_extractor.extract_metadata(f"{doc_name}.md", content)
 
             # Contract requirements
             assert hasattr(metadata, "headers"), "Missing headers field"
             assert isinstance(metadata.headers, list), "headers must be list"
-            assert all(
-                isinstance(h, str) for h in metadata.headers
-            ), "headers must contain strings"
+            assert all(isinstance(h, str) for h in metadata.headers), "headers must contain strings"
 
             # Content validation (not strictly contract, but expected behavior)
             if expected_headers:  # Only check if we expect headers
-                assert (
-                    metadata.headers == expected_headers
-                ), f"Headers mismatch for {doc_name}"
+                assert metadata.headers == expected_headers, f"Headers mismatch for {doc_name}"
 
     @pytest.mark.asyncio
     async def test_chunking_contract_compliance(self, test_data):
@@ -786,9 +713,7 @@ class TestComponentContracts(IntegrationTestBase):
             elif strategy == "markdown":
                 chunker = MarkdownChunker(config)
 
-            chunks = await chunker.chunk_text_with_metadata(
-                content, metadata={"source_file": "test.md"}
-            )
+            chunks = await chunker.chunk_text_with_metadata(content, metadata={"source_file": "test.md"})
 
             # Contract: Must produce List[EnhancedDocument]
             assert isinstance(chunks, list), "Chunking must return list"
@@ -808,9 +733,7 @@ class TestComponentContracts(IntegrationTestBase):
 
                 assert pos >= 0, "chunk_position must be non-negative"
                 assert length > 0, "chunk_length must be positive"
-                assert pos + length <= len(
-                    content
-                ), "chunk position/length exceeds content"
+                assert pos + length <= len(content), "chunk position/length exceeds content"
 
     @pytest.mark.asyncio
     async def test_neighbor_pointer_contract(self, test_data):
@@ -819,9 +742,7 @@ class TestComponentContracts(IntegrationTestBase):
         config = ChunkingConfig(chunk_size=100, chunk_overlap=20)
         chunker = MarkdownChunker(config)
 
-        chunks = await chunker.chunk_text_with_metadata(
-            content, metadata={"source_file": "test.md"}
-        )
+        chunks = await chunker.chunk_text_with_metadata(content, metadata={"source_file": "test.md"})
 
         # Contract: Neighbor pointers must form valid chain
         self.assert_neighbor_chain_integrity(chunks)
@@ -858,20 +779,14 @@ class TestEdgeCasesAndRobustness(IntegrationTestBase):
 
         for case_name, content in edge_cases.items():
             # Test metadata extraction
-            metadata = await metadata_extractor.extract_metadata(
-                f"{case_name}.txt", content
-            )
-            assert isinstance(
-                metadata.headers, list
-            ), f"Headers not list for {case_name}"
+            metadata = await metadata_extractor.extract_metadata(f"{case_name}.txt", content)
+            assert isinstance(metadata.headers, list), f"Headers not list for {case_name}"
 
             # Test chunking
             config = ChunkingConfig(chunk_size=50, chunk_overlap=10)
             chunker = RecursiveChunker(config)
 
-            chunks = await chunker.chunk_text_with_metadata(
-                content, metadata={"source_file": f"{case_name}.txt"}
-            )
+            chunks = await chunker.chunk_text_with_metadata(content, metadata={"source_file": f"{case_name}.txt"})
 
             # Should handle gracefully - may produce 0 or 1 chunks
             assert isinstance(chunks, list), f"Chunking failed for {case_name}"
@@ -892,18 +807,14 @@ class TestEdgeCasesAndRobustness(IntegrationTestBase):
 
         for case_name, content in malformed_cases.items():
             # Should not crash
-            metadata = await metadata_extractor.extract_metadata(
-                f"{case_name}.md", content
-            )
+            metadata = await metadata_extractor.extract_metadata(f"{case_name}.md", content)
             assert isinstance(metadata.headers, list)
 
             # Chunking should work
             config = ChunkingConfig(chunk_size=100, chunk_overlap=20)
             chunker = MarkdownChunker(config)
 
-            chunks = await chunker.chunk_text_with_metadata(
-                content, metadata={"source_file": f"{case_name}.md"}
-            )
+            chunks = await chunker.chunk_text_with_metadata(content, metadata={"source_file": f"{case_name}.md"})
 
             assert isinstance(chunks, list)
 
@@ -924,9 +835,7 @@ class TestEdgeCasesAndRobustness(IntegrationTestBase):
         config = ChunkingConfig(chunk_size=500, chunk_overlap=100)
         chunker = RecursiveChunker(config)
 
-        chunks = await chunker.chunk_text_with_metadata(
-            large_content, metadata={"source_file": "large.txt"}
-        )
+        chunks = await chunker.chunk_text_with_metadata(large_content, metadata={"source_file": "large.txt"})
 
         # Should produce multiple chunks for large content
         assert len(chunks) > 5, "Large document should produce multiple chunks"
@@ -957,9 +866,7 @@ class TestStrategyCompatibility(IntegrationTestBase):
             elif strategy == "markdown":
                 chunker = MarkdownChunker(config)
 
-            chunks = await chunker.chunk_text_with_metadata(
-                content, metadata={"source_file": "test.md"}
-            )
+            chunks = await chunker.chunk_text_with_metadata(content, metadata={"source_file": "test.md"})
             strategy_results[strategy] = chunks
 
             # Basic compatibility checks
@@ -969,18 +876,14 @@ class TestStrategyCompatibility(IntegrationTestBase):
                 self.assert_basic_chunk_metadata(chunk)
 
         # Compare chunk counts (should be reasonably similar)
-        chunk_counts = {
-            strategy: len(chunks) for strategy, chunks in strategy_results.items()
-        }
+        chunk_counts = {strategy: len(chunks) for strategy, chunks in strategy_results.items()}
 
         # Allow some variation but not extreme differences
         max_chunks = max(chunk_counts.values())
         min_chunks = min(chunk_counts.values())
 
         # Max/min ratio should not exceed 3:1
-        assert (
-            max_chunks / min_chunks <= 3.0
-        ), f"Chunk count variation too high: {chunk_counts}"
+        assert max_chunks / min_chunks <= 3.0, f"Chunk count variation too high: {chunk_counts}"
 
     @pytest.mark.asyncio
     async def test_strategy_metadata_enhancement(self, test_data):
@@ -991,9 +894,7 @@ class TestStrategyCompatibility(IntegrationTestBase):
         config = ChunkingConfig(chunk_size=200, chunk_overlap=50)
         markdown_chunker = MarkdownChunker(config)
 
-        chunks = await markdown_chunker.chunk_text_with_metadata(
-            content, metadata={"source_file": "test.md"}
-        )
+        chunks = await markdown_chunker.chunk_text_with_metadata(content, metadata={"source_file": "test.md"})
 
         # Markdown chunks may have section_title (not guaranteed for all chunks)
         has_section_title = any(

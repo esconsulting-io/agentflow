@@ -24,9 +24,7 @@ class ToolManager:
             agent_name: The name of the agent this manager belongs to (for logging).
         """
         self._tools_by_id: dict[str, Tool] = {}  # Primary storage by ID
-        self._tools_by_name: dict[str, Tool] = (
-            {}
-        )  # Secondary index by name for backward compatibility
+        self._tools_by_name: dict[str, Tool] = {}  # Secondary index by name for backward compatibility
         self.agent_name = agent_name
         self.logger = logger
 
@@ -110,11 +108,7 @@ class ToolManager:
         from main import agent_registry
 
         # Get all agents except the current one
-        sub_agents = [
-            agent
-            for agent_id, agent in agent_registry.list_all()
-            if agent.name != self.agent_name
-        ]
+        sub_agents = [agent for agent_id, agent in agent_registry.list_all() if agent.name != self.agent_name]
 
         if format == "internal":
             return [
@@ -169,9 +163,9 @@ class ToolManager:
     def get_tool_definitions(self) -> list[dict[str, Any]]:
         """
         Get tool definitions for LLM function calling - delegates to get_openai_tools.
-        
+
         This method provides backward compatibility for code expecting get_tool_definitions.
-        
+
         Returns:
             List of tool definitions in OpenAI function calling format
         """

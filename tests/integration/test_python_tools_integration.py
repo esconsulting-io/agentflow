@@ -90,20 +90,13 @@ def validate_python_execution_accuracy(
     else:
         # Check for expected output elements
         outputs_found = sum(1 for expected in expected_outputs if expected in stdout)
-        output_accuracy = (
-            outputs_found / len(expected_outputs) if expected_outputs else 1.0
-        )
+        output_accuracy = outputs_found / len(expected_outputs) if expected_outputs else 1.0
 
         if output_accuracy < 0.8:
-            issues.append(
-                f"Only {outputs_found}/{len(expected_outputs)} expected outputs found"
-            )
+            issues.append(f"Only {outputs_found}/{len(expected_outputs)} expected outputs found")
 
         # Check for calculation accuracy in mathematical contexts
-        if (
-            "calculation" in execution_context.lower()
-            or "math" in execution_context.lower()
-        ):
+        if "calculation" in execution_context.lower() or "math" in execution_context.lower():
             # Look for numerical results and validate basic math
             numbers = re.findall(r"\d+\.?\d*", stdout)
             if len(numbers) >= 2:
@@ -129,9 +122,7 @@ def validate_python_execution_accuracy(
         file_creation_accuracy = files_found / len(expected_files)
 
         if file_creation_accuracy < 1.0:
-            issues.append(
-                f"Only {files_found}/{len(expected_files)} expected files created"
-            )
+            issues.append(f"Only {files_found}/{len(expected_files)} expected files created")
 
         # Validate file content if files were created
         workspace_dir = result.get("workspace_dir")
@@ -233,9 +224,7 @@ def validate_data_analysis_accuracy(
         analysis_completeness = stats_found / len(expected_stats)
 
         # Validate statistical accuracy
-        if "mean" in analysis_result and input_data_characteristics.get(
-            "expected_mean"
-        ):
+        if "mean" in analysis_result and input_data_characteristics.get("expected_mean"):
             actual_mean = analysis_result["mean"]
             expected_mean = input_data_characteristics["expected_mean"]
             if abs(actual_mean - expected_mean) < 0.01:  # Very close match
@@ -343,9 +332,7 @@ with open("test_output.txt", "w") as f:
         )
 
         # Validate execution success
-        assert (
-            result["status"] == "success"
-        ), f"Execution failed: {result.get('stderr', 'Unknown error')}"
+        assert result["status"] == "success", f"Execution failed: {result.get('stderr', 'Unknown error')}"
         assert result["return_code"] == 0
 
         # Validate output content
@@ -372,12 +359,8 @@ with open("test_output.txt", "w") as f:
 
         print("📊 Python Execution Accuracy:")
         print(f"   Output Accuracy: {execution_accuracy['output_accuracy']:.3f}")
-        print(
-            f"   File Creation Accuracy: {execution_accuracy['file_creation_accuracy']:.3f}"
-        )
-        print(
-            f"   Execution Integrity: {execution_accuracy['execution_integrity']:.3f}"
-        )
+        print(f"   File Creation Accuracy: {execution_accuracy['file_creation_accuracy']:.3f}")
+        print(f"   Execution Integrity: {execution_accuracy['execution_integrity']:.3f}")
         print(f"   Overall Quality: {execution_accuracy['overall_quality'].upper()}")
 
         if execution_accuracy["issues"]:
@@ -440,17 +423,13 @@ print(f"Max score: {max_score}")
 
         result = python_runner(code=code, workspace_dir=str(tmp_path), timeout=60)
 
-        assert (
-            result["status"] == "success"
-        ), f"Execution failed: {result.get('stderr')}"
+        assert result["status"] == "success", f"Execution failed: {result.get('stderr')}"
         assert "DataFrame created:" in result["stdout"]
         assert "Analysis completed!" in result["stdout"]
         assert "Mean age: 30.0" in result["stdout"]
 
         # Validate JSON output file
-        results_file = (
-            Path(result["workspace_dir"]) / "outputs" / "analysis_results.json"
-        )
+        results_file = Path(result["workspace_dir"]) / "outputs" / "analysis_results.json"
         assert results_file.exists()
 
         import json
@@ -502,13 +481,9 @@ with open("outputs/summary.txt", "w") as f:
     f.write(output)
 """
 
-        result = python_runner(
-            code=code, workspace_dir=str(tmp_path), files=auxiliary_files, timeout=60
-        )
+        result = python_runner(code=code, workspace_dir=str(tmp_path), files=auxiliary_files, timeout=60)
 
-        assert (
-            result["status"] == "success"
-        ), f"Execution failed: {result.get('stderr')}"
+        assert result["status"] == "success", f"Execution failed: {result.get('stderr')}"
         assert "Processing complete!" in result["stdout"]
         # With threshold 120 and multiplier 1.5, all three rows exceed threshold (150, 300, 225)
         assert "High value items: 3" in result["stdout"]
@@ -539,10 +514,7 @@ df = pd.read_csv("nonexistent_file.csv")
 
         assert result["status"] == "error"
         assert result["return_code"] != 0
-        assert (
-            "FileNotFoundError" in result["stderr"]
-            or "No such file" in result["stderr"]
-        )
+        assert "FileNotFoundError" in result["stderr"] or "No such file" in result["stderr"]
 
     def test_python_timeout_handling(self, tmp_path):
         """Test timeout handling with actual long-running code."""
@@ -654,9 +626,7 @@ print(f"Analyzed {len(df)} records")
         analysis_result = python_analysis(code=analysis_code, table_name=table_name)
 
         # Validate successful execution
-        assert (
-            analysis_result["status"] == "success"
-        ), f"Analysis failed: {analysis_result.get('message')}"
+        assert analysis_result["status"] == "success", f"Analysis failed: {analysis_result.get('message')}"
         assert analysis_result["table_used"] == table_name
         assert "Analysis completed successfully!" in analysis_result["output"]
 
@@ -672,9 +642,7 @@ print(f"Analyzed {len(df)} records")
         price_stats = result_data["price_statistics"]
         assert price_stats["mean"] > 0
         assert price_stats["min"] < price_stats["max"]
-        assert (
-            len(result_data["category_distribution"]) == 3
-        )  # Electronics, Books, Clothing
+        assert len(result_data["category_distribution"]) == 3  # Electronics, Books, Clothing
 
         # COMPREHENSIVE ACCURACY VALIDATION
         analysis_accuracy = validate_data_analysis_accuracy(
@@ -683,18 +651,14 @@ print(f"Analyzed {len(df)} records")
             input_data_characteristics={
                 "row_count": 100,
                 "column_count": 6,
-                "expected_mean": original_df[
-                    "price"
-                ].mean(),  # Use actual data mean for validation
+                "expected_mean": original_df["price"].mean(),  # Use actual data mean for validation
                 "has_categories": True,
                 "expected_category_count": 3,
             },
         )
 
         print("📊 Data Analysis Accuracy:")
-        print(
-            f"   Analysis Completeness: {analysis_accuracy['analysis_completeness']:.3f}"
-        )
+        print(f"   Analysis Completeness: {analysis_accuracy['analysis_completeness']:.3f}")
         print(f"   Result Accuracy: {analysis_accuracy['result_accuracy']:.3f}")
         print(f"   Data Integrity: {analysis_accuracy['data_integrity']:.3f}")
         print(f"   Overall Quality: {analysis_accuracy['overall_quality'].upper()}")
@@ -766,9 +730,7 @@ print(f"Processed {len(df)} records across {df['category'].nunique()} categories
 
         analysis_result = python_analysis(code=complex_code, table_name=table_name)
 
-        assert (
-            analysis_result["status"] == "success"
-        ), f"Complex analysis failed: {analysis_result.get('message')}"
+        assert analysis_result["status"] == "success", f"Complex analysis failed: {analysis_result.get('message')}"
 
         result_data = analysis_result["result"]["result"]
         assert result_data["total_records_processed"] == 100
@@ -875,9 +837,7 @@ class TestPythonStatsIntegration:
 
         result = python_stats(table_name=table_name, include_correlations=True)
 
-        assert (
-            result["status"] == "success"
-        ), f"Stats analysis failed: {result.get('message')}"
+        assert result["status"] == "success", f"Stats analysis failed: {result.get('message')}"
 
         # Validate result structure
         result_data = result["result"]
@@ -958,9 +918,7 @@ class TestPythonToolsEndToEndIntegration:
         ld.get_attachment_content = mock_get_attachment_content
 
         # Load data
-        load_result = load_data(
-            file_ids=["customer-data"], table_prefix="workflow_test"
-        )
+        load_result = load_data(file_ids=["customer-data"], table_prefix="workflow_test")
         assert load_result["status"] in ("success", "warning")
         table_name = load_result["loaded_tables"][0]
 
@@ -1061,17 +1019,13 @@ print(f"Original mean: {{processed_data['original_mean']}}")
 print(f"Data range: {{processed_data['data_range']}}")
 """
 
-        runner_result = python_runner(
-            code=processing_code, workspace_dir=str(tmp_path), timeout=60
-        )
+        runner_result = python_runner(code=processing_code, workspace_dir=str(tmp_path), timeout=60)
 
         assert runner_result["status"] == "success"
         assert "Processing workflow completed successfully!" in runner_result["stdout"]
 
         # Validate generated report file
-        report_file = (
-            Path(runner_result["workspace_dir"]) / "outputs" / "processing_report.json"
-        )
+        report_file = Path(runner_result["workspace_dir"]) / "outputs" / "processing_report.json"
         assert report_file.exists()
 
         report_data = json.loads(report_file.read_text())

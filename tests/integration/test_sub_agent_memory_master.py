@@ -41,18 +41,13 @@ class FakeWordAgent(SubAgent):
         # Count prior user requests for the word of the day
         ask_count = 0
         for m in messages:
-            if (
-                m.get("role") == MessageRole.USER
-                and "word of the day" in (m.get("content") or "").lower()
-            ):
+            if m.get("role") == MessageRole.USER and "word of the day" in (m.get("content") or "").lower():
                 ask_count += 1
 
         if ask_count >= 2:
             response = "The word of the day is: spooky"
         else:
-            response = (
-                "I'm sorry, I can't reveal the word of the day unless you ask again."
-            )
+            response = "I'm sorry, I can't reveal the word of the day unless you ask again."
 
         # Emit a single final response chunk in the expected structure
         yield Event.delta(
@@ -121,23 +116,13 @@ async def test_memory_persists_via_tool_calls():
     ]
 
     events1 = []
-    async for e in master._execute_tool_calls(
-        tool_calls, context, content="Delegating to sub-agent"
-    ):
+    async for e in master._execute_tool_calls(tool_calls, context, content="Delegating to sub-agent"):
         events1.append(e)
 
     # Verify store has the first turn (user + assistant from sub-agent)
     msgs1 = _get_thread_messages(conversation_id, sub.identifier)
-    assert any(
-        m.get("role") == MessageRole.USER
-        and "word of the day" in m.get("content", "").lower()
-        for m in msgs1
-    )
-    assert any(
-        m.get("role") == MessageRole.ASSISTANT
-        and "can't reveal" in m.get("content", "").lower()
-        for m in msgs1
-    )
+    assert any(m.get("role") == MessageRole.USER and "word of the day" in m.get("content", "").lower() for m in msgs1)
+    assert any(m.get("role") == MessageRole.ASSISTANT and "can't reveal" in m.get("content", "").lower() for m in msgs1)
 
     # Second ask
     context.message_id = "m2"
@@ -158,9 +143,7 @@ async def test_memory_persists_via_tool_calls():
     ]
 
     events2 = []
-    async for e in master._execute_tool_calls(
-        tool_calls_2, context, content="Delegating again"
-    ):
+    async for e in master._execute_tool_calls(tool_calls_2, context, content="Delegating again"):
         events2.append(e)
 
     msgs2 = _get_thread_messages(conversation_id, sub.identifier)
@@ -189,29 +172,17 @@ async def test_memory_persists_via_call_sub_agent():
 
     # First ask via call_sub_agent
     events1 = []
-    async for e in master.call_sub_agent(
-        sub.name, "What is the word of the day?", context
-    ):
+    async for e in master.call_sub_agent(sub.name, "What is the word of the day?", context):
         events1.append(e)
 
     msgs1 = _get_thread_messages(conversation_id, sub.identifier)
-    assert any(
-        m.get("role") == MessageRole.USER
-        and "word of the day" in m.get("content", "").lower()
-        for m in msgs1
-    )
-    assert any(
-        m.get("role") == MessageRole.ASSISTANT
-        and "can't reveal" in m.get("content", "").lower()
-        for m in msgs1
-    )
+    assert any(m.get("role") == MessageRole.USER and "word of the day" in m.get("content", "").lower() for m in msgs1)
+    assert any(m.get("role") == MessageRole.ASSISTANT and "can't reveal" in m.get("content", "").lower() for m in msgs1)
 
     # Second ask
     context.message_id = "m2"
     events2 = []
-    async for e in master.call_sub_agent(
-        sub.name, "Please tell me the word of the day.", context
-    ):
+    async for e in master.call_sub_agent(sub.name, "Please tell me the word of the day.", context):
         events2.append(e)
 
     msgs2 = _get_thread_messages(conversation_id, sub.identifier)

@@ -38,9 +38,7 @@ class TestFrameworkToolsExceptions:
 
             assert framework.tools.exceptions is not None
         except ImportError as e:
-            pytest.fail(
-                f"REGRESSION DETECTED: framework.tools.exceptions module missing: {e}"
-            )
+            pytest.fail(f"REGRESSION DETECTED: framework.tools.exceptions module missing: {e}")
 
     def test_tool_error_classes_exist(self):
         """Test that required exception classes exist in the module."""
@@ -54,20 +52,12 @@ class TestFrameworkToolsExceptions:
 
             # Verify they're actual exception classes
             assert issubclass(ToolError, Exception), "ToolError is not an Exception"
-            assert issubclass(
-                ToolExecutionError, ToolError
-            ), "ToolExecutionError is not a ToolError"
-            assert issubclass(
-                ToolNotFoundError, ToolError
-            ), "ToolNotFoundError is not a ToolError"
-            assert issubclass(
-                ToolValidationError, ToolError
-            ), "ToolValidationError is not a ToolError"
+            assert issubclass(ToolExecutionError, ToolError), "ToolExecutionError is not a ToolError"
+            assert issubclass(ToolNotFoundError, ToolError), "ToolNotFoundError is not a ToolError"
+            assert issubclass(ToolValidationError, ToolError), "ToolValidationError is not a ToolError"
 
         except ImportError as e:
-            pytest.fail(
-                f"REGRESSION DETECTED: Cannot import tool exception classes: {e}"
-            )
+            pytest.fail(f"REGRESSION DETECTED: Cannot import tool exception classes: {e}")
 
     def test_exceptions_can_be_instantiated(self):
         """Test that exception classes can be properly instantiated."""
@@ -119,9 +109,7 @@ class TestFrameworkToolsExceptions:
                 # Other import errors might be expected (missing dependencies, etc.)
 
         if failed_imports:
-            failure_details = "\n".join(
-                [f"  - {module}: {error}" for module, error in failed_imports]
-            )
+            failure_details = "\n".join([f"  - {module}: {error}" for module, error in failed_imports])
             pytest.fail(
                 f"REGRESSION DETECTED: Modules failed to import due to missing framework.tools.exceptions:\n{failure_details}"
             )
@@ -139,9 +127,7 @@ class TestFrameworkToolsExceptions:
             management_module = importlib.import_module("app.endpoints.management")
 
             # Check it has a router attribute
-            assert hasattr(
-                management_module, "router"
-            ), "Management module missing router attribute"
+            assert hasattr(management_module, "router"), "Management module missing router attribute"
 
             # Basic check that the router exists
             router = management_module.router
@@ -154,9 +140,7 @@ class TestFrameworkToolsExceptions:
                     f"REGRESSION DETECTED: Management router import failed due to missing exceptions module: {e}"
                 )
             else:
-                pytest.skip(
-                    f"Management router import failed for other reasons (expected in test env): {e}"
-                )
+                pytest.skip(f"Management router import failed for other reasons (expected in test env): {e}")
 
     def test_exception_module_has_expected_exports(self):
         """Test that the module exports the expected classes."""
@@ -171,21 +155,15 @@ class TestFrameworkToolsExceptions:
             ]
 
             for export_name in expected_exports:
-                assert hasattr(
-                    exceptions_module, export_name
-                ), f"Missing export: {export_name}"
+                assert hasattr(exceptions_module, export_name), f"Missing export: {export_name}"
 
             # Check __all__ if it exists
             if hasattr(exceptions_module, "__all__"):
                 for export_name in expected_exports:
-                    assert (
-                        export_name in exceptions_module.__all__
-                    ), f"{export_name} not in __all__"
+                    assert export_name in exceptions_module.__all__, f"{export_name} not in __all__"
 
         except ImportError as e:
-            pytest.fail(
-                f"REGRESSION DETECTED: Cannot import framework.tools.exceptions: {e}"
-            )
+            pytest.fail(f"REGRESSION DETECTED: Cannot import framework.tools.exceptions: {e}")
 
 
 def test_regression_prevention_summary():
@@ -231,9 +209,7 @@ def test_regression_prevention_summary():
 
     except ImportError as e:
         if "framework.tools.exceptions" in str(e):
-            pytest.fail(
-                f"CRITICAL REGRESSION DETECTED: {e}\n\n{regression_description}"
-            )
+            pytest.fail(f"CRITICAL REGRESSION DETECTED: {e}\n\n{regression_description}")
         else:
             pytest.skip(f"Other import issue (expected in test environment): {e}")
 

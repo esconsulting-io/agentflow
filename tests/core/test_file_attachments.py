@@ -32,9 +32,7 @@ from framework.attachments.parsers import (
 from framework.models.enums import FileType
 
 
-def validate_text_parsing_accuracy(
-    result: dict, original_content: str
-) -> dict[str, Any]:
+def validate_text_parsing_accuracy(result: dict, original_content: str) -> dict[str, Any]:
     """
     Validate text file parsing accuracy and completeness.
 
@@ -78,9 +76,7 @@ def validate_text_parsing_accuracy(
                 issues.append(f"Content preservation low: {content_accuracy:.2f}")
 
         # Check for content corruption (extra content added)
-        if (
-            len(extracted_words) > len(original_words) * 1.5
-        ):  # Allow some formatting additions
+        if len(extracted_words) > len(original_words) * 1.5:  # Allow some formatting additions
             issues.append("Excessive content added during parsing")
 
     else:
@@ -141,9 +137,7 @@ def validate_text_parsing_accuracy(
     }
 
 
-def validate_csv_parsing_accuracy(
-    result: dict, expected_data: list[dict]
-) -> dict[str, Any]:
+def validate_csv_parsing_accuracy(result: dict, expected_data: list[dict]) -> dict[str, Any]:
     """
     Validate CSV file parsing accuracy and data integrity.
 
@@ -183,26 +177,18 @@ def validate_csv_parsing_accuracy(
                     content_matches = 0
                     total_fields = 0
 
-                    for i, (parsed_row, expected_row) in enumerate(
-                        zip(parsed_data, expected_data, strict=False)
-                    ):
-                        if isinstance(parsed_row, dict) and isinstance(
-                            expected_row, dict
-                        ):
+                    for i, (parsed_row, expected_row) in enumerate(zip(parsed_data, expected_data, strict=False)):
+                        if isinstance(parsed_row, dict) and isinstance(expected_row, dict):
                             for key in expected_row.keys():
                                 total_fields += 1
-                                if key in parsed_row and str(parsed_row[key]) == str(
-                                    expected_row[key]
-                                ):
+                                if key in parsed_row and str(parsed_row[key]) == str(expected_row[key]):
                                     content_matches += 1
 
                     if total_fields > 0:
                         content_completeness = content_matches / total_fields
 
                         if content_completeness < 0.8:
-                            issues.append(
-                                f"Content accuracy low: {content_completeness:.2f}"
-                            )
+                            issues.append(f"Content accuracy low: {content_completeness:.2f}")
 
                     # Check data types are preserved
                     data_type_issues = 0
@@ -213,9 +199,7 @@ def validate_csv_parsing_accuracy(
                                 if value is not None and not isinstance(value, str):
                                     data_type_issues += 1
 
-                    data_integrity = 1.0 - (
-                        data_type_issues / max(1, len(parsed_data) * 2)
-                    )  # Assume ~2 fields per row
+                    data_integrity = 1.0 - (data_type_issues / max(1, len(parsed_data) * 2))  # Assume ~2 fields per row
 
                 else:
                     issues.append(
@@ -287,21 +271,13 @@ def validate_json_parsing_accuracy(result: dict, expected_data: dict) -> dict[st
                 parsing_integrity = 1.0
             else:
                 # Check structure preservation
-                if isinstance(parsed_data, (dict, list)) and isinstance(
-                    expected_data, (dict, list)
-                ):
+                if isinstance(parsed_data, (dict, list)) and isinstance(expected_data, (dict, list)):
                     structure_preservation = 0.8  # Basic structure preserved
 
                     # Check content accuracy
-                    if isinstance(parsed_data, dict) and isinstance(
-                        expected_data, dict
-                    ):
-                        matching_keys = sum(
-                            1 for key in expected_data if key in parsed_data
-                        )
-                        content_accuracy = (
-                            matching_keys / len(expected_data) if expected_data else 1.0
-                        )
+                    if isinstance(parsed_data, dict) and isinstance(expected_data, dict):
+                        matching_keys = sum(1 for key in expected_data if key in parsed_data)
+                        content_accuracy = matching_keys / len(expected_data) if expected_data else 1.0
 
                         # Check value accuracy
                         value_matches = 0
@@ -316,9 +292,7 @@ def validate_json_parsing_accuracy(result: dict, expected_data: dict) -> dict[st
                             value_accuracy = value_matches / total_values
                             content_accuracy = (content_accuracy + value_accuracy) / 2
 
-                    elif isinstance(parsed_data, list) and isinstance(
-                        expected_data, list
-                    ):
+                    elif isinstance(parsed_data, list) and isinstance(expected_data, list):
                         if len(parsed_data) == len(expected_data):
                             content_accuracy = 0.8
                         else:
@@ -356,9 +330,7 @@ def validate_json_parsing_accuracy(result: dict, expected_data: dict) -> dict[st
     }
 
 
-def validate_token_estimation_accuracy(
-    text: str, estimated_tokens: int
-) -> dict[str, Any]:
+def validate_token_estimation_accuracy(text: str, estimated_tokens: int) -> dict[str, Any]:
     """
     Validate token estimation accuracy.
 
@@ -390,14 +362,10 @@ def validate_token_estimation_accuracy(
     rough_estimate = max(1, int(word_count * 1.3))
 
     # Check if estimate is in reasonable range
-    if (
-        abs(estimated_tokens - rough_estimate) / max(1, rough_estimate) < 0.5
-    ):  # Within 50%
+    if abs(estimated_tokens - rough_estimate) / max(1, rough_estimate) < 0.5:  # Within 50%
         estimation_accuracy = 0.8
     else:
-        issues.append(
-            f"Token estimate {estimated_tokens} seems unreasonable for {word_count} words"
-        )
+        issues.append(f"Token estimate {estimated_tokens} seems unreasonable for {word_count} words")
 
     # Check reasonableness bounds
     if estimated_tokens == 0 and text.strip():
@@ -459,9 +427,7 @@ def test_token_estimation():
         accuracy_results.append(accuracy)
 
         if accuracy["issues"]:
-            print(
-                f"⚠️  Token estimation issue for '{text[:20]}...': {', '.join(accuracy['issues'])}"
-            )
+            print(f"⚠️  Token estimation issue for '{text[:20]}...': {', '.join(accuracy['issues'])}")
 
     # Aggregate accuracy results
     overall_scores = [r["overall_accuracy"] for r in accuracy_results]
@@ -498,9 +464,7 @@ def test_text_parser():
         assert result["summary"].startswith("Text file with")
 
         # COMPREHENSIVE ACCURACY VALIDATION
-        parsing_accuracy = validate_text_parsing_accuracy(
-            result=result, original_content=original_content
-        )
+        parsing_accuracy = validate_text_parsing_accuracy(result=result, original_content=original_content)
 
         print("📊 Text Parsing Accuracy:")
         print(f"   Content Accuracy: {parsing_accuracy['content_accuracy']:.3f}")
@@ -604,10 +568,7 @@ def test_malformed_json():
         try:
             result = parser.parse(f.name)
             # If it returns a result, check that it indicates an error
-            if (
-                "error" in result.get("summary", "").lower()
-                or "invalid" in result.get("summary", "").lower()
-            ):
+            if "error" in result.get("summary", "").lower() or "invalid" in result.get("summary", "").lower():
                 print("✅ Malformed JSON handled gracefully")
             else:
                 print("⚠️  Malformed JSON parsed unexpectedly")

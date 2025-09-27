@@ -517,17 +517,13 @@ def format_documents(documents: list[dict[str, Any]], max_preview: int = 200) ->
                 ci = chunk_index
             extra_attrs += f' chunk_index="{ci}"'
         formatted_docs.append(
-            f'<kb_document index="{i}" source="{source}"{extra_attrs}>'
-            f"{preview}"
-            f"</kb_document>"
+            f'<kb_document index="{i}" source="{source}"{extra_attrs}>' f"{preview}" f"</kb_document>"
         )
 
     return "\n".join(formatted_docs)
 
 
-def format_file_documents_for_context(
-    file_contents: list[dict[str, Any]], max_preview: int = 200
-) -> str:
+def format_file_documents_for_context(file_contents: list[dict[str, Any]], max_preview: int = 200) -> str:
     """Format file attachments with metadata tags and UUID information for source identification.
 
     Now includes UUID information and structured metadata tags for content delineation.
@@ -544,16 +540,10 @@ def format_file_documents_for_context(
         file_type = metadata.get("file_type", "unknown")
         # If file is still processing or extremely large, prefer summary
         processing = metadata.get("processing") is True
-        file_text = (
-            content.get("text", "")
-            if not processing
-            else metadata.get("summary", "Processing...")
-        )
+        file_text = content.get("text", "") if not processing else metadata.get("summary", "Processing...")
 
         # Truncate content if too long
-        preview = file_text[:max_preview] + (
-            "..." if len(file_text) > max_preview else ""
-        )
+        preview = file_text[:max_preview] + ("..." if len(file_text) > max_preview else "")
         # Include metadata tags and UUID for LLM reference
         formatted_docs.append(
             f'<file_document index="{i}" filename="{filename}" uuid="{file_id}" type="{file_type}">'
@@ -607,9 +597,7 @@ def format_examples(examples: list[dict[str, Any]]) -> str:
         if "input" in example:
             input_params = example["input"]
             if isinstance(input_params, dict):
-                examples_text += ", ".join(
-                    [f"{k}={v}" for k, v in input_params.items()]
-                )
+                examples_text += ", ".join([f"{k}={v}" for k, v in input_params.items()])
             else:
                 examples_text += str(input_params)
         elif "query" in example:
@@ -635,14 +623,12 @@ def _format_value_for_prompt(value: Any, indent_level: int = 0) -> str:
     if isinstance(value, dict):
         # For dictionaries, format each key-value pair on a new line, indented
         return "\n" + "".join(
-            f"{indent}  {k}: {_format_value_for_prompt(v, indent_level + 1).lstrip()}"
-            for k, v in value.items()
+            f"{indent}  {k}: {_format_value_for_prompt(v, indent_level + 1).lstrip()}" for k, v in value.items()
         )  # lstrip to handle nested newlines
     elif isinstance(value, list):
         # For lists, format each item on a new line with a bullet, indented
         return "\n" + "".join(
-            f"{indent}  - {_format_value_for_prompt(item, indent_level + 1).lstrip()}"
-            for item in value
+            f"{indent}  - {_format_value_for_prompt(item, indent_level + 1).lstrip()}" for item in value
         )
     else:
         # For simple types, just return the string representation
@@ -711,10 +697,7 @@ def format_tools_section(
         # Assuming tools_data is List[Dict[str, Any]] (OpenAI tool definitions)
         for tool_def_outer in tools_data:
             # Ensure the outer structure is a dict and contains 'function'
-            if (
-                not isinstance(tool_def_outer, dict)
-                or tool_def_outer.get("type") != "function"
-            ):
+            if not isinstance(tool_def_outer, dict) or tool_def_outer.get("type") != "function":
                 logger.warning(
                     f"Skipping invalid tool definition (not a function type or not a dict): {tool_def_outer}"
                 )
@@ -736,9 +719,7 @@ def format_tools_section(
                 if isinstance(parameters, dict) and parameters:
                     section_parts.append("    Parameters:")
                     for p_name, p_details in parameters.items():
-                        if not isinstance(
-                            p_details, dict
-                        ):  # Ensure p_details is a dict
+                        if not isinstance(p_details, dict):  # Ensure p_details is a dict
                             logger.warning(
                                 f"Skipping invalid parameter detail (not a dict): {p_details} for param {p_name} in tool {name}"
                             )
@@ -746,32 +727,21 @@ def format_tools_section(
                         p_type = p_details.get("type", "any")
                         p_desc = p_details.get("description", "")
                         # Ensure required is a list before checking
-                        p_required_list = function_def.get("parameters", {}).get(
-                            "required", []
-                        )
-                        is_required = (
-                            isinstance(p_required_list, list)
-                            and p_name in p_required_list
-                        )
+                        p_required_list = function_def.get("parameters", {}).get("required", [])
+                        is_required = isinstance(p_required_list, list) and p_name in p_required_list
                         required_str = " (required)" if is_required else ""
-                        section_parts.append(
-                            f"      - {p_name}{required_str} ({p_type}): {p_desc}"
-                        )
+                        section_parts.append(f"      - {p_name}{required_str} ({p_type}): {p_desc}")
     elif tools_data and isinstance(tools_data[0], str):
         # Assuming tools_data is List[str] (tool names)
         for tool_name in tools_data:
             if isinstance(tool_name, str):  # Ensure it's a string
                 section_parts.append(f"- {tool_name}")
             else:
-                logger.warning(
-                    f"Skipping invalid tool name (not a string): {tool_name}"
-                )
+                logger.warning(f"Skipping invalid tool name (not a string): {tool_name}")
     else:
         # This case should ideally be caught by the initial type check,
         # but as a safeguard:
-        logger.warning(
-            "format_tools_section reached an unexpected state with tools_data. Returning empty section."
-        )
+        logger.warning("format_tools_section reached an unexpected state with tools_data. Returning empty section.")
         return ""
 
     # Closing part of the tools section (tool usage guidelines)
@@ -804,9 +774,7 @@ def flatten_dict(d, parent_key="", sep="_"):
     return dict(items)
 
 
-def format_reasoning_prompt(
-    user_query: str, conversation_history_text: str, reasoning_prompt_template: str
-) -> str:
+def format_reasoning_prompt(user_query: str, conversation_history_text: str, reasoning_prompt_template: str) -> str:
     """
     Format a reasoning prompt with user query and conversation context.
 
@@ -1055,9 +1023,7 @@ def get_modular_system_prompt(
     )
 
 
-def format_file_attachments(
-    file_contents: list[dict[str, Any]], user_message: str
-) -> str:
+def format_file_attachments(file_contents: list[dict[str, Any]], user_message: str) -> str:
     """
     Format file attachments into a clean user message with file content.
 
@@ -1081,9 +1047,7 @@ def format_file_attachments(
     processed_message = user_message
     for filename, doc_num in filename_to_doc_num.items():
         # Replace @[filename] references with "Document N" to match numbered files
-        processed_message = processed_message.replace(
-            f"@[{filename}]", f"Document {doc_num}"
-        )
+        processed_message = processed_message.replace(f"@[{filename}]", f"Document {doc_num}")
 
     message_parts = ["You have been provided with the following documents:\n"]
 
@@ -1116,9 +1080,7 @@ def format_file_attachments(
     return "\n".join(message_parts)
 
 
-def format_single_file_attachment(
-    file_content: dict[str, Any], user_message: str
-) -> str:
+def format_single_file_attachment(file_content: dict[str, Any], user_message: str) -> str:
     """
     Format a single file attachment into user message (optimized for single file case).
 
@@ -1134,9 +1096,7 @@ def format_single_file_attachment(
     processing = metadata.get("processing") is True
 
     # Replace @[filename] references with "Document 1" for consistency
-    processed_message = user_message.replace(
-        f"@[{metadata['original_name']}]", "Document 1"
-    )
+    processed_message = user_message.replace(f"@[{metadata['original_name']}]", "Document 1")
 
     file_body = (
         content.get("text")

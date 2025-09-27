@@ -68,9 +68,7 @@ class TestRouterImports:
                 router = getattr(module, attr_name)
 
                 # Verify it's actually a router
-                assert isinstance(
-                    router, APIRouter
-                ), f"{router_name} is not an APIRouter instance"
+                assert isinstance(router, APIRouter), f"{router_name} is not an APIRouter instance"
 
                 successful_imports.append(router_name)
 
@@ -79,12 +77,7 @@ class TestRouterImports:
 
         # Report results
         if failed_imports:
-            failure_details = "\n".join(
-                [
-                    f"  - {name} ({module}): {error}"
-                    for name, module, error in failed_imports
-                ]
-            )
+            failure_details = "\n".join([f"  - {name} ({module}): {error}" for name, module, error in failed_imports])
             pytest.fail(
                 f"Failed to import {len(failed_imports)} router(s):\n{failure_details}\n\n"
                 f"Successfully imported: {successful_imports}"
@@ -98,27 +91,17 @@ class TestRouterImports:
                 router = getattr(module, attr_name)
 
                 # Check router has required attributes
-                assert hasattr(
-                    router, "routes"
-                ), f"{router_name} missing 'routes' attribute"
-                assert hasattr(
-                    router, "prefix"
-                ), f"{router_name} missing 'prefix' attribute"
-                assert hasattr(
-                    router, "tags"
-                ), f"{router_name} missing 'tags' attribute"
+                assert hasattr(router, "routes"), f"{router_name} missing 'routes' attribute"
+                assert hasattr(router, "prefix"), f"{router_name} missing 'prefix' attribute"
+                assert hasattr(router, "tags"), f"{router_name} missing 'tags' attribute"
 
                 # Verify routes is a list
-                assert isinstance(
-                    router.routes, list
-                ), f"{router_name} routes is not a list"
+                assert isinstance(router.routes, list), f"{router_name} routes is not a list"
 
                 # If routes exist, verify they have paths
                 if router.routes:
                     for route in router.routes[:3]:  # Check first few routes
-                        assert hasattr(
-                            route, "path"
-                        ), f"{router_name} route missing path attribute"
+                        assert hasattr(route, "path"), f"{router_name} route missing path attribute"
 
             except ImportError as e:
                 pytest.skip(f"Skipping {router_name} - import failed: {e}")
@@ -143,11 +126,7 @@ class TestRouterImports:
             ), f"Management router has too few routes: {len(management_router.routes)}"
 
             # Check for specific critical endpoints
-            route_paths = [
-                route.path
-                for route in management_router.routes
-                if hasattr(route, "path")
-            ]
+            route_paths = [route.path for route in management_router.routes if hasattr(route, "path")]
 
             critical_paths = [
                 "/{agent_id}/tools",  # The endpoint that was failing
@@ -160,14 +139,11 @@ class TestRouterImports:
 
             if missing_paths:
                 pytest.fail(
-                    f"Management router missing critical paths: {missing_paths}\n"
-                    f"Available paths: {route_paths}"
+                    f"Management router missing critical paths: {missing_paths}\n" f"Available paths: {route_paths}"
                 )
 
         except ImportError as e:
-            pytest.fail(
-                f"Critical regression: management_router cannot be imported: {e}"
-            )
+            pytest.fail(f"Critical regression: management_router cannot be imported: {e}")
 
     def test_framework_tools_exceptions_module_exists(self):
         """
@@ -184,23 +160,13 @@ class TestRouterImports:
             )
 
             # Verify they're actual exception classes
-            assert issubclass(
-                ToolError, Exception
-            ), "ToolError is not an Exception subclass"
-            assert issubclass(
-                ToolExecutionError, ToolError
-            ), "ToolExecutionError is not a ToolError subclass"
-            assert issubclass(
-                ToolNotFoundError, ToolError
-            ), "ToolNotFoundError is not a ToolError subclass"
-            assert issubclass(
-                ToolValidationError, ToolError
-            ), "ToolValidationError is not a ToolError subclass"
+            assert issubclass(ToolError, Exception), "ToolError is not an Exception subclass"
+            assert issubclass(ToolExecutionError, ToolError), "ToolExecutionError is not a ToolError subclass"
+            assert issubclass(ToolNotFoundError, ToolError), "ToolNotFoundError is not a ToolError subclass"
+            assert issubclass(ToolValidationError, ToolError), "ToolValidationError is not a ToolError subclass"
 
         except ImportError as e:
-            pytest.fail(
-                f"Regression detected: framework.tools.exceptions module missing: {e}"
-            )
+            pytest.fail(f"Regression detected: framework.tools.exceptions module missing: {e}")
 
     def test_app_endpoints_init_module_exports(self):
         """Test that app.endpoints.__init__.py exports all expected routers."""
@@ -239,9 +205,7 @@ class TestRouterImports:
 
             # Verify all are APIRouter instances
             for router in routers:
-                assert isinstance(
-                    router, APIRouter
-                ), f"Router {router} is not an APIRouter instance"
+                assert isinstance(router, APIRouter), f"Router {router} is not an APIRouter instance"
 
         except ImportError as e:
             pytest.fail(f"Failed to import routers from app.endpoints: {e}")
@@ -281,11 +245,7 @@ class TestRouterRegistration:
         try:
             from app.endpoints.management import router as management_router
 
-            route_paths = [
-                route.path
-                for route in management_router.routes
-                if hasattr(route, "path")
-            ]
+            route_paths = [route.path for route in management_router.routes if hasattr(route, "path")]
 
             # Check for agent ID parameter pattern
             agent_id_routes = [path for path in route_paths if "{agent_id}" in path]
@@ -304,9 +264,7 @@ class TestRouterRegistration:
 
             for pattern in expected_patterns:
                 matching_routes = [path for path in route_paths if path == pattern]
-                assert (
-                    len(matching_routes) >= 1
-                ), f"No routes found matching pattern: {pattern}"
+                assert len(matching_routes) >= 1, f"No routes found matching pattern: {pattern}"
 
         except ImportError:
             pytest.skip("Management router not available")
@@ -368,12 +326,8 @@ class TestRegressionSpecific:
                 failed_imports.append((module_name, str(e)))
 
         if failed_imports:
-            failure_details = "\n".join(
-                [f"  - {module}: {error}" for module, error in failed_imports]
-            )
-            pytest.fail(
-                f"Modules depending on framework.tools.exceptions failed to import:\n{failure_details}"
-            )
+            failure_details = "\n".join([f"  - {module}: {error}" for module, error in failed_imports])
+            pytest.fail(f"Modules depending on framework.tools.exceptions failed to import:\n{failure_details}")
 
     def test_main_app_can_import_all_routers(self):
         """Test that main.py can import all routers (end-to-end import test)."""
@@ -415,9 +369,7 @@ class TestRegressionSpecific:
             ]
 
             for router in all_routers:
-                assert isinstance(
-                    router, APIRouter
-                ), f"Router {router} is not an APIRouter"
+                assert isinstance(router, APIRouter), f"Router {router} is not an APIRouter"
 
             # Verify the critical one has routes
             assert len(management_router.routes) > 0, "Management router has no routes"
@@ -451,9 +403,7 @@ class TestImportPerformance:
         import_duration = end_time - start_time
 
         # Should import in under 5 seconds (generous limit)
-        assert (
-            import_duration < 5.0
-        ), f"Router imports took {import_duration:.2f}s - too slow"
+        assert import_duration < 5.0, f"Router imports took {import_duration:.2f}s - too slow"
 
 
 if __name__ == "__main__":

@@ -91,9 +91,7 @@ def configure_execution_context_for_bypass(
     # Set bypass attributes directly on context
     context.force_bypass = bypass
     context.bypass_interactive_check = bypass
-    context.environment = (
-        "notebook" if bypass else getattr(context, "environment", None)
-    )
+    context.environment = "notebook" if bypass else getattr(context, "environment", None)
 
     if bypass:
         logger.info(f"Configured execution context for approval bypass: {reason}")
@@ -145,9 +143,7 @@ def should_auto_bypass() -> bool:
 
     # Auto-bypass in non-interactive environments if configured
     env = detect_environment()
-    auto_bypass_environments = os.environ.get(
-        "AGENTFLOW_AUTO_BYPASS_ENVIRONMENTS", "notebook,script"
-    ).split(",")
+    auto_bypass_environments = os.environ.get("AGENTFLOW_AUTO_BYPASS_ENVIRONMENTS", "notebook,script").split(",")
 
     return env in auto_bypass_environments
 
@@ -207,9 +203,7 @@ def enable_interactive_mode() -> None:
     logger.info("Interactive mode enabled - approvals will be required")
 
 
-def create_bypass_context(
-    environment: str = None, reason: str = None
-) -> dict[str, Any]:
+def create_bypass_context(environment: str = None, reason: str = None) -> dict[str, Any]:
     """
     Create a context dict with bypass settings.
 

@@ -256,9 +256,7 @@ class TestModularSystemPrompt:
         tool_manager = Mock()
         tool_manager.list_tools.return_value = []
 
-        prompt = get_modular_system_prompt(
-            agent_name="MasterAgent", tool_manager=tool_manager, include_date=True
-        )
+        prompt = get_modular_system_prompt(agent_name="MasterAgent", tool_manager=tool_manager, include_date=True)
 
         assert isinstance(prompt, str)
         assert len(prompt) > 0
@@ -327,9 +325,7 @@ class TestErrorHandling:
         builder = PromptBuilder("test_agent")
 
         # Add block with None content
-        builder.add_block(
-            "empty_block", "Empty Block", PromptBlockCategory.CORE, content=None
-        )
+        builder.add_block("empty_block", "Empty Block", PromptBlockCategory.CORE, content=None)
 
         tool_manager = Mock()
         tool_manager.list_tools.return_value = []

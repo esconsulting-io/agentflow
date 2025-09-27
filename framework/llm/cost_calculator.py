@@ -57,9 +57,7 @@ MODEL_PRICING: dict[str, ModelPricing] = {
     "openai/gpt-5-nano": ModelPricing(0.00005, 0.0004),
     "xai/grok-3-beta": ModelPricing(0.008, 0.024),
     "xai/grok-3-mini-beta": ModelPricing(0.004, 0.012),
-    "xai/grok-4": ModelPricing(
-        0.003, 0.015
-    ),  # Updated pricing: $3/1M input, $15/1M output
+    "xai/grok-4": ModelPricing(0.003, 0.015),  # Updated pricing: $3/1M input, $15/1M output
     "anthropic/claude-3-5-sonnet-20241022": ModelPricing(0.003, 0.015),
     "anthropic/claude-3-opus-20240229": ModelPricing(0.015, 0.075),
     "anthropic/claude-3-haiku-20240307": ModelPricing(0.00025, 0.00125),
@@ -97,9 +95,7 @@ class CostCalculator:
 
         return None
 
-    def calculate_cost(
-        self, input_tokens: int, output_tokens: int, model: str
-    ) -> float:
+    def calculate_cost(self, input_tokens: int, output_tokens: int, model: str) -> float:
         """Calculate cost based on token usage and model pricing."""
         pricing = self.get_model_pricing(model)
         if not pricing:
@@ -146,9 +142,7 @@ class CostCalculator:
         counter = token_counter or default_token_counter
         input_tokens = counter.count_tokens(input_text, model)
 
-        estimated_cost = self.calculate_cost(
-            input_tokens, estimated_output_tokens, model
-        )
+        estimated_cost = self.calculate_cost(input_tokens, estimated_output_tokens, model)
 
         return {
             "estimated_input_tokens": input_tokens,
@@ -158,9 +152,7 @@ class CostCalculator:
             "model": model,
         }
 
-    def add_custom_model_pricing(
-        self, model: str, input_price_per_1k: float, output_price_per_1k: float
-    ):
+    def add_custom_model_pricing(self, model: str, input_price_per_1k: float, output_price_per_1k: float):
         """Add custom pricing for a model."""
         self.pricing[model] = ModelPricing(input_price_per_1k, output_price_per_1k)
         logger.info(f"Added custom pricing for model '{model}'")
@@ -198,10 +190,6 @@ def get_model_pricing(model: str) -> ModelPricing | None:
     return default_cost_calculator.get_model_pricing(model)
 
 
-def estimate_cost(
-    input_text: str, estimated_output_tokens: int, model: str
-) -> dict[str, Any]:
+def estimate_cost(input_text: str, estimated_output_tokens: int, model: str) -> dict[str, Any]:
     """Convenience function for cost estimation."""
-    return default_cost_calculator.estimate_cost(
-        input_text, estimated_output_tokens, model
-    )
+    return default_cost_calculator.estimate_cost(input_text, estimated_output_tokens, model)

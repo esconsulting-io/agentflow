@@ -82,9 +82,7 @@ class AdvancedEvaluationMetrics:
 
         # Initialize ROUGE if available
         if ROUGE_AVAILABLE:
-            self.rouge_scorer = rouge_scorer.RougeScorer(
-                ["rouge1", "rouge2", "rougeL"], use_stemmer=True
-            )
+            self.rouge_scorer = rouge_scorer.RougeScorer(["rouge1", "rouge2", "rougeL"], use_stemmer=True)
 
         # Initialize NLTK smoothing if available
         if NLTK_AVAILABLE:
@@ -214,9 +212,7 @@ class AdvancedEvaluationMetrics:
 
         return relevant_count / len(retrieved_contexts)
 
-    def calculate_context_recall(
-        self, retrieved_contexts: list[dict[str, Any]], relevant_contexts: list[str]
-    ) -> float:
+    def calculate_context_recall(self, retrieved_contexts: list[dict[str, Any]], relevant_contexts: list[str]) -> float:
         """
         Calculate context recall - what fraction of relevant contexts were retrieved
         """
@@ -224,9 +220,7 @@ class AdvancedEvaluationMetrics:
             return 1.0 if not retrieved_contexts else 0.0
 
         found_count = 0
-        retrieved_content = [
-            ctx.get("content", "").lower() for ctx in retrieved_contexts
-        ]
+        retrieved_content = [ctx.get("content", "").lower() for ctx in retrieved_contexts]
 
         for relevant_content in relevant_contexts:
             for retrieved in retrieved_content:
@@ -236,9 +230,7 @@ class AdvancedEvaluationMetrics:
 
         return found_count / len(relevant_contexts)
 
-    def _contexts_overlap(
-        self, context1: str, context2: str, threshold: float = 0.3
-    ) -> bool:
+    def _contexts_overlap(self, context1: str, context2: str, threshold: float = 0.3) -> bool:
         """Check if two contexts have sufficient overlap"""
         tokens1 = set(context1.split())
         tokens2 = set(context2.split())
@@ -291,21 +283,15 @@ class AdvancedEvaluationMetrics:
         rouge_scores = self.calculate_rouge_scores(predicted_answer, gold_answer)
 
         # Semantic similarity
-        semantic_similarity = self.calculate_semantic_similarity(
-            predicted_answer, gold_answer
-        )
+        semantic_similarity = self.calculate_semantic_similarity(predicted_answer, gold_answer)
 
         # Context metrics (if available)
         context_precision = 0.0
         context_recall = 0.0
 
         if retrieved_contexts and relevant_contexts:
-            context_precision = self.calculate_context_precision(
-                retrieved_contexts, relevant_contexts
-            )
-            context_recall = self.calculate_context_recall(
-                retrieved_contexts, relevant_contexts
-            )
+            context_precision = self.calculate_context_precision(retrieved_contexts, relevant_contexts)
+            context_recall = self.calculate_context_recall(retrieved_contexts, relevant_contexts)
 
         return DetailedMetrics(
             exact_match=exact_match,
@@ -386,9 +372,7 @@ class BenchmarkComparison:
                 "baseline_accuracy": baseline_score,
                 "our_accuracy": our_accuracy * 100,
                 "absolute_difference": difference,
-                "relative_improvement": (
-                    (difference / baseline_score * 100) if baseline_score > 0 else 0
-                ),
+                "relative_improvement": ((difference / baseline_score * 100) if baseline_score > 0 else 0),
                 "performance_level": self._get_performance_level(difference),
                 "description": baseline_data["description"],
             }
@@ -435,10 +419,7 @@ class BenchmarkComparison:
         report.append("🏆 Performance Ranking:")
         report.append("-" * 20)
 
-        all_scores = [
-            (name, data["baseline_accuracy"])
-            for name, data in self.frames_baselines.items()
-        ]
+        all_scores = [(name, data["baseline_accuracy"]) for name, data in self.frames_baselines.items()]
         all_scores.append(("our_system", our_accuracy * 100))
         all_scores.sort(key=lambda x: x[1], reverse=True)
 
@@ -478,10 +459,7 @@ def calculate_statistical_significance(
         mean_a = np.mean(results_a)
         mean_b = np.mean(results_b)
         pooled_std = np.sqrt(
-            (
-                (len(results_a) - 1) * np.var(results_a)
-                + (len(results_b) - 1) * np.var(results_b)
-            )
+            ((len(results_a) - 1) * np.var(results_a) + (len(results_b) - 1) * np.var(results_b))
             / (len(results_a) + len(results_b) - 2)
         )
 
@@ -492,11 +470,7 @@ def calculate_statistical_significance(
             "p_value": p_value,
             "is_significant": p_value < alpha,
             "cohens_d": cohens_d,
-            "effect_size": (
-                "small"
-                if abs(cohens_d) < 0.5
-                else "medium" if abs(cohens_d) < 0.8 else "large"
-            ),
+            "effect_size": ("small" if abs(cohens_d) < 0.5 else "medium" if abs(cohens_d) < 0.8 else "large"),
             "mean_difference": mean_a - mean_b,
         }
 

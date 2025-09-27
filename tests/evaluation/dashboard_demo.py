@@ -20,9 +20,7 @@ def load_analytics_data():
 
     if not results_dir.exists():
         print("❌ No analytics data found. Please run:")
-        print(
-            "   python tests/evaluation/kb_configuration_tester.py --max-articles 50 --max-questions 10"
-        )
+        print("   python tests/evaluation/kb_configuration_tester.py --max-articles 50 --max-questions 10")
         return None
 
     # Find latest analytics file
@@ -72,9 +70,7 @@ def display_dashboard_overview(data):
         print(f"   Max Accuracy: {perf_stats.get('max_accuracy', 0):.1%}")
         print(f"   Min Accuracy: {perf_stats.get('min_accuracy', 0):.1%}")
         print(f"   Accuracy Std Dev: {perf_stats.get('accuracy_std', 0):.2%}")
-        print(
-            f"   Mean Context Relevance: {perf_stats.get('mean_context_relevance', 0):.1%}"
-        )
+        print(f"   Mean Context Relevance: {perf_stats.get('mean_context_relevance', 0):.1%}")
         print()
 
 
@@ -87,9 +83,7 @@ def display_configuration_comparison(data):
     config_results = data.get("configuration_results", {})
 
     # Sort configurations by performance
-    sorted_configs = sorted(
-        config_results.items(), key=lambda x: x[1].get("overall_score", 0), reverse=True
-    )
+    sorted_configs = sorted(config_results.items(), key=lambda x: x[1].get("overall_score", 0), reverse=True)
 
     print(
         f"{'Rank':<4} {'Configuration':<25} {'Accuracy':<10} {'Chunk Size':<12} {'Search Type':<12} {'Rerank':<8} {'Time':<8}"
@@ -135,9 +129,7 @@ def display_baseline_comparison(data):
         "Oracle Retrieval": 72.9,
     }
 
-    print(
-        f"{'Baseline':<25} {'Score':<8} {'Our Score':<10} {'Difference':<12} {'Status'}"
-    )
+    print(f"{'Baseline':<25} {'Score':<8} {'Our Score':<10} {'Difference':<12} {'Status'}")
     print("-" * 80)
 
     for baseline_name, baseline_score in baselines.items():
@@ -152,9 +144,7 @@ def display_baseline_comparison(data):
         else:
             status = "❌ Needs Work"
 
-        print(
-            f"{baseline_name:<25} {baseline_score:<7.1f}% {best_score_pct:<9.1f}% {difference:<11.1f}% {status}"
-        )
+        print(f"{baseline_name:<25} {baseline_score:<7.1f}% {best_score_pct:<9.1f}% {difference:<11.1f}% {status}")
 
     print()
 
@@ -172,9 +162,7 @@ def display_configuration_insights(data):
     chunk_impact = config_insights.get("chunk_size_impact", {})
     if chunk_impact:
         print("📏 CHUNK SIZE IMPACT:")
-        for chunk_config, performance in sorted(
-            chunk_impact.items(), key=lambda x: x[1], reverse=True
-        ):
+        for chunk_config, performance in sorted(chunk_impact.items(), key=lambda x: x[1], reverse=True):
             chunk_size = chunk_config.replace("chunk_", "")
             print(f"   {chunk_size} tokens: {performance:.1%} accuracy")
         print()
@@ -183,9 +171,7 @@ def display_configuration_insights(data):
     search_impact = config_insights.get("search_type_impact", {})
     if search_impact:
         print("🔍 SEARCH TYPE IMPACT:")
-        for search_type, performance in sorted(
-            search_impact.items(), key=lambda x: x[1], reverse=True
-        ):
+        for search_type, performance in sorted(search_impact.items(), key=lambda x: x[1], reverse=True):
             print(f"   {search_type.title()}: {performance:.1%} accuracy")
         print()
 
@@ -194,9 +180,7 @@ def display_configuration_insights(data):
     if rerank_impact:
         print("🎯 RERANKING IMPACT:")
         for rerank_type, performance in rerank_impact.items():
-            print(
-                f"   {rerank_type.replace('_', ' ').title()}: {performance:.1%} accuracy"
-            )
+            print(f"   {rerank_type.replace('_', ' ').title()}: {performance:.1%} accuracy")
         print()
 
     # Optimization insights
@@ -227,9 +211,7 @@ def display_question_analysis(data):
     high_variance_questions = question_analysis.get("high_variance_questions", [])
     if high_variance_questions:
         print(f"⚡ High Variance Questions: {len(high_variance_questions)}")
-        print(
-            "   (These questions show big performance differences across configurations)"
-        )
+        print("   (These questions show big performance differences across configurations)")
 
         for i, q in enumerate(high_variance_questions[:3], 1):
             print(f"   {i}. {q.get('question', '')[:60]}...")

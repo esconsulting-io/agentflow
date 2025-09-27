@@ -64,8 +64,8 @@ class TestVisionModelDetection:
         vision_constant_types.sort()
         expected_constant_types.sort()
 
-        assert (
-            set(vision_constant_types) >= set(expected_constant_types)
+        assert set(vision_constant_types) >= set(
+            expected_constant_types
         ), f"VISION_FILE_TYPES {vision_constant_types} should include all image types {expected_constant_types}"
 
         # Test that the create_vision_message function uses consistent file type checking
@@ -182,15 +182,11 @@ class TestImageUtils:
         assert determine_detail_level("test.jpg", "low") == "low"
 
         # Test auto determination with large image
-        with patch(
-            "framework.vision.image_utils.get_image_size", return_value=(2048, 1536)
-        ):
+        with patch("framework.vision.image_utils.get_image_size", return_value=(2048, 1536)):
             assert determine_detail_level("test.jpg", "auto") == "high"
 
         # Test auto determination with small image
-        with patch(
-            "framework.vision.image_utils.get_image_size", return_value=(800, 600)
-        ):
+        with patch("framework.vision.image_utils.get_image_size", return_value=(800, 600)):
             mock_getsize.return_value = 800000  # 800KB (> 500KB threshold)
             assert determine_detail_level("test.jpg", "auto") == "low"
 
@@ -202,9 +198,7 @@ class TestImageUtils:
         assert processor.get_mime_type("test.jpg") == "image/jpeg"
 
         # Test with mocked file
-        with patch(
-            "framework.vision.image_utils.get_image_size", return_value=(1024, 768)
-        ):
+        with patch("framework.vision.image_utils.get_image_size", return_value=(1024, 768)):
             size = processor.get_size("test.jpg")
             assert size == (1024, 768)
 
@@ -252,9 +246,7 @@ class TestVisionMessageFormatter:
         message = "Analyze this document"
         file_contents = [self.text_file_content]
 
-        result = self.formatter.create_message(
-            message, file_contents, has_vision_model=True
-        )
+        result = self.formatter.create_message(message, file_contents, has_vision_model=True)
 
         # Should fallback to text formatting when no images
         assert isinstance(result, str)
@@ -270,9 +262,7 @@ class TestVisionMessageFormatter:
         message = "What do you see in this image?"
         file_contents = [self.image_file_content]
 
-        result = self.formatter.create_message(
-            message, file_contents, has_vision_model=True
-        )
+        result = self.formatter.create_message(message, file_contents, has_vision_model=True)
 
         # Should return list of content parts for vision
         assert isinstance(result, list)
@@ -287,17 +277,13 @@ class TestVisionMessageFormatter:
 
         # CRITICAL: Check that image part was actually created
         image_part = result[1]
-        assert (
-            image_part["type"] == "image_url"
-        ), f"Expected image_url part, got {image_part.get('type')}"
+        assert image_part["type"] == "image_url", f"Expected image_url part, got {image_part.get('type')}"
         assert "image_url" in image_part
         assert "url" in image_part["image_url"]
 
         # Verify the image URL contains our mocked base64 data
         image_url = image_part["image_url"]["url"]
-        assert image_url.startswith(
-            "data:image/"
-        ), f"Expected data URL, got {image_url[:50]}"
+        assert image_url.startswith("data:image/"), f"Expected data URL, got {image_url[:50]}"
         assert "base64encodedimage" in image_url, "Expected base64 data in image URL"
 
     def test_create_message_mixed_content(self):
@@ -315,9 +301,7 @@ class TestVisionMessageFormatter:
                 return_value="base64data",
             ),
         ):
-            result = self.formatter.create_message(
-                message, file_contents, has_vision_model=True
-            )
+            result = self.formatter.create_message(message, file_contents, has_vision_model=True)
 
             assert isinstance(result, list)
             # Should have text content that includes both original message and text file
@@ -367,9 +351,7 @@ class TestVisionMessageFormatter:
 
             # Should create proper vision message with real data structure
             assert isinstance(result, list), "Should return list for vision content"
-            assert (
-                len(result) == 2
-            ), f"Should have text + image parts, got {len(result)}"
+            assert len(result) == 2, f"Should have text + image parts, got {len(result)}"
 
             # Verify text part
             text_part = result[0]
@@ -379,10 +361,7 @@ class TestVisionMessageFormatter:
             # Verify image part exists (this would have failed with the bug)
             image_part = result[1]
             assert image_part["type"] == "image_url"
-            assert (
-                image_part["image_url"]["url"]
-                == "data:image/jpeg;base64,testbase64data"
-            )
+            assert image_part["image_url"]["url"] == "data:image/jpeg;base64,testbase64data"
 
 
 class TestVisionIntegration:
@@ -409,9 +388,7 @@ class TestVisionIntegration:
                 return_value="testdata",
             ),
         ):
-            result = create_vision_message(
-                message, file_contents, has_vision_model=True, image_detail="high"
-            )
+            result = create_vision_message(message, file_contents, has_vision_model=True, image_detail="high")
 
             assert isinstance(result, list)
             # Should have at least the text part, possibly image part too
@@ -442,9 +419,7 @@ class TestVisionIntegration:
         if len(result) > 1:  # If image was processed
             image_part = result[1]
             assert image_part["type"] == "image_url"
-            assert (
-                image_part["image_url"]["url"] == "https://example.com/test-image.jpg"
-            )
+            assert image_part["image_url"]["url"] == "https://example.com/test-image.jpg"
 
     def test_fallback_for_non_vision_models(self):
         """Test fallback behavior for non-vision models."""
@@ -486,9 +461,7 @@ class TestVisionEndpointIntegration:
         # For now, we test the core logic components
 
         # Test image detection logic
-        file_content = {
-            "metadata": {"file_type": ".jpg", "file_path": "/test/image.jpg"}
-        }
+        file_content = {"metadata": {"file_type": ".jpg", "file_path": "/test/image.jpg"}}
 
         # Simulate the image detection from execution.py
         file_type = file_content.get("metadata", {}).get("file_type", "")

@@ -39,9 +39,7 @@ class TestMissingAdvancedFeatures:
         """Get current knowledge base IDs dynamically."""
         async with httpx.AsyncClient(timeout=60.0) as client:
             response = await client.get(f"{self.BASE_URL}/api/knowledge-bases")
-            assert (
-                response.status_code == 200
-            ), "Server not running or KB endpoint broken"
+            assert response.status_code == 200, "Server not running or KB endpoint broken"
 
             kbs = response.json()
             assert len(kbs) > 0, "No knowledge bases available for testing"
@@ -72,9 +70,7 @@ class TestMissingAdvancedFeatures:
             )
             assert baseline_response.status_code == 200
             baseline_data = baseline_response.json()
-            baseline_time = baseline_data.get("search_metadata", {}).get(
-                "processing_time_ms", 0
-            )
+            baseline_time = baseline_data.get("search_metadata", {}).get("processing_time_ms", 0)
 
             # Enhanced: Search with query rewriting
             enhanced_search = {
@@ -90,9 +86,7 @@ class TestMissingAdvancedFeatures:
             )
             assert enhanced_response.status_code == 200
             enhanced_data = enhanced_response.json()
-            enhanced_time = enhanced_data.get("search_metadata", {}).get(
-                "processing_time_ms", 0
-            )
+            enhanced_time = enhanced_data.get("search_metadata", {}).get("processing_time_ms", 0)
 
             time_increase = enhanced_time - baseline_time
 
@@ -103,13 +97,9 @@ class TestMissingAdvancedFeatures:
 
             # Query rewriting should show some processing time if working
             if time_increase > 3000:
-                print(
-                    "   ✅ Query rewriting working (time increase suggests LLM processing)"
-                )
+                print("   ✅ Query rewriting working (time increase suggests LLM processing)")
             else:
-                print(
-                    "   ⚠️  Query rewriting may not be fully enabled (check configuration)"
-                )
+                print("   ⚠️  Query rewriting may not be fully enabled (check configuration)")
 
     @pytest.mark.asyncio
     async def test_reranking_effectiveness(self):
@@ -135,9 +125,7 @@ class TestMissingAdvancedFeatures:
             assert baseline_response.status_code == 200
             baseline_data = baseline_response.json()
             baseline_results = baseline_data["results"]
-            baseline_time = baseline_data.get("search_metadata", {}).get(
-                "processing_time_ms", 0
-            )
+            baseline_time = baseline_data.get("search_metadata", {}).get("processing_time_ms", 0)
 
             # Enhanced: Search with reranking
             enhanced_search = {
@@ -155,9 +143,7 @@ class TestMissingAdvancedFeatures:
             assert enhanced_response.status_code == 200
             enhanced_data = enhanced_response.json()
             enhanced_results = enhanced_data["results"]
-            enhanced_time = enhanced_data.get("search_metadata", {}).get(
-                "processing_time_ms", 0
-            )
+            enhanced_time = enhanced_data.get("search_metadata", {}).get("processing_time_ms", 0)
 
             time_increase = enhanced_time - baseline_time
 
@@ -169,18 +155,9 @@ class TestMissingAdvancedFeatures:
             print(f"   Enhanced results: {len(enhanced_results)}")
 
             # Check if result order changed (proof of reranking)
-            if (
-                baseline_results
-                and enhanced_results
-                and len(baseline_results) >= 2
-                and len(enhanced_results) >= 2
-            ):
-                baseline_order = [
-                    r.get("chunk", {}).get("id", "") for r in baseline_results[:3]
-                ]
-                enhanced_order = [
-                    r.get("chunk", {}).get("id", "") for r in enhanced_results[:3]
-                ]
+            if baseline_results and enhanced_results and len(baseline_results) >= 2 and len(enhanced_results) >= 2:
+                baseline_order = [r.get("chunk", {}).get("id", "") for r in baseline_results[:3]]
+                enhanced_order = [r.get("chunk", {}).get("id", "") for r in enhanced_results[:3]]
 
                 order_changed = baseline_order != enhanced_order
                 print(f"   Result order changed: {order_changed}")
@@ -188,9 +165,7 @@ class TestMissingAdvancedFeatures:
                 if order_changed:
                     print("   ✅ Reranking working: result order changed")
                 elif time_increase > 1000:
-                    print(
-                        "   ✅ Reranking processing (time increase suggests computation)"
-                    )
+                    print("   ✅ Reranking processing (time increase suggests computation)")
                 else:
                     print("   ⚠️  Reranking may not be fully configured")
 
@@ -211,9 +186,7 @@ class TestMissingAdvancedFeatures:
                 "filters_sql": "metadata->>'source_file' LIKE '%customer%'",
             }
 
-            sql_response = await client.post(
-                f"{self.BASE_URL}/api/knowledge-bases/{kb_id}/search", json=sql_search
-            )
+            sql_response = await client.post(f"{self.BASE_URL}/api/knowledge-bases/{kb_id}/search", json=sql_search)
 
             print("📊 SQL Filtering Test Results:")
             print(f"   Response status: {sql_response.status_code}")
@@ -221,9 +194,7 @@ class TestMissingAdvancedFeatures:
             if sql_response.status_code == 200:
                 sql_data = sql_response.json()
                 results = sql_data.get("results", [])
-                processing_time = sql_data.get("search_metadata", {}).get(
-                    "processing_time_ms", 0
-                )
+                processing_time = sql_data.get("search_metadata", {}).get("processing_time_ms", 0)
 
                 print(f"   Results: {len(results)}")
                 print(f"   Processing time: {processing_time}ms")
@@ -234,15 +205,9 @@ class TestMissingAdvancedFeatures:
                     compliant_results = sum(
                         1
                         for r in results
-                        if "customer"
-                        in r.get("chunk", {})
-                        .get("metadata", {})
-                        .get("source_file", "")
-                        .lower()
+                        if "customer" in r.get("chunk", {}).get("metadata", {}).get("source_file", "").lower()
                     )
-                    print(
-                        f"   Filter compliance: {compliant_results}/{len(results)} results match filter"
-                    )
+                    print(f"   Filter compliance: {compliant_results}/{len(results)} results match filter")
             else:
                 print(f"   ⚠️  SQL filtering failed: {sql_response.status_code}")
 
@@ -279,30 +244,20 @@ class TestMissingAdvancedFeatures:
                 if response.status_code == 200:
                     data = response.json()
                     results = data.get("results", [])
-                    processing_time = data.get("search_metadata", {}).get(
-                        "processing_time_ms", 0
-                    )
+                    processing_time = data.get("search_metadata", {}).get("processing_time_ms", 0)
 
                     results_by_config[config["mmr_lambda"]] = {
                         "results": len(results),
                         "time": processing_time,
-                        "first_result": (
-                            results[0].get("chunk", {}).get("content", "")[:50]
-                            if results
-                            else ""
-                        ),
+                        "first_result": (results[0].get("chunk", {}).get("content", "")[:50] if results else ""),
                     }
 
             print("📊 MMR Test Results:")
             for lambda_val, data in results_by_config.items():
-                print(
-                    f"   Lambda {lambda_val}: {data['results']} results, {data['time']}ms"
-                )
+                print(f"   Lambda {lambda_val}: {data['results']} results, {data['time']}ms")
                 print(f"   First result: \"{data['first_result']}...\"")
 
-            print(
-                "   ✅ MMR parameters accepted (diversification logic in retrieval tool)"
-            )
+            print("   ✅ MMR parameters accepted (diversification logic in retrieval tool)")
 
     @pytest.mark.asyncio
     async def test_cross_kb_search(self):
@@ -347,9 +302,7 @@ class TestMissingAdvancedFeatures:
 
                     print(f"   Total results: {total_results}")
                     print(f"   KBs searched: {kbs_searched}")
-                    print(
-                        f"   Processing time: {search_metadata.get('processing_time_ms', 0)}ms"
-                    )
+                    print(f"   Processing time: {search_metadata.get('processing_time_ms', 0)}ms")
 
                     if len(kbs_searched) > 1:
                         print("   ✅ Cross-KB search working: multiple KBs searched")
@@ -400,9 +353,7 @@ class TestMissingAdvancedFeatures:
 
                     similarity_threshold = search_metadata.get("similarity_threshold")
                     advanced_features = search_metadata.get("advanced_features", {})
-                    dynamic_percentile = advanced_features.get(
-                        "dynamic_threshold_percentile"
-                    )
+                    dynamic_percentile = advanced_features.get("dynamic_threshold_percentile")
 
                     print(f"   Similarity threshold: {similarity_threshold}")
                     print(f"   Dynamic percentile setting: {dynamic_percentile}")
@@ -477,9 +428,7 @@ The system supports title_alpha weighting and field_alphas configuration for fin
             print("📊 Multi-Vector Field Embeddings Test Results:")
             print(f"   Title-weighted search: {len(title_results)} results")
             print(f"   Field-weighted search: {len(field_results)} results")
-            print(
-                f"   Multi-vector enabled: {getattr(kb, 'enable_multi_vector', False)}"
-            )
+            print(f"   Multi-vector enabled: {getattr(kb, 'enable_multi_vector', False)}")
             print(f"   Multi-vector fields: {getattr(kb, 'multi_vector_fields', [])}")
 
             if title_results or field_results:
@@ -502,9 +451,7 @@ The system supports title_alpha weighting and field_alphas configuration for fin
             from framework.knowledge.knowledge_base import KnowledgeBase
 
             # Create test content
-            with tempfile.NamedTemporaryFile(
-                mode="w", suffix=".txt", delete=False
-            ) as f:
+            with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False) as f:
                 f.write(
                     """Contextual Retrieval Test Document
 
@@ -537,23 +484,18 @@ Risk mitigation involves identifying at-risk accounts and implementing retention
             await kb.initialize()
 
             # Test search
-            results = await kb.search(
-                query="customer onboarding process", search_type="hybrid", top_k=2
-            )
+            results = await kb.search(query="customer onboarding process", search_type="hybrid", top_k=2)
 
             print("📊 Contextual Retrieval Test Results:")
             print(f"   Results: {len(results)}")
-            print(
-                f"   Contextual retrieval enabled: {getattr(kb, 'enable_contextual_retrieval', False)}"
-            )
+            print(f"   Contextual retrieval enabled: {getattr(kb, 'enable_contextual_retrieval', False)}")
 
             if results:
                 # Check if contextual metadata was added
                 first_result = results[0]
                 metadata = first_result.metadata
                 has_contextual_metadata = any(
-                    key.startswith("contextual") or "context" in key.lower()
-                    for key in metadata.keys()
+                    key.startswith("contextual") or "context" in key.lower() for key in metadata.keys()
                 )
 
                 print(f"   Contextual metadata present: {has_contextual_metadata}")
@@ -655,18 +597,12 @@ Strategy selection impacts both chunking quality and search effectiveness.
                 if result["status"] == "success":
                     chunks = result["chunks"]
                     search = result["search_results"]
-                    print(
-                        f"   {test_name}: ✅ {chunks} chunks, {search} search results"
-                    )
+                    print(f"   {test_name}: ✅ {chunks} chunks, {search} search results")
                 else:
                     print(f"   {test_name}: ❌ {result['error']}")
 
-            successful_tests = sum(
-                1 for r in chunking_results.values() if r["status"] == "success"
-            )
-            print(
-                f"   Successful chunking tests: {successful_tests}/{len(chunking_tests)}"
-            )
+            successful_tests = sum(1 for r in chunking_results.values() if r["status"] == "success")
+            print(f"   Successful chunking tests: {successful_tests}/{len(chunking_tests)}")
 
             # Cleanup
             os.unlink(test_file)
@@ -728,16 +664,10 @@ Strategy selection impacts both chunking quality and search effectiveness.
                 print(f"   Query expansion: {features.get('query_expansion')}")
                 print(f"   HyDE: {features.get('hyde')}")
                 print(f"   Surrounding chunks: {features.get('surrounding_chunks')}")
-                print(
-                    f"   Neighboring count: {features.get('neighboring_chunks_count')}"
-                )
+                print(f"   Neighboring count: {features.get('neighboring_chunks_count')}")
 
-                if (
-                    processing_time > 30000
-                ):  # Should take significant time with all features
-                    print(
-                        "   ✅ Comprehensive features working (significant processing time)"
-                    )
+                if processing_time > 30000:  # Should take significant time with all features
+                    print("   ✅ Comprehensive features working (significant processing time)")
                 elif processing_time > 10000:
                     print("   ✅ Most features working (moderate processing time)")
                 else:

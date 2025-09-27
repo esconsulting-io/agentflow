@@ -17,9 +17,7 @@ from .client_singleton import get_youtube_client
     group="YouTube",
 )
 @depends_on_client("youtube")
-async def youtube_search_videos(
-    query: str, max_results: int = 10, order: str = "relevance"
-) -> dict[str, Any]:
+async def youtube_search_videos(query: str, max_results: int = 10, order: str = "relevance") -> dict[str, Any]:
     """Search YouTube for videos.
 
     Args:

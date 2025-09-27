@@ -16,17 +16,11 @@ class EnhancedPDFConfig(BaseSettings):
 
     # Hybrid Processing Strategy
     hybrid_threshold: int = Field(1, description="Page threshold for hybrid processing")
-    max_pages_sycamore: int = Field(
-        50, description="Maximum pages for Sycamore processing"
-    )
+    max_pages_sycamore: int = Field(50, description="Maximum pages for Sycamore processing")
 
     # Vision API Configuration
-    vision_quality: Literal["low", "high", "auto"] = Field(
-        "high", description="Vision API quality setting"
-    )
-    vision_max_resolution: int = Field(
-        2048, description="Max resolution for vision processing"
-    )
+    vision_quality: Literal["low", "high", "auto"] = Field("high", description="Vision API quality setting")
+    vision_max_resolution: int = Field(2048, description="Max resolution for vision processing")
 
     # Processing Limits
     max_file_size_mb: int = Field(50, description="Maximum file size in MB")
@@ -34,9 +28,7 @@ class EnhancedPDFConfig(BaseSettings):
     max_text_length: int = Field(100_000, description="Maximum text length")
 
     # OCR Configuration
-    tesseract_config: str = Field(
-        "--oem 3 --psm 6", description="Tesseract configuration"
-    )
+    tesseract_config: str = Field("--oem 3 --psm 6", description="Tesseract configuration")
     ocr_languages: str = Field("eng", description="OCR languages")
 
     # Local Processing
@@ -81,9 +73,7 @@ class EnhancedPDFConfig(BaseSettings):
             raise ValueError("max_file_size_mb must be positive")
         return v
 
-    model_config = ConfigDict(
-        env_file=".env", env_file_encoding="utf-8", extra="ignore", env_prefix="PDF_"
-    )
+    model_config = ConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore", env_prefix="PDF_")
 
 
 # Global configuration instance

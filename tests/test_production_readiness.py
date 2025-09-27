@@ -121,9 +121,7 @@ class ProductionReadinessValidator:
 
             ServiceRegistry.clear()
 
-            self.logger.info(
-                "Cleaned up test environment - cleared agent registry and services"
-            )
+            self.logger.info("Cleaned up test environment - cleared agent registry and services")
 
         except Exception as e:
             self.logger.warning(f"Error during cleanup: {e}")
@@ -166,9 +164,7 @@ class ProductionReadinessValidator:
 
             # Test basic execution
             events = []
-            async for event in agent.run(
-                input="Health check", stream=False, verbose=False
-            ):
+            async for event in agent.run(input="Health check", stream=False, verbose=False):
                 events.append(event)
 
             # Validate events
@@ -178,9 +174,7 @@ class ProductionReadinessValidator:
             # Check for error events
             error_events = [e for e in events if e.type == EventType.ERROR]
             if error_events:
-                raise ValueError(
-                    f"Error events detected: {[str(e.content) for e in error_events]}"
-                )
+                raise ValueError(f"Error events detected: {[str(e.content) for e in error_events]}")
 
             self.checks.append(
                 ReadinessCheck(
@@ -305,9 +299,7 @@ class ProductionReadinessValidator:
 
             for test_input, expected in test_cases:
                 events = []
-                async for event in agent.run(
-                    input=test_input, stream=True, verbose=True
-                ):
+                async for event in agent.run(input=test_input, stream=True, verbose=True):
                     events.append(event)
 
                 # Check for tool usage and correct result
@@ -334,9 +326,7 @@ class ProductionReadinessValidator:
                     raise ValueError(f"Tool was not called for {test_input}")
 
                 if not found_result:
-                    raise ValueError(
-                        f"Incorrect result for {test_input}, expected {expected}"
-                    )
+                    raise ValueError(f"Incorrect result for {test_input}, expected {expected}")
 
             self.checks.append(
                 ReadinessCheck(
@@ -431,10 +421,7 @@ class ProductionReadinessValidator:
                 # Also check if agent gracefully handles the error in response
                 elif event.type == EventType.DELTA and event.content:
                     content_str = str(event.content)
-                    if any(
-                        word in content_str.lower()
-                        for word in ["error", "fail", "issue", "problem"]
-                    ):
+                    if any(word in content_str.lower() for word in ["error", "fail", "issue", "problem"]):
                         error_handled = True
                         break
 
@@ -468,16 +455,12 @@ class ProductionReadinessValidator:
         start_time = time.time()
 
         try:
-            agent = Agent(
-                name="PerformanceTestAgent", description="Performance testing"
-            )
+            agent = Agent(name="PerformanceTestAgent", description="Performance testing")
 
             # Test response time
             perf_start = time.time()
             events = []
-            async for event in agent.run(
-                input="What is 2+2?", stream=False, verbose=False
-            ):
+            async for event in agent.run(input="What is 2+2?", stream=False, verbose=False):
                 events.append(event)
 
             response_time = time.time() - perf_start
@@ -525,9 +508,7 @@ class ProductionReadinessValidator:
             def integration_tool_b(data: str) -> str:
                 return f"Processed by B: {data}"
 
-            agent = Agent(
-                name="IntegrationTestAgent", description="Integration testing"
-            )
+            agent = Agent(name="IntegrationTestAgent", description="Integration testing")
             agent.register_tool(integration_tool_a._tool)
             agent.register_tool(integration_tool_b._tool)
 
@@ -547,8 +528,7 @@ class ProductionReadinessValidator:
                     event.type == EventType.START
                     and hasattr(event, "content")
                     and isinstance(event.content, dict)
-                    and event.content.get("name")
-                    in ["integration_tool_a", "integration_tool_b"]
+                    and event.content.get("name") in ["integration_tool_a", "integration_tool_b"]
                 ):
                     tools_called.add(event.content.get("name"))
 
@@ -590,9 +570,7 @@ class ProductionReadinessValidator:
                 else:
                     return f"Processed: {data}"
 
-            agent = Agent(
-                name="ProductionTestAgent", description="Production scenario testing"
-            )
+            agent = Agent(name="ProductionTestAgent", description="Production scenario testing")
             agent.register_tool(data_processor._tool)
 
             # Test complex scenario
@@ -657,9 +635,7 @@ class ProductionReadinessValidator:
         total_time = time.time() - self.start_time
 
         passed_checks = sum(1 for check in self.checks if check.passed)
-        critical_failures = sum(
-            1 for check in self.checks if not check.passed and check.critical
-        )
+        critical_failures = sum(1 for check in self.checks if not check.passed and check.critical)
 
         # Determine overall readiness level
         if critical_failures > 0:
@@ -673,22 +649,16 @@ class ProductionReadinessValidator:
 
         # Generate summary
         summary = f"Framework readiness: {level.value.upper()}\n"
-        summary += (
-            f"Passed {passed_checks}/{len(self.checks)} checks in {total_time:.2f}s\n"
-        )
+        summary += f"Passed {passed_checks}/{len(self.checks)} checks in {total_time:.2f}s\n"
 
         if critical_failures > 0:
-            summary += (
-                f"CRITICAL: {critical_failures} critical failures must be fixed\n"
-            )
+            summary += f"CRITICAL: {critical_failures} critical failures must be fixed\n"
 
         # Generate recommendations
         recommendations = []
 
         if critical_failures > 0:
-            recommendations.append(
-                "Fix all critical failures before production deployment"
-            )
+            recommendations.append("Fix all critical failures before production deployment")
 
         failed_checks = [check for check in self.checks if not check.passed]
         if failed_checks:
@@ -699,9 +669,7 @@ class ProductionReadinessValidator:
         elif level == ReadinessLevel.STAGING_READY:
             recommendations.append("Framework is ready for staging environment testing")
         else:
-            recommendations.append(
-                "Framework needs additional development before production use"
-            )
+            recommendations.append("Framework needs additional development before production use")
 
         return ReadinessReport(
             overall_level=level,

@@ -68,9 +68,7 @@ class TestAdvancedSearchFeatures:
 
             # Validate facet type matches configuration
             if config_type != facet_type:
-                issues.append(
-                    f"Facet {facet_key} type mismatch: config={config_type}, generated={facet_type}"
-                )
+                issues.append(f"Facet {facet_key} type mismatch: config={config_type}, generated={facet_type}")
                 continue
 
             # Validate facet content based on type
@@ -89,25 +87,19 @@ class TestAdvancedSearchFeatures:
 
                 generated_values = set(str(opt.get("value", "")) for opt in options)
                 if not generated_values.issubset(actual_values):
-                    issues.append(
-                        f"Facet {facet_key} contains values not in search results"
-                    )
+                    issues.append(f"Facet {facet_key} contains values not in search results")
                     continue
 
             elif config_type == "boolean":
                 # Boolean facets should have true/false options
                 options = facet.get("options", [])
                 if len(options) != 2:
-                    issues.append(
-                        f"Boolean facet {facet_key} should have 2 options, got {len(options)}"
-                    )
+                    issues.append(f"Boolean facet {facet_key} should have 2 options, got {len(options)}")
                     continue
 
                 option_values = [opt.get("value") for opt in options]
                 if not ({True, False} <= set(option_values)):
-                    issues.append(
-                        f"Boolean facet {facet_key} missing true/false options"
-                    )
+                    issues.append(f"Boolean facet {facet_key} missing true/false options")
                     continue
 
             elif config_type == "range":
@@ -128,9 +120,7 @@ class TestAdvancedSearchFeatures:
                     facet_min, facet_max = range_data["min"], range_data["max"]
 
                     if facet_min > actual_min or facet_max < actual_max:
-                        issues.append(
-                            f"Range facet {facet_key} doesn't cover actual data range"
-                        )
+                        issues.append(f"Range facet {facet_key} doesn't cover actual data range")
                         continue
 
             correct_facets += 1
@@ -184,9 +174,7 @@ class TestAdvancedSearchFeatures:
 
         # Basic filtering validation
         if len(filtered_results) > len(original_results):
-            issues.append(
-                "Filtering increased result count (should decrease or stay same)"
-            )
+            issues.append("Filtering increased result count (should decrease or stay same)")
             return {"overall_quality": "fail", "issues": issues}
 
         # Validate filtering logic for each criterion
@@ -203,28 +191,18 @@ class TestAdvancedSearchFeatures:
             if filter_matches == len(filtered_results):
                 correct_filters += 1
             else:
-                issues.append(
-                    f"Filter {filter_key}={filter_value} not correctly applied"
-                )
+                issues.append(f"Filter {filter_key}={filter_value} not correctly applied")
 
-        filtering_accuracy = (
-            correct_filters / total_filters if total_filters > 0 else 1.0
-        )
+        filtering_accuracy = correct_filters / total_filters if total_filters > 0 else 1.0
 
         # Assess relevance improvement (filtered results should be more relevant)
         if original_results and filtered_results:
             # Simple relevance proxy: filtered results should have higher avg score
-            original_avg_score = sum(r.get("score", 0) for r in original_results) / len(
-                original_results
-            )
-            filtered_avg_score = sum(r.get("score", 0) for r in filtered_results) / len(
-                filtered_results
-            )
+            original_avg_score = sum(r.get("score", 0) for r in original_results) / len(original_results)
+            filtered_avg_score = sum(r.get("score", 0) for r in filtered_results) / len(filtered_results)
 
             if filtered_avg_score > original_avg_score:
-                relevance_improvement = min(
-                    1.0, (filtered_avg_score - original_avg_score) / original_avg_score
-                )
+                relevance_improvement = min(1.0, (filtered_avg_score - original_avg_score) / original_avg_score)
             else:
                 relevance_improvement = 0.0  # No improvement or worse
 
@@ -251,9 +229,7 @@ class TestAdvancedSearchFeatures:
             "issues": issues,
         }
 
-    def validate_search_result_sorting_accuracy(
-        self, results: list[dict], sort_criteria: str
-    ) -> dict[str, Any]:
+    def validate_search_result_sorting_accuracy(self, results: list[dict], sort_criteria: str) -> dict[str, Any]:
         """
         Validate that search result sorting is accurate.
 
@@ -273,9 +249,7 @@ class TestAdvancedSearchFeatures:
         if sort_criteria == "score":
             # Validate descending score order (higher scores first)
             scores = [r.get("score", 0) for r in results]
-            is_descending = all(
-                scores[i] >= scores[i + 1] for i in range(len(scores) - 1)
-            )
+            is_descending = all(scores[i] >= scores[i + 1] for i in range(len(scores) - 1))
 
             if not is_descending:
                 issues.append("Results not sorted by score (descending)")
@@ -294,11 +268,7 @@ class TestAdvancedSearchFeatures:
                     dates.append("")
 
             # Check if dates are in descending order
-            is_descending = all(
-                dates[i] >= dates[i + 1]
-                for i in range(len(dates) - 1)
-                if dates[i] and dates[i + 1]
-            )
+            is_descending = all(dates[i] >= dates[i + 1] for i in range(len(dates) - 1) if dates[i] and dates[i + 1])
 
             if not is_descending:
                 issues.append("Results not sorted by date (descending)")
@@ -332,9 +302,7 @@ class TestAdvancedSearchFeatures:
 
         return current
 
-    def _matches_filter(
-        self, actual_value: Any, filter_value: Any, filter_key: str
-    ) -> bool:
+    def _matches_filter(self, actual_value: Any, filter_value: Any, filter_key: str) -> bool:
         """Check if actual value matches filter criteria."""
         if filter_key.endswith(".file_extension"):
             # File extension matching
@@ -349,9 +317,7 @@ class TestAdvancedSearchFeatures:
 
         return False
 
-    def _apply_facet_filters(
-        self, search_results: list[dict], filters: dict
-    ) -> list[dict]:
+    def _apply_facet_filters(self, search_results: list[dict], filters: dict) -> list[dict]:
         """Apply facet filters to search results (mock implementation for testing)."""
         filtered_results = []
 
@@ -370,9 +336,7 @@ class TestAdvancedSearchFeatures:
 
         return filtered_results
 
-    def _generate_facets_from_data(
-        self, search_results: list[dict], facet_configs: list[dict]
-    ) -> dict:
+    def _generate_facets_from_data(self, search_results: list[dict], facet_configs: list[dict]) -> dict:
         """Generate facets from search results data (mock implementation for testing)."""
         facets = {}
 
@@ -602,34 +566,22 @@ class TestAdvancedSearchFeatures:
         ai_filter = {"metadata.ml_processing_applied": True}
         ai_results = self._apply_facet_filters(sample_search_results, ai_filter)
 
-        ai_count = len(
-            [
-                r
-                for r in sample_search_results
-                if r["metadata"].get("ml_processing_applied")
-            ]
-        )
+        ai_count = len([r for r in sample_search_results if r["metadata"].get("ml_processing_applied")])
         assert len(ai_results) == ai_count
 
         # Test range filtering
         high_score_filter = {"score": {"min": 0.8, "max": 1.0}}
-        high_score_results = self._apply_facet_filters(
-            sample_search_results, high_score_filter
-        )
+        high_score_results = self._apply_facet_filters(sample_search_results, high_score_filter)
 
         for result in high_score_results:
-            assert (
-                result["score"] >= 0.8
-            ), f"Result score {result['score']} below filter minimum"
+            assert result["score"] >= 0.8, f"Result score {result['score']} below filter minimum"
 
         # Test multiple filters
         combined_filter = {
             "metadata.file_extension": "pdf",
             "metadata.ml_processing_applied": True,
         }
-        combined_results = self._apply_facet_filters(
-            sample_search_results, combined_filter
-        )
+        combined_results = self._apply_facet_filters(sample_search_results, combined_filter)
 
         for result in combined_results:
             assert result["metadata"]["file_extension"] == "pdf"
@@ -740,20 +692,17 @@ class TestAdvancedSearchFeatures:
         sort_tests = [
             {
                 "sort_by": "relevance",
-                "validation": lambda results: results[0]["score"]
-                >= results[-1]["score"],
+                "validation": lambda results: results[0]["score"] >= results[-1]["score"],
                 "description": "Results sorted by score descending",
             },
             {
                 "sort_by": "date",
-                "validation": lambda results: self._get_date(results[0])
-                >= self._get_date(results[-1]),
+                "validation": lambda results: self._get_date(results[0]) >= self._get_date(results[-1]),
                 "description": "Results sorted by date descending",
             },
             {
                 "sort_by": "filename",
-                "validation": lambda results: self._get_filename(results[0])
-                <= self._get_filename(results[-1]),
+                "validation": lambda results: self._get_filename(results[0]) <= self._get_filename(results[-1]),
                 "description": "Results sorted by filename ascending",
             },
             {
@@ -765,14 +714,10 @@ class TestAdvancedSearchFeatures:
         ]
 
         for sort_test in sort_tests:
-            sorted_results = self._sort_results(
-                sample_search_results, sort_test["sort_by"]
-            )
+            sorted_results = self._sort_results(sample_search_results, sort_test["sort_by"])
 
             if len(sorted_results) > 1:
-                assert sort_test["validation"](
-                    sorted_results
-                ), f"Sort validation failed for {sort_test['sort_by']}"
+                assert sort_test["validation"](sorted_results), f"Sort validation failed for {sort_test['sort_by']}"
 
             print(f"✅ {sort_test['description']}")
 
@@ -782,33 +727,19 @@ class TestAdvancedSearchFeatures:
         quick_filters = self._generate_quick_filters(sample_search_results)
 
         # Should generate file type quick filters
-        file_type_filters = [
-            f for f in quick_filters if f["key"] == "metadata.file_extension"
-        ]
+        file_type_filters = [f for f in quick_filters if f["key"] == "metadata.file_extension"]
         assert len(file_type_filters) > 0, "Should generate file type quick filters"
 
         # Should include AI-processed filter if applicable
-        ai_count = len(
-            [
-                r
-                for r in sample_search_results
-                if r["metadata"].get("ml_processing_applied")
-            ]
-        )
+        ai_count = len([r for r in sample_search_results if r["metadata"].get("ml_processing_applied")])
         if ai_count > 0:
-            ai_filters = [
-                f for f in quick_filters if f["key"] == "metadata.ml_processing_applied"
-            ]
+            ai_filters = [f for f in quick_filters if f["key"] == "metadata.ml_processing_applied"]
             assert len(ai_filters) > 0, "Should generate AI-processed filter"
 
         # All filters should have counts
         for filter_item in quick_filters:
-            assert (
-                "count" in filter_item
-            ), f"Filter {filter_item['label']} missing count"
-            assert (
-                filter_item["count"] > 0
-            ), f"Filter {filter_item['label']} has zero count"
+            assert "count" in filter_item, f"Filter {filter_item['label']} missing count"
+            assert filter_item["count"] > 0, f"Filter {filter_item['label']} has zero count"
 
         print("✅ Quick filters generation working correctly")
         print(f"   Generated {len(quick_filters)} quick filters")
@@ -835,16 +766,8 @@ class TestAdvancedSearchFeatures:
             "execution_time": execution_time,
             "result_count": len(filtered_results),
             "facet_counts": {
-                "file_types": len(
-                    set(r["metadata"]["file_extension"] for r in filtered_results)
-                ),
-                "ai_processed": len(
-                    [
-                        r
-                        for r in filtered_results
-                        if r["metadata"].get("ml_processing_applied")
-                    ]
-                ),
+                "file_types": len(set(r["metadata"]["file_extension"] for r in filtered_results)),
+                "ai_processed": len([r for r in filtered_results if r["metadata"].get("ml_processing_applied")]),
             },
             "search_quality": self._calculate_search_quality(filtered_results, query),
         }
@@ -951,9 +874,7 @@ class TestAdvancedSearchFeatures:
         search_interface_props = {
             "searchState": {"query": "", "suggestions": [], "searchHistory": []},
             "searchPlaceholder": "Search documents...",
-            "quickFilters": [
-                {"key": "type", "label": "PDF", "value": "pdf", "count": 10}
-            ],
+            "quickFilters": [{"key": "type", "label": "PDF", "value": "pdf", "count": 10}],
         }
 
         # Test FacetedSearchPanel props
@@ -996,9 +917,7 @@ class TestAdvancedSearchFeatures:
         print("✅ Search UI component props validated")
 
     # Helper methods for test logic
-    def _generate_facets_from_data(
-        self, data: list[dict], facet_configs: list[dict]
-    ) -> dict[str, Any]:
+    def _generate_facets_from_data(self, data: list[dict], facet_configs: list[dict]) -> dict[str, Any]:
         """Generate facets from data (simulates frontend logic)."""
         facets = {}
 
@@ -1016,9 +935,7 @@ class TestAdvancedSearchFeatures:
 
                 facet["options"] = [
                     {"value": value, "label": value, "count": count}
-                    for value, count in sorted(
-                        value_counts.items(), key=lambda x: x[1], reverse=True
-                    )
+                    for value, count in sorted(value_counts.items(), key=lambda x: x[1], reverse=True)
                 ]
 
             elif facet["type"] == "range":
@@ -1036,9 +953,7 @@ class TestAdvancedSearchFeatures:
 
         return facets
 
-    def _apply_facet_filters(
-        self, data: list[dict], filters: dict[str, Any]
-    ) -> list[dict]:
+    def _apply_facet_filters(self, data: list[dict], filters: dict[str, Any]) -> list[dict]:
         """Apply facet filters to data."""
         if not filters:
             return data
@@ -1122,9 +1037,7 @@ class TestAdvancedSearchFeatures:
             ext = item.get("metadata", {}).get("file_extension", "unknown")
             file_types[ext] = file_types.get(ext, 0) + 1
 
-        for ext, count in sorted(file_types.items(), key=lambda x: x[1], reverse=True)[
-            :5
-        ]:
+        for ext, count in sorted(file_types.items(), key=lambda x: x[1], reverse=True)[:5]:
             filters.append(
                 {
                     "key": "metadata.file_extension",
@@ -1135,13 +1048,7 @@ class TestAdvancedSearchFeatures:
             )
 
         # AI processed filter
-        ai_count = len(
-            [
-                item
-                for item in data
-                if item.get("metadata", {}).get("ml_processing_applied")
-            ]
-        )
+        ai_count = len([item for item in data if item.get("metadata", {}).get("ml_processing_applied")])
         if ai_count > 0:
             filters.append(
                 {

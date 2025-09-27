@@ -105,9 +105,7 @@ class TestSubAgentCapabilityParameters:
 
         except TypeError as e:
             if "unexpected keyword argument" in str(e):
-                pytest.fail(
-                    f"Sub-agent run() method doesn't handle capability overrides: {e}"
-                )
+                pytest.fail(f"Sub-agent run() method doesn't handle capability overrides: {e}")
             else:
                 raise
 
@@ -234,6 +232,4 @@ class TestSubAgentCapabilityParameters:
                 # Other errors are acceptable for this signature test
 
         if signature_errors:
-            pytest.fail(
-                "Sub-agents with signature issues:\n" + "\n".join(signature_errors)
-            )
+            pytest.fail("Sub-agents with signature issues:\n" + "\n".join(signature_errors))

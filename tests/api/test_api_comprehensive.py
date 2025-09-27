@@ -173,9 +173,7 @@ def print_test(test_name: str):
         print(f"\n🧪 Testing: {test_name}")
 
 
-def print_result(
-    result: APITestResult, details: str = "", expected_status: int | None = None
-):
+def print_result(result: APITestResult, details: str = "", expected_status: int | None = None):
     """Print a formatted test result."""
     if TEST_CONFIG["verbose_output"]:
         # For expected error codes, show success if we got the expected code
@@ -195,9 +193,7 @@ def print_result(
             if result.status_code == expected_status:
                 print(f"      ✅ Correctly returned expected status {expected_status}")
             else:
-                print(
-                    f"      ❌ Expected status {expected_status}, got {result.status_code}"
-                )
+                print(f"      ❌ Expected status {expected_status}, got {result.status_code}")
 
 
 def measure_time(func):
@@ -224,9 +220,7 @@ class ComprehensiveAPITests:
     """Comprehensive API endpoint test suite."""
 
     def __init__(self):
-        self.client = APITestClient(
-            TEST_CONFIG["base_url"], TEST_CONFIG["request_timeout"]
-        )
+        self.client = APITestClient(TEST_CONFIG["base_url"], TEST_CONFIG["request_timeout"])
         self.test_agent_id: str | None = None
         self.test_tool_name: str | None = None
         self.test_tool_id: str | None = None
@@ -312,34 +306,24 @@ class ComprehensiveAPITests:
                 content_issues.append(f"Result {i}: Content appears truncated")
 
             # Check relevance
-            has_relevant = any(
-                keyword.lower() in content for keyword in relevant_keywords
-            )
+            has_relevant = any(keyword.lower() in content for keyword in relevant_keywords)
             if has_relevant:
                 relevant_count += 1
 
             # Check irrelevance
             if irrelevant_keywords:
-                has_irrelevant = any(
-                    keyword.lower() in content for keyword in irrelevant_keywords
-                )
+                has_irrelevant = any(keyword.lower() in content for keyword in irrelevant_keywords)
                 if has_irrelevant:
                     irrelevant_found.append(f"Result {i}: Contains irrelevant keyword")
 
         precision = relevant_count / len(results) if results else 0.0
 
         # Calculate recall (simplified: assume we expect at least some relevant results)
-        expected_relevant = max(
-            1, len(results) // 2
-        )  # Expect at least half to be relevant
+        expected_relevant = max(1, len(results) // 2)  # Expect at least half to be relevant
         recall = min(relevant_count / expected_relevant, 1.0)
 
         # F1 Score
-        f1_score = (
-            2 * (precision * recall) / (precision + recall)
-            if (precision + recall) > 0
-            else 0.0
-        )
+        f1_score = 2 * (precision * recall) / (precision + recall) if (precision + recall) > 0 else 0.0
 
         # Ranking quality (check if relevant results appear early)
         ranking_quality = "good"
@@ -352,21 +336,14 @@ class ComprehensiveAPITests:
         if relevant_positions and len(relevant_positions) > 1:
             # Check if relevant results are clustered at the top
             avg_relevant_pos = sum(relevant_positions) / len(relevant_positions)
-            if (
-                avg_relevant_pos > len(results) * 0.6
-            ):  # Relevant results should be in top 60%
+            if avg_relevant_pos > len(results) * 0.6:  # Relevant results should be in top 60%
                 ranking_quality = "poor"
 
         # Overall assessment
         content_integrity_valid = len(content_issues) == 0
         irrelevance_valid = len(irrelevant_found) == 0
 
-        if (
-            precision >= 0.7
-            and recall >= 0.6
-            and content_integrity_valid
-            and irrelevance_valid
-        ):
+        if precision >= 0.7 and recall >= 0.6 and content_integrity_valid and irrelevance_valid:
             overall_accuracy = "excellent" if precision >= 0.9 else "good"
         elif precision >= 0.5 and recall >= 0.4:
             overall_accuracy = "acceptable"
@@ -437,9 +414,7 @@ class ComprehensiveAPITests:
             "issues": issues,
             "capabilities_found": capabilities_found,
             "capabilities_coverage": (
-                len(capabilities_found) / len(expected_capabilities)
-                if expected_capabilities
-                else 1.0
+                len(capabilities_found) / len(expected_capabilities) if expected_capabilities else 1.0
             ),
         }
 
@@ -455,11 +430,7 @@ class ComprehensiveAPITests:
         # Check PG availability; if not present, skip gracefully
         pg_available = bool(
             os.environ.get("PG_DSN")
-            or (
-                os.environ.get("PG_HOST")
-                and os.environ.get("PG_DATABASE")
-                and os.environ.get("PG_USER")
-            )
+            or (os.environ.get("PG_HOST") and os.environ.get("PG_DATABASE") and os.environ.get("PG_USER"))
         )
 
         vector_db_type = "pgvector" if pg_available else "faiss"
@@ -518,9 +489,7 @@ class ComprehensiveAPITests:
         }
 
         print_test("Search KB with filters_sql predicate")
-        search_result = self.client.post(
-            f"/knowledge-bases/{created_id}/search", json=search_body
-        )
+        search_result = self.client.post(f"/knowledge-bases/{created_id}/search", json=search_body)
         print_result(search_result)
         self.record_result(search_result)
         assert search_result.success
@@ -553,21 +522,13 @@ class ComprehensiveAPITests:
         print(f"   Recall: {accuracy_metrics['recall']:.3f}")
         print(f"   F1 Score: {accuracy_metrics['f1_score']:.3f}")
         print(f"   Ranking Quality: {accuracy_metrics['ranking_quality']}")
-        print(
-            f"   Content Integrity: {'✅ Valid' if accuracy_metrics['content_integrity']['valid'] else '❌ Issues'}"
-        )
-        print(
-            f"   Irrelevance Check: {'✅ Valid' if accuracy_metrics['irrelevance_check'] else '❌ Issues'}"
-        )
+        print(f"   Content Integrity: {'✅ Valid' if accuracy_metrics['content_integrity']['valid'] else '❌ Issues'}")
+        print(f"   Irrelevance Check: {'✅ Valid' if accuracy_metrics['irrelevance_check'] else '❌ Issues'}")
         print(f"   Overall Accuracy: {accuracy_metrics['overall_accuracy'].upper()}")
 
         # STRICT ACCURACY REQUIREMENTS
-        assert (
-            accuracy_metrics["precision"] >= 0.8
-        ), f"Search precision too low: {accuracy_metrics['precision']:.3f}"
-        assert accuracy_metrics[
-            "content_integrity"
-        ][
+        assert accuracy_metrics["precision"] >= 0.8, f"Search precision too low: {accuracy_metrics['precision']:.3f}"
+        assert accuracy_metrics["content_integrity"][
             "valid"
         ], f"Content integrity issues: {accuracy_metrics['content_integrity']['issues']}"
         assert accuracy_metrics[
@@ -578,15 +539,11 @@ class ComprehensiveAPITests:
         found_finance = False
         for r in results:
             chunk = r.get("chunk") or {}
-            src = chunk.get("source_file") or chunk.get("metadata", {}).get(
-                "source_file", ""
-            )
+            src = chunk.get("source_file") or chunk.get("metadata", {}).get("source_file", "")
             if src.endswith("doc2.txt"):
                 found_finance = True
                 break
-        assert (
-            found_finance
-        ), "Expected finance doc (doc2.txt) in results when using filters_sql"
+        assert found_finance, "Expected finance doc (doc2.txt) in results when using filters_sql"
 
         # SUCCESS CRITERIA: Must pass all accuracy thresholds
         assert accuracy_metrics["overall_accuracy"] in [
@@ -612,9 +569,7 @@ class ComprehensiveAPITests:
 
         if not result.success:
             print("❌ Server is not running or not accessible!")
-            print(
-                "   Please start the server with: python3 -m uvicorn main:app --host 0.0.0.0 --port 8000 --reload"
-            )
+            print("   Please start the server with: python3 -m uvicorn main:app --host 0.0.0.0 --port 8000 --reload")
             assert False  # Test failed
         print_test("API documentation endpoint")
         result = self.client.get("/docs")
@@ -652,9 +607,7 @@ class ComprehensiveAPITests:
                         uuid.UUID(agent_id)
                         print(f"      ✓ UUID format is valid for {agent_name}")
                     except ValueError:
-                        print(
-                            f"      ❌ Invalid UUID format for {agent_name}: {agent_id}"
-                        )
+                        print(f"      ❌ Invalid UUID format for {agent_name}: {agent_id}")
                 else:
                     print(f"      ❌ Agent missing ID or name: {agent}")
 
@@ -668,9 +621,7 @@ class ComprehensiveAPITests:
                     if uuid_result.success:
                         print(f"      ✓ Successfully accessed {agent_name} by UUID")
                     else:
-                        print(
-                            f"      ❌ Failed to access {agent_name} by UUID: {uuid_result.status_code}"
-                        )
+                        print(f"      ❌ Failed to access {agent_name} by UUID: {uuid_result.status_code}")
 
         # Test 2: Create a new agent
         print_test("Create new agent")
@@ -694,9 +645,7 @@ class ComprehensiveAPITests:
             print(f"      Created agent with ID: {self.test_agent_id}")
 
         if not self.test_agent_id:
-            print(
-                "❌ Failed to create test agent - cannot continue with agent-specific tests"
-            )
+            print("❌ Failed to create test agent - cannot continue with agent-specific tests")
             assert False  # Test failed
         print_test("Get agent details")
         result = self.client.get(f"/agent/{self.test_agent_id}")
@@ -732,9 +681,7 @@ class ComprehensiveAPITests:
                 first_tool = result.response_data[0]
                 self.test_tool_name = first_tool.get("name")
                 self.test_tool_id = first_tool.get("id")
-                print(
-                    f"      First tool: {self.test_tool_name} (ID: {self.test_tool_id})"
-                )
+                print(f"      First tool: {self.test_tool_name} (ID: {self.test_tool_id})")
 
         # Test 6: List agent sub-agents
         print_test("List agent sub-agents")
@@ -754,9 +701,7 @@ class ComprehensiveAPITests:
             "enable_retrieval": True,
         }
 
-        result = self.client.post(
-            f"/agent/{self.test_agent_id}/subagents", json=sub_agent_data
-        )
+        result = self.client.post(f"/agent/{self.test_agent_id}/subagents", json=sub_agent_data)
         print_result(result)
         self.record_result(result)
 
@@ -767,9 +712,7 @@ class ComprehensiveAPITests:
         # Test 8: Get sub-agent information
         if self.test_sub_agent_name:
             print_test("Get sub-agent information")
-            result = self.client.get(
-                f"/agent/{self.test_agent_id}/subagents/{self.test_sub_agent_name}"
-            )
+            result = self.client.get(f"/agent/{self.test_agent_id}/subagents/{self.test_sub_agent_name}")
             print_result(result)
             self.record_result(result)
 
@@ -781,9 +724,7 @@ class ComprehensiveAPITests:
         # Test 9: Get sub-agent tools
         if self.test_sub_agent_name:
             print_test("Get sub-agent tools")
-            result = self.client.get(
-                f"/agent/{self.test_agent_id}/subagents/{self.test_sub_agent_name}/tools"
-            )
+            result = self.client.get(f"/agent/{self.test_agent_id}/subagents/{self.test_sub_agent_name}/tools")
             print_result(result)
             self.record_result(result)
 
@@ -794,9 +735,7 @@ class ComprehensiveAPITests:
                     first_tool = result.response_data[0]
                     self.test_tool_name = first_tool.get("name")
                     self.test_tool_id = first_tool.get("id")
-                    print(
-                        f"      First sub-agent tool: {self.test_tool_name} (ID: {self.test_tool_id})"
-                    )
+                    print(f"      First sub-agent tool: {self.test_tool_name} (ID: {self.test_tool_id})")
 
         assert True  # Test passed
 
@@ -874,9 +813,7 @@ class ComprehensiveAPITests:
             "message_id": str(uuid.uuid4()),
         }
 
-        result = self.client.post(
-            f"/agent/{self.test_agent_id}/chat", json=model_override_data
-        )
+        result = self.client.post(f"/agent/{self.test_agent_id}/chat", json=model_override_data)
         print_result(result)
         self.record_result(result)
 
@@ -886,16 +823,10 @@ class ComprehensiveAPITests:
                 if event.get("type") == "end" and "result" in event.get("content", {}):
                     models_used = event["content"].get("models_used", [])
                     if "gpt-4o-mini" in models_used:
-                        print(
-                            "      ✅ Model override working correctly - gpt-4o-mini used"
-                        )
+                        print("      ✅ Model override working correctly - gpt-4o-mini used")
                     else:
-                        print(
-                            f"      ❌ Model override failed - models used: {models_used}"
-                        )
-                        print(
-                            "      This indicates the model override bug has regressed!"
-                        )
+                        print(f"      ❌ Model override failed - models used: {models_used}")
+                        print("      This indicates the model override bug has regressed!")
                     break
 
         # Test 5: Temperature override functionality
@@ -909,9 +840,7 @@ class ComprehensiveAPITests:
             "message_id": str(uuid.uuid4()),
         }
 
-        result = self.client.post(
-            f"/agent/{self.test_agent_id}/chat", json=temp_override_data
-        )
+        result = self.client.post(f"/agent/{self.test_agent_id}/chat", json=temp_override_data)
         print_result(result)
         self.record_result(result)
 
@@ -930,9 +859,7 @@ class ComprehensiveAPITests:
             "message_id": str(uuid.uuid4()),
         }
 
-        result = self.client.post(
-            f"/agent/{self.test_agent_id}/chat", json=both_override_data
-        )
+        result = self.client.post(f"/agent/{self.test_agent_id}/chat", json=both_override_data)
         print_result(result)
         self.record_result(result)
 
@@ -984,9 +911,7 @@ class ComprehensiveAPITests:
             "call_id": str(uuid.uuid4()),
         }
 
-        result = self.client.post(
-            f"/agent/{self.test_agent_id}/capability/retrieve", json=retrieve_data
-        )
+        result = self.client.post(f"/agent/{self.test_agent_id}/capability/retrieve", json=retrieve_data)
         print_result(result)
         self.record_result(result)
 
@@ -997,9 +922,7 @@ class ComprehensiveAPITests:
             "call_id": str(uuid.uuid4()),
         }
 
-        result = self.client.post(
-            f"/agent/{self.test_agent_id}/capability/plan", json=plan_data
-        )
+        result = self.client.post(f"/agent/{self.test_agent_id}/capability/plan", json=plan_data)
         print_result(result)
         self.record_result(result)
 
@@ -1014,9 +937,7 @@ class ComprehensiveAPITests:
             "call_id": str(uuid.uuid4()),
         }
 
-        result = self.client.post(
-            f"/agent/{self.test_agent_id}/capability/reason", json=reason_data
-        )
+        result = self.client.post(f"/agent/{self.test_agent_id}/capability/reason", json=reason_data)
         print_result(result)
         self.record_result(result)
 
@@ -1033,9 +954,7 @@ class ComprehensiveAPITests:
             "call_id": str(uuid.uuid4()),
         }
 
-        result = self.client.post(
-            f"/agent/{self.test_agent_id}/capability/reflect", json=reflect_data
-        )
+        result = self.client.post(f"/agent/{self.test_agent_id}/capability/reflect", json=reflect_data)
         print_result(result)
         self.record_result(result)
 
@@ -1077,9 +996,7 @@ class ComprehensiveAPITests:
         if self.test_kb_id:
             print_test("Search knowledge base")
             search_payload = {"query": "test search query", "limit": 5}
-            result = self.client.post(
-                f"/knowledge-bases/{self.test_kb_id}/search", json=search_payload
-            )
+            result = self.client.post(f"/knowledge-bases/{self.test_kb_id}/search", json=search_payload)
             print_result(result)
             self.record_result(result)
 
@@ -1117,9 +1034,7 @@ class ComprehensiveAPITests:
         available_blocks = []
         if result.success and result.response_data:
             blocks = result.response_data.get("blocks", [])
-            available_blocks = [
-                block["id"] for block in blocks[:3]
-            ]  # Use first 3 blocks
+            available_blocks = [block["id"] for block in blocks[:3]]  # Use first 3 blocks
             print(f"      Found {len(blocks)} available prompt blocks")
             print(f"      Using blocks for tests: {available_blocks}")
 
@@ -1138,9 +1053,7 @@ class ComprehensiveAPITests:
                 "include_tools": True,
                 "custom_instructions": "Test validation",
             }
-            result = self.client.post(
-                f"/agent/{self.test_agent_id}/prompts/validate", json=validation_payload
-            )
+            result = self.client.post(f"/agent/{self.test_agent_id}/prompts/validate", json=validation_payload)
             print_result(result)
             self.record_result(result)
 
@@ -1153,9 +1066,7 @@ class ComprehensiveAPITests:
                 "include_tools": False,
                 "custom_instructions": "This is a test preview",
             }
-            result = self.client.post(
-                f"/agent/{self.test_agent_id}/prompts/preview", json=preview_payload
-            )
+            result = self.client.post(f"/agent/{self.test_agent_id}/prompts/preview", json=preview_payload)
             print_result(result)
             self.record_result(result)
 
@@ -1168,9 +1079,7 @@ class ComprehensiveAPITests:
                 "include_tools": True,
                 "custom_instructions": "Test configuration saved via API",
             }
-            result = self.client.post(
-                f"/agent/{self.test_agent_id}/prompts/config", json=config_payload
-            )
+            result = self.client.post(f"/agent/{self.test_agent_id}/prompts/config", json=config_payload)
             print_result(result)
             self.record_result(result)
 
@@ -1183,9 +1092,7 @@ class ComprehensiveAPITests:
                 "include_tools": True,
                 "custom_instructions": "Updated test configuration",
             }
-            result = self.client.put(
-                f"/agent/{self.test_agent_id}/prompts/config", json=updated_payload
-            )
+            result = self.client.put(f"/agent/{self.test_agent_id}/prompts/config", json=updated_payload)
             print_result(result)
             self.record_result(result)
 
@@ -1193,9 +1100,7 @@ class ComprehensiveAPITests:
         if available_blocks:
             print_test("Get block details")
             block_id = available_blocks[0]
-            result = self.client.get(
-                f"/agent/{self.test_agent_id}/prompts/blocks/{block_id}"
-            )
+            result = self.client.get(f"/agent/{self.test_agent_id}/prompts/blocks/{block_id}")
             print_result(result)
             self.record_result(result)
 
@@ -1208,9 +1113,7 @@ class ComprehensiveAPITests:
         # Test 9: Sub-agent prompt configuration (if sub-agent available)
         if self.test_sub_agent_id and available_blocks:
             print_test("Sub-agent prompt configuration")
-            result = self.client.get(
-                f"/agent/{self.test_agent_id}/subagents/{self.test_sub_agent_id}/prompts/blocks"
-            )
+            result = self.client.get(f"/agent/{self.test_agent_id}/subagents/{self.test_sub_agent_id}/prompts/blocks")
             print_result(result)
             self.record_result(result)
 
@@ -1243,40 +1146,30 @@ class ComprehensiveAPITests:
         # Test 1: Invalid agent ID
         print_test("Invalid agent ID")
         result = self.client.get("/agent/invalid-agent-id")
-        print_result(
-            result, "Should return 404 for invalid agent ID", expected_status=404
-        )
+        print_result(result, "Should return 404 for invalid agent ID", expected_status=404)
         self.record_result(result, expected_status=404)
 
         # Test 2: Invalid endpoint
         print_test("Invalid endpoint")
         result = self.client.get("/nonexistent-endpoint")
-        print_result(
-            result, "Should return 404 for invalid endpoint", expected_status=404
-        )
+        print_result(result, "Should return 404 for invalid endpoint", expected_status=404)
         self.record_result(result, expected_status=404)
 
         # Test 3: Missing required parameters
         print_test("Missing required parameters")
         result = self.client.post("/agents", json={})  # Missing required fields
-        print_result(
-            result, "Should return 422 for missing parameters", expected_status=422
-        )
+        print_result(result, "Should return 422 for missing parameters", expected_status=422)
         self.record_result(result, expected_status=422)
 
         # Test 4: Invalid JSON payload
         print_test("Invalid JSON payload")
-        result = self.client.post(
-            "/agents", data="invalid json", headers={"Content-Type": "application/json"}
-        )
+        result = self.client.post("/agents", data="invalid json", headers={"Content-Type": "application/json"})
         print_result(result, "Should return 422 for invalid JSON", expected_status=422)
         self.record_result(result, expected_status=422)
 
         # Test 5: Invalid agent ID for tools endpoint (specific test for the bug we fixed)
         print_test("Invalid agent ID for tools endpoint")
-        invalid_agent_id = (
-            "c2f8a972-68b0-4556-b830-e617f58a5292"  # The specific ID that was failing
-        )
+        invalid_agent_id = "c2f8a972-68b0-4556-b830-e617f58a5292"  # The specific ID that was failing
         result = self.client.get(f"/agent/{invalid_agent_id}/tools")
         print_result(
             result,
@@ -1315,14 +1208,10 @@ class ComprehensiveAPITests:
         }
 
         if self.test_agent_id:
-            result = self.client.post(
-                f"/agent/{self.test_agent_id}/chat", json=large_data
-            )
+            result = self.client.post(f"/agent/{self.test_agent_id}/chat", json=large_data)
             # Large payloads should be accepted (200) - this tests the server can handle them
             print_result(result, "Should handle large payloads appropriately")
-            self.record_result(
-                result
-            )  # Expect success (200) for large payload handling
+            self.record_result(result)  # Expect success (200) for large payload handling
 
         assert True  # Test passed
 
@@ -1348,9 +1237,7 @@ class ComprehensiveAPITests:
 
         response_times = []
         for i in range(3):
-            result = self.client.post(
-                f"/agent/{self.test_agent_id}/chat", json=simple_data
-            )
+            result = self.client.post(f"/agent/{self.test_agent_id}/chat", json=simple_data)
             if result.success:
                 response_times.append(result.response_time)
             self.record_result(result)
@@ -1360,9 +1247,7 @@ class ComprehensiveAPITests:
             print(f"      Average response time: {avg_time:.0f}ms")
 
             if avg_time > TEST_CONFIG["performance_threshold_ms"]:
-                print(
-                    f"      ⚠️  Response time exceeds threshold ({TEST_CONFIG['performance_threshold_ms']}ms)"
-                )
+                print(f"      ⚠️  Response time exceeds threshold ({TEST_CONFIG['performance_threshold_ms']}ms)")
             else:
                 print("      ✅ Response time within acceptable range")
 
@@ -1382,9 +1267,7 @@ class ComprehensiveAPITests:
 
         # Run concurrent requests
         concurrent_results = []
-        with ThreadPoolExecutor(
-            max_workers=TEST_CONFIG["max_concurrent_requests"]
-        ) as executor:
+        with ThreadPoolExecutor(max_workers=TEST_CONFIG["max_concurrent_requests"]) as executor:
             futures = [executor.submit(make_concurrent_request, i) for i in range(3)]
             for future in as_completed(futures):
                 result = future.result()
@@ -1392,17 +1275,11 @@ class ComprehensiveAPITests:
                 self.record_result(result)
 
         successful_concurrent = sum(1 for r in concurrent_results if r.success)
-        print(
-            f"      Concurrent requests: {successful_concurrent}/{len(concurrent_results)} successful"
-        )
+        print(f"      Concurrent requests: {successful_concurrent}/{len(concurrent_results)} successful")
 
         if concurrent_results:
-            avg_concurrent_time = sum(
-                r.response_time for r in concurrent_results
-            ) / len(concurrent_results)
-            print(
-                f"      Average concurrent response time: {avg_concurrent_time:.0f}ms"
-            )
+            avg_concurrent_time = sum(r.response_time for r in concurrent_results) / len(concurrent_results)
+            print(f"      Average concurrent response time: {avg_concurrent_time:.0f}ms")
 
         assert True  # Test passed
 
@@ -1444,9 +1321,7 @@ class ComprehensiveAPITests:
         # Test 2: Invalid schema - missing required fields
         print_test("Invalid schema - missing required fields")
         result = self.client.post("/agents", json={})  # Missing required fields
-        print_result(
-            result, "Should return 422 for missing required fields", expected_status=422
-        )
+        print_result(result, "Should return 422 for missing required fields", expected_status=422)
         self.record_result(result, expected_status=422)
 
         # Test 3: Invalid schema - wrong data types
@@ -1458,9 +1333,7 @@ class ComprehensiveAPITests:
         }
 
         result = self.client.post("/agents", json=wrong_type_data)
-        print_result(
-            result, "Should return 422 for wrong data types", expected_status=422
-        )
+        print_result(result, "Should return 422 for wrong data types", expected_status=422)
         self.record_result(result, expected_status=422)
 
         # Test 4: Response schema validation
@@ -1479,9 +1352,7 @@ class ComprehensiveAPITests:
                     "enable_planning",
                     "enable_reasoning",
                 ]
-                missing_fields = [
-                    field for field in required_fields if field not in config
-                ]
+                missing_fields = [field for field in required_fields if field not in config]
 
                 if missing_fields:
                     print(f"      ⚠️  Missing fields in response: {missing_fields}")
@@ -1523,21 +1394,15 @@ class ComprehensiveAPITests:
             }
 
             if self.test_agent_id:
-                result = self.client.post(
-                    f"/agent/{self.test_agent_id}/chat", json=chat_data
-                )
+                result = self.client.post(f"/agent/{self.test_agent_id}/chat", json=chat_data)
                 # Should accept the model (may fail for other reasons but not model validation)
                 if result.status_code == 422:
                     # Check if it's a model validation error
-                    if result.response_data and "Unsupported model" in str(
-                        result.response_data
-                    ):
+                    if result.response_data and "Unsupported model" in str(result.response_data):
                         print(f"      ❌ Valid model '{model}' was rejected")
                         result.success = False
                     else:
-                        print(
-                            f"      ✅ Valid model '{model}' accepted (other validation may have failed)"
-                        )
+                        print(f"      ✅ Valid model '{model}' accepted (other validation may have failed)")
                         result.success = True
                 else:
                     print(f"      ✅ Valid model '{model}' accepted")
@@ -1559,26 +1424,18 @@ class ComprehensiveAPITests:
             }
 
             if self.test_agent_id:
-                result = self.client.post(
-                    f"/agent/{self.test_agent_id}/chat", json=chat_data
-                )
+                result = self.client.post(f"/agent/{self.test_agent_id}/chat", json=chat_data)
 
                 # Should return 422 validation error
                 if result.status_code == 422:
-                    if result.response_data and "Unsupported model" in str(
-                        result.response_data
-                    ):
+                    if result.response_data and "Unsupported model" in str(result.response_data):
                         print(f"      ✅ Claude model '{model}' correctly rejected")
                         result.success = True
                     else:
-                        print(
-                            f"      ⚠️  Model '{model}' rejected but not for model validation"
-                        )
+                        print(f"      ⚠️  Model '{model}' rejected but not for model validation")
                         result.success = True  # Still good - rejected for other reasons
                 else:
-                    print(
-                        f"      ❌ Claude model '{model}' was accepted (should be rejected)"
-                    )
+                    print(f"      ❌ Claude model '{model}' was accepted (should be rejected)")
                     result.success = False
 
                 self.record_result(result)
@@ -1596,9 +1453,7 @@ class ComprehensiveAPITests:
             }
 
             if self.test_agent_id:
-                result = self.client.post(
-                    f"/agent/{self.test_agent_id}/chat", json=chat_data
-                )
+                result = self.client.post(f"/agent/{self.test_agent_id}/chat", json=chat_data)
 
                 # Should return 422 validation error
                 if result.status_code == 422:
@@ -1685,17 +1540,13 @@ class ComprehensiveAPITests:
         print(f"   Total Categories: {total_categories}")
         print(f"   Successful Categories: {successful_categories}")
         print(f"   Failed Categories: {total_categories - successful_categories}")
-        print(
-            f"   Category Success Rate: {(successful_categories/total_categories)*100:.1f}%"
-        )
+        print(f"   Category Success Rate: {(successful_categories/total_categories)*100:.1f}%")
         print()
         print("📈 Request Statistics:")
         print(f"   Total Requests: {self.passed_tests + self.failed_tests}")
         print(f"   Successful Requests: {self.passed_tests}")
         print(f"   Failed Requests: {self.failed_tests}")
-        print(
-            f"   Request Success Rate: {(self.passed_tests/(self.passed_tests + self.failed_tests))*100:.1f}%"
-        )
+        print(f"   Request Success Rate: {(self.passed_tests/(self.passed_tests + self.failed_tests))*100:.1f}%")
         print(f"   Average Response Time: {avg_response_time:.0f}ms")
         print()
         print(f"⏱️  Total Execution Time: {total_duration:.2f} seconds")
@@ -1707,9 +1558,7 @@ class ComprehensiveAPITests:
             print(f"   {symbol} {category_name}")
 
         # Overall assessment
-        overall_success = (
-            successful_categories == total_categories and self.failed_tests == 0
-        )
+        overall_success = successful_categories == total_categories and self.failed_tests == 0
 
         if overall_success:
             print("\n🎉 ALL API TESTS PASSED!")
@@ -1719,9 +1568,7 @@ class ComprehensiveAPITests:
         else:
             print("\n⚠️  Some API tests failed.")
             print(f"   {successful_categories}/{total_categories} categories passed.")
-            print(
-                f"   {self.passed_tests}/{self.passed_tests + self.failed_tests} requests succeeded."
-            )
+            print(f"   {self.passed_tests}/{self.passed_tests + self.failed_tests} requests succeeded.")
             print("   Please review the failed tests above and address any issues.")
 
         return overall_success

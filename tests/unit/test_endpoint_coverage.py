@@ -178,9 +178,7 @@ class TestRequestModels:
     def test_optional_call_id_field(self):
         """Test optional call_id field."""
         # Without call_id
-        request1 = BaseAgentRequest(
-            message="Test", conversation_id="conv-123", message_id="msg-456"
-        )
+        request1 = BaseAgentRequest(message="Test", conversation_id="conv-123", message_id="msg-456")
         assert request1.call_id is None
 
         # With call_id
@@ -210,9 +208,7 @@ class TestRequestModels:
     def test_execution_control_fields(self):
         """Test execution control fields."""
         # Test defaults
-        request1 = BaseAgentRequest(
-            message="Test", conversation_id="conv-123", message_id="msg-456"
-        )
+        request1 = BaseAgentRequest(message="Test", conversation_id="conv-123", message_id="msg-456")
 
         assert request1.stream is True  # Default
         assert request1.verbose is False  # Default
@@ -265,9 +261,7 @@ class TestEndpointSecurity:
         ]
 
         for special_input in special_inputs:
-            request = BaseAgentRequest(
-                message=special_input, conversation_id="conv-123", message_id="msg-456"
-            )
+            request = BaseAgentRequest(message=special_input, conversation_id="conv-123", message_id="msg-456")
             assert request.message == special_input
 
     def test_field_length_handling(self):
@@ -282,9 +276,7 @@ class TestEndpointSecurity:
 
         # Test long message
         long_message = "Long message " * 500
-        long_request = BaseAgentRequest(
-            message=long_message, conversation_id="conv-123", message_id="msg-456"
-        )
+        long_request = BaseAgentRequest(message=long_message, conversation_id="conv-123", message_id="msg-456")
         assert len(long_request.message) > 1000
 
     def test_required_field_validation(self):

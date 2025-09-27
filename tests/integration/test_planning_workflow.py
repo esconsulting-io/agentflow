@@ -95,9 +95,7 @@ class PlanningIntegrationTest:
         # Verify all steps have simple numeric content
         for i, step in enumerate(result["plan_steps"]):
             expected_start = f"Step {i+1}:"
-            assert step.startswith(
-                expected_start
-            ), f"Step {i+1} should start with '{expected_start}'"
+            assert step.startswith(expected_start), f"Step {i+1} should start with '{expected_start}'"
 
         print("✅ All steps properly formatted")
         return result
@@ -108,9 +106,7 @@ class PlanningIntegrationTest:
 
         assert self.plan_uuid, "Plan UUID required from previous test"
 
-        result = self.call_update_plan_tool(
-            plan_uuid=self.plan_uuid, operation="complete_step", step_id="1"
-        )
+        result = self.call_update_plan_tool(plan_uuid=self.plan_uuid, operation="complete_step", step_id="1")
 
         # Verify update worked
         assert "plan_uuid" in result, "Update should return plan_uuid"
@@ -129,9 +125,7 @@ class PlanningIntegrationTest:
         else:
             status_str = str(status_value)
 
-        assert (
-            status_str.lower() == "completed"
-        ), f"Step 1 should be completed, got: {status_str}"
+        assert status_str.lower() == "completed", f"Step 1 should be completed, got: {status_str}"
 
         print("✅ Step 1 marked as completed successfully")
         return result
@@ -149,17 +143,13 @@ class PlanningIntegrationTest:
         # Verify step was added
         original_count = len([s for s in self.previous_result["steps"]])
         new_count = len(result["steps"])
-        assert (
-            new_count == original_count + 1
-        ), f"Should have {original_count + 1} steps, got {new_count}"
+        assert new_count == original_count + 1, f"Should have {original_count + 1} steps, got {new_count}"
 
         # Verify new step exists with correct ID
         new_step_id = str(original_count + 1)
         new_step = next((s for s in result["steps"] if s["id"] == new_step_id), None)
         assert new_step is not None, f"New step with ID {new_step_id} should exist"
-        assert (
-            "Clean up the kitchen" in new_step["content"]
-        ), "New step should contain expected content"
+        assert "Clean up the kitchen" in new_step["content"], "New step should contain expected content"
 
         print(f"✅ New step added with ID: {new_step_id}")
         return result
@@ -173,15 +163,11 @@ class PlanningIntegrationTest:
         original_count = len(current_steps)
 
         # Remove step 2
-        result = self.call_update_plan_tool(
-            plan_uuid=self.plan_uuid, operation="remove_step", step_id="2"
-        )
+        result = self.call_update_plan_tool(plan_uuid=self.plan_uuid, operation="remove_step", step_id="2")
 
         # Verify step was removed
         new_count = len(result["steps"])
-        assert (
-            new_count == original_count - 1
-        ), f"Should have {original_count - 1} steps, got {new_count}"
+        assert new_count == original_count - 1, f"Should have {original_count - 1} steps, got {new_count}"
 
         # Verify step 2 no longer exists
         step_2 = next((s for s in result["steps"] if s["id"] == "2"), None)

@@ -42,9 +42,7 @@ class ResourceManager:
 
     def register_resource(self, resource_type: str, resource: Any) -> None:
         """Register a resource for tracking."""
-        self._resources[resource_type].append(
-            weakref.ref(resource, self._cleanup_callback)
-        )
+        self._resources[resource_type].append(weakref.ref(resource, self._cleanup_callback))
         self._stats[resource_type].active_connections += 1
         self._stats[resource_type].total_created += 1
         self._stats[resource_type].peak_connections = max(
@@ -57,9 +55,7 @@ class ResourceManager:
         if resource_type in self._resources:
             # Remove the weak reference if it still exists
             self._resources[resource_type] = [
-                ref
-                for ref in self._resources[resource_type]
-                if ref() is not None and ref() is not resource
+                ref for ref in self._resources[resource_type] if ref() is not None and ref() is not resource
             ]
             self._stats[resource_type].active_connections -= 1
             self._stats[resource_type].total_destroyed += 1
@@ -111,15 +107,11 @@ class ResourceManager:
     async def cleanup_stale_resources(self, resource_type: str | None = None) -> int:
         """Force cleanup of stale resources."""
         cleaned = 0
-        resource_types = (
-            [resource_type] if resource_type else list(self._resources.keys())
-        )
+        resource_types = [resource_type] if resource_type else list(self._resources.keys())
 
         for rt in resource_types:
             # Clean up dead weak references
-            self._resources[rt] = [
-                ref for ref in self._resources[rt] if ref() is not None
-            ]
+            self._resources[rt] = [ref for ref in self._resources[rt] if ref() is not None]
 
             # Update stats
             actual_count = len(self._resources[rt])
@@ -150,18 +142,11 @@ class ResourceManager:
         # Final cleanup
         await self.cleanup_stale_resources()
 
-        total_leaks = sum(
-            stats.total_created - stats.total_destroyed
-            for stats in self._stats.values()
-        )
+        total_leaks = sum(stats.total_created - stats.total_destroyed for stats in self._stats.values())
         if total_leaks > 0:
-            logger.warning(
-                f"Resource manager shutdown complete. Detected {total_leaks} potential resource leaks."
-            )
+            logger.warning(f"Resource manager shutdown complete. Detected {total_leaks} potential resource leaks.")
 
-    def schedule_cleanup(
-        self, cleanup_func: Callable[[], Any], delay: float = 0
-    ) -> None:
+    def schedule_cleanup(self, cleanup_func: Callable[[], Any], delay: float = 0) -> None:
         """Schedule a cleanup task."""
 
         async def _run_cleanup():
@@ -249,13 +234,9 @@ async def pooled_connection(
         if connection and pool:
             try:
                 await release_func(pool, connection)
-                resource_manager.unregister_resource(
-                    f"{resource_type}_connection", connection
-                )
+                resource_manager.unregister_resource(f"{resource_type}_connection", connection)
             except Exception as e:
-                resource_manager._stats[
-                    f"{resource_type}_connection"
-                ].cleanup_errors += 1
+                resource_manager._stats[f"{resource_type}_connection"].cleanup_errors += 1
                 logger.error(f"Error releasing {resource_type} connection: {e}")
 
 

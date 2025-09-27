@@ -19,9 +19,7 @@ pytestmark = [pytest.mark.core, pytest.mark.critical, pytest.mark.slow]
 from framework.knowledge.knowledge_base import KnowledgeBase
 
 
-def validate_query_expansion_effectiveness(
-    normal_results: list, expanded_results: list, query: str
-) -> dict[str, Any]:
+def validate_query_expansion_effectiveness(normal_results: list, expanded_results: list, query: str) -> dict[str, Any]:
     """
     Validate the effectiveness of query expansion in improving search results.
 
@@ -58,9 +56,7 @@ def validate_query_expansion_effectiveness(
         overlap = len(query_terms.intersection(content_terms))
         normal_relevance += overlap / len(query_terms) if query_terms else 0
 
-    normal_avg_relevance = (
-        normal_relevance / len(normal_results) if normal_results else 0
-    )
+    normal_avg_relevance = normal_relevance / len(normal_results) if normal_results else 0
 
     # Calculate average relevance for expanded results
     expanded_relevance = 0
@@ -70,31 +66,23 @@ def validate_query_expansion_effectiveness(
         overlap = len(query_terms.intersection(content_terms))
         expanded_relevance += overlap / len(query_terms) if query_terms else 0
 
-    expanded_avg_relevance = (
-        expanded_relevance / len(expanded_results) if expanded_results else 0
-    )
+    expanded_avg_relevance = expanded_relevance / len(expanded_results) if expanded_results else 0
 
     # Calculate improvement (expanded should generally perform at least as well)
     if normal_avg_relevance > 0:
-        result_improvement = (
-            expanded_avg_relevance - normal_avg_relevance
-        ) / normal_avg_relevance
+        result_improvement = (expanded_avg_relevance - normal_avg_relevance) / normal_avg_relevance
     else:
         result_improvement = 0.1  # Small positive if no normal results
 
     if result_improvement < -0.2:  # Significant degradation
-        issues.append(
-            f"Query expansion degraded results by {abs(result_improvement):.2f}"
-        )
+        issues.append(f"Query expansion degraded results by {abs(result_improvement):.2f}")
 
     # Check diversity increase (expanded search should find different/broader results)
     normal_contents = set(getattr(r, "content", "")[:100] for r in normal_results)
     expanded_contents = set(getattr(r, "content", "")[:100] for r in expanded_results)
 
     new_results = expanded_contents - normal_contents
-    diversity_increase = (
-        len(new_results) / len(expanded_contents) if expanded_contents else 0
-    )
+    diversity_increase = len(new_results) / len(expanded_contents) if expanded_contents else 0
 
     if diversity_increase < 0.3 and len(expanded_results) > len(normal_results):
         issues.append("Query expansion didn't significantly increase result diversity")
@@ -103,17 +91,10 @@ def validate_query_expansion_effectiveness(
     relevant_expanded = sum(
         1
         for result in expanded_results
-        if len(
-            query_terms.intersection(
-                set(getattr(result, "content", "").lower().split())
-            )
-        )
-        > 0
+        if len(query_terms.intersection(set(getattr(result, "content", "").lower().split()))) > 0
     )
 
-    relevance_preservation = (
-        relevant_expanded / len(expanded_results) if expanded_results else 1.0
-    )
+    relevance_preservation = relevant_expanded / len(expanded_results) if expanded_results else 1.0
 
     if relevance_preservation < 0.7:
         issues.append(
@@ -121,9 +102,7 @@ def validate_query_expansion_effectiveness(
         )
 
     # Overall assessment
-    overall_score = (
-        max(0, result_improvement + 0.5) + diversity_increase + relevance_preservation
-    ) / 3
+    overall_score = (max(0, result_improvement + 0.5) + diversity_increase + relevance_preservation) / 3
 
     if overall_score >= 0.7 and len(issues) == 0:
         overall_quality = "excellent"
@@ -146,9 +125,7 @@ def validate_query_expansion_effectiveness(
     }
 
 
-def validate_hyde_effectiveness(
-    normal_results: list, hyde_results: list, query: str
-) -> dict[str, Any]:
+def validate_hyde_effectiveness(normal_results: list, hyde_results: list, query: str) -> dict[str, Any]:
     """
     Validate the effectiveness of HyDE (Hypothetical Document Embeddings).
 
@@ -205,9 +182,7 @@ def validate_hyde_effectiveness(
         hyde_concepts.update(found_concepts)
 
     new_concepts = hyde_concepts - normal_concepts
-    conceptual_coverage = (
-        len(new_concepts) / len(conceptual_terms) if conceptual_terms else 0
-    )
+    conceptual_coverage = len(new_concepts) / len(conceptual_terms) if conceptual_terms else 0
 
     # Check semantic improvement (HyDE should find more semantically relevant content)
     # This is approximated by looking at result diversity and quality
@@ -227,9 +202,7 @@ def validate_hyde_effectiveness(
             hyde_quality_score += 0.5
         if len(content.split()) > 10:  # Multiple sentences/ideas
             hyde_quality_score += 0.3
-        if any(
-            word in content.lower() for word in ["learn", "method", "approach"]
-        ):  # Conceptual content
+        if any(word in content.lower() for word in ["learn", "method", "approach"]):  # Conceptual content
             hyde_quality_score += 0.2
 
     result_quality = hyde_quality_score / len(hyde_results) if hyde_results else 0
@@ -241,9 +214,7 @@ def validate_hyde_effectiveness(
         issues.append(f"HyDE result quality too low: {result_quality:.2f}")
 
     # Overall assessment
-    overall_score = (
-        max(0, semantic_improvement + 0.5) + result_quality + conceptual_coverage
-    ) / 3
+    overall_score = (max(0, semantic_improvement + 0.5) + result_quality + conceptual_coverage) / 3
 
     if overall_score >= 0.7 and len(issues) == 0:
         overall_quality = "excellent"
@@ -266,9 +237,7 @@ def validate_hyde_effectiveness(
     }
 
 
-def validate_surrounding_chunks_relevance(
-    main_results: list, surrounding_chunks: list, query: str
-) -> dict[str, Any]:
+def validate_surrounding_chunks_relevance(main_results: list, surrounding_chunks: list, query: str) -> dict[str, Any]:
     """
     Validate that surrounding chunks are relevant to the main search results.
 
@@ -317,9 +286,7 @@ def validate_surrounding_chunks_relevance(
         if query_overlap > 0:
             surrounding_relevant += 0.5  # Partial credit for query relevance
 
-    contextual_relevance = (
-        surrounding_relevant / len(surrounding_chunks) if surrounding_chunks else 0
-    )
+    contextual_relevance = surrounding_relevant / len(surrounding_chunks) if surrounding_chunks else 0
 
     # Check coherence (surrounding chunks should form coherent context)
     coherence_violations = 0
@@ -338,11 +305,7 @@ def validate_surrounding_chunks_relevance(
         if len(sentences) < 1:
             coherence_violations += 1
 
-    coherence_score = (
-        1.0 - (coherence_violations / len(surrounding_chunks))
-        if surrounding_chunks
-        else 0
-    )
+    coherence_score = 1.0 - (coherence_violations / len(surrounding_chunks)) if surrounding_chunks else 0
 
     # Check information density (surrounding chunks should add valuable context)
     total_info_density = 0
@@ -364,14 +327,10 @@ def validate_surrounding_chunks_relevance(
             else:
                 total_info_density += 0.6  # Slightly penalized for being unfocused
 
-    information_density = (
-        total_info_density / len(surrounding_chunks) if surrounding_chunks else 0
-    )
+    information_density = total_info_density / len(surrounding_chunks) if surrounding_chunks else 0
 
     if contextual_relevance < 0.4:
-        issues.append(
-            f"Surrounding chunks lack contextual relevance: {contextual_relevance:.2f}"
-        )
+        issues.append(f"Surrounding chunks lack contextual relevance: {contextual_relevance:.2f}")
 
     if coherence_score < 0.6:
         issues.append(f"Surrounding chunks lack coherence: {coherence_score:.2f}")
@@ -437,14 +396,10 @@ async def test_search_type_validation(results, test_kbs: dict[str, KnowledgeBase
         try:
             kb_semantic = test_kbs["semantic"]
             for query in test_queries["semantic"]:
-                search_results, duration = await measure_search_time(
-                    kb_semantic, query, "semantic", top_k=3
-                )
+                search_results, duration = await measure_search_time(kb_semantic, query, "semantic", top_k=3)
 
                 assert isinstance(search_results, list)
-                assert (
-                    len(search_results) > 0
-                ), f"No results for semantic query: {query}"
+                assert len(search_results) > 0, f"No results for semantic query: {query}"
 
                 for doc in search_results:
                     assert hasattr(doc, "content")
@@ -465,9 +420,7 @@ async def test_search_type_validation(results, test_kbs: dict[str, KnowledgeBase
         try:
             kb_keyword = test_kbs["keyword"]
             for query in test_queries["keyword"]:
-                search_results, duration = await measure_search_time(
-                    kb_keyword, query, "keyword", top_k=3
-                )
+                search_results, duration = await measure_search_time(kb_keyword, query, "keyword", top_k=3)
 
                 assert isinstance(search_results, list)
 
@@ -490,9 +443,7 @@ async def test_search_type_validation(results, test_kbs: dict[str, KnowledgeBase
         try:
             kb_hybrid = test_kbs["hybrid"]
             for query in test_queries["hybrid"]:
-                search_results, duration = await measure_search_time(
-                    kb_hybrid, query, "hybrid", top_k=4
-                )
+                search_results, duration = await measure_search_time(kb_hybrid, query, "hybrid", top_k=4)
 
                 assert isinstance(search_results, list)
                 assert len(search_results) > 0, f"No results for hybrid query: {query}"
@@ -537,24 +488,16 @@ async def test_advanced_search_features(results, test_kbs: dict[str, KnowledgeBa
     """Test Advanced Search Features"""
     results.start_section("2. Advanced Search Features")
 
-    test_kb = (
-        test_kbs.get("semantic")
-        if "semantic" in test_kbs and test_kbs["semantic"]._initialized
-        else None
-    )
+    test_kb = test_kbs.get("semantic") if "semantic" in test_kbs and test_kbs["semantic"]._initialized else None
 
     if test_kb:
         # Test query expansion
         try:
             base_query = "ML"
 
-            results_normal = await test_kb.search(
-                query=base_query, top_k=3, enable_query_expansion=False
-            )
+            results_normal = await test_kb.search(query=base_query, top_k=3, enable_query_expansion=False)
 
-            results_expanded = await test_kb.search(
-                query=base_query, top_k=3, enable_query_expansion=True
-            )
+            results_expanded = await test_kb.search(query=base_query, top_k=3, enable_query_expansion=True)
 
             assert isinstance(results_normal, list)
             assert isinstance(results_expanded, list)
@@ -567,18 +510,10 @@ async def test_advanced_search_features(results, test_kbs: dict[str, KnowledgeBa
             )
 
             print("📊 Query Expansion Effectiveness:")
-            print(
-                f"   Result Improvement: {expansion_accuracy['result_improvement']:.3f}"
-            )
-            print(
-                f"   Diversity Increase: {expansion_accuracy['diversity_increase']:.3f}"
-            )
-            print(
-                f"   Relevance Preservation: {expansion_accuracy['relevance_preservation']:.3f}"
-            )
-            print(
-                f"   Overall Quality: {expansion_accuracy['overall_quality'].upper()}"
-            )
+            print(f"   Result Improvement: {expansion_accuracy['result_improvement']:.3f}")
+            print(f"   Diversity Increase: {expansion_accuracy['diversity_increase']:.3f}")
+            print(f"   Relevance Preservation: {expansion_accuracy['relevance_preservation']:.3f}")
+            print(f"   Overall Quality: {expansion_accuracy['overall_quality'].upper()}")
 
             if expansion_accuracy["issues"]:
                 print(f"   Issues: {', '.join(expansion_accuracy['issues'])}")
@@ -597,9 +532,7 @@ async def test_advanced_search_features(results, test_kbs: dict[str, KnowledgeBa
         try:
             query = "What is supervised learning?"
 
-            results_normal = await test_kb.search(
-                query=query, top_k=3, enable_hyde=False
-            )
+            results_normal = await test_kb.search(query=query, top_k=3, enable_hyde=False)
 
             results_hyde = await test_kb.search(query=query, top_k=3, enable_hyde=True)
 
@@ -612,9 +545,7 @@ async def test_advanced_search_features(results, test_kbs: dict[str, KnowledgeBa
             )
 
             print("📊 HyDE Effectiveness:")
-            print(
-                f"   Semantic Improvement: {hyde_accuracy['semantic_improvement']:.3f}"
-            )
+            print(f"   Semantic Improvement: {hyde_accuracy['semantic_improvement']:.3f}")
             print(f"   Result Quality: {hyde_accuracy['result_quality']:.3f}")
             print(f"   Conceptual Coverage: {hyde_accuracy['conceptual_coverage']:.3f}")
             print(f"   Overall Quality: {hyde_accuracy['overall_quality'].upper()}")
@@ -636,9 +567,7 @@ async def test_advanced_search_features(results, test_kbs: dict[str, KnowledgeBa
         try:
             query = "machine learning"
 
-            results_normal = await test_kb.search(
-                query=query, top_k=2, enable_surrounding_chunks=False
-            )
+            results_normal = await test_kb.search(query=query, top_k=2, enable_surrounding_chunks=False)
 
             results_surrounding = await test_kb.search(
                 query=query,
@@ -658,13 +587,9 @@ async def test_advanced_search_features(results, test_kbs: dict[str, KnowledgeBa
             )
 
             print("📊 Surrounding Chunks Relevance:")
-            print(
-                f"   Contextual Relevance: {chunks_accuracy['contextual_relevance']:.3f}"
-            )
+            print(f"   Contextual Relevance: {chunks_accuracy['contextual_relevance']:.3f}")
             print(f"   Coherence Score: {chunks_accuracy['coherence_score']:.3f}")
-            print(
-                f"   Information Density: {chunks_accuracy['information_density']:.3f}"
-            )
+            print(f"   Information Density: {chunks_accuracy['information_density']:.3f}")
             print(f"   Overall Quality: {chunks_accuracy['overall_quality'].upper()}")
 
             if chunks_accuracy["issues"]:
@@ -688,17 +613,11 @@ async def test_advanced_search_features(results, test_kbs: dict[str, KnowledgeBa
 
 
 @pytest.mark.asyncio
-async def test_search_parameters_performance(
-    results, test_kbs: dict[str, KnowledgeBase]
-):
+async def test_search_parameters_performance(results, test_kbs: dict[str, KnowledgeBase]):
     """Test Search Parameters and Performance"""
     results.start_section("3. Search Parameters and Performance")
 
-    test_kb = (
-        test_kbs.get("semantic")
-        if "semantic" in test_kbs and test_kbs["semantic"]._initialized
-        else None
-    )
+    test_kb = test_kbs.get("semantic") if "semantic" in test_kbs and test_kbs["semantic"]._initialized else None
 
     if test_kb:
         # Test top-k parameter validation
@@ -708,9 +627,7 @@ async def test_search_parameters_performance(
             for k in [1, 3, 5, 10]:
                 search_results = await test_kb.search(query=query, top_k=k)
                 assert isinstance(search_results, list)
-                assert (
-                    len(search_results) <= k
-                ), f"Got {len(search_results)} results when requesting {k}"
+                assert len(search_results) <= k, f"Got {len(search_results)} results when requesting {k}"
 
             results.test_passed("Top-k parameter validation")
 
@@ -724,9 +641,7 @@ async def test_search_parameters_performance(
             thresholds = [0.0, 0.3, 0.6, 0.9]
 
             for threshold in thresholds:
-                search_results = await test_kb.search(
-                    query=query, top_k=10, similarity_threshold=threshold
-                )
+                search_results = await test_kb.search(query=query, top_k=10, similarity_threshold=threshold)
                 assert isinstance(search_results, list)
 
             results.test_passed("Similarity threshold testing")

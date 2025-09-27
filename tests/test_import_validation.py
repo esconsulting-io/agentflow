@@ -107,21 +107,14 @@ class TestImportValidation:
         validator = ImportValidator()
 
         # Test correct path
-        correct_result = validator.validate_import(
-            "framework.knowledge.internals.timeout_utils"
-        )
-        assert correct_result[
-            "success"
-        ], f"Correct path failed: {correct_result['error']}"
+        correct_result = validator.validate_import("framework.knowledge.internals.timeout_utils")
+        assert correct_result["success"], f"Correct path failed: {correct_result['error']}"
 
         # Test old/incorrect path (should fail)
-        incorrect_result = validator.validate_import(
-            "framework.knowledge.utils.timeout_utils"
-        )
+        incorrect_result = validator.validate_import("framework.knowledge.utils.timeout_utils")
         assert not incorrect_result["success"], "Old path should fail but didn't"
         assert (
-            "ModuleNotFoundError" in incorrect_result["error_type"]
-            or "ImportError" in incorrect_result["error_type"]
+            "ModuleNotFoundError" in incorrect_result["error_type"] or "ImportError" in incorrect_result["error_type"]
         )
 
     def test_retrieval_tool_imports_without_errors(self):
@@ -160,9 +153,7 @@ class TestImportValidation:
 
         except Exception as e:
             # If there's an error, it should NOT be an import error
-            assert "ModuleNotFoundError" not in str(
-                e
-            ), f"Import error during execution: {e}"
+            assert "ModuleNotFoundError" not in str(e), f"Import error during execution: {e}"
             assert "ImportError" not in str(e), f"Import error during execution: {e}"
 
             # Log other errors but don't fail the test - we just care about import errors
@@ -184,9 +175,7 @@ class TestImportValidation:
         assert hasattr(timeout_config, "get_timeout")
 
         # Test getting a timeout value
-        search_timeout = timeout_config.get_timeout(
-            TimeoutCategory.SEARCH, "test_operation"
-        )
+        search_timeout = timeout_config.get_timeout(TimeoutCategory.SEARCH, "test_operation")
         assert isinstance(search_timeout, (int, float))
         assert search_timeout > 0
 

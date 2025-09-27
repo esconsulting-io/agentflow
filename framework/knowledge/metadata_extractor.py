@@ -143,9 +143,7 @@ class MetadataExtractor:
             # Extract file-type specific metadata
             file_ext = Path(file_path).suffix.lower()
             if file_ext in self.extraction_methods:
-                enhanced_metadata = await self.extraction_methods[file_ext](
-                    file_path, content
-                )
+                enhanced_metadata = await self.extraction_methods[file_ext](file_path, content)
                 metadata = self._merge_metadata(metadata, enhanced_metadata)
 
             # Extract content-based metadata if requested
@@ -155,9 +153,7 @@ class MetadataExtractor:
 
             # Extract structural metadata if requested
             if MetadataType.STRUCTURAL in extraction_types:
-                structural_metadata = self._extract_structural_metadata(
-                    content, file_ext
-                )
+                structural_metadata = self._extract_structural_metadata(content, file_ext)
                 metadata = self._merge_metadata(metadata, structural_metadata)
 
             # Optional: LLM-driven semantic enrichment (summary, topics)
@@ -186,11 +182,7 @@ class MetadataExtractor:
                         stream=False,
                     )
 
-                    if (
-                        completion
-                        and hasattr(completion, "choices")
-                        and completion.choices
-                    ):
+                    if completion and hasattr(completion, "choices") and completion.choices:
                         output = completion.choices[0].message.content or ""
                         # Simple parsing: assume first paragraph summary, topics after 'Topics:' or comma list
                         lines = [l.strip() for l in output.split("\n") if l.strip()]
@@ -206,17 +198,13 @@ class MetadataExtractor:
                             lowered = line.lower()
                             if lowered.startswith("topics:"):
                                 topic_str = line.split(":", 1)[1]
-                                topics_list = [
-                                    t.strip() for t in topic_str.split(",") if t.strip()
-                                ]
+                                topics_list = [t.strip() for t in topic_str.split(",") if t.strip()]
                                 break
                         if not topics_list:
                             # Fallback: last line as comma list if it has many commas
                             last = lines[-1] if lines else ""
                             if last.count(",") >= 2:
-                                topics_list = [
-                                    t.strip() for t in last.split(",") if t.strip()
-                                ]
+                                topics_list = [t.strip() for t in last.split(",") if t.strip()]
 
                         # Store back into metadata object
                         if summary_text:
@@ -224,9 +212,7 @@ class MetadataExtractor:
                         if topics_list:
                             metadata.keywords = topics_list
                 except Exception as e:
-                    logger.warning(
-                        f"LLM metadata enrichment failed for {file_path}: {e}"
-                    )
+                    logger.warning(f"LLM metadata enrichment failed for {file_path}: {e}")
 
             logger.info(f"Successfully extracted metadata for {file_path}")
             return metadata
@@ -292,9 +278,7 @@ class MetadataExtractor:
             "readability_score": self._calculate_readability(content),
         }
 
-    def _extract_structural_metadata(
-        self, content: str, file_ext: str
-    ) -> dict[str, Any]:
+    def _extract_structural_metadata(self, content: str, file_ext: str) -> dict[str, Any]:
         """Extract structural metadata based on document type."""
         if file_ext == ".md":
             return self._extract_markdown_structure(content)
@@ -321,11 +305,7 @@ class MetadataExtractor:
                     sections.append(
                         {
                             "title": current_section,
-                            "level": (
-                                len(current_section.split("#")[1])
-                                if "#" in current_section
-                                else 1
-                            ),
+                            "level": (len(current_section.split("#")[1]) if "#" in current_section else 1),
                             "content": "\n".join(section_content).strip(),
                             "word_count": len(" ".join(section_content).split()),
                         }
@@ -364,9 +344,7 @@ class MetadataExtractor:
             import re
 
             # Extract title
-            title_match = re.search(
-                r"<title[^>]*>([^<]+)</title>", content, re.IGNORECASE
-            )
+            title_match = re.search(r"<title[^>]*>([^<]+)</title>", content, re.IGNORECASE)
             title = title_match.group(1).strip() if title_match else None
 
             # Extract headers (h1-h6)
@@ -442,18 +420,12 @@ class MetadataExtractor:
             avg_chars_per_word = sum(len(word) for word in words) / len(words)
 
             # Simple readability approximation
-            score = (
-                206.835
-                - (1.015 * avg_words_per_sentence)
-                - (84.6 * avg_chars_per_word / avg_words_per_sentence)
-            )
+            score = 206.835 - (1.015 * avg_words_per_sentence) - (84.6 * avg_chars_per_word / avg_words_per_sentence)
             return max(0.0, min(100.0, score))
         except:
             return 0.0
 
-    async def _extract_pdf_metadata(
-        self, file_path: str, content: str
-    ) -> dict[str, Any]:
+    async def _extract_pdf_metadata(self, file_path: str, content: str) -> dict[str, Any]:
         """Extract PDF-specific metadata."""
         try:
             import fitz  # PyMuPDF
@@ -466,11 +438,7 @@ class MetadataExtractor:
                 "title": metadata.get("title"),
                 "author": metadata.get("author"),
                 "subject": metadata.get("subject"),
-                "keywords": (
-                    metadata.get("keywords", "").split(",")
-                    if metadata.get("keywords")
-                    else []
-                ),
+                "keywords": (metadata.get("keywords", "").split(",") if metadata.get("keywords") else []),
                 "extraction_method": "pymupdf",
             }
 
@@ -480,9 +448,7 @@ class MetadataExtractor:
             logger.warning(f"Failed to extract PDF metadata: {e}")
             return {"extraction_method": "fallback"}
 
-    async def _extract_docx_metadata(
-        self, file_path: str, content: str
-    ) -> dict[str, Any]:
+    async def _extract_docx_metadata(self, file_path: str, content: str) -> dict[str, Any]:
         """Extract DOCX-specific metadata."""
         try:
             import docx
@@ -517,9 +483,7 @@ class MetadataExtractor:
             logger.warning(f"Failed to extract DOCX metadata: {e}")
             return {"extraction_method": "fallback"}
 
-    async def _extract_markdown_metadata(
-        self, file_path: str, content: str
-    ) -> dict[str, Any]:
+    async def _extract_markdown_metadata(self, file_path: str, content: str) -> dict[str, Any]:
         """Extract Markdown-specific metadata."""
         # Extract YAML frontmatter if present
         frontmatter = {}
@@ -538,9 +502,7 @@ class MetadataExtractor:
 
         return {**frontmatter, **structure, "extraction_method": "markdown_parser"}
 
-    async def _extract_html_metadata(
-        self, file_path: str, content: str
-    ) -> dict[str, Any]:
+    async def _extract_html_metadata(self, file_path: str, content: str) -> dict[str, Any]:
         """Extract HTML-specific metadata."""
         structure = self._extract_html_structure(content)
 
@@ -550,9 +512,7 @@ class MetadataExtractor:
             import re
 
             # Extract meta tags
-            meta_pattern = (
-                r'<meta[^>]+name=["\']([^"\']+)["\'][^>]+content=["\']([^"\']*)["\']'
-            )
+            meta_pattern = r'<meta[^>]+name=["\']([^"\']+)["\'][^>]+content=["\']([^"\']*)["\']'
             for match in re.finditer(meta_pattern, content, re.IGNORECASE):
                 name = match.group(1).lower()
                 content_val = match.group(2)
@@ -563,18 +523,14 @@ class MetadataExtractor:
 
         return {**structure, **meta_data, "extraction_method": "html_parser"}
 
-    async def _extract_text_metadata(
-        self, file_path: str, content: str
-    ) -> dict[str, Any]:
+    async def _extract_text_metadata(self, file_path: str, content: str) -> dict[str, Any]:
         """Extract plain text metadata."""
         return {
             **self._extract_generic_structure(content),
             "extraction_method": "text_parser",
         }
 
-    async def _extract_json_metadata(
-        self, file_path: str, content: str
-    ) -> dict[str, Any]:
+    async def _extract_json_metadata(self, file_path: str, content: str) -> dict[str, Any]:
         """Extract JSON-specific metadata."""
         try:
             import json
@@ -595,9 +551,7 @@ class MetadataExtractor:
                         "type": "array",
                         "length": len(obj),
                         "depth": depth,
-                        "sample_types": list(
-                            set(type(item).__name__ for item in obj[:5])
-                        ),
+                        "sample_types": list(set(type(item).__name__ for item in obj[:5])),
                     }
                 else:
                     return {"type": type(obj).__name__, "depth": depth}
@@ -612,9 +566,7 @@ class MetadataExtractor:
             logger.warning(f"Failed to parse JSON metadata: {e}")
             return {"extraction_method": "fallback"}
 
-    def _merge_metadata(
-        self, base: DocumentMetadata, additional: dict[str, Any]
-    ) -> DocumentMetadata:
+    def _merge_metadata(self, base: DocumentMetadata, additional: dict[str, Any]) -> DocumentMetadata:
         """Merge additional metadata into base metadata."""
         for key, value in additional.items():
             if hasattr(base, key) and value is not None:

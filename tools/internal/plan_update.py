@@ -97,9 +97,7 @@ async def update_plan(
 
         elif operation == PlanOperation.UPDATE_STEP.value:
             if not step_id or not step_content:
-                yield {
-                    "error": "step_id and step_content are required for update_step operation"
-                }
+                yield {"error": "step_id and step_content are required for update_step operation"}
                 return
 
             # Find and update the step

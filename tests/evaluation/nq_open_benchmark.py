@@ -132,9 +132,7 @@ class NQOpenBenchmarkRunner:
                             processed_count += 1
                             current = processed_count
                         try:
-                            await self._progress_callback(
-                                current, len(self.questions_df)
-                            )
+                            await self._progress_callback(current, len(self.questions_df))
                         except Exception:
                             pass
 
@@ -173,9 +171,7 @@ class NQOpenBenchmarkRunner:
             else:
                 valid_results.append(result)
 
-        logger.info(
-            f"Completed NQ-Open evaluation: {len(valid_results)} total, {failed_count} failed"
-        )
+        logger.info(f"Completed NQ-Open evaluation: {len(valid_results)} total, {failed_count} failed")
 
         evaluation_config = {
             "dataset_file": str(self.dataset_file),
@@ -186,9 +182,7 @@ class NQOpenBenchmarkRunner:
             "evaluation_time": start_time.isoformat(),
         }
 
-        benchmark_results = self.evaluator.aggregate_results(
-            valid_results, evaluation_config
-        )
+        benchmark_results = self.evaluator.aggregate_results(valid_results, evaluation_config)
 
         if save_results:
             await self.save_results(benchmark_results, Path(results_dir))
@@ -234,9 +228,6 @@ class NQOpenBenchmarkRunner:
             except (TypeError, ValueError):
                 return str(obj)
 
-        detailed_data = [
-            make_json_serializable(asdict(result))
-            for result in results.individual_results
-        ]
+        detailed_data = [make_json_serializable(asdict(result)) for result in results.individual_results]
         with open(detailed_file, "w") as f:
             json.dump(detailed_data, f, indent=2)

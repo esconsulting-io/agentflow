@@ -82,19 +82,13 @@ def _get_saved_config(config_key: str, agent_name: str) -> PromptConfigurationRe
     )
 
 
-def _save_config(
-    config_key: str, agent_name: str, request: PromptConfigurationRequest
-) -> PromptConfigurationResponse:
+def _save_config(config_key: str, agent_name: str, request: PromptConfigurationRequest) -> PromptConfigurationResponse:
     """Save configuration and return response."""
     # Validate first
-    validation = validate_prompt_configuration(
-        agent_name, {"selected_blocks": request.selected_blocks}
-    )
+    validation = validate_prompt_configuration(agent_name, {"selected_blocks": request.selected_blocks})
 
     if not validation["valid"]:
-        raise HTTPException(
-            status_code=400, detail=f"Invalid configuration: {validation['errors']}"
-        )
+        raise HTTPException(status_code=400, detail=f"Invalid configuration: {validation['errors']}")
 
     # Save configuration
     timestamp = datetime.utcnow().isoformat()
@@ -174,9 +168,7 @@ async def save_prompt_configuration(agent_id: str, request: PromptConfigurationR
 
 
 @router.put("/{agent_id}/prompts/config", response_model=PromptConfigurationResponse)
-async def update_prompt_configuration(
-    agent_id: str, request: PromptConfigurationRequest
-):
+async def update_prompt_configuration(agent_id: str, request: PromptConfigurationRequest):
     """Update prompt configuration for an agent."""
     return await save_prompt_configuration(agent_id, request)
 
@@ -214,9 +206,7 @@ async def get_prompt_preview(agent_id: str, request: PromptConfigurationRequest)
         )
     except HTTPException as e:
         if e.status_code == 404:
-            logger.error(
-                f"Agent {agent_id} not found - this may be due to server restart with stale frontend IDs"
-            )
+            logger.error(f"Agent {agent_id} not found - this may be due to server restart with stale frontend IDs")
             raise HTTPException(
                 status_code=404,
                 detail=f"Agent '{agent_id}' not found. This may be due to a server restart. Please refresh the page to get updated agent information.",
@@ -228,9 +218,7 @@ async def get_prompt_preview(agent_id: str, request: PromptConfigurationRequest)
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post(
-    "/{agent_id}/prompts/full-preview", response_model=SystemPromptPreviewResponse
-)
+@router.post("/{agent_id}/prompts/full-preview", response_model=SystemPromptPreviewResponse)
 async def preview_system_prompt(
     request: SystemPromptPreviewRequest,
     agent_id: str = Path(..., description="The agent ID"),
@@ -261,15 +249,11 @@ async def preview_system_prompt(
                     file_contents.append(file_content)
 
             if file_contents:
-                enhanced_content = create_vision_message(
-                    request.message, file_contents, False, "auto"
-                )
+                enhanced_content = create_vision_message(request.message, file_contents, False, "auto")
                 if isinstance(enhanced_content, str):
                     enhanced_message = enhanced_content
                 else:
-                    enhanced_message = extract_text_parts_from_vision_content(
-                        enhanced_content
-                    )
+                    enhanced_message = extract_text_parts_from_vision_content(enhanced_content)
 
         # 2. Handle knowledge base search
         kb_results = None
@@ -362,9 +346,7 @@ async def preview_system_prompt(
 
         estimated_tokens = default_token_counter.count_tokens(final_prompt)
 
-        return SystemPromptPreviewResponse(
-            system_prompt=final_prompt, tokens_estimated=estimated_tokens
-        )
+        return SystemPromptPreviewResponse(system_prompt=final_prompt, tokens_estimated=estimated_tokens)
 
     except HTTPException:
         raise
@@ -378,9 +360,7 @@ async def validate_prompt_config(agent_id: str, request: PromptConfigurationRequ
     """Validate prompt configuration."""
     try:
         agent = get_agent_by_id(agent_id)
-        return validate_prompt_configuration(
-            agent.name, {"selected_blocks": request.selected_blocks}
-        )
+        return validate_prompt_configuration(agent.name, {"selected_blocks": request.selected_blocks})
     except Exception as e:
         logger.error(f"Error validating prompt configuration for agent {agent_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -401,9 +381,7 @@ async def get_prompt_block_details(agent_id: str, block_id: str):
 
 
 @router.post("/{agent_id}/prompts/analyze")
-async def analyze_prompt_configuration(
-    agent_id: str, request: PromptConfigurationRequest
-):
+async def analyze_prompt_configuration(agent_id: str, request: PromptConfigurationRequest):
     """Analyze a prompt configuration to determine dynamic vs static content."""
     try:
         agent = get_agent_by_id(agent_id)
@@ -470,17 +448,12 @@ async def analyze_prompt_configuration(
                         "type": "dynamic",
                         "generator": builder.blocks[block_id].generator,
                         "reason": (
-                            "Has generator function"
-                            if builder.blocks[block_id].generator
-                            else "Marked as dynamic"
+                            "Has generator function" if builder.blocks[block_id].generator else "Marked as dynamic"
                         ),
                     }
                     for block_id in request.selected_blocks
                     if block_id in builder.blocks
-                    and (
-                        builder.blocks[block_id].block_type.value == "dynamic"
-                        or builder.blocks[block_id].generator
-                    )
+                    and (builder.blocks[block_id].block_type.value == "dynamic" or builder.blocks[block_id].generator)
                 ],
                 "built_in_dynamic": [],
             },
@@ -513,9 +486,7 @@ async def get_subagent_prompt_blocks(agent_id: str, subagent_id: str):
         agent = get_agent_by_id(agent_id)
         sub_agent = agent.get_sub_agent_by_identifier(subagent_id)
         if not sub_agent:
-            raise HTTPException(
-                status_code=404, detail=f"Sub-agent '{subagent_id}' not found"
-            )
+            raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
 
         blocks_metadata = list_prompt_blocks(sub_agent.name)
         blocks_dict = [block.dict() for block in blocks_metadata]
@@ -535,17 +506,13 @@ async def get_subagent_prompt_blocks(agent_id: str, subagent_id: str):
 
 
 @router.get("/{agent_id}/subagents/{subagent_id}/prompts/blocks/{block_id}")
-async def get_subagent_prompt_block_details(
-    agent_id: str, subagent_id: str, block_id: str
-):
+async def get_subagent_prompt_block_details(agent_id: str, subagent_id: str, block_id: str):
     """Get detailed information about a specific prompt block for a sub-agent."""
     try:
         agent = get_agent_by_id(agent_id)
         sub_agent = agent.get_sub_agent_by_identifier(subagent_id)
         if not sub_agent:
-            raise HTTPException(
-                status_code=404, detail=f"Sub-agent '{subagent_id}' not found"
-            )
+            raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
 
         details = get_block_details(block_id, sub_agent.name)
         if not details:
@@ -557,9 +524,7 @@ async def get_subagent_prompt_block_details(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(
-            f"Error getting block details for sub-agent {subagent_id}, block {block_id}: {e}"
-        )
+        logger.error(f"Error getting block details for sub-agent {subagent_id}, block {block_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 
@@ -573,16 +538,12 @@ async def get_subagent_prompt_configuration(agent_id: str, subagent_id: str):
         agent = get_agent_by_id(agent_id)
         sub_agent = agent.get_sub_agent_by_identifier(subagent_id)
         if not sub_agent:
-            raise HTTPException(
-                status_code=404, detail=f"Sub-agent '{subagent_id}' not found"
-            )
+            raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
 
         config_key = f"{agent_id}:{subagent_id}"
         return _get_saved_config(config_key, sub_agent.name)
     except Exception as e:
-        logger.error(
-            f"Error getting prompt configuration for sub-agent {subagent_id}: {e}"
-        )
+        logger.error(f"Error getting prompt configuration for sub-agent {subagent_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 
@@ -590,24 +551,18 @@ async def get_subagent_prompt_configuration(agent_id: str, subagent_id: str):
     "/{agent_id}/subagents/{subagent_id}/prompts/config",
     response_model=PromptConfigurationResponse,
 )
-async def save_subagent_prompt_configuration(
-    agent_id: str, subagent_id: str, request: PromptConfigurationRequest
-):
+async def save_subagent_prompt_configuration(agent_id: str, subagent_id: str, request: PromptConfigurationRequest):
     """Save prompt configuration for a sub-agent."""
     try:
         agent = get_agent_by_id(agent_id)
         sub_agent = agent.get_sub_agent_by_identifier(subagent_id)
         if not sub_agent:
-            raise HTTPException(
-                status_code=404, detail=f"Sub-agent '{subagent_id}' not found"
-            )
+            raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
 
         config_key = f"{agent_id}:{subagent_id}"
         return _save_config(config_key, sub_agent.name, request)
     except Exception as e:
-        logger.error(
-            f"Error saving prompt configuration for sub-agent {subagent_id}: {e}"
-        )
+        logger.error(f"Error saving prompt configuration for sub-agent {subagent_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 
@@ -615,9 +570,7 @@ async def save_subagent_prompt_configuration(
     "/{agent_id}/subagents/{subagent_id}/prompts/config",
     response_model=PromptConfigurationResponse,
 )
-async def update_subagent_prompt_configuration(
-    agent_id: str, subagent_id: str, request: PromptConfigurationRequest
-):
+async def update_subagent_prompt_configuration(agent_id: str, subagent_id: str, request: PromptConfigurationRequest):
     """Update prompt configuration for a sub-agent."""
     return await save_subagent_prompt_configuration(agent_id, subagent_id, request)
 
@@ -632,33 +585,25 @@ async def reset_subagent_prompt_configuration(agent_id: str, subagent_id: str):
         agent = get_agent_by_id(agent_id)
         sub_agent = agent.get_sub_agent_by_identifier(subagent_id)
         if not sub_agent:
-            raise HTTPException(
-                status_code=404, detail=f"Sub-agent '{subagent_id}' not found"
-            )
+            raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
 
         config_key = f"{agent_id}:{subagent_id}"
         if config_key in _saved_configurations:
             del _saved_configurations[config_key]
         return _get_saved_config(config_key, sub_agent.name)  # Returns defaults
     except Exception as e:
-        logger.error(
-            f"Error resetting prompt configuration for sub-agent {subagent_id}: {e}"
-        )
+        logger.error(f"Error resetting prompt configuration for sub-agent {subagent_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 
 @router.post("/{agent_id}/subagents/{subagent_id}/prompts/preview")
-async def get_subagent_prompt_preview(
-    agent_id: str, subagent_id: str, request: PromptConfigurationRequest
-):
+async def get_subagent_prompt_preview(agent_id: str, subagent_id: str, request: PromptConfigurationRequest):
     """Generate prompt preview for a sub-agent."""
     try:
         agent = get_agent_by_id(agent_id)
         sub_agent = agent.get_sub_agent_by_identifier(subagent_id)
         if not sub_agent:
-            raise HTTPException(
-                status_code=404, detail=f"Sub-agent '{subagent_id}' not found"
-            )
+            raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
 
         return build_prompt_preview(
             agent_name=sub_agent.name,
@@ -683,7 +628,5 @@ async def get_subagent_prompt_preview(
         else:
             raise e
     except Exception as e:
-        logger.error(
-            f"Error generating prompt preview for sub-agent {subagent_id}: {e}"
-        )
+        logger.error(f"Error generating prompt preview for sub-agent {subagent_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e))

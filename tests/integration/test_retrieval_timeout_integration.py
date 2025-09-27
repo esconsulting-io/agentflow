@@ -34,9 +34,7 @@ class TestRetrievalTimeoutIntegration:
         assert hasattr(timeout_manager.config, "get_timeout")
 
         # Test that we can get timeout values for retrieval operations
-        search_timeout = timeout_manager.config.get_timeout(
-            TimeoutCategory.SEARCH, "retrieval_tool_search"
-        )
+        search_timeout = timeout_manager.config.get_timeout(TimeoutCategory.SEARCH, "retrieval_tool_search")
         assert isinstance(search_timeout, (int, float))
         assert search_timeout > 0
 
@@ -49,9 +47,7 @@ class TestRetrievalTimeoutIntegration:
         # Mock a scenario where search times out
         with (
             patch("framework.knowledge.knowledge_base.KnowledgeBase.list") as mock_list,
-            patch(
-                "framework.knowledge.internals.timeout_utils.timeout_manager.execute_with_timeout"
-            ) as mock_execute,
+            patch("framework.knowledge.internals.timeout_utils.timeout_manager.execute_with_timeout") as mock_execute,
         ):
             # Setup mock KBs
             mock_kb = MagicMock()
@@ -64,9 +60,7 @@ class TestRetrievalTimeoutIntegration:
 
             # Call retrieval - should handle timeout gracefully
             results = []
-            async for result in retrieval(
-                query="test query that times out", top_k=5, search_type="hybrid"
-            ):
+            async for result in retrieval(query="test query that times out", top_k=5, search_type="hybrid"):
                 results.append(result)
 
             # Should get exactly one result (error result)
@@ -102,9 +96,7 @@ class TestRetrievalTimeoutIntegration:
 
             # Call retrieval
             results = []
-            async for result in retrieval(
-                query="test query", top_k=1, search_type="hybrid"
-            ):
+            async for result in retrieval(query="test query", top_k=1, search_type="hybrid"):
                 results.append(result)
 
             # Verify we got a result (even if error)
@@ -130,9 +122,7 @@ class TestRetrievalTimeoutIntegration:
         # Mock successful search operation
         with (
             patch("framework.knowledge.knowledge_base.KnowledgeBase.list") as mock_list,
-            patch(
-                "framework.knowledge.internals.timeout_utils.timeout_manager.execute_with_timeout"
-            ) as mock_execute,
+            patch("framework.knowledge.internals.timeout_utils.timeout_manager.execute_with_timeout") as mock_execute,
         ):
             # Setup mock KB
             mock_kb = MagicMock()
@@ -151,17 +141,13 @@ class TestRetrievalTimeoutIntegration:
                     "processing_time_ms": 100.0,
                     "knowledge_bases_searched": ["test_kb"],
                     "errors": [],
-                    "kb_timings": [
-                        {"kb_name": "test_kb", "duration_ms": 50.0, "result_count": 0}
-                    ],
+                    "kb_timings": [{"kb_name": "test_kb", "duration_ms": 50.0, "result_count": 0}],
                 },
             }
 
             # Call retrieval
             results = []
-            async for result in retrieval(
-                query="test query", top_k=5, search_type="hybrid"
-            ):
+            async for result in retrieval(query="test query", top_k=5, search_type="hybrid"):
                 results.append(result)
 
             # Verify successful operation
@@ -206,9 +192,7 @@ class TestRetrievalTimeoutIntegration:
         from tools.internal.retrieval import retrieval
 
         # Mock scenario with multiple KBs where some timeout
-        with patch(
-            "framework.knowledge.knowledge_base.KnowledgeBase.list"
-        ) as mock_list:
+        with patch("framework.knowledge.knowledge_base.KnowledgeBase.list") as mock_list:
             # Create mock KBs
             kb1 = MagicMock()
             kb1.id = "kb1"
@@ -218,17 +202,13 @@ class TestRetrievalTimeoutIntegration:
             kb2 = MagicMock()
             kb2.id = "kb2"
             kb2.name = "KB 2"
-            kb2.search = AsyncMock(
-                side_effect=asyncio.TimeoutError("Timeout")
-            )  # Timeout
+            kb2.search = AsyncMock(side_effect=asyncio.TimeoutError("Timeout"))  # Timeout
 
             mock_list.return_value = [kb1, kb2]
 
             # Call retrieval
             results = []
-            async for result in retrieval(
-                query="test query", top_k=5, search_type="hybrid"
-            ):
+            async for result in retrieval(query="test query", top_k=5, search_type="hybrid"):
                 results.append(result)
 
             # Should get one result
@@ -243,9 +223,7 @@ class TestRetrievalTimeoutIntegration:
             errors = metadata["errors"]
 
             # Should have at least one error for the timeout
-            timeout_errors = [
-                e for e in errors if "timeout" in e.get("error", "").lower()
-            ]
+            timeout_errors = [e for e in errors if "timeout" in e.get("error", "").lower()]
             assert len(timeout_errors) > 0
 
             print("✅ KB-level timeout handling verified")

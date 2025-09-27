@@ -135,9 +135,7 @@ class RetryManager:
 
             # Set up exception types to retry on
             if retry_on_exceptions:
-                retry_config["retry"] = retry_if_exception_type(
-                    tuple(retry_on_exceptions)
-                )
+                retry_config["retry"] = retry_if_exception_type(tuple(retry_on_exceptions))
             else:
                 # Default transient errors
                 default_retry_exceptions = (
@@ -149,9 +147,7 @@ class RetryManager:
                     asyncio.TimeoutError,
                     IOError,
                 )
-                retry_config["retry"] = retry_if_exception_type(
-                    default_retry_exceptions
-                )
+                retry_config["retry"] = retry_if_exception_type(default_retry_exceptions)
                 retry_config["retry_on_exceptions"] = default_retry_exceptions
 
             # Create tenacity decorator
@@ -318,9 +314,7 @@ def retry(
                 }
 
                 # Filter out None values
-                active_retry_params = {
-                    k: v for k, v in retry_params.items() if v is not None
-                }
+                active_retry_params = {k: v for k, v in retry_params.items() if v is not None}
 
                 # Configure retry using RetryManager
                 retry_config = RetryManager.configure_retry(**active_retry_params)

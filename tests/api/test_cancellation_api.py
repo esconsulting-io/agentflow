@@ -169,9 +169,7 @@ class CancellationAPITests:
     """Comprehensive test suite for cancellation functionality."""
 
     def __init__(self):
-        self.client = APITestClient(
-            TEST_CONFIG["base_url"], TEST_CONFIG["request_timeout"]
-        )
+        self.client = APITestClient(TEST_CONFIG["base_url"], TEST_CONFIG["request_timeout"])
         self.passed_tests = 0
         self.failed_tests = 0
         self.total_response_time = 0
@@ -197,9 +195,7 @@ class CancellationAPITests:
 
         if not result.success:
             print("❌ Server is not running or not accessible!")
-            print(
-                "   Please start the server with: python3 -m uvicorn main:app --host 0.0.0.0 --port 8000 --reload"
-            )
+            print("   Please start the server with: python3 -m uvicorn main:app --host 0.0.0.0 --port 8000 --reload")
             assert False  # Test failed
         assert True  # Test passed
 
@@ -234,9 +230,7 @@ class CancellationAPITests:
         if result.success:
             print("❌ Expected failure for non-existent call")
             assert False  # Test failed
-        if (
-            result.status_code != 500
-        ):  # Error is wrapped in 500 due to exception handling
+        if result.status_code != 500:  # Error is wrapped in 500 due to exception handling
             print(f"❌ Expected status code 500, got {result.status_code}")
             assert False  # Test failed
         print_test("Cancel all calls - empty state")
@@ -303,9 +297,7 @@ class CancellationAPITests:
                 # Process streaming response slowly to ensure it stays active
                 for chunk in response.iter_lines():
                     if chunk:
-                        time.sleep(
-                            0.2
-                        )  # Slow down processing to keep task active longer
+                        time.sleep(0.2)  # Slow down processing to keep task active longer
 
             except Exception as e:
                 print(f"Background agent task completed/cancelled: {e}")
@@ -343,9 +335,7 @@ class CancellationAPITests:
             async def _do(self, input, context):
                 # Simulate a long-running operation with many events
                 for i in range(20):  # More events to ensure we can catch it
-                    yield Event.delta(
-                        call_id=context.call_id, content=f"Processing step {i}..."
-                    )
+                    yield Event.delta(call_id=context.call_id, content=f"Processing step {i}...")
                     await asyncio.sleep(0.2)  # Simulate work
 
         async def test_cancellation_flow():
@@ -393,11 +383,7 @@ class CancellationAPITests:
                 print(f"   Task completed with {len(events)} events")
 
                 # Check if we got the cancellation error event
-                error_events = [
-                    e
-                    for e in events
-                    if hasattr(e, "type") and e.type == EventType.ERROR
-                ]
+                error_events = [e for e in events if hasattr(e, "type") and e.type == EventType.ERROR]
                 cancellation_events = [
                     e
                     for e in error_events
@@ -407,14 +393,10 @@ class CancellationAPITests:
                 ]
 
                 if len(cancellation_events) > 0:
-                    print(
-                        f"   ✅ Found cancellation event: {cancellation_events[0].content}"
-                    )
+                    print(f"   ✅ Found cancellation event: {cancellation_events[0].content}")
                     assert True  # Test passed
                 else:
-                    print(
-                        f"   ❌ No cancellation event found. Error events: {len(error_events)}"
-                    )
+                    print(f"   ❌ No cancellation event found. Error events: {len(error_events)}")
                     assert False  # Test failed
             except asyncio.TimeoutError:
                 print("   ❌ Task did not complete in time")
@@ -459,9 +441,7 @@ class CancellationAPITests:
         print_test("Starting multiple agent tasks")
         threads = []
         for i in range(2):
-            thread = self.start_long_running_agent_task(
-                f"Task {i+1}: Count to 100 slowly"
-            )
+            thread = self.start_long_running_agent_task(f"Task {i+1}: Count to 100 slowly")
             threads.append(thread)
             time.sleep(0.5)  # Stagger starts
 
@@ -605,17 +585,13 @@ class CancellationAPITests:
         print(f"   Total Categories: {total_categories}")
         print(f"   Successful Categories: {successful_categories}")
         print(f"   Failed Categories: {total_categories - successful_categories}")
-        print(
-            f"   Category Success Rate: {(successful_categories/total_categories)*100:.1f}%"
-        )
+        print(f"   Category Success Rate: {(successful_categories/total_categories)*100:.1f}%")
         print()
         print("📈 Request Statistics:")
         print(f"   Total Requests: {self.passed_tests + self.failed_tests}")
         print(f"   Successful Requests: {self.passed_tests}")
         print(f"   Failed Requests: {self.failed_tests}")
-        print(
-            f"   Request Success Rate: {(self.passed_tests/(self.passed_tests + self.failed_tests))*100:.1f}%"
-        )
+        print(f"   Request Success Rate: {(self.passed_tests/(self.passed_tests + self.failed_tests))*100:.1f}%")
         print(f"   Average Response Time: {avg_response_time:.0f}ms")
         print()
         print(f"⏱️  Total Execution Time: {total_duration:.2f} seconds")
@@ -641,12 +617,8 @@ class CancellationAPITests:
         else:
             print("\n⚠️  Some cancellation test categories failed.")
             print(f"   {successful_categories}/{total_categories} categories passed.")
-            print(
-                f"   {self.passed_tests}/{self.passed_tests + self.failed_tests} total HTTP requests made."
-            )
-            print(
-                "   Please review the failed test categories above and address any issues."
-            )
+            print(f"   {self.passed_tests}/{self.passed_tests + self.failed_tests} total HTTP requests made.")
+            print("   Please review the failed test categories above and address any issues.")
 
         return overall_success
 

@@ -59,9 +59,7 @@ async def create_knowledge_base(
 ):
     try:
         if KnowledgeBase.get(name):
-            raise HTTPException(
-                status_code=400, detail=f"Knowledge base '{name}' already exists"
-            )
+            raise HTTPException(status_code=400, detail=f"Knowledge base '{name}' already exists")
 
         all_files: list[UploadFile] = []
         if files:
@@ -79,9 +77,7 @@ async def create_knowledge_base(
                         zip_bytes = await file_obj.read()
                         if not zip_bytes:
                             continue
-                        tmp_zip = await save_temp_file(
-                            zip_bytes, suffix=".zip", prefix=f"kb_{name}_"
-                        )
+                        tmp_zip = await save_temp_file(zip_bytes, suffix=".zip", prefix=f"kb_{name}_")
                         extract_dir = tempfile.mkdtemp(prefix=f"kb_{name}_")
                         try:
                             with zipfile.ZipFile(tmp_zip, "r") as zf:
@@ -95,13 +91,9 @@ async def create_knowledge_base(
                                     if ext not in SUPPORTED_FILE_TYPES:
                                         continue
                                     mime, _ = mimetypes.guess_type(full)
-                                    f = StarletteUploadFile(
-                                        filename=_Path(full).name, file=open(full, "rb")
-                                    )
+                                    f = StarletteUploadFile(filename=_Path(full).name, file=open(full, "rb"))
                                     try:
-                                        f.content_type = (
-                                            mime or "application/octet-stream"
-                                        )
+                                        f.content_type = mime or "application/octet-stream"
                                     except Exception:
                                         pass
                                     all_files.append(f)  # type: ignore
@@ -110,9 +102,7 @@ async def create_knowledge_base(
                     else:
                         all_files.append(file_obj)
                 except Exception as e:
-                    logger.warning(
-                        f"Error handling uploaded file '{getattr(file_obj, 'filename', 'unknown')}': {e}"
-                    )
+                    logger.warning(f"Error handling uploaded file '{getattr(file_obj, 'filename', 'unknown')}': {e}")
 
         if archive is not None or archive_bytes is not None:
             import os as _os
@@ -140,9 +130,7 @@ async def create_knowledge_base(
                         except Exception:
                             data_bytes = b""
             if data_bytes:
-                tmp_path = await save_temp_file(
-                    data_bytes, suffix=".zip", prefix=f"kb_{name}_"
-                )
+                tmp_path = await save_temp_file(data_bytes, suffix=".zip", prefix=f"kb_{name}_")
                 extract_dir = tempfile.mkdtemp(prefix=f"kb_{name}_")
                 try:
                     with zipfile.ZipFile(tmp_path, "r") as zf:
@@ -160,9 +148,7 @@ async def create_knowledge_base(
                             if ext not in SUPPORTED_FILE_TYPES:
                                 continue
                             mime, _ = mimetypes.guess_type(full)
-                            f = StarletteUploadFile(
-                                filename=_Path(full).name, file=open(full, "rb")
-                            )
+                            f = StarletteUploadFile(filename=_Path(full).name, file=open(full, "rb"))
                             try:
                                 f.content_type = mime or "application/octet-stream"
                             except Exception:
@@ -198,9 +184,7 @@ async def create_knowledge_base(
                     if not isinstance(exclude_list, list):
                         raise ValueError("exclude_patterns must be a JSON array")
                 except Exception as e:
-                    raise HTTPException(
-                        status_code=400, detail=f"Invalid exclude_patterns JSON: {e}"
-                    )
+                    raise HTTPException(status_code=400, detail=f"Invalid exclude_patterns JSON: {e}")
 
             include_list = None
             if include_patterns:
@@ -211,9 +195,7 @@ async def create_knowledge_base(
                     if not isinstance(include_list, list):
                         raise ValueError("include_patterns must be a JSON array")
                 except Exception as e:
-                    raise HTTPException(
-                        status_code=400, detail=f"Invalid include_patterns JSON: {e}"
-                    )
+                    raise HTTPException(status_code=400, detail=f"Invalid include_patterns JSON: {e}")
 
         elif all_files:
             # File upload mode
@@ -223,17 +205,13 @@ async def create_knowledge_base(
             source_type = source_type or determine_source_type(saved_files)
         else:
             if archive is not None:
-                raise HTTPException(
-                    status_code=400, detail="Invalid or empty archive provided"
-                )
+                raise HTTPException(status_code=400, detail="Invalid or empty archive provided")
             raise HTTPException(
                 status_code=400,
                 detail="No files provided. Upload files, provide an archive, or specify a website URL.",
             )
 
-        tags_list = (
-            [tag.strip() for tag in tags.split(",") if tag.strip()] if tags else []
-        )
+        tags_list = [tag.strip() for tag in tags.split(",") if tag.strip()] if tags else []
 
         # --- Adaptive defaults for chunking when client omitted explicit tuning ---
         try:
@@ -340,9 +318,7 @@ async def create_knowledge_base(
                         detail="default_field_alphas must be a JSON object mapping field -> number",
                     )
         except Exception as e:
-            raise HTTPException(
-                status_code=400, detail=f"Invalid metadata or fields JSON: {e}"
-            )
+            raise HTTPException(status_code=400, detail=f"Invalid metadata or fields JSON: {e}")
 
         # Strict type validation with clear messages
         if per_file_meta is not None:
@@ -354,9 +330,7 @@ async def create_knowledge_base(
                         detail=f"per_file_metadata['{k}'] must be an object of key/value pairs",
                     )
         if fields_list is not None:
-            if not isinstance(fields_list, list) or not all(
-                isinstance(x, (str,)) for x in fields_list
-            ):
+            if not isinstance(fields_list, list) or not all(isinstance(x, (str,)) for x in fields_list):
                 raise HTTPException(
                     status_code=400,
                     detail='multi_vector_fields must be a JSON array of strings (e.g., ["title","summary"])',
@@ -368,9 +342,7 @@ async def create_knowledge_base(
                 from framework.services import ServiceRegistry
 
                 llm_service = ServiceRegistry.get("llm_service", LLMService)
-                file_list_preview = "\n".join(
-                    [f"- {PathLib(p).name}" for p in saved_files[:20]]
-                )
+                file_list_preview = "\n".join([f"- {PathLib(p).name}" for p in saved_files[:20]])
                 prompt = (
                     "You are summarizing a knowledge base composed of uploaded documents.\n"
                     "Write a concise 2-4 sentence description suitable for end-users.\n"
@@ -411,8 +383,7 @@ async def create_knowledge_base(
             per_file_metadata=per_file_meta,
             enable_llm_enrichment=enable_llm_enrichment,
             enable_multi_vector=enable_multi_vector,
-            multi_vector_fields=fields_list
-            or ["title", "section_title", "summary", "description"],
+            multi_vector_fields=fields_list or ["title", "section_title", "summary", "description"],
             default_title_alpha=default_title_alpha,
             default_field_alphas=default_field_alphas_map or {},
             enable_reranking=enable_reranking,
@@ -463,16 +434,12 @@ async def create_knowledge_base(
 
             save_kb_manifest_entry(name, manifest_data)
         except Exception as _persist_err:
-            logger.warning(
-                f"Failed to persist KB manifest for '{name}': {_persist_err}"
-            )
+            logger.warning(f"Failed to persist KB manifest for '{name}': {_persist_err}")
         if website_url:
             logger.info(f"Created knowledge base '{name}' from website: {website_url}")
             files_count = 0  # Will be determined during crawling
         else:
-            logger.info(
-                f"Created knowledge base '{name}' with {len(saved_files)} files"
-            )
+            logger.info(f"Created knowledge base '{name}' with {len(saved_files)} files")
             files_count = len(saved_files)
 
         return {
@@ -496,6 +463,4 @@ async def create_knowledge_base(
                 shutil.rmtree(dir, ignore_errors=True)
         except (OSError, PermissionError) as cleanup_error:
             logger.warning(f"Failed to cleanup directory {dir}: {cleanup_error}")
-        raise HTTPException(
-            status_code=500, detail=f"Error creating knowledge base: {str(e)}"
-        )
+        raise HTTPException(status_code=500, detail=f"Error creating knowledge base: {str(e)}")

@@ -35,9 +35,7 @@ async def planning(
     query: str,
     conversation_history: list[dict] | None = None,
     **kwargs,  # Framework-injected context
-) -> AsyncGenerator[
-    Any, None
-]:  # Keep Any since this streams strings and ends with PlanningResult
+) -> AsyncGenerator[Any, None]:  # Keep Any since this streams strings and ends with PlanningResult
     """
     Generate a structured plan for complex queries with detailed progress tracking.
 
@@ -80,9 +78,7 @@ async def planning(
     conversation_text = ""
     if conversation_history:
         normalized_history = convert_to_openai_messages(conversation_history)
-        conversation_text = format_conversation_history(
-            normalized_history[-5:]
-        )  # Last 5 messages
+        conversation_text = format_conversation_history(normalized_history[-5:])  # Last 5 messages
 
     # Prepare plan context for LLM (hidden from user but visible to LLM)
     plan_context = ""
@@ -90,9 +86,7 @@ async def planning(
     if conversation_id:
         # Find plans associated with this conversation
         active_plans = [
-            plan
-            for plan in _plan_store.values()
-            if plan.conversation_id == conversation_id and plan.status == "active"
+            plan for plan in _plan_store.values() if plan.conversation_id == conversation_id and plan.status == "active"
         ]
 
         if active_plans:
@@ -100,32 +94,22 @@ async def planning(
             for plan in active_plans:
                 plan_context += f"Plan UUID: {plan.uuid}\n"
                 plan_context += f"Original Query: {plan.original_query}\n"
-                completed_steps = sum(
-                    1 for step in plan.steps if step.status == StepStatus.COMPLETED
-                )
-                progress = (
-                    (completed_steps / len(plan.steps)) * 100.0 if plan.steps else 0.0
-                )
+                completed_steps = sum(1 for step in plan.steps if step.status == StepStatus.COMPLETED)
+                progress = (completed_steps / len(plan.steps)) * 100.0 if plan.steps else 0.0
                 plan_context += f"Progress: {progress:.1f}% complete\n"
                 plan_context += "Current Steps:\n"
                 for step in plan.steps:
                     status_icon = (
                         "✅"
                         if step.status.value == "completed"
-                        else "⏳"
-                        if step.status.value == "in_progress"
-                        else "⬜"
+                        else "⏳" if step.status.value == "in_progress" else "⬜"
                     )
                     plan_context += f"  {status_icon} {step.content}\n"
                 plan_context += "\n"
 
     # Get planning configuration
     planning_config = getattr(agent.config, "planning_config", None)
-    llm_config = (
-        planning_config.llm_config.copy()
-        if planning_config
-        else agent.llm_config.copy()
-    )
+    llm_config = planning_config.llm_config.copy() if planning_config else agent.llm_config.copy()
 
     # Apply LLM config override from tool context if provided
     llm_config_override = kwargs.get("_context", {}).get("llm_config_override")
@@ -147,7 +131,9 @@ async def planning(
 
     # Prepare LLM messages
     system_prompt = agent.system_prompt
-    planning_task_description = f"User Query to plan for:\n{query}\n\nConversation History:\n{conversation_text}{plan_context}"
+    planning_task_description = (
+        f"User Query to plan for:\n{query}\n\nConversation History:\n{conversation_text}{plan_context}"
+    )
     user_content = planning_task_description + "\n\n" + prompt_template
 
     messages = [
@@ -211,7 +197,7 @@ async def planning(
                         # Create simple PlanStep from step data
                         if isinstance(step_data, str):
                             step = PlanStep(
-                                id=str(i+1),  # Simple numeric IDs: "1", "2", etc.
+                                id=str(i + 1),  # Simple numeric IDs: "1", "2", etc.
                                 content=step_data,
                                 order=i,
                                 created_at=datetime.now(),
@@ -225,7 +211,7 @@ async def planning(
                                 else str(step_data)
                             )
                             step = PlanStep(
-                                id=str(i+1),  # Simple numeric IDs: "1", "2", etc.
+                                id=str(i + 1),  # Simple numeric IDs: "1", "2", etc.
                                 content=content,
                                 order=i,
                                 created_at=datetime.now(),

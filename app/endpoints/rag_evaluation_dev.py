@@ -222,26 +222,18 @@ async def _persist_evaluation_artifacts(
 
     try:
         with open(summary_path, "w", encoding="utf-8") as f:
-            json.dump(
-                summary_results, f, ensure_ascii=False, indent=2, default=_json_default
-            )
+            json.dump(summary_results, f, ensure_ascii=False, indent=2, default=_json_default)
         with open(detailed_path, "w", encoding="utf-8") as f:
             json.dump(detailed_results, f, ensure_ascii=False, default=_json_default)
         if manifest is not None:
             with open(manifest_path, "w", encoding="utf-8") as f:
-                json.dump(
-                    manifest, f, ensure_ascii=False, indent=2, default=_json_default
-                )
+                json.dump(manifest, f, ensure_ascii=False, indent=2, default=_json_default)
         if diagnostics is not None:
             with open(diagnostics_path, "w", encoding="utf-8") as f:
-                json.dump(
-                    diagnostics, f, ensure_ascii=False, indent=2, default=_json_default
-                )
+                json.dump(diagnostics, f, ensure_ascii=False, indent=2, default=_json_default)
         if questions is not None:
             with open(questions_path, "w", encoding="utf-8") as f:
-                json.dump(
-                    questions, f, ensure_ascii=False, indent=2, default=_json_default
-                )
+                json.dump(questions, f, ensure_ascii=False, indent=2, default=_json_default)
     except Exception as e:
         logger.warning(f"Failed to write local evaluation artifacts: {e}")
 
@@ -446,9 +438,7 @@ async def _sync_frames_corpus_to_s3(out_dir: Path) -> int:
         return 0
 
 
-async def _execute_evaluation_task(
-    evaluation_id: str, request: EvaluationRequest
-) -> None:
+async def _execute_evaluation_task(evaluation_id: str, request: EvaluationRequest) -> None:
     """Run evaluation and update active_evaluations with results."""
     try:
         # Mark as running immediately so clients don't sit in 'queued' during KB init
@@ -465,9 +455,7 @@ async def _execute_evaluation_task(
         # Attach a file handler to capture detailed logs per run
         _file_handler = logging.FileHandler(str(run_dir / "run.log"), encoding="utf-8")
         _file_handler.setLevel(logging.INFO)
-        _file_handler.setFormatter(
-            logging.Formatter("%(asctime)s %(levelname)s %(message)s")
-        )
+        _file_handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
         try:
             # Attach handler to both root and our module logger so entries are captured
             root_logger = logging.getLogger()
@@ -490,13 +478,9 @@ async def _execute_evaluation_task(
                 snap = {
                     "evaluation_id": evaluation_id,
                     "status": active_evaluations.get(evaluation_id, {}).get("status"),
-                    "progress": active_evaluations.get(evaluation_id, {}).get(
-                        "progress"
-                    ),
+                    "progress": active_evaluations.get(evaluation_id, {}).get("progress"),
                     "total": active_evaluations.get(evaluation_id, {}).get("total"),
-                    "last_update": active_evaluations.get(evaluation_id, {}).get(
-                        "last_update"
-                    ),
+                    "last_update": active_evaluations.get(evaluation_id, {}).get("last_update"),
                     "error": active_evaluations.get(evaluation_id, {}).get("error"),
                 }
                 with open(run_dir / "status.json", "w", encoding="utf-8") as sf:
@@ -515,9 +499,7 @@ async def _execute_evaluation_task(
         if kb is None:
             # Update status: preparing KB/corpus
             active_evaluations[evaluation_id]["phase"] = "prepare_corpus"
-            active_evaluations[evaluation_id][
-                "last_update"
-            ] = datetime.now().isoformat()
+            active_evaluations[evaluation_id]["last_update"] = datetime.now().isoformat()
             _write_status_snapshot()
             if selected_benchmark == "frames":
                 # Use a stable, deterministic list of all available articles (sorted)
@@ -549,11 +531,7 @@ async def _execute_evaluation_task(
                     # Optional processor controls
                     enable_query_processors=request.kb_config.enable_query_processors,
                     query_processor_config=(
-                        {
-                            "multi_query": {
-                                "enabled": bool(request.kb_config.multi_query_enabled)
-                            }
-                        }
+                        {"multi_query": {"enabled": bool(request.kb_config.multi_query_enabled)}}
                         if request.kb_config.enable_query_processors is not False
                         else {"multi_query": {"enabled": False}}
                     ),
@@ -572,16 +550,10 @@ async def _execute_evaluation_task(
                 except Exception:
                     pass
                 try:
-                    ensure_corpus_for_questions(
-                        ds, str(out_dir), max_questions=request.question_count
-                    )
+                    ensure_corpus_for_questions(ds, str(out_dir), max_questions=request.question_count)
                 except Exception:
                     pass
-                nq_files = (
-                    sorted([p for p in out_dir.glob("*.txt")])
-                    if out_dir.exists()
-                    else []
-                )
+                nq_files = sorted([p for p in out_dir.glob("*.txt")]) if out_dir.exists() else []
                 # Push any newly-downloaded/created files to S3 for reuse
                 try:
                     await _sync_nq_open_corpus_to_s3(out_dir)
@@ -594,8 +566,7 @@ async def _execute_evaluation_task(
                     vector_db_type="pgvector",
                     chunk_size=min(300, max(100, request.kb_config.chunk_size)),
                     chunk_overlap=request.kb_config.chunk_overlap,
-                    chunking_strategy=request.kb_config.chunking_strategy
-                    or "character",
+                    chunking_strategy=request.kb_config.chunking_strategy or "character",
                     enable_reranking=False,
                     enable_query_rewriting=False,
                     enable_contextual_retrieval=False,
@@ -604,11 +575,7 @@ async def _execute_evaluation_task(
                     # Optional processor controls
                     enable_query_processors=request.kb_config.enable_query_processors,
                     query_processor_config=(
-                        {
-                            "multi_query": {
-                                "enabled": bool(request.kb_config.multi_query_enabled)
-                            }
-                        }
+                        {"multi_query": {"enabled": bool(request.kb_config.multi_query_enabled)}}
                         if request.kb_config.enable_query_processors is not False
                         else {"multi_query": {"enabled": False}}
                     ),
@@ -617,9 +584,7 @@ async def _execute_evaluation_task(
             logger.info(f"Initializing KB (load or build if missing): {kb_key}")
             # Update phase
             active_evaluations[evaluation_id]["phase"] = "initializing_kb"
-            active_evaluations[evaluation_id][
-                "last_update"
-            ] = datetime.now().isoformat()
+            active_evaluations[evaluation_id]["last_update"] = datetime.now().isoformat()
             _write_status_snapshot()
             # Guard KB init with timeout to avoid indefinite hangs
             try:
@@ -627,17 +592,13 @@ async def _execute_evaluation_task(
             except asyncio.TimeoutError:
                 logger.error("KB initialize timed out after 300s")
                 active_evaluations[evaluation_id]["status"] = "failed"
-                active_evaluations[evaluation_id][
-                    "error"
-                ] = "KB initialize timed out after 300s"
+                active_evaluations[evaluation_id]["error"] = "KB initialize timed out after 300s"
                 _write_status_snapshot()
                 return
             # Warm-up readiness search to prime PG pool and BM25
             try:
                 active_evaluations[evaluation_id]["phase"] = "kb_warmup"
-                active_evaluations[evaluation_id][
-                    "last_update"
-                ] = datetime.now().isoformat()
+                active_evaluations[evaluation_id]["last_update"] = datetime.now().isoformat()
                 _write_status_snapshot()
                 await asyncio.wait_for(
                     kb.search(
@@ -657,9 +618,7 @@ async def _execute_evaluation_task(
                 from framework.knowledge.knowledge_base import KnowledgeBase as _KB
 
                 await _KB.register(kb, auto_initialize=False)
-                logger.info(
-                    f"Registered KB in global registry: {kb.name} (ID: {kb.id})"
-                )
+                logger.info(f"Registered KB in global registry: {kb.name} (ID: {kb.id})")
             except Exception as _reg_err:
                 logger.warning(f"Failed to register KB: {_reg_err}")
         else:
@@ -672,9 +631,7 @@ async def _execute_evaluation_task(
 
         # Use a working model instead of GPT-5 for now
         working_model = (
-            "openai/gpt-4o-mini"
-            if request.evaluation_model == "gpt-5"
-            else f"openai/{request.evaluation_model}"
+            "openai/gpt-4o-mini" if request.evaluation_model == "gpt-5" else f"openai/{request.evaluation_model}"
         )
         evaluator = RAGEvaluator(evaluation_model=working_model)
 
@@ -766,9 +723,7 @@ async def _execute_evaluation_task(
 
         # Failure analysis: pick 10 lowest-correctness items
         try:
-            sorted_by_correctness = sorted(
-                results.individual_results, key=lambda r: r.answer_correctness
-            )
+            sorted_by_correctness = sorted(results.individual_results, key=lambda r: r.answer_correctness)
             failures = []
             for r in sorted_by_correctness[:10]:
                 # Extract top-5 snippets with file/source if available
@@ -828,9 +783,7 @@ async def _execute_evaluation_task(
                         "question_id": r.question_id,
                         "retrieval_hit": hit,
                         "top_k": kb_search_config.get("top_k"),
-                        "similarity_threshold": kb_search_config.get(
-                            "similarity_threshold"
-                        ),
+                        "similarity_threshold": kb_search_config.get("similarity_threshold"),
                     }
                 )
             retrieval_hit_rate = hits / total
@@ -848,9 +801,7 @@ async def _execute_evaluation_task(
             "alpha": kb_search_config.get("alpha"),
             "rrf_k": kb_search_config.get("rrf_k"),
             "freshness_boost": kb_search_config.get("freshness_boost"),
-            "freshness_half_life_days": kb_search_config.get(
-                "freshness_half_life_days"
-            ),
+            "freshness_half_life_days": kb_search_config.get("freshness_half_life_days"),
             "rerank": kb_search_config.get("rerank"),
             "reranker_model": kb_search_config.get("reranker_model"),
             "benchmark": getattr(request, "benchmark", "nq_open"),
@@ -925,9 +876,7 @@ async def _execute_evaluation_task(
         active_evaluations[evaluation_id]["error"] = str(e)
         # Persist failure status snapshot
         try:
-            with open(
-                (_RESULTS_DIR / f"{evaluation_id}_failed.json"), "w", encoding="utf-8"
-            ) as f:
+            with open((_RESULTS_DIR / f"{evaluation_id}_failed.json"), "w", encoding="utf-8") as f:
                 import json as _json_local2
 
                 _json_local2.dump(
@@ -961,9 +910,7 @@ async def run_evaluation(request: EvaluationRequest, background_tasks: Backgroun
     evaluation_id = f"eval_{int(datetime.now().timestamp())}"
 
     try:
-        logger.info(
-            f"Starting evaluation {evaluation_id} with {request.question_count} questions"
-        )
+        logger.info(f"Starting evaluation {evaluation_id} with {request.question_count} questions")
 
         # Store evaluation status
         active_evaluations[evaluation_id] = {
@@ -986,12 +933,8 @@ async def run_evaluation(request: EvaluationRequest, background_tasks: Backgroun
                     await _evaluation_queue.put((evaluation_id, request))  # type: ignore
             except Exception as e:
                 active_evaluations[evaluation_id]["status"] = "failed"
-                active_evaluations[evaluation_id][
-                    "error"
-                ] = f"Queue submission failed: {e}"
-                raise HTTPException(
-                    status_code=503, detail="Evaluation queue is unavailable or full"
-                )
+                active_evaluations[evaluation_id]["error"] = f"Queue submission failed: {e}"
+                raise HTTPException(status_code=503, detail="Evaluation queue is unavailable or full")
             return {
                 "evaluation_id": evaluation_id,
                 "status": "queued",
@@ -1003,9 +946,7 @@ async def run_evaluation(request: EvaluationRequest, background_tasks: Backgroun
             data = active_evaluations[evaluation_id]
             return EvaluationResponse(
                 results=data.get("results", {}),
-                detailed_results=[
-                    QuestionResult(**qr) for qr in data.get("detailed_results", [])
-                ],
+                detailed_results=[QuestionResult(**qr) for qr in data.get("detailed_results", [])],
                 evaluation_id=evaluation_id,
                 timestamp=datetime.now().isoformat(),
                 duration=data.get("duration", 0.0),
@@ -1240,15 +1181,9 @@ async def sweep_status(sweep_id: str) -> SweepStatusResponse:
     info = active_sweeps[sweep_id]
     eval_ids: list[str] = info["eval_ids"]
     total = len(eval_ids)
-    statuses = [
-        active_evaluations.get(eid, {}).get("status", "unknown") for eid in eval_ids
-    ]
-    completed_ids = [
-        eid for eid, st in zip(eval_ids, statuses, strict=False) if st == "completed"
-    ]
-    failed_ids = [
-        eid for eid, st in zip(eval_ids, statuses, strict=False) if st == "failed"
-    ]
+    statuses = [active_evaluations.get(eid, {}).get("status", "unknown") for eid in eval_ids]
+    completed_ids = [eid for eid, st in zip(eval_ids, statuses, strict=False) if st == "completed"]
+    failed_ids = [eid for eid, st in zip(eval_ids, statuses, strict=False) if st == "failed"]
     running = statuses.count("running")
     queued = statuses.count("queued") + statuses.count("starting")
 
@@ -1279,9 +1214,7 @@ async def sweep_status(sweep_id: str) -> SweepStatusResponse:
         baseline = rows[0]["metric"] if rows else None
         for r in rows:
             r["delta_vs_baseline"] = (
-                (r["metric"] - baseline)
-                if (baseline is not None and r["metric"] is not None)
-                else None
+                (r["metric"] - baseline) if (baseline is not None and r["metric"] is not None) else None
             )
 
         # Build aggregates for simple charts
@@ -1292,9 +1225,7 @@ async def sweep_status(sweep_id: str) -> SweepStatusResponse:
                 key = cfg.get(series_key)
                 if key is None:
                     continue
-                buckets.setdefault(str(key), []).append(
-                    r.get("overall_accuracy") or 0.0
-                )
+                buckets.setdefault(str(key), []).append(r.get("overall_accuracy") or 0.0)
             out = []
             for k, vals in buckets.items():
                 if vals:
@@ -1332,11 +1263,7 @@ async def sweep_status(sweep_id: str) -> SweepStatusResponse:
 
     return SweepStatusResponse(
         sweep_id=sweep_id,
-        status=(
-            "completed"
-            if result_payload
-            else ("running" if running else ("queued" if queued else "partial"))
-        ),
+        status=("completed" if result_payload else ("running" if running else ("queued" if queued else "partial"))),
         total_runs=total,
         completed=len(completed_ids),
         queued=queued,
@@ -1372,9 +1299,7 @@ async def list_past_evaluations(include_s3: bool = True):
                         try:
                             ts_part = child.name.split("_")[1]
                             # Parse YYYYMMDD_HHMMSS into ISO string
-                            dt = datetime.strptime(
-                                ts_part, "%Y%m%d"
-                            )  # fallback just date
+                            dt = datetime.strptime(ts_part, "%Y%m%d")  # fallback just date
                             started_at = started_at or dt.isoformat()
                         except Exception:
                             pass
@@ -1417,9 +1342,7 @@ async def list_past_evaluations(include_s3: bool = True):
                 if len(parts) < 4:
                     continue
                 eval_id = parts[2]
-                by_eval.setdefault(
-                    eval_id, {"evaluation_id": eval_id, "location": "s3", "keys": []}
-                )
+                by_eval.setdefault(eval_id, {"evaluation_id": eval_id, "location": "s3", "keys": []})
                 by_eval[eval_id]["keys"].append(key)
             # For each eval, try to fetch summary.json to populate metrics without loading everything
             temp_dir = Path("uploads/temp/s3_summaries")
@@ -1430,9 +1353,7 @@ async def list_past_evaluations(include_s3: bool = True):
                 metrics: dict[str, Any] = {}
                 config: dict[str, Any] = {}
                 try:
-                    local_path = await s3_service.download_file(
-                        summary_key, str(temp_dir / f"{eval_id}_summary.json")
-                    )
+                    local_path = await s3_service.download_file(summary_key, str(temp_dir / f"{eval_id}_summary.json"))
                     with open(local_path, encoding="utf-8") as f:
                         summary = json.load(f)
                     metrics = {
@@ -1451,12 +1372,8 @@ async def list_past_evaluations(include_s3: bool = True):
                     pass
                 rec["metrics"] = metrics
                 # Add timestamps from summary when available
-                rec["started_at"] = (
-                    (summary or {}).get("started_at") if "summary" in locals() else None
-                )
-                rec["ended_at"] = (
-                    (summary or {}).get("ended_at") if "summary" in locals() else None
-                )
+                rec["started_at"] = (summary or {}).get("started_at") if "summary" in locals() else None
+                rec["ended_at"] = (summary or {}).get("ended_at") if "summary" in locals() else None
                 rec["config"] = config
                 items.append(rec)
         except Exception as e:
@@ -1533,18 +1450,12 @@ async def load_evaluation(evaluation_id: str, location: str | None = None):
             base = f"query_results/rag_evaluations/{evaluation_id}/"
             temp_dir = Path("uploads/temp") / evaluation_id
             temp_dir.mkdir(parents=True, exist_ok=True)
-            sum_local = await s3_service.download_file(
-                base + "summary.json", str(temp_dir / "summary.json")
-            )
-            det_local = await s3_service.download_file(
-                base + "detailed.json", str(temp_dir / "detailed.json")
-            )
+            sum_local = await s3_service.download_file(base + "summary.json", str(temp_dir / "summary.json"))
+            det_local = await s3_service.download_file(base + "detailed.json", str(temp_dir / "detailed.json"))
             man_local = None
             diag_local = None
             try:
-                man_local = await s3_service.download_file(
-                    base + "manifest.json", str(temp_dir / "manifest.json")
-                )
+                man_local = await s3_service.download_file(base + "manifest.json", str(temp_dir / "manifest.json"))
             except Exception:
                 man_local = None
             try:
@@ -1637,9 +1548,7 @@ async def delete_evaluation_artifacts(evaluation_id: str, location: str | None =
             logger.warning(f"Failed deleting S3 artifacts for {evaluation_id}: {e}")
 
     if not deleted_local and not deleted_s3:
-        raise HTTPException(
-            status_code=404, detail="No artifacts found to delete or delete failed"
-        )
+        raise HTTPException(status_code=404, detail="No artifacts found to delete or delete failed")
 
     return {
         "evaluation_id": evaluation_id,
@@ -1679,11 +1588,7 @@ async def list_active_evaluations():
 def _find_local_run_dir(evaluation_id: str) -> Path | None:
     try:
         candidates = sorted(
-            [
-                p
-                for p in _RESULTS_DIR.iterdir()
-                if p.is_dir() and p.name.startswith(f"{evaluation_id}_")
-            ],
+            [p for p in _RESULTS_DIR.iterdir() if p.is_dir() and p.name.startswith(f"{evaluation_id}_")],
             reverse=True,
         )
         return candidates[0] if candidates else None
@@ -1716,9 +1621,7 @@ def _tail_file(path: Path, lines: int) -> str:
 
 
 @router.get("/evaluations/{evaluation_id}/log")
-async def get_evaluation_log(
-    evaluation_id: str, lines: int = 200, location: str | None = None
-):
+async def get_evaluation_log(evaluation_id: str, lines: int = 200, location: str | None = None):
     """Return the last N lines of the run.log for an evaluation.
 
     Attempts local first; if location == 's3' tries S3 at query_results/rag_evaluations/{id}/run.log.
@@ -1746,9 +1649,7 @@ async def get_evaluation_log(
             temp_dir = Path("uploads/temp") / evaluation_id
             temp_dir.mkdir(parents=True, exist_ok=True)
             try:
-                log_local = await s3_service.download_file(
-                    base + "run.log", str(temp_dir / "run.log")
-                )
+                log_local = await s3_service.download_file(base + "run.log", str(temp_dir / "run.log"))
             except Exception:
                 # Run logs may not be uploaded; return empty
                 log_local = None
@@ -1807,9 +1708,7 @@ async def scan_evaluations(include_s3: bool = False):
                         pass
                 loc_item = items.get(eid, {"evaluation_id": eid})
                 if status is not None:
-                    loc_item.update(
-                        {"status": status, "progress": progress, "total": total}
-                    )
+                    loc_item.update({"status": status, "progress": progress, "total": total})
                 if not loc_item.get("status") and summary_path.exists():
                     loc_item["status"] = "completed"
                 loc_item["run_dir"] = str(child)

@@ -13,15 +13,9 @@ class QueryProcessorResult(BaseModel):
 
     queries: list[str] = Field(description="List of processed/generated queries")
     original_query: str = Field(description="The original input query")
-    processor_type: str = Field(
-        description="Type of processor that generated this result"
-    )
-    metadata: dict[str, Any] = Field(
-        default_factory=dict, description="Additional metadata from processing"
-    )
-    processing_time_ms: float | None = Field(
-        default=None, description="Time taken to process in milliseconds"
-    )
+    processor_type: str = Field(description="Type of processor that generated this result")
+    metadata: dict[str, Any] = Field(default_factory=dict, description="Additional metadata from processing")
+    processing_time_ms: float | None = Field(default=None, description="Time taken to process in milliseconds")
 
 
 class QueryProcessorConfig(BaseModel):
@@ -32,12 +26,8 @@ class QueryProcessorConfig(BaseModel):
         default=False,
         description="Whether this processor can run in parallel with others",
     )
-    priority: int = Field(
-        default=100, description="Priority order (lower numbers run first)"
-    )
-    config: dict[str, Any] = Field(
-        default_factory=dict, description="Processor-specific configuration"
-    )
+    priority: int = Field(default=100, description="Priority order (lower numbers run first)")
+    config: dict[str, Any] = Field(default_factory=dict, description="Processor-specific configuration")
 
 
 class BaseQueryProcessor(ABC):
@@ -57,9 +47,7 @@ class BaseQueryProcessor(ABC):
         self.processor_type = self.__class__.__name__
 
         if self.config.enabled:
-            logger.debug(
-                f"Initialized {self.processor_type} with config: {self.config.config}"
-            )
+            logger.debug(f"Initialized {self.processor_type} with config: {self.config.config}")
         else:
             logger.debug(f"{self.processor_type} is disabled")
 

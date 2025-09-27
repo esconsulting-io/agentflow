@@ -17,8 +17,8 @@ from config.settings import (
 )
 from framework.logging.enhanced_logger import get_logger
 from framework.services import ServiceRegistry
-from framework.utils.sse import create_sse_response
 from framework.utils.reasoning_utils import extract_streaming_reasoning
+from framework.utils.sse import create_sse_response
 
 router = APIRouter(prefix="/api/llm", tags=["llm"])
 logger = get_logger()
@@ -30,9 +30,7 @@ class LLMChatRequest(BaseModel):
     messages: list[dict[str, Any]] | None = None
 
     # Core generation params
-    model: str | None = Field(
-        default=None, description="Model id (provider/model). Defaults to config."
-    )
+    model: str | None = Field(default=None, description="Model id (provider/model). Defaults to config.")
     temperature: float | None = Field(default=None, ge=0.0, le=2.0)
     max_tokens: int | None = Field(default=None, ge=1)
     stream: bool = True
@@ -49,9 +47,7 @@ class LLMChatRequest(BaseModel):
 
     # Reasoning controls
     include_reasoning: bool | None = None
-    reasoning_effort: str | None = (
-        None  # e.g., "low" | "medium" | "high" (provider-specific)
-    )
+    reasoning_effort: str | None = None  # e.g., "low" | "medium" | "high" (provider-specific)
 
 
 class LLMChatResponse(BaseModel):
@@ -64,9 +60,7 @@ def _build_messages(req: LLMChatRequest) -> list[dict[str, Any]]:
     if req.messages and isinstance(req.messages, list) and len(req.messages) > 0:
         return req.messages
     if not req.prompt:
-        raise HTTPException(
-            status_code=400, detail="Either 'messages' or 'prompt' must be provided"
-        )
+        raise HTTPException(status_code=400, detail="Either 'messages' or 'prompt' must be provided")
     messages: list[dict[str, Any]] = []
     if req.system_prompt:
         messages.append({"role": "system", "content": req.system_prompt})
@@ -118,21 +112,11 @@ async def llm_chat(request: LLMChatRequest):
 
     # Defaults
     model = request.model or DEFAULT_AGENT_LLM_MODEL
-    temperature = (
-        request.temperature
-        if request.temperature is not None
-        else DEFAULT_AGENT_LLM_TEMPERATURE
-    )
-    max_tokens = (
-        request.max_tokens
-        if request.max_tokens is not None
-        else DEFAULT_AGENT_MAX_TOKENS
-    )
+    temperature = request.temperature if request.temperature is not None else DEFAULT_AGENT_LLM_TEMPERATURE
+    max_tokens = request.max_tokens if request.max_tokens is not None else DEFAULT_AGENT_MAX_TOKENS
     messages = _build_messages(request)
     reasoning_effort = (
-        request.reasoning_effort
-        if request.reasoning_effort is not None
-        else DEFAULT_CHAT_REASONING_EFFORT
+        request.reasoning_effort if request.reasoning_effort is not None else DEFAULT_CHAT_REASONING_EFFORT
     )
 
     # Non-streaming path
@@ -163,13 +147,9 @@ async def llm_chat(request: LLMChatRequest):
             try:
                 if hasattr(result, "choices"):
                     choice0 = result.choices[0]
-                    if hasattr(choice0, "message") and hasattr(
-                        choice0.message, "content"
-                    ):
+                    if hasattr(choice0, "message") and hasattr(choice0.message, "content"):
                         content = choice0.message.content
-                    elif hasattr(choice0, "delta") and hasattr(
-                        choice0.delta, "content"
-                    ):
+                    elif hasattr(choice0, "delta") and hasattr(choice0.delta, "content"):
                         content = choice0.delta.content
                 elif isinstance(result, dict):
                     choices = result.get("choices") or []
@@ -183,9 +163,7 @@ async def llm_chat(request: LLMChatRequest):
                 if hasattr(result, "usage") and result.usage:
                     usage = {
                         "prompt_tokens": getattr(result.usage, "prompt_tokens", None),
-                        "completion_tokens": getattr(
-                            result.usage, "completion_tokens", None
-                        ),
+                        "completion_tokens": getattr(result.usage, "completion_tokens", None),
                         "total_tokens": getattr(result.usage, "total_tokens", None),
                     }
                 elif isinstance(result, dict) and result.get("usage"):
@@ -199,11 +177,11 @@ async def llm_chat(request: LLMChatRequest):
             reasoning_metadata = {}
             if request.include_reasoning:
                 from framework.utils.reasoning_utils import (
-                    get_reasoning_summary,
                     get_full_reasoning_content,
+                    get_reasoning_summary,
                     has_reasoning_content,
                 )
-                
+
                 has_reasoning = has_reasoning_content(result)
                 reasoning_metadata = {
                     "has_reasoning": has_reasoning,
@@ -217,7 +195,7 @@ async def llm_chat(request: LLMChatRequest):
                 "model": model,
                 "usage": usage,
             }
-            
+
             # Add reasoning metadata if available
             if reasoning_metadata:
                 response_data["metadata"] = {"reasoning": reasoning_metadata}
@@ -263,22 +241,20 @@ async def llm_chat(request: LLMChatRequest):
                     if not first_logged:
                         try:
                             ttft_ms = (time.perf_counter() - llm_start) * 1000.0
-                            logger.info(
-                                f"[Latency] /llm/chat TTFT_ms={ttft_ms:.1f} model={model}"
-                            )
+                            logger.info(f"[Latency] /llm/chat TTFT_ms={ttft_ms:.1f} model={model}")
                         except Exception:
                             pass
                         first_logged = True
                     last_chunk = chunk
                     reasoning_text = extract_streaming_reasoning(chunk)
                     content_delta = _extract_chunk_content(chunk)
-                    
+
                     data = {
                         "model": model,
                         "delta": content_delta,
                         "finish_reason": _extract_finish_reason(chunk),
                     }
-                    
+
                     # Add reasoning text if present (any provider via LiteLLM)
                     if reasoning_text is not None:
                         data["reasoning_text"] = reasoning_text
@@ -290,9 +266,7 @@ async def llm_chat(request: LLMChatRequest):
             finally:
                 try:
                     total_ms = (time.perf_counter() - llm_start) * 1000.0
-                    logger.info(
-                        f"[Latency] /llm/chat StreamTotal_ms={total_ms:.1f} model={model}"
-                    )
+                    logger.info(f"[Latency] /llm/chat StreamTotal_ms={total_ms:.1f} model={model}")
                 except Exception:
                     pass
 
@@ -330,9 +304,7 @@ class LLMRecommendResponse(BaseModel):
 @router.post("/recommend")
 async def llm_recommend(request: LLMRecommendRequest):
     if not request.candidates or len(request.candidates) < 2:
-        raise HTTPException(
-            status_code=400, detail="At least two candidates are required"
-        )
+        raise HTTPException(status_code=400, detail="At least two candidates are required")
 
     try:
         llm_service = ServiceRegistry.get("llm_service")
@@ -341,16 +313,8 @@ async def llm_recommend(request: LLMRecommendRequest):
 
     # Defaults
     model = request.model or DEFAULT_RECOMMENDER_LLM_MODEL
-    temperature = (
-        request.temperature
-        if request.temperature is not None
-        else DEFAULT_RECOMMENDER_LLM_TEMPERATURE
-    )
-    max_tokens = (
-        request.max_tokens
-        if request.max_tokens is not None
-        else DEFAULT_RECOMMENDER_MAX_TOKENS
-    )
+    temperature = request.temperature if request.temperature is not None else DEFAULT_RECOMMENDER_LLM_TEMPERATURE
+    max_tokens = request.max_tokens if request.max_tokens is not None else DEFAULT_RECOMMENDER_MAX_TOKENS
     system_prompt = request.system_prompt or DEFAULT_RECOMMENDER_SYSTEM_PROMPT
 
     # Build messages. Provide user input and enumerate candidates with indices.
@@ -397,9 +361,7 @@ async def llm_recommend(request: LLMRecommendRequest):
         content = None
 
     if not content:
-        raise HTTPException(
-            status_code=500, detail="LLM returned empty content for recommendation"
-        )
+        raise HTTPException(status_code=500, detail="LLM returned empty content for recommendation")
 
     # Parse JSON {"index": number, "reason": string}
     import json
@@ -417,9 +379,7 @@ async def llm_recommend(request: LLMRecommendRequest):
             parsed_index = idx
         elif isinstance(idx, str) and idx.isdigit():
             parsed_index = int(idx)
-        parsed_reason = (
-            obj.get("reason") if isinstance(obj.get("reason"), str) else None
-        )
+        parsed_reason = obj.get("reason") if isinstance(obj.get("reason"), str) else None
     except Exception:
         # Fallback: try to extract a leading integer
         try:
@@ -432,9 +392,7 @@ async def llm_recommend(request: LLMRecommendRequest):
             pass
 
     if parsed_index is None or not (0 <= parsed_index < len(request.candidates)):
-        raise HTTPException(
-            status_code=500, detail="Failed to parse a valid index from LLM output"
-        )
+        raise HTTPException(status_code=500, detail="Failed to parse a valid index from LLM output")
 
     return JSONResponse(
         content={

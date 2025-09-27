@@ -190,9 +190,7 @@ class RAGEvaluator:
 
             return llm_service
 
-    async def _generate_response_simple(
-        self, prompt: str, max_tokens: int = 200, temperature: float = 0.0
-    ) -> str:
+    async def _generate_response_simple(self, prompt: str, max_tokens: int = 200, temperature: float = 0.0) -> str:
         """Helper method to generate simple responses using chat completion"""
         messages = [{"role": "user", "content": prompt}]
 
@@ -227,16 +225,11 @@ class RAGEvaluator:
                     if content is None and isinstance(msg, dict):
                         content = msg.get("content")
                     # Some providers surface non-stream output under delta on object-like choices
-                    if (
-                        content is None
-                        or (isinstance(content, str) and not content.strip())
-                    ) and hasattr(choice0, "delta"):
+                    if (content is None or (isinstance(content, str) and not content.strip())) and hasattr(
+                        choice0, "delta"
+                    ):
                         delta = choice0.delta
-                        if (
-                            delta is not None
-                            and hasattr(delta, "content")
-                            and delta.content
-                        ):
+                        if delta is not None and hasattr(delta, "content") and delta.content:
                             content = delta.content
                     if isinstance(content, str) and content.strip():
                         return content.strip()
@@ -246,24 +239,18 @@ class RAGEvaluator:
                     if choices:
                         first = choices[0] if isinstance(choices[0], dict) else {}
                         msg = first.get("message") if isinstance(first, dict) else None
-                        content = (
-                            (msg or {}).get("content")
-                            if isinstance(msg, dict)
-                            else None
-                        )
+                        content = (msg or {}).get("content") if isinstance(msg, dict) else None
                         # Some providers return non-stream content under delta for dict-style responses
-                        if (
-                            content is None
-                            or (isinstance(content, str) and not content.strip())
-                        ) and isinstance(first, dict):
+                        if (content is None or (isinstance(content, str) and not content.strip())) and isinstance(
+                            first, dict
+                        ):
                             delta = first.get("delta")
                             if isinstance(delta, dict):
                                 content = delta.get("content")
                         # Fallback to text-style content if present
-                        if (
-                            content is None
-                            or (isinstance(content, str) and not content.strip())
-                        ) and isinstance(first, dict):
+                        if (content is None or (isinstance(content, str) and not content.strip())) and isinstance(
+                            first, dict
+                        ):
                             text_content = first.get("text")
                             if isinstance(text_content, str):
                                 content = text_content
@@ -273,9 +260,7 @@ class RAGEvaluator:
                 pass
 
             # No fallbacks in evaluation mode to preserve pipeline integrity
-            logger.warning(
-                "LLM returned empty content; returning empty string (no fallback)"
-            )
+            logger.warning("LLM returned empty content; returning empty string (no fallback)")
             return ""
 
         except asyncio.TimeoutError:
@@ -286,9 +271,7 @@ class RAGEvaluator:
             self.enable_llm_evaluation = False
             return ""
         except Exception as e:
-            logger.error(
-                f"LLM response generation failed: {e}; disabling LLM evaluation for this run"
-            )
+            logger.error(f"LLM response generation failed: {e}; disabling LLM evaluation for this run")
             # Circuit-breaker: disable further LLM evaluation this run
             self.enable_llm_evaluation = False
             return ""
@@ -350,9 +333,7 @@ class RAGEvaluator:
         except Exception:
             return None
 
-    async def evaluate_context_relevance(
-        self, query: str, contexts: list[dict[str, Any]]
-    ) -> float:
+    async def evaluate_context_relevance(self, query: str, contexts: list[dict[str, Any]]) -> float:
         """
         Evaluate how relevant the retrieved contexts are to the query
 
@@ -371,16 +352,11 @@ class RAGEvaluator:
         else:
             return await self._evaluate_context_relevance_traditional(query, contexts)
 
-    async def _evaluate_context_relevance_llm(
-        self, query: str, contexts: list[dict[str, Any]]
-    ) -> float:
+    async def _evaluate_context_relevance_llm(self, query: str, contexts: list[dict[str, Any]]) -> float:
         """LLM-based context relevance evaluation"""
 
         context_text = "\n\n".join(
-            [
-                f"Document {i+1}: {ctx.get('chunk', {}).get('content', '')}"
-                for i, ctx in enumerate(contexts)
-            ]
+            [f"Document {i+1}: {ctx.get('chunk', {}).get('content', '')}" for i, ctx in enumerate(contexts)]
         )
 
         prompt = f"""Rate how relevant these documents are to answering the query: "{query}"
@@ -396,9 +372,7 @@ Return only a number from 0 to 100:
 Number:"""
 
         try:
-            response = await self._generate_response_simple(
-                prompt, max_tokens=10, temperature=0.0
-            )
+            response = await self._generate_response_simple(prompt, max_tokens=10, temperature=0.0)
 
             # Try to parse the numeric score
             parsed = self._parse_numeric_score(response)
@@ -433,9 +407,7 @@ Number:"""
             logger.warning(f"LLM context relevance evaluation failed: {e}")
             return 0.0  # Return 0 instead of fallback score
 
-    async def _evaluate_context_relevance_traditional(
-        self, query: str, contexts: list[dict[str, Any]]
-    ) -> float:
+    async def _evaluate_context_relevance_traditional(self, query: str, contexts: list[dict[str, Any]]) -> float:
         """Traditional context relevance evaluation using similarity scores"""
         if not contexts:
             return 0.0
@@ -444,9 +416,7 @@ Number:"""
         scores = [ctx.get("score", 0.0) for ctx in contexts]
         return np.mean(scores) if scores else 0.0
 
-    async def evaluate_context_sufficiency(
-        self, query: str, contexts: list[dict[str, Any]], gold_answer: str
-    ) -> float:
+    async def evaluate_context_sufficiency(self, query: str, contexts: list[dict[str, Any]], gold_answer: str) -> float:
         """
         Evaluate whether the retrieved contexts contain sufficient information
         to answer the query correctly
@@ -454,9 +424,7 @@ Number:"""
         if not contexts:
             return 0.0
 
-        context_text = "\n\n".join(
-            [ctx.get("chunk", {}).get("content", "") for ctx in contexts]
-        )
+        context_text = "\n\n".join([ctx.get("chunk", {}).get("content", "") for ctx in contexts])
 
         prompt = f"""Does this context have enough information to answer: "{query}"?
 
@@ -473,9 +441,7 @@ Return only a number from 0 to 100:
 Number:"""
 
         try:
-            response = await self._generate_response_simple(
-                prompt, max_tokens=10, temperature=0.0
-            )
+            response = await self._generate_response_simple(prompt, max_tokens=10, temperature=0.0)
 
             # Try to parse the numeric score
             parsed = self._parse_numeric_score(response)
@@ -510,9 +476,7 @@ Number:"""
             logger.warning(f"Context sufficiency evaluation failed: {e}")
             return 0.0  # Return 0 instead of fallback score
 
-    async def evaluate_answer_correctness(
-        self, query: str, predicted_answer: str, gold_answer: str
-    ) -> float:
+    async def evaluate_answer_correctness(self, query: str, predicted_answer: str, gold_answer: str) -> float:
         """
         Evaluate the factual correctness of the predicted answer
         """
@@ -530,9 +494,7 @@ Return only a number from 0 to 100:
 Number:"""
 
         try:
-            response = await self._generate_response_simple(
-                prompt, max_tokens=10, temperature=0.0
-            )
+            response = await self._generate_response_simple(prompt, max_tokens=10, temperature=0.0)
 
             # Try to parse the numeric score
             parsed = self._parse_numeric_score(response)
@@ -567,9 +529,7 @@ Number:"""
             logger.warning(f"Answer correctness evaluation failed: {e}")
             return 0.0
 
-    async def evaluate_answer_faithfulness(
-        self, predicted_answer: str, contexts: list[dict[str, Any]]
-    ) -> float:
+    async def evaluate_answer_faithfulness(self, predicted_answer: str, contexts: list[dict[str, Any]]) -> float:
         """
         Evaluate whether the answer is faithful to the retrieved context
         (not hallucinated)
@@ -577,9 +537,7 @@ Number:"""
         if not contexts:
             return 0.0
 
-        context_text = "\n\n".join(
-            [ctx.get("chunk", {}).get("content", "") for ctx in contexts]
-        )
+        context_text = "\n\n".join([ctx.get("chunk", {}).get("content", "") for ctx in contexts])
 
         prompt = f"""How faithful is this answer to the provided context?
 
@@ -596,9 +554,7 @@ Return only a number from 0 to 100:
 Number:"""
 
         try:
-            response = await self._generate_response_simple(
-                prompt, max_tokens=10, temperature=0.0
-            )
+            response = await self._generate_response_simple(prompt, max_tokens=10, temperature=0.0)
 
             # Try to parse the numeric score
             parsed = self._parse_numeric_score(response)
@@ -656,9 +612,7 @@ Number:"""
                 f"Predicted answer: {predicted_answer}\n\n"
                 "Response (one word):"
             )
-            reply = await self._generate_response_simple(
-                prompt, max_tokens=3, temperature=0.0
-            )
+            reply = await self._generate_response_simple(prompt, max_tokens=3, temperature=0.0)
             text = (reply or "").strip().lower()
             if "correct" in text and "incorrect" not in text:
                 return True
@@ -673,9 +627,7 @@ Number:"""
         """Calculate exact match score"""
         return predicted_answer.strip().lower() == gold_answer.strip().lower()
 
-    def calculate_semantic_similarity(
-        self, predicted_answer: str, gold_answer: str
-    ) -> float:
+    def calculate_semantic_similarity(self, predicted_answer: str, gold_answer: str) -> float:
         """Calculate semantic similarity using simple token overlap"""
         # Simple implementation - could be enhanced with embedding similarity
         pred_tokens = set(predicted_answer.lower().split())
@@ -721,12 +673,8 @@ Number:"""
                     top_k=search_config.get("top_k", 10),
                     search_type=search_config.get("search_type", "hybrid"),
                     similarity_threshold=search_config.get("similarity_threshold", 0.1),
-                    enable_surrounding_chunks=search_config.get(
-                        "enable_surrounding_chunks", False
-                    ),
-                    neighboring_chunks_count=search_config.get(
-                        "neighboring_chunks_count", 0
-                    ),
+                    enable_surrounding_chunks=search_config.get("enable_surrounding_chunks", False),
+                    neighboring_chunks_count=search_config.get("neighboring_chunks_count", 0),
                 )
                 # Format results to match expected structure
                 # Handle different result formats from KB search
@@ -734,9 +682,7 @@ Number:"""
                 for result in search_results:
                     if hasattr(result, "content"):
                         # KB search returns Document-like objects
-                        score = getattr(
-                            result, "score", getattr(result, "similarity_score", 1.0)
-                        )
+                        score = getattr(result, "score", getattr(result, "similarity_score", 1.0))
                         retrieved_contexts.append(
                             {
                                 "chunk": {"content": result.content},
@@ -755,24 +701,18 @@ Number:"""
                         )
             else:
                 # Fallback to global KB search via tool, with one retry on zero-context
-                retrieval_result = await search_knowledge_bases(
-                    query=question, **search_config
-                )
+                retrieval_result = await search_knowledge_bases(query=question, **search_config)
                 retrieved_contexts = retrieval_result.get("results", [])
                 if not retrieved_contexts:
                     try:
-                        retrieval_result = await search_knowledge_bases(
-                            query=question, **search_config
-                        )
+                        retrieval_result = await search_knowledge_bases(query=question, **search_config)
                         retrieved_contexts = retrieval_result.get("results", [])
                     except Exception:
                         pass
 
             # Step 2: Generate answer (simulate with LLM)
             # Build answer context from the full retrieved set to match top_k
-            context_text = "\n\n".join(
-                [ctx.get("chunk", {}).get("content", "") for ctx in retrieved_contexts]
-            )
+            context_text = "\n\n".join([ctx.get("chunk", {}).get("content", "") for ctx in retrieved_contexts])
 
             # Simplified prompt that prefers answering when any evidence is present
             answer_prompt = f"""Use the following context to answer the question. Answer concisely using any evidence present in the context. If and only if none of the context contains evidence for the answer, say 'I cannot find this information in the provided context.'
@@ -784,54 +724,37 @@ Question: {question}
 
 Answer:"""
 
-            raw_answer = await self._generate_response_simple(
-                answer_prompt, max_tokens=200, temperature=0.0
-            )
+            raw_answer = await self._generate_response_simple(answer_prompt, max_tokens=200, temperature=0.0)
             # Simple parsing for the simplified prompt - handle None response
             if raw_answer is None:
                 predicted_answer = "No response generated."
             else:
                 answer_text = raw_answer.strip()
-                if (
-                    "cannot find" in answer_text.lower()
-                    or "insufficient" in answer_text.lower()
-                ):
+                if "cannot find" in answer_text.lower() or "insufficient" in answer_text.lower():
                     predicted_answer = "Insufficient information."
                 else:
                     predicted_answer = answer_text
 
             # Step 3: Evaluate all metrics
-            context_relevance = await self.evaluate_context_relevance(
-                question, retrieved_contexts
-            )
-            context_sufficiency = await self.evaluate_context_sufficiency(
-                question, retrieved_contexts, gold_answer
-            )
-            answer_correctness = await self.evaluate_answer_correctness(
-                question, predicted_answer, gold_answer
-            )
-            answer_faithfulness = await self.evaluate_answer_faithfulness(
-                predicted_answer, retrieved_contexts
-            )
+            context_relevance = await self.evaluate_context_relevance(question, retrieved_contexts)
+            context_sufficiency = await self.evaluate_context_sufficiency(question, retrieved_contexts, gold_answer)
+            answer_correctness = await self.evaluate_answer_correctness(question, predicted_answer, gold_answer)
+            answer_faithfulness = await self.evaluate_answer_faithfulness(predicted_answer, retrieved_contexts)
             # LLM judge for binary accuracy
             judged_flag = (
-                await self._judge_correctness_llm(
-                    question, predicted_answer, gold_answer
-                )
+                await self._judge_correctness_llm(question, predicted_answer, gold_answer)
                 if self.enable_llm_evaluation
                 else None
             )
 
             # Traditional metrics
             exact_match = self.calculate_exact_match(predicted_answer, gold_answer)
-            semantic_similarity = self.calculate_semantic_similarity(
-                predicted_answer, gold_answer
-            )
+            semantic_similarity = self.calculate_semantic_similarity(predicted_answer, gold_answer)
 
             # Simple precision calculation
-            retrieval_precision = len(
-                [ctx for ctx in retrieved_contexts if ctx.get("score", 0) > 0.7]
-            ) / max(len(retrieved_contexts), 1)
+            retrieval_precision = len([ctx for ctx in retrieved_contexts if ctx.get("score", 0) > 0.7]) / max(
+                len(retrieved_contexts), 1
+            )
 
             evaluation_time = asyncio.get_event_loop().time() - start_time
 
@@ -885,9 +808,7 @@ Answer:"""
                 error=str(e),
             )
 
-    def aggregate_results(
-        self, results: list[EvaluationResult], evaluation_config: dict[str, Any]
-    ) -> BenchmarkResults:
+    def aggregate_results(self, results: list[EvaluationResult], evaluation_config: dict[str, Any]) -> BenchmarkResults:
         """
         Aggregate individual evaluation results into benchmark summary
         """
@@ -915,32 +836,16 @@ Answer:"""
         # Calculate overall metrics
         # Define accuracy using LLM judge when available; otherwise fallback:
         # exact match OR high correctness
-        use_llm_flags = any(
-            r.llm_judged_correct is not None for r in successful_results
-        )
+        use_llm_flags = any(r.llm_judged_correct is not None for r in successful_results)
         if use_llm_flags:
-            correct_flags = [
-                1.0 if (r.llm_judged_correct is True) else 0.0
-                for r in successful_results
-            ]
+            correct_flags = [1.0 if (r.llm_judged_correct is True) else 0.0 for r in successful_results]
         else:
-            correct_flags = [
-                1.0 if (r.exact_match or r.answer_correctness >= 0.7) else 0.0
-                for r in successful_results
-            ]
+            correct_flags = [1.0 if (r.exact_match or r.answer_correctness >= 0.7) else 0.0 for r in successful_results]
         overall_accuracy = np.mean(correct_flags) if correct_flags else 0.0
-        mean_context_relevance = np.mean(
-            [r.context_relevance for r in successful_results]
-        )
-        mean_context_sufficiency = np.mean(
-            [r.context_sufficiency for r in successful_results]
-        )
-        mean_answer_correctness = np.mean(
-            [r.answer_correctness for r in successful_results]
-        )
-        mean_answer_faithfulness = np.mean(
-            [r.answer_faithfulness for r in successful_results]
-        )
+        mean_context_relevance = np.mean([r.context_relevance for r in successful_results])
+        mean_context_sufficiency = np.mean([r.context_sufficiency for r in successful_results])
+        mean_answer_correctness = np.mean([r.answer_correctness for r in successful_results])
+        mean_answer_faithfulness = np.mean([r.answer_faithfulness for r in successful_results])
         hallucination_rate = np.mean([r.is_hallucinated for r in successful_results])
 
         # Performance by reasoning type
@@ -950,25 +855,16 @@ Answer:"""
             reasoning_types.update(r.reasoning_types)
 
         for reasoning_type in reasoning_types:
-            type_results = [
-                r for r in successful_results if reasoning_type in r.reasoning_types
-            ]
+            type_results = [r for r in successful_results if reasoning_type in r.reasoning_types]
             if type_results:
                 type_correct_flags = [
-                    1.0 if (r.exact_match or r.answer_correctness >= 0.7) else 0.0
-                    for r in type_results
+                    1.0 if (r.exact_match or r.answer_correctness >= 0.7) else 0.0 for r in type_results
                 ]
                 performance_by_reasoning_type[reasoning_type] = {
                     "count": len(type_results),
-                    "accuracy": (
-                        np.mean(type_correct_flags) if type_correct_flags else 0.0
-                    ),
-                    "context_relevance": np.mean(
-                        [r.context_relevance for r in type_results]
-                    ),
-                    "context_sufficiency": np.mean(
-                        [r.context_sufficiency for r in type_results]
-                    ),
+                    "accuracy": (np.mean(type_correct_flags) if type_correct_flags else 0.0),
+                    "context_relevance": np.mean([r.context_relevance for r in type_results]),
+                    "context_sufficiency": np.mean([r.context_sufficiency for r in type_results]),
                 }
 
         # Compare to baselines (convert to percentages for comparison)
@@ -981,9 +877,7 @@ Answer:"""
                 "our_score": accuracy_percentage,
                 "difference": accuracy_percentage - baseline_score,
                 "percentage_improvement": (
-                    ((accuracy_percentage - baseline_score) / baseline_score * 100)
-                    if baseline_score > 0
-                    else 0
+                    ((accuracy_percentage - baseline_score) / baseline_score * 100) if baseline_score > 0 else 0
                 ),
             }
 

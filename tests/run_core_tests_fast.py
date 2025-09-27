@@ -51,9 +51,7 @@ class FastCoreTestRunner:
         self.results = []
         self.start_time = time.time()
 
-    def run_test_file(
-        self, test_file: str, test_name: str, speed: str
-    ) -> tuple[str, bool, float, str]:
+    def run_test_file(self, test_file: str, test_name: str, speed: str) -> tuple[str, bool, float, str]:
         """Run a single test file using consolidated utilities"""
         # Create command
         cmd = f"python -m pytest tests/core/{test_file} -v --tb=short --no-header --disable-warnings"
@@ -85,9 +83,7 @@ class FastCoreTestRunner:
         for i, (test_file, test_name, speed) in enumerate(self.test_files, 1):
             print(f"\n📊 Progress: {i}/{total_tests} ({(i-1)/total_tests*100:.0f}%)")
 
-            test_name_result, success, duration, output = self.run_test_file(
-                test_file, test_name, speed
-            )
+            test_name_result, success, duration, output = self.run_test_file(test_file, test_name, speed)
 
             if success:
                 passed += 1
@@ -122,9 +118,7 @@ class FastCoreTestRunner:
             suite.results.append(test_result)
 
         # Use consolidated summary formatter
-        TestSummaryFormatter.print_detailed_summary(
-            suite, show_failures=True, show_performance=True
-        )
+        TestSummaryFormatter.print_detailed_summary(suite, show_failures=True, show_performance=True)
 
         return failed == 0
 
@@ -134,9 +128,7 @@ class FastCoreTestRunner:
         print("=" * 60)
 
         # Separate safe parallel tests from sequential tests
-        parallel_tests = [
-            (f, n, s) for f, n, s in self.test_files if s in ["fast", "medium"]
-        ]
+        parallel_tests = [(f, n, s) for f, n, s in self.test_files if s in ["fast", "medium"]]
         sequential_tests = [(f, n, s) for f, n, s in self.test_files if s == "slow"]
 
         total_tests = len(self.test_files)
@@ -145,9 +137,7 @@ class FastCoreTestRunner:
 
         # Run safe tests in parallel
         if parallel_tests:
-            print(
-                f"\n🏃‍♂️ Running {len(parallel_tests)} fast/medium tests in parallel..."
-            )
+            print(f"\n🏃‍♂️ Running {len(parallel_tests)} fast/medium tests in parallel...")
 
             with ThreadPoolExecutor(max_workers=3) as executor:
                 future_to_test = {
@@ -188,9 +178,7 @@ class FastCoreTestRunner:
             for i, (test_file, test_name, speed) in enumerate(sequential_tests, 1):
                 print(f"\n📊 Slow Test Progress: {i}/{len(sequential_tests)}")
 
-                test_name_result, success, duration, output = self.run_test_file(
-                    test_file, test_name, speed
-                )
+                test_name_result, success, duration, output = self.run_test_file(test_file, test_name, speed)
 
                 if success:
                     passed += 1
@@ -225,9 +213,7 @@ class FastCoreTestRunner:
             suite.results.append(test_result)
 
         # Use consolidated summary formatter
-        TestSummaryFormatter.print_detailed_summary(
-            suite, show_failures=True, show_performance=True
-        )
+        TestSummaryFormatter.print_detailed_summary(suite, show_failures=True, show_performance=True)
 
         return failed == 0
 

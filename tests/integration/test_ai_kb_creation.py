@@ -268,9 +268,7 @@ if __name__ == "__main__":
             # Chunk size should be reasonable
             if "chunk_size_range" in expected:
                 min_size, max_size = expected["chunk_size_range"]
-                assert (
-                    400 <= min_size <= max_size <= 1200
-                ), f"Invalid chunk size range: {expected['chunk_size_range']}"
+                assert 400 <= min_size <= max_size <= 1200, f"Invalid chunk size range: {expected['chunk_size_range']}"
 
             # Strategy should be valid
             valid_strategies = [
@@ -289,28 +287,21 @@ if __name__ == "__main__":
 
             # ML processing should make sense for file types
             if "enable_ml_processing" in expected:
-                office_files = any(
-                    ext in ["pdf", "docx", "pptx", "xlsx", "html"]
-                    for ext in scenario["file_types"]
-                )
+                office_files = any(ext in ["pdf", "docx", "pptx", "xlsx", "html"] for ext in scenario["file_types"])
                 if office_files:
                     # Office files should generally enable ML processing
                     pass  # Allow both true/false based on use case
                 else:
                     # Code files should typically disable ML processing
                     if "py" in scenario["file_types"] or "js" in scenario["file_types"]:
-                        assert (
-                            expected["enable_ml_processing"] == False
-                        ), "Code files shouldn't need ML processing"
+                        assert expected["enable_ml_processing"] == False, "Code files shouldn't need ML processing"
 
             # Reranking should depend on collection size
             if "enable_reranking" in expected:
                 large_collection = scenario["file_count"] > 10
                 # Large collections should generally enable reranking
                 if large_collection:
-                    assert (
-                        expected["enable_reranking"] == True
-                    ), "Large collections should use reranking"
+                    assert expected["enable_reranking"] == True, "Large collections should use reranking"
 
             print("  ✅ Configuration recommendations validated")
 
@@ -319,9 +310,7 @@ if __name__ == "__main__":
         """Test complete AI configuration integration."""
 
         # Test the AI configuration logic that would run in the frontend
-        file_analysis = self._analyze_uploaded_files(
-            diverse_sample_documents["all_paths"]
-        )
+        file_analysis = self._analyze_uploaded_files(diverse_sample_documents["all_paths"])
         ai_recommendations = self._simulate_ai_recommendations(file_analysis)
 
         # Validate AI recommendations are reasonable
@@ -346,9 +335,7 @@ if __name__ == "__main__":
 
         try:
             # Simulate AI analysis and recommendations
-            file_analysis = self._analyze_uploaded_files(
-                diverse_sample_documents["all_paths"]
-            )
+            file_analysis = self._analyze_uploaded_files(diverse_sample_documents["all_paths"])
             ai_config = self._simulate_ai_recommendations(file_analysis)
 
             # Create KB with AI-recommended configuration
@@ -375,9 +362,7 @@ if __name__ == "__main__":
             # Verify KB was created with AI settings
             assert kb.name == kb_name
             assert kb.chunk_size == ai_config.get("chunk_size", 800)
-            assert kb.enable_ml_processing == ai_config.get(
-                "enable_ml_processing", True
-            )
+            assert kb.enable_ml_processing == ai_config.get("enable_ml_processing", True)
             assert hasattr(kb, "enable_layout_detection")
             assert hasattr(kb, "enable_table_extraction")
 
@@ -388,12 +373,8 @@ if __name__ == "__main__":
 
             # Test that AI settings are stored properly
             assert kb.enable_ml_processing == ai_config.get("enable_ml_processing")
-            assert kb.enable_layout_detection == ai_config.get(
-                "enable_layout_detection"
-            )
-            assert kb.enable_table_extraction == ai_config.get(
-                "enable_table_extraction"
-            )
+            assert kb.enable_layout_detection == ai_config.get("enable_layout_detection")
+            assert kb.enable_table_extraction == ai_config.get("enable_table_extraction")
 
             return True
 
@@ -428,9 +409,7 @@ if __name__ == "__main__":
         for filename, expected_source_type, ml_expectation in test_files:
             # Test source type detection
             detected_type = determine_source_type([filename])
-            assert (
-                detected_type == expected_source_type
-            ), f"Wrong source type for {filename}"
+            assert detected_type == expected_source_type, f"Wrong source type for {filename}"
 
             # Test ML processing expectations
             extension = Path(filename).suffix.lower()
@@ -509,37 +488,25 @@ if __name__ == "__main__":
             file_analysis = {
                 "file_count": scenario["file_count"],
                 "total_size_mb": scenario["collection_size_mb"],
-                "file_types": [
-                    Path(f).suffix.lower().replace(".", "") for f in scenario["files"]
-                ],
+                "file_types": [Path(f).suffix.lower().replace(".", "") for f in scenario["files"]],
                 "has_office_files": any(
-                    Path(f).suffix.lower() in [".pdf", ".docx", ".pptx", ".xlsx"]
-                    for f in scenario["files"]
+                    Path(f).suffix.lower() in [".pdf", ".docx", ".pptx", ".xlsx"] for f in scenario["files"]
                 ),
                 "has_structured_data": any(
-                    Path(f).suffix.lower() in [".csv", ".xlsx", ".json"]
-                    for f in scenario["files"]
+                    Path(f).suffix.lower() in [".csv", ".xlsx", ".json"] for f in scenario["files"]
                 ),
                 "has_code_files": any(
-                    Path(f).suffix.lower() in [".py", ".js", ".ts", ".java"]
-                    for f in scenario["files"]
+                    Path(f).suffix.lower() in [".py", ".js", ".ts", ".java"] for f in scenario["files"]
                 ),
-                "has_web_content": any(
-                    Path(f).suffix.lower() in [".html", ".htm", ".xml"]
-                    for f in scenario["files"]
-                ),
+                "has_web_content": any(Path(f).suffix.lower() in [".html", ".htm", ".xml"] for f in scenario["files"]),
             }
 
             # Generate AI recommendations
             ai_recommendations = self._simulate_ai_recommendations(file_analysis)
 
             # Validate with scenario-specific validation function
-            validation_result = scenario["validation"](
-                ai_recommendations, file_analysis
-            )
-            assert validation_result[
-                "valid"
-            ], f"Validation failed: {validation_result['reason']}"
+            validation_result = scenario["validation"](ai_recommendations, file_analysis)
+            assert validation_result["valid"], f"Validation failed: {validation_result['reason']}"
 
             print(f"  ✅ AI recommendations validated for {scenario['name']}")
 
@@ -570,24 +537,14 @@ if __name__ == "__main__":
 
         # Set flags based on file types
         file_types = analysis["file_types"]
-        analysis["has_office_files"] = any(
-            ext in ["pdf", "docx", "pptx", "xlsx"] for ext in file_types
-        )
-        analysis["has_structured_data"] = any(
-            ext in ["csv", "xlsx", "json"] for ext in file_types
-        )
-        analysis["has_code_files"] = any(
-            ext in ["py", "js", "ts", "java", "cpp"] for ext in file_types
-        )
-        analysis["has_web_content"] = any(
-            ext in ["html", "htm", "xml"] for ext in file_types
-        )
+        analysis["has_office_files"] = any(ext in ["pdf", "docx", "pptx", "xlsx"] for ext in file_types)
+        analysis["has_structured_data"] = any(ext in ["csv", "xlsx", "json"] for ext in file_types)
+        analysis["has_code_files"] = any(ext in ["py", "js", "ts", "java", "cpp"] for ext in file_types)
+        analysis["has_web_content"] = any(ext in ["html", "htm", "xml"] for ext in file_types)
 
         return analysis
 
-    def _simulate_ai_recommendations(
-        self, file_analysis: dict[str, Any]
-    ) -> dict[str, Any]:
+    def _simulate_ai_recommendations(self, file_analysis: dict[str, Any]) -> dict[str, Any]:
         """Simulate AI recommendation logic."""
 
         recommendations = {}
@@ -624,9 +581,7 @@ if __name__ == "__main__":
         recommendations["enable_layout_detection"] = (
             file_analysis["has_office_files"]
             or file_analysis["has_web_content"]
-            or not file_analysis[
-                "has_code_files"
-            ]  # Most docs benefit from layout detection
+            or not file_analysis["has_code_files"]  # Most docs benefit from layout detection
         )
 
         # Table extraction for data-heavy files
@@ -692,10 +647,7 @@ if __name__ == "__main__":
         """Validate AI recommendations for documentation."""
 
         # Documentation should use markdown strategy if markdown files present
-        if (
-            "md" in analysis["file_types"]
-            and recommendations.get("chunking_strategy") != "markdown"
-        ):
+        if "md" in analysis["file_types"] and recommendations.get("chunking_strategy") != "markdown":
             return {
                 "valid": False,
                 "reason": "Markdown docs should use markdown strategy",
@@ -753,9 +705,7 @@ if __name__ == "__main__":
         """Validate AI recommendations for research documents."""
 
         # Research should enable ML processing for PDFs
-        if analysis["has_office_files"] and not recommendations.get(
-            "enable_ml_processing"
-        ):
+        if analysis["has_office_files"] and not recommendations.get("enable_ml_processing"):
             return {
                 "valid": False,
                 "reason": "Research with PDFs should enable ML processing",
@@ -799,9 +749,7 @@ if __name__ == "__main__":
         # Test with unsupported file types (should not crash)
         unsupported_files = ["weird.xyz", "unknown.abc"]
         unsupported_analysis = self._analyze_uploaded_files(unsupported_files)
-        unsupported_recommendations = self._simulate_ai_recommendations(
-            unsupported_analysis
-        )
+        unsupported_recommendations = self._simulate_ai_recommendations(unsupported_analysis)
 
         # Should provide conservative defaults
         assert unsupported_recommendations["enable_ml_processing"] == False
@@ -827,15 +775,9 @@ if __name__ == "__main__":
         ai_recommendations = self._simulate_ai_recommendations(file_analysis)
 
         # Validate AI is optimizing for this scenario
-        assert (
-            ai_recommendations["enable_ml_processing"] == True
-        ), "AI should enable ML for Office files"
-        assert (
-            ai_recommendations["enable_table_extraction"] == True
-        ), "AI should enable table extraction"
-        assert (
-            ai_recommendations["chunk_size"] < 900
-        ), "AI should use smaller chunks for structured docs"
+        assert ai_recommendations["enable_ml_processing"] == True, "AI should enable ML for Office files"
+        assert ai_recommendations["enable_table_extraction"] == True, "AI should enable table extraction"
+        assert ai_recommendations["chunk_size"] < 900, "AI should use smaller chunks for structured docs"
 
         # Manual mode behavior would use defaults
         manual_defaults = {

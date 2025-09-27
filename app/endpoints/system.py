@@ -30,9 +30,7 @@ async def list_agents():
             agent_dict["status"] = "active"
             response_agents.append(agent_dict)
         except Exception as e:
-            logger.error(
-                f"Error fetching info for agent '{agent.name}': {e}", exc_info=True
-            )
+            logger.error(f"Error fetching info for agent '{agent.name}': {e}", exc_info=True)
     logger.info(f"Returning {len(response_agents)} agents via /agents endpoint")
     return response_agents
 
@@ -45,9 +43,7 @@ async def list_all_tools():
         all_tools = []
         global_tools = global_tool_registry.list_all_tools()
         for tool in global_tools:
-            target_agents = global_tool_registry._tool_target_agents.get(
-                tool.name, set()
-            )
+            target_agents = global_tool_registry._tool_target_agents.get(tool.name, set())
             if target_agents:
                 if "MasterAgent" in target_agents:
                     primary_agent_name = "MasterAgent"
@@ -68,9 +64,7 @@ async def list_all_tools():
                 "animation_type": getattr(tool, "animation_type", None),
                 "target_agents": list(target_agents) if target_agents else ["all"],
                 "agent_name": primary_agent_name,
-                "is_capability_tool": global_tool_registry.is_capability_tool(
-                    tool.name
-                ),
+                "is_capability_tool": global_tool_registry.is_capability_tool(tool.name),
             }
             all_tools.append(tool_entry)
         logger.info(f"Returning {len(all_tools)} tools from global registry")
@@ -100,9 +94,7 @@ async def list_all_tools():
                     }
                     all_tools.append(tool_with_agent)
             except Exception as e:
-                logger.error(
-                    f"Error fetching tools for agent '{agent.name}': {e}", exc_info=True
-                )
+                logger.error(f"Error fetching tools for agent '{agent.name}': {e}", exc_info=True)
         logger.info(f"Returning {len(all_tools)} tools via fallback method")
         return all_tools
 

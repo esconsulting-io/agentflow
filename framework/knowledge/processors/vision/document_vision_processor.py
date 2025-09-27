@@ -123,16 +123,12 @@ class DocumentVisionProcessor(BaseDocumentProcessor):
         # Check document metadata for image path
         if hasattr(document.metadata, "file_path"):
             file_path = document.metadata.file_path
-            if file_path and file_path.lower().endswith(
-                (".png", ".jpg", ".jpeg", ".webp")
-            ):
+            if file_path and file_path.lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
                 return {"type": "file_path", "data": file_path}
 
         return None
 
-    async def _extract_vision_content(
-        self, image_data: dict[str, Any]
-    ) -> dict[str, Any]:
+    async def _extract_vision_content(self, image_data: dict[str, Any]) -> dict[str, Any]:
         """Extract content using vision analysis."""
         analysis_prompt = """
         Analyze this document image and extract the following information in a structured format:
@@ -175,9 +171,7 @@ class DocumentVisionProcessor(BaseDocumentProcessor):
             "analysis_type": "vision_comprehensive",
         }
 
-    def _create_enhanced_document(
-        self, original_doc: Document, vision_content: dict[str, Any]
-    ) -> Document:
+    def _create_enhanced_document(self, original_doc: Document, vision_content: dict[str, Any]) -> Document:
         """Create enhanced document with vision analysis results."""
 
         # Update content with vision-extracted text
@@ -200,9 +194,7 @@ class DocumentVisionProcessor(BaseDocumentProcessor):
     def __str__(self) -> str:
         return f"DocumentVisionProcessor(layout={self.enable_layout_detection}, tables={self.enable_table_extraction}, model={self.vision_model})"
 
-    async def process_batch(
-        self, documents: list[Document], **kwargs
-    ) -> list[ProcessingResult]:
+    async def process_batch(self, documents: list[Document], **kwargs) -> list[ProcessingResult]:
         """
         Process multiple documents with vision analysis.
 

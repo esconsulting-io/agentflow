@@ -598,46 +598,28 @@ class UnifiedTestRunner:
 
         # Exclude by markers
         if exclude_markers:
-            tests = [
-                t
-                for t in tests
-                if not any(marker in t.markers for marker in exclude_markers)
-            ]
+            tests = [t for t in tests if not any(marker in t.markers for marker in exclude_markers)]
 
         # Apply other filters
         if kwargs.get("requires_server") is not None:
             tests = [t for t in tests if t.requires_server == kwargs["requires_server"]]
 
         if kwargs.get("requires_api_key") is not None:
-            tests = [
-                t for t in tests if t.requires_api_key == kwargs["requires_api_key"]
-            ]
+            tests = [t for t in tests if t.requires_api_key == kwargs["requires_api_key"]]
 
         if kwargs.get("parallel_safe") is not None:
             tests = [t for t in tests if t.parallel_safe == kwargs["parallel_safe"]]
 
         return tests
 
-    def _categorize_for_execution(
-        self, tests: list[TestFile]
-    ) -> tuple[list[TestFile], list[TestFile]]:
+    def _categorize_for_execution(self, tests: list[TestFile]) -> tuple[list[TestFile], list[TestFile]]:
         """Separate tests into parallel-safe and sequential groups."""
-        parallel_tests = [
-            t
-            for t in tests
-            if t.parallel_safe and t.speed in [TestSpeed.FAST, TestSpeed.MEDIUM]
-        ]
-        sequential_tests = [
-            t
-            for t in tests
-            if not t.parallel_safe or t.speed in [TestSpeed.SLOW, TestSpeed.VERY_SLOW]
-        ]
+        parallel_tests = [t for t in tests if t.parallel_safe and t.speed in [TestSpeed.FAST, TestSpeed.MEDIUM]]
+        sequential_tests = [t for t in tests if not t.parallel_safe or t.speed in [TestSpeed.SLOW, TestSpeed.VERY_SLOW]]
 
         return parallel_tests, sequential_tests
 
-    def _run_single_test(
-        self, test_file: TestFile, timeout_multiplier: float = 1.0
-    ) -> TestResult:
+    def _run_single_test(self, test_file: TestFile, timeout_multiplier: float = 1.0) -> TestResult:
         """Execute a single test file with detailed monitoring."""
         timeout = int(test_file.timeout * timeout_multiplier)
         start_time = time.time()
@@ -655,9 +637,7 @@ class UnifiedTestRunner:
             duration = time.time() - start_time
 
             # Parse output for specific failures
-            failures = self._parse_test_failures(
-                result.stdout + result.stderr, test_file
-            )
+            failures = self._parse_test_failures(result.stdout + result.stderr, test_file)
 
             # Extract performance metrics
             metrics = self._extract_performance_metrics(result.stdout)
@@ -698,9 +678,7 @@ class UnifiedTestRunner:
                 error_details=str(e),
             )
 
-    def _parse_test_failures(
-        self, output: str, test_file: TestFile
-    ) -> list[dict[str, Any]]:
+    def _parse_test_failures(self, output: str, test_file: TestFile) -> list[dict[str, Any]]:
         """Parse test output to extract specific failure information."""
         failures = []
 
@@ -717,12 +695,8 @@ class UnifiedTestRunner:
                 failures.append(
                     {
                         "type": "pytest_failure",
-                        "test_method": (
-                            match.group(1) if len(match.groups()) > 0 else "unknown"
-                        ),
-                        "error_message": (
-                            match.group(2) if len(match.groups()) > 1 else "unknown"
-                        ),
+                        "test_method": (match.group(1) if len(match.groups()) > 0 else "unknown"),
+                        "error_message": (match.group(2) if len(match.groups()) > 1 else "unknown"),
                         "full_match": match.group(0),
                     }
                 )
@@ -740,11 +714,7 @@ class UnifiedTestRunner:
                 failures.append(
                     {
                         "type": "custom_failure",
-                        "error_message": (
-                            match.group(1).strip()
-                            if len(match.groups()) > 0
-                            else match.group(0)
-                        ),
+                        "error_message": (match.group(1).strip() if len(match.groups()) > 0 else match.group(0)),
                         "full_match": match.group(0),
                     }
                 )
@@ -783,10 +753,7 @@ class UnifiedTestRunner:
         results = []
 
         with ThreadPoolExecutor(max_workers=max_workers) as executor:
-            future_to_test = {
-                executor.submit(self._run_single_test, test, timeout_multiplier): test
-                for test in tests
-            }
+            future_to_test = {executor.submit(self._run_single_test, test, timeout_multiplier): test for test in tests}
 
             for future in as_completed(future_to_test):
                 test = future_to_test[future]
@@ -840,9 +807,7 @@ class UnifiedTestRunner:
                     print(f"   Failures: {len(result.specific_failures)}")
 
             if progress_tracker:
-                progress_tracker.complete_test(
-                    test.name, result.is_success, result.duration
-                )
+                progress_tracker.complete_test(test.name, result.is_success, result.duration)
 
         return results
 
@@ -872,9 +837,7 @@ class UnifiedTestRunner:
         print("\n🚀 AgentFlow Unified Test Runner")
         print("=" * 80)
         print(f"📋 Profile: {profile}")
-        print(
-            f"📝 Description: {profile_config.get('description', 'Custom configuration')}"
-        )
+        print(f"📝 Description: {profile_config.get('description', 'Custom configuration')}")
 
         # Filter tests
         tests = self.filter_tests(profile=profile, **filter_kwargs)
@@ -914,23 +877,17 @@ class UnifiedTestRunner:
             # Run parallel tests first
             if parallel_tests:
                 print(f"\n🏃‍♂️ Running {len(parallel_tests)} tests in parallel...")
-                parallel_results = self._run_tests_parallel(
-                    parallel_tests, parallel_workers, timeout_multiplier
-                )
+                parallel_results = self._run_tests_parallel(parallel_tests, parallel_workers, timeout_multiplier)
                 suite.results.extend(parallel_results)
 
                 # Update progress
                 for result in parallel_results:
-                    progress_tracker.complete_test(
-                        result.test_file.name, result.is_success, result.duration
-                    )
+                    progress_tracker.complete_test(result.test_file.name, result.is_success, result.duration)
 
             # Run sequential tests
             if sequential_tests:
                 print(f"\n🐌 Running {len(sequential_tests)} tests sequentially...")
-                sequential_results = self._run_tests_sequential(
-                    sequential_tests, timeout_multiplier, progress_tracker
-                )
+                sequential_results = self._run_tests_sequential(sequential_tests, timeout_multiplier, progress_tracker)
                 suite.results.extend(sequential_results)
 
         finally:
@@ -990,9 +947,7 @@ class UnifiedTestRunner:
 
         for speed, stats in sorted(speed_stats.items()):
             avg_time = stats["total_time"] / stats["count"] if stats["count"] > 0 else 0
-            print(
-                f"   {speed.upper():12} - {stats['count']:2d} tests, avg {avg_time:5.1f}s"
-            )
+            print(f"   {speed.upper():12} - {stats['count']:2d} tests, avg {avg_time:5.1f}s")
 
         # Performance summary
         print("\n⏱️  Performance Summary:")
@@ -1018,9 +973,7 @@ class UnifiedTestRunner:
                 if result.specific_failures:
                     print(f"      Specific Failures ({len(result.specific_failures)}):")
                     for j, failure in enumerate(result.specific_failures[:3], 1):
-                        print(
-                            f"         {j}. {failure.get('error_message', 'Unknown error')}"
-                        )
+                        print(f"         {j}. {failure.get('error_message', 'Unknown error')}")
 
                 if verbose and result.stderr:
                     print("      Stderr:")
@@ -1048,10 +1001,7 @@ class UnifiedTestRunner:
             print(f"\n⚠️  PERFORMANCE WARNINGS ({len(slow_tests)} slow tests):")
             for result in slow_tests:
                 threshold = thresholds.get(result.test_file.category.value, 60.0)
-                print(
-                    f"   📈 {result.test_file.name}: {result.duration:.1f}s "
-                    f"(threshold: {threshold:.1f}s)"
-                )
+                print(f"   📈 {result.test_file.name}: {result.duration:.1f}s " f"(threshold: {threshold:.1f}s)")
 
         # Final status
         if suite.failed == 0 and suite.errors == 0 and suite.timeouts == 0:
@@ -1111,11 +1061,7 @@ class UnifiedTestRunner:
         baseline_data = {
             "timestamp": datetime.now().isoformat(),
             "suite_name": suite.name,
-            "performance": {
-                result.test_file.name: result.duration
-                for result in suite.results
-                if result.is_success
-            },
+            "performance": {result.test_file.name: result.duration for result in suite.results if result.is_success},
             "categories": {
                 category: [
                     result.duration
@@ -1148,9 +1094,7 @@ class UnifiedTestRunner:
             }
 
             baseline_perf = baseline.get("performance", {})
-            current_perf = {
-                r.test_file.name: r.duration for r in suite.results if r.is_success
-            }
+            current_perf = {r.test_file.name: r.duration for r in suite.results if r.is_success}
 
             for test_name in set(baseline_perf.keys()) | set(current_perf.keys()):
                 baseline_time = baseline_perf.get(test_name)
@@ -1162,22 +1106,14 @@ class UnifiedTestRunner:
                         "baseline": baseline_time,
                         "current": current_time,
                         "change_percent": change_pct,
-                        "status": (
-                            "faster"
-                            if change_pct < -5
-                            else "slower"
-                            if change_pct > 5
-                            else "similar"
-                        ),
+                        "status": ("faster" if change_pct < -5 else "slower" if change_pct > 5 else "similar"),
                     }
 
             # Print comparison summary
             if comparison["performance_changes"]:
                 print("\n🔄 Performance Comparison with Baseline:")
                 significant_changes = {
-                    k: v
-                    for k, v in comparison["performance_changes"].items()
-                    if abs(v["change_percent"]) > 10
+                    k: v for k, v in comparison["performance_changes"].items() if abs(v["change_percent"]) > 10
                 }
 
                 if significant_changes:
@@ -1239,28 +1175,18 @@ Examples:
     # Category filters
     parser.add_argument("--unit", action="store_true", help="Include unit tests")
     parser.add_argument("--core", action="store_true", help="Include core tests")
-    parser.add_argument(
-        "--integration", action="store_true", help="Include integration tests"
-    )
+    parser.add_argument("--integration", action="store_true", help="Include integration tests")
     parser.add_argument("--api", action="store_true", help="Include API tests")
-    parser.add_argument(
-        "--knowledge", action="store_true", help="Include knowledge tests"
-    )
-    parser.add_argument(
-        "--evaluation", action="store_true", help="Include evaluation tests"
-    )
+    parser.add_argument("--knowledge", action="store_true", help="Include knowledge tests")
+    parser.add_argument("--evaluation", action="store_true", help="Include evaluation tests")
     parser.add_argument("--real", action="store_true", help="Include real API tests")
     parser.add_argument("--e2e", action="store_true", help="Include end-to-end tests")
 
     # Speed filters
     parser.add_argument("--fast", action="store_true", help="Include fast tests only")
-    parser.add_argument(
-        "--medium", action="store_true", help="Include medium speed tests"
-    )
+    parser.add_argument("--medium", action="store_true", help="Include medium speed tests")
     parser.add_argument("--slow", action="store_true", help="Include slow tests")
-    parser.add_argument(
-        "--very-slow", action="store_true", help="Include very slow tests"
-    )
+    parser.add_argument("--very-slow", action="store_true", help="Include very slow tests")
 
     # Execution options
     parser.add_argument(
@@ -1275,14 +1201,10 @@ Examples:
         default=1.0,
         help="Timeout multiplier for all tests",
     )
-    parser.add_argument(
-        "--sequential", action="store_true", help="Force sequential execution"
-    )
+    parser.add_argument("--sequential", action="store_true", help="Force sequential execution")
 
     # Filter options
-    parser.add_argument(
-        "--no-api-key", action="store_true", help="Exclude tests requiring API keys"
-    )
+    parser.add_argument("--no-api-key", action="store_true", help="Exclude tests requiring API keys")
     parser.add_argument(
         "--no-server",
         action="store_true",
@@ -1304,9 +1226,7 @@ Examples:
     # Output options
     parser.add_argument("--verbose", "-v", action="store_true", help="Verbose output")
     parser.add_argument("--json", action="store_true", help="JSON output for CI/CD")
-    parser.add_argument(
-        "--save-results", action="store_true", help="Save results to file"
-    )
+    parser.add_argument("--save-results", action="store_true", help="Save results to file")
     parser.add_argument(
         "--save-baseline",
         action="store_true",
@@ -1322,12 +1242,8 @@ Examples:
     parser.add_argument("--config", metavar="FILE", help="Path to configuration file")
 
     # Special modes
-    parser.add_argument(
-        "--list-tests", action="store_true", help="List available tests and exit"
-    )
-    parser.add_argument(
-        "--list-profiles", action="store_true", help="List available profiles and exit"
-    )
+    parser.add_argument("--list-tests", action="store_true", help="List available tests and exit")
+    parser.add_argument("--list-profiles", action="store_true", help="List available profiles and exit")
 
     args = parser.parse_args()
 
@@ -1344,18 +1260,14 @@ Examples:
     if args.list_profiles:
         print("📋 Available Test Profiles:")
         for profile_name, profile_config in runner.config["profiles"].items():
-            print(
-                f"   {profile_name:12} - {profile_config.get('description', 'No description')}"
-            )
+            print(f"   {profile_name:12} - {profile_config.get('description', 'No description')}")
         sys.exit(0)
 
     if args.list_tests:
         print("📋 Available Tests:")
         for test in runner.test_files:
             markers_str = f" [{', '.join(test.markers)}]" if test.markers else ""
-            print(
-                f"   {test.name:30} {test.category.value:12} {test.speed.value:10}{markers_str}"
-            )
+            print(f"   {test.name:30} {test.category.value:12} {test.speed.value:10}{markers_str}")
         sys.exit(0)
 
     # Build filter criteria

@@ -75,14 +75,10 @@ class FramesBenchmarkRunner:
             # Read TSV file
             self.questions_df = pd.read_csv(self.benchmark_file, sep="\t")
 
-            logger.info(
-                f"Loaded {len(self.questions_df)} questions from FRAMES benchmark"
-            )
+            logger.info(f"Loaded {len(self.questions_df)} questions from FRAMES benchmark")
 
             # Parse reasoning types and wiki links
-            self.questions_df["reasoning_types_list"] = self.questions_df[
-                "reasoning_types"
-            ].apply(
+            self.questions_df["reasoning_types_list"] = self.questions_df["reasoning_types"].apply(
                 lambda x: [rt.strip() for rt in x.split("|")] if pd.notna(x) else []
             )
 
@@ -99,9 +95,7 @@ class FramesBenchmarkRunner:
                         return [x] if x else []
                 return []
 
-            self.questions_df["wiki_links_list"] = self.questions_df[
-                "wiki_links"
-            ].apply(safe_json_parse)
+            self.questions_df["wiki_links_list"] = self.questions_df["wiki_links"].apply(safe_json_parse)
 
             # Filter by reasoning type if specified
             if self.reasoning_type_filter:
@@ -116,9 +110,7 @@ class FramesBenchmarkRunner:
             # Limit number of questions if specified
             if self.max_questions:
                 self.questions_df = self.questions_df.head(self.max_questions)
-                logger.info(
-                    f"Limited evaluation to first {len(self.questions_df)} questions"
-                )
+                logger.info(f"Limited evaluation to first {len(self.questions_df)} questions")
 
         except Exception as e:
             logger.error(f"Failed to load FRAMES benchmark data: {e}")
@@ -144,15 +136,9 @@ class FramesBenchmarkRunner:
         for _, row in self.questions_df.iterrows():
             all_wiki_links.extend(row["wiki_links_list"])
 
-        unique_wiki_links = (
-            list(set(all_wiki_links))[:sample_size]
-            if sample_size
-            else list(set(all_wiki_links))
-        )
+        unique_wiki_links = list(set(all_wiki_links))[:sample_size] if sample_size else list(set(all_wiki_links))
 
-        logger.info(
-            f"Found {len(unique_wiki_links)} unique Wikipedia articles in benchmark"
-        )
+        logger.info(f"Found {len(unique_wiki_links)} unique Wikipedia articles in benchmark")
 
         # Create sample documents (in production, you'd fetch from Wikipedia API)
         sample_documents = []
@@ -202,9 +188,7 @@ class FramesBenchmarkRunner:
         # Initialize the KB (this will process the documents)
         await kb.initialize()
 
-        logger.info(
-            f"Created knowledge base {kb_name} with {len(sample_documents)} documents"
-        )
+        logger.info(f"Created knowledge base {kb_name} with {len(sample_documents)} documents")
 
         return kb
 
@@ -280,21 +264,14 @@ class FramesBenchmarkRunner:
                             processed_count += 1
                             current = processed_count
                         try:
-                            await self._progress_callback(
-                                current, len(self.questions_df)
-                            )
+                            await self._progress_callback(current, len(self.questions_df))
                         except Exception:
                             # Do not fail evaluation on progress callback errors
                             pass
 
-        logger.info(
-            f"Evaluating {len(self.questions_df)} questions with {parallel_workers} parallel workers"
-        )
+        logger.info(f"Evaluating {len(self.questions_df)} questions with {parallel_workers} parallel workers")
 
-        tasks = [
-            evaluate_question_with_semaphore(row)
-            for _, row in self.questions_df.iterrows()
-        ]
+        tasks = [evaluate_question_with_semaphore(row) for _, row in self.questions_df.iterrows()]
         evaluation_results = await asyncio.gather(*tasks, return_exceptions=True)
 
         # Handle exceptions
@@ -333,9 +310,7 @@ class FramesBenchmarkRunner:
             else:
                 valid_results.append(result)
 
-        logger.info(
-            f"Completed evaluation: {len(valid_results)} total, {failed_count} failed"
-        )
+        logger.info(f"Completed evaluation: {len(valid_results)} total, {failed_count} failed")
 
         # Aggregate results
         evaluation_config = {
@@ -348,9 +323,7 @@ class FramesBenchmarkRunner:
             "evaluation_time": start_time.isoformat(),
         }
 
-        benchmark_results = self.evaluator.aggregate_results(
-            valid_results, evaluation_config
-        )
+        benchmark_results = self.evaluator.aggregate_results(valid_results, evaluation_config)
 
         # Save results if requested
         if save_results:
@@ -404,10 +377,7 @@ class FramesBenchmarkRunner:
                 except (TypeError, ValueError):
                     return str(obj)  # Convert to string if not serializable
 
-        detailed_data = [
-            make_json_serializable(asdict(result))
-            for result in results.individual_results
-        ]
+        detailed_data = [make_json_serializable(asdict(result)) for result in results.individual_results]
 
         with open(detailed_file, "w") as f:
             json.dump(detailed_data, f, indent=2)
@@ -415,10 +385,7 @@ class FramesBenchmarkRunner:
         # Save CSV for analysis (with serialization fix)
         csv_file = results_dir / f"frames_benchmark_results_{timestamp}.csv"
         try:
-            csv_data = [
-                make_json_serializable(asdict(result))
-                for result in results.individual_results
-            ]
+            csv_data = [make_json_serializable(asdict(result)) for result in results.individual_results]
             results_df = pd.DataFrame(csv_data)
             results_df.to_csv(csv_file, index=False)
         except Exception as e:
@@ -465,13 +432,9 @@ class FramesBenchmarkRunner:
         report.append(f"Successful Evaluations: {results.successful_evaluations}")
         report.append(f"Overall Accuracy: {results.overall_accuracy:.1%}")
         report.append(f"Mean Context Relevance: {results.mean_context_relevance:.1%}")
-        report.append(
-            f"Mean Context Sufficiency: {results.mean_context_sufficiency:.1%}"
-        )
+        report.append(f"Mean Context Sufficiency: {results.mean_context_sufficiency:.1%}")
         report.append(f"Mean Answer Correctness: {results.mean_answer_correctness:.1%}")
-        report.append(
-            f"Mean Answer Faithfulness: {results.mean_answer_faithfulness:.1%}"
-        )
+        report.append(f"Mean Answer Faithfulness: {results.mean_answer_faithfulness:.1%}")
         report.append(f"Hallucination Rate: {results.hallucination_rate:.1%}")
         report.append("")
 
@@ -499,12 +462,8 @@ class FramesBenchmarkRunner:
             report.append(f"{reasoning_type}:")
             report.append(f"    Questions: {performance['count']}")
             report.append(f"    Accuracy: {performance['accuracy']:.1%}")
-            report.append(
-                f"    Context Relevance: {performance['context_relevance']:.1%}"
-            )
-            report.append(
-                f"    Context Sufficiency: {performance['context_sufficiency']:.1%}"
-            )
+            report.append(f"    Context Relevance: {performance['context_relevance']:.1%}")
+            report.append(f"    Context Sufficiency: {performance['context_sufficiency']:.1%}")
             report.append("")
 
         # Recommendations

@@ -88,14 +88,10 @@ class RealLLMIntegrationTester:
         # 1. Validate OpenAI API key
         api_key = os.getenv("OPENAI_API_KEY")
         if not api_key:
-            raise RuntimeError(
-                "OPENAI_API_KEY environment variable is required for real integration tests"
-            )
+            raise RuntimeError("OPENAI_API_KEY environment variable is required for real integration tests")
 
         if not api_key.startswith("sk-"):
-            raise RuntimeError(
-                "OPENAI_API_KEY does not appear to be a valid OpenAI API key"
-            )
+            raise RuntimeError("OPENAI_API_KEY does not appear to be a valid OpenAI API key")
 
         print(f"   ✅ OpenAI API key found: {api_key[:10]}...")
 
@@ -114,18 +110,12 @@ class RealLLMIntegrationTester:
         # 5. CRITICAL: Validate no mocks are present
         retrieved_service = ServiceRegistry.get("llm_service")
         if isinstance(retrieved_service, MockLLMService):
-            raise RuntimeError(
-                "CRITICAL: Mock service detected! Real integration test compromised!"
-            )
+            raise RuntimeError("CRITICAL: Mock service detected! Real integration test compromised!")
 
         if not isinstance(retrieved_service, OpenAICompletionService):
-            raise RuntimeError(
-                f"CRITICAL: Expected OpenAICompletionService, got {type(retrieved_service)}"
-            )
+            raise RuntimeError(f"CRITICAL: Expected OpenAICompletionService, got {type(retrieved_service)}")
 
-        if not hasattr(retrieved_service, "client") or not isinstance(
-            retrieved_service.client, AsyncOpenAI
-        ):
+        if not hasattr(retrieved_service, "client") or not isinstance(retrieved_service.client, AsyncOpenAI):
             raise RuntimeError("CRITICAL: OpenAI client not properly configured")
 
         print("   ✅ Validated real OpenAI service is active")
@@ -143,9 +133,7 @@ class RealLLMIntegrationTester:
             llm_service = ServiceRegistry.get("llm_service")
 
             # Make a simple real API call
-            messages = [
-                {"role": "user", "content": "Respond with exactly: 'API_TEST_SUCCESS'"}
-            ]
+            messages = [{"role": "user", "content": "Respond with exactly: 'API_TEST_SUCCESS'"}]
 
             response = await llm_service.create_chat_completion(
                 messages=messages, model="gpt-4o-mini", temperature=0.1, stream=False
@@ -197,9 +185,7 @@ class RealLLMIntegrationTester:
             print("\n🤖 Testing real agent creation...")
 
             # Create agent that will use real LLM service
-            agent = Agent(
-                name="RealTestAgent", description="Agent for real LLM testing"
-            )
+            agent = Agent(name="RealTestAgent", description="Agent for real LLM testing")
 
             # Validate agent is using real service
             agent_llm_service = agent.llm_service
@@ -207,18 +193,14 @@ class RealLLMIntegrationTester:
                 raise RuntimeError("CRITICAL: Agent is using mock service!")
 
             if not isinstance(agent_llm_service, OpenAICompletionService):
-                raise RuntimeError(
-                    f"CRITICAL: Agent using wrong service type: {type(agent_llm_service)}"
-                )
+                raise RuntimeError(f"CRITICAL: Agent using wrong service type: {type(agent_llm_service)}")
 
             duration = time.time() - start_time
 
             print(f"   ✅ Agent created with real LLM service in {duration:.1f}s")
             print(f"   ✅ Service type: {type(agent_llm_service).__name__}")
 
-            return RealTestResult(
-                name="Real Agent Creation", passed=True, duration=duration
-            )
+            return RealTestResult(name="Real Agent Creation", passed=True, duration=duration)
 
         except Exception as e:
             duration = time.time() - start_time
@@ -261,9 +243,7 @@ class RealLLMIntegrationTester:
             final_result = None
             if events:
                 final_event = events[-1]
-                if hasattr(final_event, "content") and isinstance(
-                    final_event.content, dict
-                ):
+                if hasattr(final_event, "content") and isinstance(final_event.content, dict):
                     final_result = final_event.content.get("result", "")
 
             # Check if we got a valid mathematical response (should contain "4")
@@ -274,26 +254,18 @@ class RealLLMIntegrationTester:
                 # Check final event for detailed metrics
                 if events:
                     final_event = events[-1]
-                    if hasattr(final_event, "content") and isinstance(
-                        final_event.content, dict
-                    ):
+                    if hasattr(final_event, "content") and isinstance(final_event.content, dict):
                         metrics = final_event.content
                         print("   📊 Detailed metrics:")
                         print(f"      • Total tokens: {metrics.get('total_tokens', 0)}")
                         print(f"      • Input tokens: {metrics.get('input_tokens', 0)}")
-                        print(
-                            f"      • Output tokens: {metrics.get('output_tokens', 0)}"
-                        )
-                        print(
-                            f"      • Total cost: ${metrics.get('total_cost', 0):.6f}"
-                        )
+                        print(f"      • Output tokens: {metrics.get('output_tokens', 0)}")
+                        print(f"      • Total cost: ${metrics.get('total_cost', 0):.6f}")
                         print(f"      • LLM calls: {metrics.get('llm_calls', 0)}")
                         print(f"      • Models used: {metrics.get('models_used', [])}")
 
                 duration = time.time() - start_time
-                return RealTestResult(
-                    name="Real Agent Conversation", passed=True, duration=duration
-                )
+                return RealTestResult(name="Real Agent Conversation", passed=True, duration=duration)
             else:
                 error_msg = f"Unexpected conversation response: {final_result}"
                 print(f"   ❌ Conversation failed: {final_result}")
@@ -361,15 +333,11 @@ class RealLLMIntegrationTester:
                 }
 
                 result = secret_database.get(query_id, f"NO_DATA_FOUND_FOR_{query_id}")
-                print(
-                    f"🔧 SECRET TOOL CALLED: secret_database_lookup('{query_id}') = '{result}'"
-                )
+                print(f"🔧 SECRET TOOL CALLED: secret_database_lookup('{query_id}') = '{result}'")
                 return f"Database lookup result: {result}"
 
             # Create agent with tool
-            agent = Agent(
-                name="RealToolAgent", description="Agent for real tool testing"
-            )
+            agent = Agent(name="RealToolAgent", description="Agent for real tool testing")
             agent.register_tool(secret_database_lookup._tool)
 
             # Track API calls
@@ -398,30 +366,20 @@ class RealLLMIntegrationTester:
                 if "secret_database_lookup" in event_str:
                     tool_called = True
                     print(f"      ✅ Found tool name in event {i}")
-                if (
-                    "SECRET_RESULT_ALPHA_OMEGA_99" in event_str
-                ):  # Expected result from the tool
+                if "SECRET_RESULT_ALPHA_OMEGA_99" in event_str:  # Expected result from the tool
                     correct_result = True
-                    print(
-                        f"      ✅ Found correct result (SECRET_RESULT_ALPHA_OMEGA_99) in event {i}"
-                    )
+                    print(f"      ✅ Found correct result (SECRET_RESULT_ALPHA_OMEGA_99) in event {i}")
 
             print(f"   📊 Tool called: {tool_called}, Correct result: {correct_result}")
 
             if not tool_called:
                 print("   ❌ Tool was NOT detected in events")
                 # Look for any tool-related content
-                tool_events = [
-                    e
-                    for e in events
-                    if e.type == EventType.START and "tool" in str(e.content).lower()
-                ]
+                tool_events = [e for e in events if e.type == EventType.START and "tool" in str(e.content).lower()]
                 print(f"   🔍 Found {len(tool_events)} tool START events:")
                 for e in tool_events:
                     print(f"      📋 {str(e.content)[:150]}...")
-                raise RuntimeError(
-                    "Tool was not called - function calling may not be working"
-                )
+                raise RuntimeError("Tool was not called - function calling may not be working")
 
             if not correct_result:
                 raise RuntimeError("Tool did not produce correct result")
@@ -434,15 +392,9 @@ class RealLLMIntegrationTester:
                     raise RuntimeError("No API calls detected during tool calling!")
             else:
                 # Fallback: if we got meaningful events with real content, assume API calls were made
-                meaningful_events = [
-                    e
-                    for e in events
-                    if e.type == EventType.DELTA and len(str(e.content).strip()) > 3
-                ]
+                meaningful_events = [e for e in events if e.type == EventType.DELTA and len(str(e.content).strip()) > 3]
                 if len(meaningful_events) < 3:  # Expect at least some streaming tokens
-                    raise RuntimeError(
-                        "Insufficient meaningful events - may indicate no real API calls!"
-                    )
+                    raise RuntimeError("Insufficient meaningful events - may indicate no real API calls!")
                 api_calls_made = 1  # Assume at least one call was made
 
             duration = time.time() - start_time
@@ -461,9 +413,7 @@ class RealLLMIntegrationTester:
 
         except Exception as e:
             duration = time.time() - start_time
-            return RealTestResult(
-                name="Real Tool Calling", passed=False, duration=duration, error=str(e)
-            )
+            return RealTestResult(name="Real Tool Calling", passed=False, duration=duration, error=str(e))
 
     async def run_all_tests(self) -> list[RealTestResult]:
         """Run all real integration tests."""

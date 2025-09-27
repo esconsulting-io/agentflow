@@ -11,22 +11,16 @@ def test_flashrank_reranker_fallback(monkeypatch):
     created = {}
 
     class FakeRanker:
-        def __init__(
-            self, model_name: str, max_length: int = 512, cache_dir: str = None
-        ):
+        def __init__(self, model_name: str, max_length: int = 512, cache_dir: str = None):
             # Simulate 404 for unsupported sentence-transformers id
             if model_name.startswith("sentence-transformers/"):
-                raise RuntimeError(
-                    "404 Client Error: Not Found for url: flashrank/.../sentence-transformers.zip"
-                )
+                raise RuntimeError("404 Client Error: Not Found for url: flashrank/.../sentence-transformers.zip")
             created["model_name"] = model_name
 
     monkeypatch.setattr(st_mod, "Ranker", FakeRanker, raising=True)
 
     # Use invalid model id that previously caused 404
-    reranker = st_mod.SentenceTransformerReranker(
-        model_name="sentence-transformers/all-MiniLM-L6-v2"
-    )
+    reranker = st_mod.SentenceTransformerReranker(model_name="sentence-transformers/all-MiniLM-L6-v2")
 
     # Ensure fallback model was used
     assert created.get("model_name") == "ms-marco-TinyBERT-L-2-v2"

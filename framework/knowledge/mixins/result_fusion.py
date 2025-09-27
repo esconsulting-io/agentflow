@@ -60,9 +60,7 @@ def normalize_scores_for_fusion(
 
         normalized_results.append((doc, normalized_score))
 
-    logger.debug(
-        f"Normalized {len(normalized_results)} {source_type} scores to [0,1] range"
-    )
+    logger.debug(f"Normalized {len(normalized_results)} {source_type} scores to [0,1] range")
     return normalized_results
 
 
@@ -110,14 +108,10 @@ async def apply_maximal_marginal_relevance(
             import os
 
             if not os.getenv("OPENAI_API_KEY"):
-                logger.warning(
-                    "OpenAI API key not found, skipping MMR diversity control"
-                )
+                logger.warning("OpenAI API key not found, skipping MMR diversity control")
                 return results[:top_k] if top_k else results
         except Exception as e:
-            logger.warning(
-                f"Embedder configuration check failed for MMR, skipping diversity control: {e}"
-            )
+            logger.warning(f"Embedder configuration check failed for MMR, skipping diversity control: {e}")
             return results[:top_k] if top_k else results
 
         # Get embeddings for all documents (batch operation for efficiency)
@@ -127,9 +121,7 @@ async def apply_maximal_marginal_relevance(
             try:
                 # Get document embedding (use first 1000 chars for efficiency)
                 doc_emb = await embedder.embed_documents([doc.content[:10000]])
-                doc_embeddings.append(
-                    doc_emb[0] if doc_emb else [0.0] * 1536
-                )  # fallback
+                doc_embeddings.append(doc_emb[0] if doc_emb else [0.0] * 1536)  # fallback
             except Exception as e:
                 logger.warning(f"Failed to embed document {doc.id} for MMR: {e}")
                 # Use zero vector as fallback
@@ -146,27 +138,20 @@ async def apply_maximal_marginal_relevance(
                 doc_emb = np.array(doc_embeddings[idx])
 
                 # Relevance score (cosine similarity to query)
-                relevance = np.dot(query_emb, doc_emb) / (
-                    np.linalg.norm(query_emb) * np.linalg.norm(doc_emb)
-                )
+                relevance = np.dot(query_emb, doc_emb) / (np.linalg.norm(query_emb) * np.linalg.norm(doc_emb))
 
                 # Diversity score (maximum similarity to already selected docs)
                 if selected_docs:
                     max_similarity = max(
                         np.dot(doc_emb, np.array(doc_embeddings[selected_idx]))
-                        / (
-                            np.linalg.norm(doc_emb)
-                            * np.linalg.norm(doc_embeddings[selected_idx])
-                        )
+                        / (np.linalg.norm(doc_emb) * np.linalg.norm(doc_embeddings[selected_idx]))
                         for selected_idx in selected_docs
                     )
                 else:
                     max_similarity = 0.0
 
                 # MMR score: balance relevance and diversity
-                mmr_score = (
-                    lambda_param * relevance - (1 - lambda_param) * max_similarity
-                )
+                mmr_score = lambda_param * relevance - (1 - lambda_param) * max_similarity
 
                 if mmr_score > best_score:
                     best_score = mmr_score
@@ -203,9 +188,7 @@ async def apply_maximal_marginal_relevance(
 
             mmr_results.append((doc, mmr_score))
 
-        logger.debug(
-            f"MMR selected {len(mmr_results)} diverse results from {len(results)} candidates"
-        )
+        logger.debug(f"MMR selected {len(mmr_results)} diverse results from {len(results)} candidates")
         return mmr_results
 
     except ImportError:
@@ -250,9 +233,7 @@ class ReciprocalRankFusion(ResultFusionStrategy):
     Formula: RRF_score = sum(1 / (k + rank_i)) for each list where item appears
     """
 
-    def __init__(
-        self, k: int = None, semantic_weight: float = None, keyword_weight: float = None
-    ):
+    def __init__(self, k: int = None, semantic_weight: float = None, keyword_weight: float = None):
         """
         Initialize RRF fusion strategy.
 
@@ -419,15 +400,11 @@ class WeightedScoreFusion(ResultFusionStrategy):
         # Create document maps
         semantic_doc_map = {
             self._get_doc_id(doc): (doc, norm_score)
-            for (doc, _), norm_score in zip(
-                semantic_results, semantic_scores, strict=False
-            )
+            for (doc, _), norm_score in zip(semantic_results, semantic_scores, strict=False)
         }
         keyword_doc_map = {
             self._get_doc_id(doc): (doc, norm_score)
-            for (doc, _), norm_score in zip(
-                keyword_results, keyword_scores, strict=False
-            )
+            for (doc, _), norm_score in zip(keyword_results, keyword_scores, strict=False)
         }
 
         # Combine scores
@@ -442,10 +419,7 @@ class WeightedScoreFusion(ResultFusionStrategy):
             doc = (semantic_doc_map.get(doc_id) or keyword_doc_map.get(doc_id))[0]
 
             # Calculate weighted score
-            final_score = (
-                self.semantic_weight * semantic_score
-                + self.keyword_weight * keyword_score
-            )
+            final_score = self.semantic_weight * semantic_score + self.keyword_weight * keyword_score
 
             # Enhance metadata using efficient lazy copying
             from framework.knowledge.internals.metadata_utils import (
@@ -544,9 +518,7 @@ class BordaCountFusion(ResultFusionStrategy):
                 enrich_metadata_efficiently,
             )
 
-            doc.metadata = enrich_metadata_efficiently(
-                doc.metadata, {}, {"borda_score": borda_score}
-            ).materialized
+            doc.metadata = enrich_metadata_efficiently(doc.metadata, {}, {"borda_score": borda_score}).materialized
 
             fused_results.append((doc, borda_score))
 

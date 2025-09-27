@@ -25,9 +25,7 @@ async def list_kb_files(id: str = Path(...)):
     try:
         kb = KnowledgeBase.get(id)
         if not kb:
-            raise HTTPException(
-                status_code=404, detail=f"Knowledge base '{id}' not found"
-            )
+            raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
 
         files_data: list[dict] = []
         for file_path in kb.source_paths:
@@ -60,9 +58,7 @@ async def list_kb_files(id: str = Path(...)):
                         "file_type": file_info["file_type"],
                         "chunk_count": file_info.get("chunk_count"),
                         "last_modified": file_info["last_modified"],
-                        "processing_status": file_info.get(
-                            "processing_status", "unknown"
-                        ),
+                        "processing_status": file_info.get("processing_status", "unknown"),
                         "s3_status": s3_status,
                         "s3_key": s3_key,
                     }

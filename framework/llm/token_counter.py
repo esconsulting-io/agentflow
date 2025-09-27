@@ -15,10 +15,7 @@ logger = logging.getLogger(__name__)
 try:
     import tiktoken  # type: ignore
 except ImportError:
-    raise ImportError(
-        "tiktoken is required for accurate token counting. "
-        "Install with: pip install tiktoken"
-    )
+    raise ImportError("tiktoken is required for accurate token counting. " "Install with: pip install tiktoken")
 
 
 class TokenCounter:
@@ -62,7 +59,6 @@ class TokenCounter:
         encoding = self._get_encoding(model)
         return len(encoding.encode(text))
 
-
     def count_message_tokens(self, messages: list, model: str = "gpt-4") -> int:
         """Count tokens in a list of messages."""
         total_tokens = 0
@@ -98,9 +94,7 @@ class TokenCounter:
             "model": model,
         }
 
-    def get_context_window_usage(
-        self, messages: list, model: str = "gpt-4"
-    ) -> tuple[int, int | None, float | None]:
+    def get_context_window_usage(self, messages: list, model: str = "gpt-4") -> tuple[int, int | None, float | None]:
         """
         Calculate context window usage for a conversation.
 
@@ -132,9 +126,7 @@ class TokenCounter:
         Returns:
             Dictionary with context window usage information
         """
-        tokens_used, context_window, usage_percentage = self.get_context_window_usage(
-            messages, model
-        )
+        tokens_used, context_window, usage_percentage = self.get_context_window_usage(messages, model)
 
         return {
             "tokens_used": tokens_used,

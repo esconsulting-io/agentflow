@@ -38,9 +38,7 @@ class QueryPipeline:
         self.max_parallel_processors = max_parallel_processors
         self._processor_names: set[str] = set()
 
-        logger.info(
-            f"Initialized QueryPipeline with max_parallel={max_parallel_processors}"
-        )
+        logger.info(f"Initialized QueryPipeline with max_parallel={max_parallel_processors}")
 
     def add_processor(self, processor: BaseQueryProcessor) -> None:
         """
@@ -151,17 +149,13 @@ class QueryPipeline:
                 results.extend(sequential_results)
 
             processing_time = (time.time() - start_time) * 1000
-            logger.debug(
-                f"Pipeline processed query in {processing_time:.1f}ms with {len(results)} results"
-            )
+            logger.debug(f"Pipeline processed query in {processing_time:.1f}ms with {len(results)} results")
 
             return results
 
         except Exception as e:
             processing_time = (time.time() - start_time) * 1000
-            logger.error(
-                f"Pipeline processing failed after {processing_time:.1f}ms: {str(e)}"
-            )
+            logger.error(f"Pipeline processing failed after {processing_time:.1f}ms: {str(e)}")
             raise
 
     async def _run_parallel_processors(
@@ -203,9 +197,7 @@ class QueryPipeline:
         valid_results = []
         for i, result in enumerate(results):
             if isinstance(result, Exception):
-                logger.error(
-                    f"Parallel processor {processors[i].__class__.__name__} raised exception: {result}"
-                )
+                logger.error(f"Parallel processor {processors[i].__class__.__name__} raised exception: {result}")
             elif result is not None:
                 valid_results.append(result)
 

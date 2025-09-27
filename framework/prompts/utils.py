@@ -27,16 +27,12 @@ def format_conversation_history(history: list[dict[str, Any]]) -> str:
             for tool_call in tool_calls:
                 tool_name = tool_call.get("function", {}).get("name", "unknown_tool")
                 tool_args = tool_call.get("function", {}).get("arguments", "{}")
-                formatted_lines.append(
-                    f"{role.upper()}: Called tool '{tool_name}' with arguments: {tool_args}"
-                )
+                formatted_lines.append(f"{role.upper()}: Called tool '{tool_name}' with arguments: {tool_args}")
 
         # Handle tool result messages
         elif role == "tool":
             tool_call_id = msg.get("tool_call_id", "unknown")
-            formatted_lines.append(
-                f"{role.upper()} (call_id: {tool_call_id}): {content}"
-            )
+            formatted_lines.append(f"{role.upper()} (call_id: {tool_call_id}): {content}")
 
         # Handle regular messages
         else:

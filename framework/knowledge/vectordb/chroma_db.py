@@ -121,9 +121,7 @@ class ChromaVectorDB(BaseVectorDB, HybridSearchMixin):
 
                     def get_or_create_collection(self, name, embedding_function=None):
                         if name not in self._collections:
-                            self._collections[name] = _InMemoryCollection(
-                                embedding_function or self._embed_fn
-                            )
+                            self._collections[name] = _InMemoryCollection(embedding_function or self._embed_fn)
                         return self._collections[name]
 
                 self.client = None  # temp until embedder resolved
@@ -195,9 +193,7 @@ class ChromaVectorDB(BaseVectorDB, HybridSearchMixin):
                         sanitized[k] = None
             return sanitized
 
-        metadatas_sanitized = [
-            _sanitize_metadata(getattr(doc, "metadata", {}) or {}) for doc in documents
-        ]
+        metadatas_sanitized = [_sanitize_metadata(getattr(doc, "metadata", {}) or {}) for doc in documents]
 
         # Thread-safe ChromaDB operation
         async with self._collection_lock:
@@ -217,9 +213,7 @@ class ChromaVectorDB(BaseVectorDB, HybridSearchMixin):
 
         # Sort source documents by chunk number for context expansion
         for source_file in self.source_doc_map:
-            self.source_doc_map[source_file].sort(
-                key=lambda d: d.metadata.get("chunk_number", 0)
-            )
+            self.source_doc_map[source_file].sort(key=lambda d: d.metadata.get("chunk_number", 0))
 
         # Add documents to BM25 index using the mixin
         self.add_documents_to_bm25(documents)
@@ -276,9 +270,7 @@ class ChromaVectorDB(BaseVectorDB, HybridSearchMixin):
                         metadata = metadatas[i].copy() if metadatas[i] else {}
 
                         # Apply additional metadata filtering if ChromaDB filtering wasn't sufficient
-                        if not metadata_filters or self.matches_metadata_filters(
-                            metadata, metadata_filters
-                        ):
+                        if not metadata_filters or self.matches_metadata_filters(metadata, metadata_filters):
                             # Add semantic search metadata
                             metadata.update(
                                 {
@@ -289,9 +281,7 @@ class ChromaVectorDB(BaseVectorDB, HybridSearchMixin):
                                 }
                             )
 
-                            doc = Document(
-                                id=doc_id, content=docs[i], metadata=metadata
-                            )
+                            doc = Document(id=doc_id, content=docs[i], metadata=metadata)
                             semantic_results.append((doc, similarity))
 
             logger.debug(
@@ -379,9 +369,7 @@ class ChromaVectorDB(BaseVectorDB, HybridSearchMixin):
         Returns:
             List of (document, score) tuples
         """
-        logger.debug(
-            f"ChromaDB.search called with search_type='{search_type}', top_k={top_k}"
-        )
+        logger.debug(f"ChromaDB.search called with search_type='{search_type}', top_k={top_k}")
         if metadata_filters:
             logger.debug(f"Metadata filters: {metadata_filters}")
 
@@ -520,9 +508,7 @@ class ChromaVectorDB(BaseVectorDB, HybridSearchMixin):
 
             resource_manager.unregister_resource("chromadb", self)
 
-            logger.debug(
-                f"ChromaDB connection closed for collection {self.collection_name}"
-            )
+            logger.debug(f"ChromaDB connection closed for collection {self.collection_name}")
 
         except Exception as e:
             logger.error(f"Error during ChromaDB cleanup: {e}")

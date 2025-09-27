@@ -96,39 +96,27 @@ class TestKnowledgeBaseSearchIntegration:
                     "deep learning",
                 ]
             ):
-                content_issues.append(
-                    f"Result {i}: Content doesn't match expected test data"
-                )
+                content_issues.append(f"Result {i}: Content doesn't match expected test data")
 
             # Check relevance
-            has_relevant = any(
-                keyword.lower() in content for keyword in relevant_keywords
-            )
+            has_relevant = any(keyword.lower() in content for keyword in relevant_keywords)
             if has_relevant:
                 relevant_count += 1
 
             # Check irrelevance
             if irrelevant_keywords:
-                has_irrelevant = any(
-                    keyword.lower() in content for keyword in irrelevant_keywords
-                )
+                has_irrelevant = any(keyword.lower() in content for keyword in irrelevant_keywords)
                 if has_irrelevant:
                     irrelevant_found.append(f"Result {i}: Contains irrelevant keyword")
 
         precision = relevant_count / len(results) if results else 0.0
 
         # Calculate recall (simplified: assume we expect at least some relevant results)
-        expected_relevant = max(
-            1, len(results) // 2
-        )  # Expect at least half to be relevant
+        expected_relevant = max(1, len(results) // 2)  # Expect at least half to be relevant
         recall = min(relevant_count / expected_relevant, 1.0)
 
         # F1 Score
-        f1_score = (
-            2 * (precision * recall) / (precision + recall)
-            if (precision + recall) > 0
-            else 0.0
-        )
+        f1_score = 2 * (precision * recall) / (precision + recall) if (precision + recall) > 0 else 0.0
 
         # Ranking quality (check if relevant results appear early)
         ranking_quality = "good"
@@ -141,21 +129,14 @@ class TestKnowledgeBaseSearchIntegration:
         if relevant_positions and len(relevant_positions) > 1:
             # Check if relevant results are clustered at the top
             avg_relevant_pos = sum(relevant_positions) / len(relevant_positions)
-            if (
-                avg_relevant_pos > len(results) * 0.6
-            ):  # Relevant results should be in top 60%
+            if avg_relevant_pos > len(results) * 0.6:  # Relevant results should be in top 60%
                 ranking_quality = "poor"
 
         # Overall assessment
         content_integrity_valid = len(content_issues) == 0
         irrelevance_valid = len(irrelevant_found) == 0
 
-        if (
-            precision >= 0.7
-            and recall >= 0.6
-            and content_integrity_valid
-            and irrelevance_valid
-        ):
+        if precision >= 0.7 and recall >= 0.6 and content_integrity_valid and irrelevance_valid:
             overall_accuracy = "excellent" if precision >= 0.9 else "good"
         elif precision >= 0.5 and recall >= 0.4:
             overall_accuracy = "acceptable"
@@ -259,9 +240,7 @@ class TestKnowledgeBaseSearchIntegration:
         kb = kb_with_reranking
 
         # This MUST NOT FAIL - if it does, search with reranking is broken
-        results = await kb.search(
-            query="machine learning algorithms", search_type="hybrid", top_k=5
-        )
+        results = await kb.search(query="machine learning algorithms", search_type="hybrid", top_k=5)
 
         # Basic functionality checks
         assert isinstance(results, list)
@@ -298,21 +277,13 @@ class TestKnowledgeBaseSearchIntegration:
         print(f"   Recall: {accuracy_metrics['recall']:.3f}")
         print(f"   F1 Score: {accuracy_metrics['f1_score']:.3f}")
         print(f"   Ranking Quality: {accuracy_metrics['ranking_quality']}")
-        print(
-            f"   Content Integrity: {'✅ Valid' if accuracy_metrics['content_integrity']['valid'] else '❌ Issues'}"
-        )
-        print(
-            f"   Irrelevance Check: {'✅ Valid' if accuracy_metrics['irrelevance_check'] else '❌ Issues'}"
-        )
+        print(f"   Content Integrity: {'✅ Valid' if accuracy_metrics['content_integrity']['valid'] else '❌ Issues'}")
+        print(f"   Irrelevance Check: {'✅ Valid' if accuracy_metrics['irrelevance_check'] else '❌ Issues'}")
         print(f"   Overall Accuracy: {accuracy_metrics['overall_accuracy'].upper()}")
 
         # STRICT ACCURACY REQUIREMENTS
-        assert (
-            accuracy_metrics["precision"] >= 0.7
-        ), f"Search precision too low: {accuracy_metrics['precision']:.3f}"
-        assert accuracy_metrics[
-            "content_integrity"
-        ][
+        assert accuracy_metrics["precision"] >= 0.7, f"Search precision too low: {accuracy_metrics['precision']:.3f}"
+        assert accuracy_metrics["content_integrity"][
             "valid"
         ], f"Content integrity issues: {accuracy_metrics['content_integrity']['issues']}"
         assert accuracy_metrics[
@@ -369,28 +340,20 @@ class TestKnowledgeBaseSearchIntegration:
             assert (
                 accuracy_metrics["precision"] >= 0.5
             ), f"{search_type} search precision too low: {accuracy_metrics['precision']:.3f}"
-            assert accuracy_metrics[
-                "content_integrity"
-            ][
+            assert accuracy_metrics["content_integrity"][
                 "valid"
             ], f"{search_type} content integrity issues: {accuracy_metrics['content_integrity']['issues']}"
 
     @pytest.mark.asyncio
-    async def test_reranking_affects_results(
-        self, kb_with_reranking, kb_without_reranking
-    ):
+    async def test_reranking_affects_results(self, kb_with_reranking, kb_without_reranking):
         """Test that reranking actually changes the result ordering."""
         query = "machine learning"
 
         # Get results with reranking
-        results_with_reranking = await kb_with_reranking.search(
-            query=query, search_type="hybrid", top_k=5
-        )
+        results_with_reranking = await kb_with_reranking.search(query=query, search_type="hybrid", top_k=5)
 
         # Get results without reranking
-        results_without_reranking = await kb_without_reranking.search(
-            query=query, search_type="hybrid", top_k=5
-        )
+        results_without_reranking = await kb_without_reranking.search(query=query, search_type="hybrid", top_k=5)
 
         # Both should return results
         assert len(results_with_reranking) > 0
@@ -431,9 +394,7 @@ class TestKnowledgeBaseSearchIntegration:
                     break
 
             assert playbook_kb is not None, "Playbook KB not found"
-            assert (
-                playbook_kb.get("enable_reranking") is True
-            ), "Playbook KB should have reranking enabled"
+            assert playbook_kb.get("enable_reranking") is True, "Playbook KB should have reranking enabled"
 
             # Test 2: Search the KB with correct parameters
             search_data = {

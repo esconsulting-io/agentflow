@@ -76,15 +76,11 @@ async def test_pgvector_multivector_title_alpha_affects_ranking(tmp_path):
         content="report summary and analysis",
         metadata={"title": "Alpha Topic"},
     )
-    d2 = Document(
-        id="t2", content="report summary and analysis", metadata={"title": "Beta Topic"}
-    )
+    d2 = Document(id="t2", content="report summary and analysis", metadata={"title": "Beta Topic"})
     docs = [d1, d2]
 
     body_embs = await kb.embedder.embed_documents([d.content for d in docs])
-    title_embs = await kb.embedder.embed_documents(
-        [d.metadata.get("title", "") for d in docs]
-    )
+    title_embs = await kb.embedder.embed_documents([d.metadata.get("title", "") for d in docs])
 
     # Insert with explicit title embeddings so PG creates/uses title column
     await kb.vector_db.add_documents(docs, body_embs, title_embeddings=title_embs)
