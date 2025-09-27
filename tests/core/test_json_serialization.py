@@ -1,3 +1,5 @@
+import pytest
+
 from app.endpoints.shared import safe_json_serialize
 from framework.models.executable import Event
 

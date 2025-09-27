@@ -1,5 +1,7 @@
 import asyncio
 
+import pytest
+
 from framework.models.executable import EventType
 from framework.tools.tool import Tool
 

@@ -5,6 +5,29 @@ This configuration provides consistent, reusable fixtures for all tests
 while eliminating duplicate setup code across the test suite.
 """
 
+# Fix __spec__ issue for packages that have problems with Python 3.13
+try:
+    import importlib.util
+
+    # List of packages that might have __spec__ issues
+    problematic_packages = ["bs4", "faiss", "faiss-cpu"]
+
+    for pkg_name in problematic_packages:
+        try:
+            pkg = importlib.import_module(pkg_name)
+            if not hasattr(pkg, "__spec__") or pkg.__spec__ is None:
+                spec = importlib.util.find_spec(pkg_name)
+                if spec is not None:
+                    pkg.__spec__ = spec
+        except ImportError:
+            # Package not installed, skip
+            continue
+        except Exception:
+            # Any other error, skip
+            continue
+except Exception:
+    pass
+
 import os
 import sys
 import time
