@@ -3,25 +3,61 @@ alwaysApply: true
 ---
 # Agents & Tools
 
-## Agents
-- Base class: [framework/agents/agent.py](mdc:framework/agents/agent.py); implements orchestration and event streaming.
-- Capabilities toggles (retrieval/planning/reasoning/reflection) via `AgentConfig` at [framework/models/agent_models.py](mdc:framework/models/agent_models.py).
-- Sub-agents: register and call via `agent.call_sub_agent(...)`; see [framework/agents/sub_agent.py](mdc:framework/agents/sub_agent.py).
-- Use `ExecutionContext` to propagate `stream`, `verbose`, and IDs.
+## Agent Framework
+- **Base class**: [framework/agents/agent.py](mdc:framework/agents/agent.py) - Comprehensive orchestration and event streaming
+- **Agent models**: [framework/models/agent_models.py](mdc:framework/models/agent_models.py) - Configuration and capabilities
+- **Conversation memory**: [framework/agents/conversation_memory.py](mdc:framework/agents/conversation_memory.py) - Persistent conversation state
+- **Sub-agent support**: [framework/agents/sub_agent.py](mdc:framework/agents/sub_agent.py) - Hierarchical agent structures
 
-## Tools
-- Base: [framework/tools/tool.py](mdc:framework/tools/tool.py). Wraps functions with schema and metadata.
-- Register using decorators in [framework/decorators](mdc:framework/decorators/tool_decorator.py) or via `register_with_agent(s)`.
-- Tools identified by name; avoid duplicates—global registry deduplicates instances.
+## Agent Capabilities
+- **Configurable capabilities**: Retrieval, planning, reasoning, reflection via `AgentConfig`
+- **Dynamic capability overrides**: Runtime capability modification via API endpoints
+- **Execution context**: `ExecutionContext` propagates `stream`, `verbose`, and tracking IDs
+- **Conversation management**: Built-in conversation store integration
+- **Tool integration**: Native tool calling and management
+- **Sub-agent delegation**: Hierarchical execution with context propagation
+
+## Tool System
+- **Base tool class**: [framework/tools/tool.py](mdc:framework/tools/tool.py) - Function wrapping with schema and metadata
+- **Tool manager**: [framework/tools/tool_manager.py](mdc:framework/tools/tool_manager.py) - Advanced tool lifecycle management
+- **Registration methods**:
+  - Decorator-based: [framework/decorators/tool_decorator.py](mdc:framework/decorators/tool_decorator.py)
+  - Direct registration: `register_with_agent(s)` method
+- **Global deduplication**: Registry prevents duplicate tool instances
+- **Tool metadata**: Automatic content type and icon inference
+
+## Production Agent Implementations
+**Specialized agents** in [agents/](mdc:agents/) directory:
+- **Master Agent**: [agents/master_agent.py](mdc:agents/master_agent.py) - Central orchestration agent
+- **Meetings Agent**: [agents/meetings_agent.py](mdc:agents/meetings_agent.py) - Meeting management and scheduling
+- **Salesforce Agent**: [agents/salesforce_agent.py](mdc:agents/salesforce_agent.py) - CRM integration
+- **Secret Agent**: [agents/secret_agent.py](mdc:agents/secret_agent.py) - Secure credential management
 
 ## Execution Contract
-- Both agents and tools expose `run(...) -> AsyncGenerator[Event]`.
-- Events carry `type`, `content`, `metadata` (icon, content_type, etc.).
+**Unified execution protocol**:
+- **Standard signature**: `async def run(self, input: str, *, stream: bool = True, verbose: bool = False, call_id: str | None = None, parent_call_id: str | None = None, root_call_id: str | None = None, metadata: EventMetadata | None = None, conversation_id: str | None = None, message_id: str | None = None, conversation_history: list[dict[str, Any]] | None = None, **kwargs) -> AsyncGenerator[Event, None]`
+- **Event normalization**: All executables yield events with `type`, `content`, and optional `metadata`
+- **Streaming support**: Native async generator streaming with proper cancellation
+- **Metadata enrichment**: Automatic icon colors and content type inference
 
-## Registry & IDs
-- Agents are registered into an in-process registry with stable UUIDs persisted to `.agent_uuids.json`.
-- Use agent names consistently; changing names changes UUID mappings.
+## Registry & Persistence
+- **Agent registry**: In-process registry with stable UUID persistence to `.agent_uuids.json`
+- **UUID stability**: Consistent agent identification across restarts
+- **Name consistency**: Changing agent names affects UUID mappings - avoid casual changes
+- **Registry inspection**: Runtime registry state available via `/agents/uuids` endpoint
 
-## LLM/Provider
-- LLM access via services under [framework/llm](mdc:framework/llm/llm_service.py); retry and backoff handled in `retry_manager`.
-- For multi-provider via LiteLLM, see env config in [docs/API_ENDPOINTS.md](mdc:docs/API_ENDPOINTS.md#litellm-multi-provider-support).
+## LLM Integration
+- **Multi-provider support**: Comprehensive LLM service layer via [framework/llm/](mdc:framework/llm/)
+- **LiteLLM integration**: [framework/llm/litellm_service.py](mdc:framework/llm/litellm_service.py) - Multi-provider abstraction
+- **OpenAI service**: [framework/llm/llm_service.py](mdc:framework/llm/llm_service.py) - Primary OpenAI integration
+- **Retry management**: [framework/llm/retry_manager.py](mdc:framework/llm/retry_manager.py) - Intelligent retry with backoff
+- **Cost calculation**: [framework/llm/cost_calculator.py](mdc:framework/llm/cost_calculator.py) - Usage-based cost tracking
+- **Token counting**: [framework/llm/token_counter.py](mdc:framework/llm/token_counter.py) - Token usage monitoring
+- **Model registry**: [framework/llm/model_registry.py](mdc:framework/llm/model_registry.py) - Available model management
+
+## Advanced Features
+- **Approval workflows**: [framework/services/approval_manager.py](mdc:framework/services/approval_manager.py) - Tool execution approval
+- **Circuit breakers**: [framework/reliability/circuit_breaker.py](mdc:framework/reliability/circuit_breaker.py) - Failure protection
+- **Rate limiting**: [framework/reliability/rate_limiter.py](mdc:framework/reliability/rate_limiter.py) - Request throttling
+- **Health monitoring**: [framework/monitoring/metrics_collector.py](mdc:framework/monitoring/metrics_collector.py) - System metrics
+- **Service registry**: [framework/services/service_registry.py](mdc:framework/services/service_registry.py) - Service lifecycle management

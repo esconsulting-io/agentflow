@@ -84,19 +84,19 @@ shell-root: ## Access shell as root user
 
 test: ## Run core tests using unified runner
 	@echo -e "$(BLUE)Running core tests...$(NC)"
-	@$(DOCKER_COMPOSE) exec agentflow-dev python tests/unified_test_runner.py --profile core || echo -e "$(RED)Development container not running. Start with 'make dev' first.$(NC)"
+	@$(DOCKER_COMPOSE) exec agentflow-dev python tests/runners/unified_test_runner.py --profile core || echo -e "$(RED)Development container not running. Start with 'make dev' first.$(NC)"
 
 test-quick: ## Run quick tests for development feedback
 	@echo -e "$(BLUE)Running quick tests...$(NC)"
-	@$(DOCKER_COMPOSE) exec agentflow-dev python tests/unified_test_runner.py --profile quick || echo -e "$(RED)Development container not running. Start with 'make dev' first.$(NC)"
+	@$(DOCKER_COMPOSE) exec agentflow-dev python tests/runners/unified_test_runner.py --profile quick || echo -e "$(RED)Development container not running. Start with 'make dev' first.$(NC)"
 
 test-ci: ## Run CI-safe comprehensive tests
 	@echo -e "$(BLUE)Running CI tests...$(NC)"
-	@$(DOCKER_COMPOSE) exec agentflow-dev python tests/unified_test_runner.py --profile ci || echo -e "$(RED)Development container not running. Start with 'make dev' first.$(NC)"
+	@$(DOCKER_COMPOSE) exec agentflow-dev python tests/runners/unified_test_runner.py --profile ci || echo -e "$(RED)Development container not running. Start with 'make dev' first.$(NC)"
 
 test-verbose: ## Run tests with verbose output
 	@echo -e "$(BLUE)Running tests (verbose)...$(NC)"
-	@$(DOCKER_COMPOSE) exec agentflow-dev python tests/unified_test_runner.py --profile core --verbose || echo -e "$(RED)Development container not running. Start with 'make dev' first.$(NC)"
+	@$(DOCKER_COMPOSE) exec agentflow-dev python tests/runners/unified_test_runner.py --profile core --verbose || echo -e "$(RED)Development container not running. Start with 'make dev' first.$(NC)"
 
 format: ## Format code with black
 	@echo -e "$(BLUE)Formatting code...$(NC)"

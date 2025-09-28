@@ -220,20 +220,6 @@ python tests/runners/unified_test_runner.py --profile integration
 python tests/runners/unified_test_runner.py --profile real
 ```
 
-#### **Legacy Runners**
-```bash
-# Legacy fallback for core tests only
-python tests/runners/run_core_tests_fast.py
-
-# Specialized performance benchmarks
-python tests/evaluation/run_frames_benchmark.py
-python tests/evaluation/run_official_frames_benchmark.py
-
-# Individual pytest execution
-pytest tests/component/streaming/test_vision_functionality.py -v
-pytest -m "unit and smoke" -v                              # Pytest with markers
-```
-
 #### **Makefile Integration**
 ```bash
 # Docker-based testing (if using containers)

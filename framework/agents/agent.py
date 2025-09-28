@@ -553,12 +553,11 @@ class Agent(Executable):
         if not hasattr(agent, "name") or not agent.name:
             raise ValueError(f"Agent must have a name: {agent}")
 
-        # Check for duplicates - handle gracefully instead of throwing error
+        # Check for duplicates - raise error for duplicate registration
         if agent.name in self._sub_agents:
-            logger.warning(
-                f"Sub-agent '{agent.name}' is already registered for agent '{self.name}' - skipping duplicate registration"
+            raise ValueError(
+                f"Sub-agent '{agent.name}' is already registered for agent '{self.name}'"
             )
-            return
 
         # Store in local registry for direct access
         self._sub_agents[agent.name] = agent

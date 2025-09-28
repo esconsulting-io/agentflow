@@ -3,25 +3,104 @@ alwaysApply: true
 ---
 # Knowledge Bases
 
-## Structure & Storage
-- Runtime storage under [uploads/knowledge_bases](mdc:uploads/)
-- Global KBs from `config.settings.GLOBAL_KNOWLEDGE_BASES` initialized at startup.
+## Architecture Overview
+**Advanced RAG system** with multi-vector database support and comprehensive document processing pipeline.
 
-## Endpoints
-- Admin/list/create: see [docs/API_ENDPOINTS.md](mdc:docs/API_ENDPOINTS.md#knowledge-bases)
-  - `/knowledge-bases` (create/list/delete/details)
-  - `/knowledge-bases/{kb_id}/search` (semantic/keyword/hybrid with scores and metadata)
-  - `/knowledge-bases/{kb_id}/update-files` (multipart) and `/update-files-json` (JSON)
-  - Agent-scoped KB: `/agent/{agent_id}/kb/*`
-- Preview supports SSE via `stream=true` with events: `header`, `file`, `suggestions`, `done`.
+## Storage & Initialization
+- **Runtime storage**: [uploads/knowledge_bases/](mdc:uploads/) - Persistent KB data and artifacts
+- **Global KBs**: Auto-initialized from `config.settings.GLOBAL_KNOWLEDGE_BASES` at startup
+- **Auto-discovery**: Automatic registration of existing KBs from uploads directory and manifest
+- **Manifest system**: [framework/knowledge/registry_persistence.py](mdc:framework/knowledge/registry_persistence.py) - KB metadata persistence
 
-## Retrieval Defaults
-- Hybrid retrieval supported; `alpha`, `rrf_k`, freshness, multi-vector blending fields.
-- Real similarity and BM25 scores returned; `metadata.source` indicates `semantic`, `keyword`, or `both`.
+## Core Framework
+**Comprehensive KB framework** under [framework/knowledge/](mdc:framework/knowledge/):
 
-## Contracts
-- See knowledge framework under [framework/knowledge](mdc:framework/knowledge/knowledge_base.py).
-- Chunking, metadata, and vector DB contracts are enforced; prefer verified data structures (see development guide: [DEVELOPMENT_GUIDE.md](mdc:DEVELOPMENT_GUIDE.md)).
+### Base Components
+- **Knowledge base**: [framework/knowledge/knowledge_base.py](mdc:framework/knowledge/knowledge_base.py) - Core KB implementation
+- **Document model**: [framework/knowledge/base/document.py](mdc:framework/knowledge/base/document.py) - Document representation
+- **Search orchestrator**: [framework/knowledge/search_orchestrator.py](mdc:framework/knowledge/search_orchestrator.py) - Advanced search coordination
 
-## Vector DBs
-- FAISS (default), Chroma, PGVector. For PGVector ensure env/dsn configured.
+### Processing Pipeline
+- **Chunking**: [framework/knowledge/chunking.py](mdc:framework/knowledge/chunking.py) - Intelligent text segmentation
+- **Embedding**: [framework/knowledge/embedders/](mdc:framework/knowledge/embedders/) - Multi-model embedding support
+- **Metadata extraction**: [framework/knowledge/metadata_extractor.py](mdc:framework/knowledge/metadata_extractor.py) - Rich metadata generation
+- **Query processing**: [framework/knowledge/query_processors/](mdc:framework/knowledge/query_processors/) - Advanced query enhancement
+
+### Document Sources
+**Multiple document format support**:
+- **PDF processing**: [framework/knowledge/sources/pdf.py](mdc:framework/knowledge/sources/pdf.py) - Enhanced PDF parsing
+- **Office docs**: [framework/knowledge/sources/docx.py](mdc:framework/knowledge/sources/docx.py), [framework/knowledge/sources/xlsx.py](mdc:framework/knowledge/sources/xlsx.py), [framework/knowledge/sources/pptx.py](mdc:framework/knowledge/sources/pptx.py)
+- **Web content**: [framework/knowledge/sources/url.py](mdc:framework/knowledge/sources/url.py), [framework/knowledge/sources/website.py](mdc:framework/knowledge/sources/website.py)
+- **Generic files**: [framework/knowledge/sources/file.py](mdc:framework/knowledge/sources/file.py) - Universal file handling
+
+### Vector Databases
+**Multi-vector DB support** with unified interface:
+- **FAISS**: Default high-performance similarity search (CPU optimized)
+- **Chroma**: Feature-rich vector database with metadata filtering
+- **PGVector**: PostgreSQL-based vector storage with ACID compliance
+- **Configuration**: Automatic DB selection based on `vector_db_type` setting
+
+### Advanced Features
+- **Hybrid search**: [framework/knowledge/mixins/hybrid_search.py](mdc:framework/knowledge/mixins/hybrid_search.py) - Semantic + keyword search
+- **Result fusion**: [framework/knowledge/mixins/result_fusion.py](mdc:framework/knowledge/mixins/result_fusion.py) - Advanced result ranking
+- **Metadata filtering**: [framework/knowledge/mixins/metadata_filtering.py](mdc:framework/knowledge/mixins/metadata_filtering.py) - Rich filtering capabilities
+- **ML integration**: [framework/knowledge/ml/](mdc:framework/knowledge/ml/) - Layout recognition and table extraction
+
+## API Endpoints
+**Comprehensive KB management** via 13 specialized endpoints in [app/endpoints/knowledge_bases/](mdc:app/endpoints/knowledge_bases/):
+
+### Core Operations
+- **List/Get**: `GET /knowledge-bases` - List all KBs with metadata
+- **Create**: `POST /knowledge-bases` - Create new KB with configuration
+- **Delete**: `DELETE /knowledge-bases/{kb_id}` - Remove KB and cleanup resources
+- **Details**: `GET /knowledge-bases/{kb_id}` - Detailed KB configuration and status
+
+### Content Management
+- **Update files**: `POST /knowledge-bases/{kb_id}/update-files` (multipart form)
+- **JSON update**: `POST /knowledge-bases/{kb_id}/update-files-json` - Structured file updates
+- **Browse**: `GET /knowledge-bases/{kb_id}/browse` - File system navigation
+- **Files**: `GET /knowledge-bases/{kb_id}/files` - List KB files with metadata
+
+### Search & Retrieval
+- **Search**: `POST /knowledge-bases/{kb_id}/search` - Advanced hybrid search with:
+  - Semantic and keyword search modes
+  - Configurable `alpha`, `rrf_k`, freshness parameters
+  - Multi-vector blending and result fusion
+  - Real similarity and BM25 scores in `metadata.source`
+- **Preview**: `GET /knowledge-bases/{kb_id}/preview` - Document preview with streaming support
+
+### Analytics & Management
+- **Summary**: `GET /knowledge-bases/{kb_id}/summary` - KB statistics and insights
+- **Refresh**: `POST /knowledge-bases/{kb_id}/refresh` - Re-index and update KB
+- **Chunk details**: `GET /knowledge-bases/{kb_id}/chunks` - Detailed chunk information
+
+### Agent Integration
+- **Agent-scoped KBs**: `GET /agent/{agent_id}/kb/*` - Agent-specific KB operations
+- **Tool integration**: Native KB tools for agent retrieval workflows
+
+## Retrieval Features
+- **Hybrid retrieval**: Combined semantic + keyword search with configurable weighting
+- **Advanced scoring**: Real similarity scores and BM25 keyword scores
+- **Result ranking**: Multiple ranking strategies (RRF, alpha blending, etc.)
+- **Freshness scoring**: Time-based relevance boosting
+- **Multi-vector support**: Multiple embedding models with fusion strategies
+- **Metadata filtering**: Rich filtering by document type, date, source, etc.
+
+## Streaming Support
+- **Preview streaming**: `stream=true` parameter enables real-time preview with events:
+  - `header` - Document metadata and structure
+  - `file` - Individual file processing updates
+  - `suggestions` - AI-powered content suggestions
+  - `done` - Completion confirmation
+- **SSE integration**: Full Server-Sent Events support for real-time updates
+
+## Development Tools
+- **Contract verification**: [framework/knowledge/tools/contract_verifier.py](mdc:framework/knowledge/tools/contract_verifier.py) - Data contract validation
+- **Data inspection**: [framework/knowledge/tools/data_inspector.py](mdc:framework/knowledge/tools/data_inspector.py) - KB content analysis
+- **Integration testing**: [framework/knowledge/tools/integration_test_runner.py](mdc:framework/knowledge/tools/integration_test_runner.py) - KB testing utilities
+- **Pipeline testing**: [framework/knowledge/tools/pipeline_tester.py](mdc:framework/knowledge/tools/pipeline_tester.py) - End-to-end pipeline validation
+
+## Configuration
+- **Search defaults**: [config/search_defaults.yaml](mdc:config/search_defaults.yaml) - Default search parameters
+- **Chunking defaults**: [config/chunking_defaults.yaml](mdc:config/chunking_defaults.yaml) - Text segmentation settings
+- **Enhanced PDF config**: [config/enhanced_pdf_config.py](mdc:config/enhanced_pdf_config.py) - PDF processing configuration
