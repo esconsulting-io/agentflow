@@ -56,6 +56,7 @@ try:
         rag_analytics_router,
         rag_evaluation_dev_router,
         s3_management_router,
+        tool_cache_router,
         tracked_data_points_router,
         universal_attachments_router,
     )
@@ -685,6 +686,7 @@ app = FastAPI(
             "description": "Legacy knowledge document endpoints (deprecated)",
         },
         {"name": "tools", "description": "Tool management and execution"},
+        {"name": "cache", "description": "Tool cache management and warming for performance optimization"},
         {
             "name": "prompt-configuration",
             "description": "Agent prompt configuration and customization",
@@ -744,6 +746,8 @@ if "llm_router" in globals() and llm_router:
 if rag_analytics_router:
     app.include_router(rag_analytics_router)
     app.include_router(rag_evaluation_dev_router)
+if tool_cache_router:
+    app.include_router(tool_cache_router)
 
 # Set the agent registry reference for endpoints
 try:

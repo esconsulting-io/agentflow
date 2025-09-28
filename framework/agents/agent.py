@@ -683,10 +683,56 @@ class Agent(Executable):
 
         return None
 
-    @cached_property
+
+    @cached_property  
     def get_tool_definitions(self) -> list[dict[str, Any]]:
         """Get OpenAI-compatible tool definitions for registered tools."""
         return self.tool_manager.get_openai_tools()
+    
+    def get_filtered_tool_definitions(self, selected_tools: list[str] | None = None) -> list[dict[str, Any]]:
+        """
+        Get tool definitions with optional filtering and smart caching.
+        
+        This method handles dynamic tool selection from frontend while maintaining
+        performance through caching. Cache is automatically invalidated when 
+        tool selections change.
+        
+        Args:
+            selected_tools: List of tool names/IDs from frontend selection
+            
+        Returns:
+            List of OpenAI tool definitions (filtered or all)
+        """
+        # Initialize cache if it doesn't exist
+        if not hasattr(self, '_tool_definitions_cache'):
+            self._tool_definitions_cache: dict[str, list[dict[str, Any]]] = {}
+        
+        # If no selection provided, return all tools (use cached property)
+        if not selected_tools:
+            return self.get_tool_definitions
+        
+        # Create cache key based on selected tools
+        cache_key = "|".join(sorted(selected_tools))
+        
+        # Check cache first
+        if cache_key in self._tool_definitions_cache:
+            return self._tool_definitions_cache[cache_key]
+        
+        # Generate filtered tool definitions using ToolManager's filtering
+        tools = self.tool_manager.get_filtered_tools(tool_filter=selected_tools, format="openai")
+        
+        # Cache the result
+        self._tool_definitions_cache[cache_key] = tools
+        
+        return tools
+    
+    def invalidate_tool_cache(self):
+        """Invalidate tool definitions cache when tools are modified."""
+        if hasattr(self, '_tool_definitions_cache'):
+            self._tool_definitions_cache.clear()
+        # Also clear the cached property
+        if 'get_tool_definitions' in self.__dict__:
+            del self.__dict__['get_tool_definitions']
 
     def get_capabilities(self) -> dict[str, bool]:
         """
@@ -1151,9 +1197,11 @@ class Agent(Executable):
                 total_count=len(self.tool_manager.list_tools()),
             )
         else:
-            tools = self.get_tool_definitions()
+            # Use filtered tool definitions method to handle dynamic selection
+            selected_tools = kwargs.get('selected_tools') or effective_capabilities.get('selected_tools')
+            tools = self.get_filtered_tool_definitions(selected_tools)
             logger.debug(
-                f"Using all available tools for agent '{self.name}': {len(tools)} tools",
+                f"Using tool definitions for agent '{self.name}': {len(tools)} tools",
                 agent=self.name,
                 tool_count=len(tools),
             )
