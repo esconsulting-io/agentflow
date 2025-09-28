@@ -11,17 +11,6 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Path
 
-from framework.attachments import get_attachment_content
-from framework.llm.token_counter import default_token_counter
-from framework.models.enums import FileType
-from framework.services.conversation_title_service import ConversationTitleService
-from framework.utils.sse import create_sse_response
-from framework.vision import (
-    create_vision_message,
-    get_default_vision_model,
-    supports_vision_model,
-)
-
 from app.endpoints.shared import (
     BaseAgentRequest,
     SubAgentCallRequest,
@@ -32,6 +21,16 @@ from app.endpoints.shared import (
     extract_client_ids,
     get_agent_by_id,
     logger,
+)
+from framework.attachments import get_attachment_content
+from framework.llm.token_counter import default_token_counter
+from framework.models.enums import FileType
+from framework.services.conversation_title_service import ConversationTitleService
+from framework.utils.sse import create_sse_response
+from framework.vision import (
+    create_vision_message,
+    get_default_vision_model,
+    supports_vision_model,
 )
 
 # Create router
