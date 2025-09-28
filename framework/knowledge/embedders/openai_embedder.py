@@ -4,6 +4,7 @@ from typing import Any
 
 from openai import AsyncOpenAI
 
+from framework.constants import CHARS_PER_TOKEN_ESTIMATE
 from framework.knowledge.base import BaseEmbedder
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.timeout_utils import run_with_timeout
@@ -159,7 +160,7 @@ class OpenAIEmbedder(BaseEmbedder):
 
         for doc in documents:
             # Rough token estimation
-            doc_tokens = len(doc) // 4
+            doc_tokens = len(doc) // CHARS_PER_TOKEN_ESTIMATE
 
             # If adding this document would exceed token limit, process current batch
             if current_batch and (current_token_count + doc_tokens > max_tokens_per_request):

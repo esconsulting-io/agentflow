@@ -303,6 +303,7 @@ def build_llm_overrides_simple(
     top_p: float | None = None,
     frequency_penalty: float | None = None,
     presence_penalty: float | None = None,
+    reasoning_effort: str | None = None,
 ) -> dict[str, Any]:
     """
     Build LLM overrides from simple parameters.
@@ -310,6 +311,11 @@ def build_llm_overrides_simple(
     Args:
         model: Optional model override
         temperature: Optional temperature override
+        max_tokens: Optional max tokens override
+        top_p: Optional top_p override
+        frequency_penalty: Optional frequency penalty override
+        presence_penalty: Optional presence penalty override
+        reasoning_effort: Optional reasoning effort override
 
     Returns:
         Dictionary of LLM overrides
@@ -321,6 +327,7 @@ def build_llm_overrides_simple(
         top_p=top_p,
         frequency_penalty=frequency_penalty,
         presence_penalty=presence_penalty,
+        reasoning_effort=reasoning_effort,
     )
 
 

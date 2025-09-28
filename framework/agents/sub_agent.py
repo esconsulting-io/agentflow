@@ -131,7 +131,9 @@ class SubAgent(Agent):
             # Lazy register an in-memory store to guarantee sub-agent memory works without full startup
             try:
                 from framework.services import ServiceRegistry
-                from framework.services.in_memory_conversation_store import InMemoryConversationStore
+                from framework.services.in_memory_conversation_store import (
+                    InMemoryConversationStore,
+                )
 
                 ServiceRegistry.register("conversation_store", InMemoryConversationStore())
                 return ServiceRegistry.get("conversation_store", ConversationStore)
@@ -352,6 +354,8 @@ class SubAgent(Agent):
             request = f"{message}\n\n{additional_context}"
 
         # Run sub-agent with conversation history - store operations handled in _do()
+        # NOTE: Sub-agents use their instance configuration capabilities and ignore overrides
+        # This ensures sub-agents maintain their designed behavior regardless of calling context
         async for event in self.run(
             input=request,
             call_id=call_id,
@@ -362,12 +366,7 @@ class SubAgent(Agent):
             conversation_id=conversation_id,
             message_id=message_id,
             conversation_history=conversation_history,
-            # Pass capability overrides directly to run() method
-            enable_retrieval=enable_retrieval,
-            enable_planning=enable_planning,
-            enable_reasoning=enable_reasoning,
-            enable_reflection=enable_reflection,
-            # Pass LLM overrides as well
+            # Pass LLM overrides only (not capability overrides)
             model_override=model,
             temperature_override=temperature,
             # Pass reset flag to _do method
@@ -436,7 +435,10 @@ class SubAgent(Agent):
                     context.conversation_history = prior_messages
 
                     # Apply memory management BEFORE execution (like main agent's _do start)
-                    from framework.agents.conversation_memory import ConversationMemoryManager, MemoryConfig
+                    from framework.agents.conversation_memory import (
+                        ConversationMemoryManager,
+                        MemoryConfig,
+                    )
 
                     memory_config = MemoryConfig(
                         max_total_messages=self.config.max_conversation_messages,

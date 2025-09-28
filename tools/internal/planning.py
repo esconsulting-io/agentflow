@@ -102,7 +102,9 @@ async def planning(
                     status_icon = (
                         "✅"
                         if step.status.value == "completed"
-                        else "⏳" if step.status.value == "in_progress" else "⬜"
+                        else "⏳"
+                        if step.status.value == "in_progress"
+                        else "⬜"
                     )
                     plan_context += f"  {status_icon} {step.content}\n"
                 plan_context += "\n"
@@ -161,6 +163,7 @@ async def planning(
         temperature=params.temperature,
         response_format=params.response_format,
         stream=True,
+        reasoning_effort=kwargs.get("reasoning_effort"),
     )
 
     # ---------------------------------------------------------------------

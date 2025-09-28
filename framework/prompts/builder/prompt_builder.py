@@ -10,10 +10,11 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
-from framework.logging.enhanced_logger import get_logger
+from ...constants import CHARS_PER_TOKEN_ESTIMATE
+from ...logging.enhanced_logger import get_logger
 
 # Import all blocks from the main blocks module
-from framework.prompts.blocks import (
+from ..blocks import (
     ANSWER_FORMAT,
     BACKGROUND,
     COMMUNICATION,
@@ -32,7 +33,7 @@ from framework.prompts.blocks import (
     get_salesforce_rep_hierarchy_context,
     get_salesforce_user_summary_context,
 )
-from framework.prompts.models.builder_models import (
+from ..models.builder_models import (
     PromptAssemblyResult,
     PromptBlock,
     PromptBlockCategory,
@@ -101,7 +102,7 @@ class PromptBuilder:
 
     def _load_default_blocks(self) -> None:
         """Load default blocks for the agent."""
-        from framework.prompts.builder.registry import get_agent_default_blocks
+        from .registry import get_agent_default_blocks
 
         # Get agent-specific defaults from registry
         default_blocks = get_agent_default_blocks(self.agent_name)
@@ -340,7 +341,11 @@ class PromptBuilder:
         if self.custom_blocks:
             for custom_block_data in self.custom_blocks:
                 # Create a PromptBlock from custom block data
-                from framework.prompts.models.builder_models import PromptBlock, PromptBlockCategory, PromptBlockType
+                from ..models.builder_models import (
+                    PromptBlock,
+                    PromptBlockCategory,
+                    PromptBlockType,
+                )
 
                 custom_block = PromptBlock(
                     id=custom_block_data.get("id", f"custom_{len(all_blocks)}"),
@@ -428,7 +433,7 @@ class PromptBuilder:
         # Add tool information if enabled and tool_manager provided
         if self.include_tools and tool_manager:
             try:
-                from framework.prompts.system_prompts import format_tools_section
+                from ..system_prompts import format_tools_section
 
                 tools_definitions = []
                 if hasattr(tool_manager, "list_tools"):
@@ -447,8 +452,8 @@ class PromptBuilder:
         # Assemble final prompt with proper spacing between sections
         final_prompt = "\n\n".join(prompt_parts).strip()
 
-        # Estimate tokens (rough approximation: 1 token ≈ 4 characters)
-        estimated_tokens = len(final_prompt) // 4
+        # Estimate tokens (rough approximation: 1 token ≈ average characters per token)
+        estimated_tokens = len(final_prompt) // CHARS_PER_TOKEN_ESTIMATE
 
         return PromptAssemblyResult(
             prompt=final_prompt,

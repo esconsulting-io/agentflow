@@ -67,7 +67,11 @@ def save_metadata(metadata: dict[str, Any]) -> None:
 
 
 def estimate_tokens(text: str, model: str = "gpt-4o") -> int:
-    """Estimate token count for text content."""
+    """
+    Fast token estimation using LiteLLM.
+
+    🚀 PERFORMANCE: Uses optimized LiteLLM token counting instead of tiktoken.
+    """
     return default_token_counter.count_tokens(text, model)
 
 
