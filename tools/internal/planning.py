@@ -102,9 +102,7 @@ async def planning(
                     status_icon = (
                         "✅"
                         if step.status.value == "completed"
-                        else "⏳"
-                        if step.status.value == "in_progress"
-                        else "⬜"
+                        else "⏳" if step.status.value == "in_progress" else "⬜"
                     )
                     plan_context += f"  {status_icon} {step.content}\n"
                 plan_context += "\n"
