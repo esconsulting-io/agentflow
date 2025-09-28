@@ -192,7 +192,7 @@ def build_execution_kwargs(
         kwargs.update(additional)
 
     # Add other common fields
-    for field in ["stream", "verbose", "conversation_history", "max_turns"]:
+    for field in ["stream", "verbose", "conversation_history", "max_turns", "selected_tools"]:
         value = getattr(request, field, None)
         if value is not None:
             kwargs[field] = value

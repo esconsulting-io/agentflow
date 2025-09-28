@@ -481,7 +481,7 @@ Guidance: When referencing the above knowledge base material, include inline cit
             request,
             include_ids=False,  # We handle IDs separately
             include_capabilities=False,  # We handle capabilities separately
-            additional_overrides=["max_turns", "max_reflection_attempts"],
+            additional_overrides=["max_turns", "max_reflection_attempts", "selected_tools"],
         )
 
         # Remove parameters we handle separately to avoid conflicts
