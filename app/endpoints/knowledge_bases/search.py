@@ -254,7 +254,7 @@ async def search_knowledge_base(
     except Exception as e:
         # Handle unexpected errors
         logger.error(f"Unexpected error searching KB '{id}': {e}", exc_info=True)
-        raise HTTPException( from e
+        raise HTTPException(
             status_code=500,
             detail="An unexpected error occurred during search. Please try again.",
-        )
+        ) from e

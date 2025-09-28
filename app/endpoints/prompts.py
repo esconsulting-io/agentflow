@@ -207,7 +207,7 @@ async def get_prompt_preview(agent_id: str, request: PromptConfigurationRequest)
     except HTTPException as e:
         if e.status_code == 404:
             logger.error(f"Agent {agent_id} not found - this may be due to server restart with stale frontend IDs")
-            raise HTTPException( from e
+            raise HTTPException(
                 status_code=404,
                 detail=f"Agent '{agent_id}' not found. This may be due to a server restart. Please refresh the page to get updated agent information.",
             )
@@ -621,7 +621,7 @@ async def get_subagent_prompt_preview(agent_id: str, subagent_id: str, request: 
             logger.error(
                 f"Agent {agent_id} or sub-agent {subagent_id} not found - this may be due to server restart with stale frontend IDs"
             )
-            raise HTTPException( from e
+            raise HTTPException(
                 status_code=404,
                 detail=f"Agent '{agent_id}' or sub-agent '{subagent_id}' not found. This may be due to a server restart. Please refresh the page to get updated agent information.",
             )

@@ -126,7 +126,8 @@ class RealEndToEndTester:
             print(f"   ✅ Real LLM service type: {type(llm_service).__name__}")
             print(f"   ✅ Real OpenAI client type: {type(llm_service.client).__name__}")
 
-except ValueError as e:            raise RuntimeError("CRITICAL: No LLM service registered at all!") from e
+        except ValueError as e:
+            raise RuntimeError("CRITICAL: No LLM service registered at all!") from e
 
     async def setup_real_environment(self):
         """Set up real production environment with validation."""
@@ -336,7 +337,6 @@ except ValueError as e:            raise RuntimeError("CRITICAL: No LLM service 
 
             # Validate real services
             self.ensure_no_mocks_present()
-
 
             # Test tool calling
             events = []

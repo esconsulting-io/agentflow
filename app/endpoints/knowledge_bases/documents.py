@@ -114,7 +114,8 @@ async def preview_document_from_upload(file: UploadFile = File(...)):
         elif ext == ".docx":
             try:
                 import docx  # type: ignore
-except Exception as e:                raise HTTPException(status_code=500, detail="DOCX support not available on server") from e
+            except Exception as e:
+                raise HTTPException(status_code=500, detail="DOCX support not available on server") from e
             try:
                 await file.seek(0)
                 doc = docx.Document(file.file)  # type: ignore

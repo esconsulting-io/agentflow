@@ -112,13 +112,13 @@ class APITestClient:
                 response_data=None,
             )
 
-    def get(self, endpoint: str, **kwargs) -> APITestResult:
-        """GET request."""
-        return self.request("GET", endpoint, **kwargs)
+        def get(self, endpoint: str, **kwargs) -> APITestResult:
+            """GET request."""
+            return self.request("GET", endpoint, **kwargs)
 
-    def post(self, endpoint: str, **kwargs) -> APITestResult:
-        """POST request."""
-        return self.request("POST", endpoint, **kwargs)
+        def post(self, endpoint: str, **kwargs) -> APITestResult:
+            """POST request."""
+            return self.request("POST", endpoint, **kwargs)
 
 
 def print_section(title: str, symbol: str = "="):
@@ -309,7 +309,6 @@ class CancellationAPITests:
 
     @measure_time
     def test_cancellation_during_execution(self) -> bool:
-        """Test cancelling calls during active execution using direct agent API."""
         print_section("CANCELLATION DURING EXECUTION")
 
         import sys
@@ -398,9 +397,10 @@ class CancellationAPITests:
                 else:
                     print(f"   ❌ No cancellation event found. Error events: {len(error_events)}")
                     raise AssertionError()  # Test failed
-except asyncio.TimeoutError as e:                print("   ❌ Task did not complete in time")
+            except asyncio.TimeoutError as e:
+                print("   ❌ Task did not complete in time")
                 task.cancel()
-                raise AssertionError()  # Test failed from e
+                raise AssertionError()  # Test failed
 
         try:
             print_test("Testing direct cancellation flow")

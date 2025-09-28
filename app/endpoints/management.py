@@ -1213,7 +1213,7 @@ async def update_subagent_config(
 
     except Exception as e:
         logger.error(f"Failed to update sub-agent configuration: {e}")
-        raise HTTPException( from e
+        raise HTTPException(
             status_code=500,
             detail=f"Failed to update sub-agent configuration: {str(e)}",
         )
@@ -1937,14 +1937,14 @@ async def export_subagent_as_mcp(agent_id: str, subagent_id: str, options: MCPEx
                                     else:
                                         result = {"result": f"No callable found in handlers/tools/{safe_name}.py. Define function '{safe_name}(**kwargs)' or 'main(**kwargs)'."}
                                 except Exception as e:
-                                    result = {"result": f"Error calling tool '{tool_name}': {e}"}
+        result = {"result": f"Error calling tool '{tool_name}': {e}"}
                         else:
                             result = {"error": f"Unknown method: {method}"}
                         resp = {"jsonrpc": "2.0", "id": req.get('id'), "result": result}
                         sys.stdout.write(json.dumps(resp) + "\n")
                         sys.stdout.flush()
                     except Exception as e:
-                        err = {"jsonrpc": "2.0", "id": None, "error": {"code": -32603, "message": str(e)}}
+        err = {"jsonrpc": "2.0", "id": None, "error": {"code": -32603, "message": str(e)}}
                         sys.stdout.write(json.dumps(err) + "\n")
                         sys.stdout.flush()
 

@@ -328,8 +328,9 @@ class KnowledgeBase:
                 search_type = "keyword"
             try:
                 return SearchType(search_type)
-except ValueError as e:                valid_types = [t.value for t in SearchType]
-                raise ValueError(f"Invalid search type '{search_type}'. Valid types: {valid_types}") from e
+            except ValueError:
+                valid_types = [t.value for t in SearchType]
+                raise ValueError(f"Invalid search type '{search_type}'. Valid types: {valid_types}")
         elif isinstance(search_type, SearchType):
             return search_type
         else:

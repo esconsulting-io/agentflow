@@ -206,7 +206,9 @@ class BypassContext(BaseModel):
             return True
 
         # Auto-bypass for non-interactive environments
-        return bool(not self.interactive_session and self.environment in [EnvironmentType.SCRIPT, EnvironmentType.NOTEBOOK])
+        return bool(
+            not self.interactive_session and self.environment in [EnvironmentType.SCRIPT, EnvironmentType.NOTEBOOK]
+        )
 
 
 class ApprovalStats(BaseModel):

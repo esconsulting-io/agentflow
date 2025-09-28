@@ -278,9 +278,9 @@ async def update_kb_files_json(
                     # Python 3.11: use is_relative_to for clarity
                     if not sp.is_relative_to(kb_root):
                         raise HTTPException(status_code=400, detail=f"Path not allowed: {sp}")
-except AttributeError as e:                    # Fallback for older Python: manual check
+                except AttributeError:  # Fallback for older Python: manual check
                     if kb_root not in sp.parents and sp != kb_root:
-                        raise HTTPException(status_code=400, detail=f"Path not allowed: {sp}") from e
+                        raise HTTPException(status_code=400, detail=f"Path not allowed: {sp}")
                 sanitized.append(str(sp))
 
             if action == "append":

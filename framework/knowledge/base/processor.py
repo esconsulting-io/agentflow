@@ -174,11 +174,11 @@ class BaseDocumentProcessor(ABC):
             execution_time = (end_time - start_time) * 1000
 
             self.logger.error(f"Stage {stage.value} failed after {execution_time:.2f}ms: {e}")
-            raise ProcessingError( from e
+            raise ProcessingError(
                 message=f"Processing failed in stage {stage.value}: {str(e)}",
                 stage=stage,
                 recoverable=self.enable_fallback,
-            )
+            ) from e
 
     def _create_error_result(self, error: Exception, processing_time_ms: float = 0.0) -> ProcessingResult:
         """

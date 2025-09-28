@@ -523,7 +523,6 @@ class TestMultiKBRetrieval:
         """Test that retrieval performance is reasonable with multiple KBs"""
         import time
 
-
         # Measure search time
         start_time = time.time()
 
@@ -832,7 +831,6 @@ class TestIntegratedKBWorkflow:
     async def test_workflow_performance_comparison(self, multi_kb_fixture):
         """Test performance comparison between all-KB search and targeted search"""
         import time
-
 
         # Get specific KB for targeted search
         tech_kb = KnowledgeBase.get("test_tech_kb")

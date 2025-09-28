@@ -205,7 +205,7 @@ class ToolManager:
         except Exception as e:
             if isinstance(e, ToolError):
                 raise
-            raise ToolError( from e
+            raise ToolError(
                 tool_name="tool_manager",
                 message=f"Failed to remove tool '{tool_name}': {str(e)}",
                 error_type="EXECUTION_ERROR",

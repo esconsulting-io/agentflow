@@ -246,7 +246,7 @@ async def export_gdrive_file(
             conversation_id=use_conversation_id,
         )
     except Exception as e:
-        raise ToolError( from e
+        raise ToolError(
             message=f"Failed to ingest exported file to S3: {e}",
             tool_name="export_gdrive_file",
             details={"local_path": local_path},

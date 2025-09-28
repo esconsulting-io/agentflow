@@ -832,7 +832,7 @@ class Tool(Executable):
             logger.debug(f"Tool '{self.name}' executed securely in {result.execution_time:.3f}s")
             return result.result
 
-except asyncio.TimeoutError as e:            # Cancel the executor task to prevent thread leaks
+        except asyncio.TimeoutError as e:  # Cancel the executor task to prevent thread leaks
             if executor_task and not executor_task.done():
                 executor_task.cancel()
             raise RuntimeError(f"Tool execution timed out after {self.execution_timeout} seconds") from e

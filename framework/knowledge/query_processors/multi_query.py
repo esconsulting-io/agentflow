@@ -209,11 +209,11 @@ Output (newline-separated, exactly {num_queries} lines):"""
                 raise
 
             logger.error(f"Multi-query processing failed: {str(e)}")
-            raise QueryProcessorError( from e
+            raise QueryProcessorError(
                 f"Failed to generate query variants: {str(e)}",
                 self.processor_type,
                 query,
-            )
+            ) from e
 
     def validate_config(self) -> bool:
         """Validate the processor configuration."""

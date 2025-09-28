@@ -212,9 +212,7 @@ This section explains system architecture and implementation approaches.
                     metadata = result.metadata
 
                     # Check for contextual processing indicators
-                    contextual_keys = [
-                        k for k in metadata if "context" in k.lower() or "contextual" in k.lower()
-                    ]
+                    contextual_keys = [k for k in metadata if "context" in k.lower() or "contextual" in k.lower()]
                     llm_keys = [k for k in metadata if "llm" in k.lower() or "summary" in k.lower()]
 
                     if contextual_keys:

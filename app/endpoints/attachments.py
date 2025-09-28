@@ -19,11 +19,11 @@ from framework.attachments import (
 )
 from framework.attachments.ingestion import get_attachment_metadata
 from framework.logging.enhanced_logger import get_logger
+from framework.models.enums import FileType
+from framework.services import ServiceRegistry
 
 # Module-level singleton to avoid B008 linting error
 _FILE_UPLOAD = File(..., description="File to upload")
-from framework.models.enums import FileType
-from framework.services import ServiceRegistry
 
 logger = get_logger()
 

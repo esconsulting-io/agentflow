@@ -301,10 +301,11 @@ async def create_knowledge_base(
                             if fv < 0.0 or fv > 1.0:
                                 raise ValueError()
                             default_field_alphas_map[str(k)] = fv
-except Exception as e:                            raise HTTPException( from e
+                        except Exception as e:
+                            raise HTTPException(
                                 status_code=400,
                                 detail=f"default_field_alphas['{k}'] must be a number between 0 and 1",
-                            )
+                            ) from e
                 else:
                     raise HTTPException(
                         status_code=400,
