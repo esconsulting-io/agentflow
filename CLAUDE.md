@@ -220,20 +220,6 @@ python tests/runners/unified_test_runner.py --profile integration
 python tests/runners/unified_test_runner.py --profile real
 ```
 
-#### **Legacy Runners**
-```bash
-# Legacy fallback for core tests only
-python tests/runners/run_core_tests_fast.py
-
-# Specialized performance benchmarks
-python tests/evaluation/run_frames_benchmark.py
-python tests/evaluation/run_official_frames_benchmark.py
-
-# Individual pytest execution
-pytest tests/component/streaming/test_vision_functionality.py -v
-pytest -m "unit and smoke" -v                              # Pytest with markers
-```
-
 #### **Makefile Integration**
 ```bash
 # Docker-based testing (if using containers)
@@ -449,8 +435,52 @@ These files exceed 2000 lines and should be split:
 ## Development Workflow
 0. This is a python environment, use python3 and ensure you are using the virtual environment by doing `source .venv/bin/activate`
 1. Create feature branch from main
-2. Write tests for new functionality
+2. Write tests for new functionality (**MUST follow Testing Standards below**)
 3. Implement feature with proper logging
 4. Run test suite
-5. Format with black, lint with ruff
+5. Format with black
 6. Create PR with clear description
+
+## Testing Standards & Requirements
+
+### **CRITICAL: Test Quality Rules**
+All tests MUST follow these strict standards to prevent regression in test quality:
+
+#### **❌ NEVER Write These Tests (Security Theater)**
+1. **Ping Tests**: Tests that only check if endpoints return 200/404
+2. **Fake Data Tests**: Tests using hardcoded IDs like "test-approval-123"
+3. **Trivial Assertions**: Tests that pass with any JSON response (`isinstance(data, dict)`)
+4. **Skip-Heavy Tests**: Tests that skip when services aren't configured
+
+#### **✅ ALWAYS Write These Tests (Real Protection)**
+1. **Real Workflow Tests**: Test complete business processes end-to-end
+2. **Real Data Integration**: Use `RealTestDataFactory` for actual test data
+3. **Business Logic Validation**: Test state changes and business rules
+4. **Regression Protection**: Tests that would fail if features break
+
+#### **Mandatory Test Checklist**
+Before ANY test is merged, verify:
+- [ ] Uses `RealTestDataFactory` for test data creation
+- [ ] No hardcoded fake IDs (check for "test-123", "fake-", "mock-")
+- [ ] Tests validate business logic, not just HTTP status
+- [ ] Test would catch regressions if feature broke
+- [ ] Real state changes verified (files created/deleted, DB updated, etc.)
+- [ ] No tests skip due to missing configuration
+
+#### **Test Data Requirements**
+- **MUST** use real UUIDs, not hardcoded strings
+- **MUST** use recent timestamps, not old/fake dates
+- **MUST** create actual files/databases/resources for testing
+- **MUST** validate using `TestDataValidator`
+- **MUST** clean up test resources after completion
+
+#### **Quality Enforcement**
+- Any test violating these rules will be rejected
+- Use `tests/utils/real_data_factory.py` for ALL test data
+- Follow examples in `tests/TESTING_GUIDELINES.md`
+- Self-validate tests using patterns in `tests/integration/test_data_factory_validation.py`
+
+### **Testing Reference Files**
+- **Guidelines**: `tests/TESTING_GUIDELINES.md` - Comprehensive testing standards
+- **Data Factory**: `tests/utils/real_data_factory.py` - Create real test data
+- **Examples**: `tests/integration/test_real_approval_workflows.py` - Real workflow tests

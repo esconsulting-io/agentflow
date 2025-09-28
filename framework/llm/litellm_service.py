@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import threading
 import time
 from dataclasses import dataclass
@@ -363,7 +364,9 @@ class LiteLLMService:
         # Configure LiteLLM settings
         litellm.num_retries = retry_attempts
         litellm.request_timeout = request_timeout
-        litellm.set_verbose = True  # Enable verbose logging for debugging timing issues
+        # Only enable verbose logging if explicitly requested
+        if os.getenv("LITELLM_DEBUG", "0") == "1":
+            litellm.set_verbose = True
 
         # Token counting and cost tracking (same as OpenAI service)
         self.enable_token_counting = enable_token_counting

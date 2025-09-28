@@ -987,7 +987,7 @@ class UnifiedTestRunner:
             print("=" * 50)
             categories = {r.test_file.category.value for r in failed_results}
             for category in sorted(categories):
-                print(f"   python tests/unified_test_runner.py --{category}")
+                print(f"   python tests/runners/unified_test_runner.py --{category}")
 
         # Performance warnings
         thresholds = self.config.get("performance_thresholds", {})

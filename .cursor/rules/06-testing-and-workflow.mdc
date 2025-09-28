@@ -3,31 +3,145 @@ alwaysApply: true
 ---
 # Testing & Dev Workflow
 
-## Runners
-- Full suite: `python tests/run_comprehensive_tests.py`
-- Fast core: `python tests/run_core_tests_fast.py`
-- Knowledge baseline: `python tests/run_knowledge_baseline.py`
-- Pytest direct: `pytest -q` or `python -m pytest`
+## Unified Test Runner
+**Primary test runner**: [tests/runners/unified_test_runner.py](mdc:tests/runners/unified_test_runner.py) - Advanced test orchestration with:
+- **Multiple profiles**: `quick`, `core`, `ci`, `full`, `real` with intelligent test selection
+- **Parallel execution**: Configurable worker pools for faster test runs
+- **Progress tracking**: Visual indicators and detailed failure reporting
+- **Performance benchmarking**: Baseline comparison and regression detection
+- **JSON output**: CI/CD integration with structured results
 
-## Categories
-- Tests organized under [tests/](mdc:tests/README.md): unit, integration, api, evaluation, e2e.
-- Use markers: `integration`, `slow`, `smoke` where applicable.
+## Test Profiles
+- **Quick**: `python tests/runners/unified_test_runner.py --profile quick` - Fast feedback for development
+- **Core**: `python tests/runners/unified_test_runner.py --profile core` - Essential framework tests
+- **CI-safe**: `python tests/runners/unified_test_runner.py --profile ci` - Production-safe comprehensive tests
+- **Full**: `python tests/runners/unified_test_runner.py --profile full` - Complete test suite (no real APIs)
+- **Real API**: `python tests/runners/unified_test_runner.py --profile real` - Live API integration tests
+- **Fast core**: `python tests/runners/run_core_tests_fast.py` - Optimized core subset
 
-## Expectations
-- Add integration tests for any feature spanning multiple components.
-- Verify data contracts (knowledge framework) with provided tools.
-- Keep API contracts stable; update docs and tests when changing endpoints.
+## Category-Based Testing
+Run specific test categories:
+- **Unit only**: `python tests/runners/unified_test_runner.py --unit`
+- **Core framework**: `python tests/runners/unified_test_runner.py --core`
+- **Integration**: `python tests/runners/unified_test_runner.py --integration`
+- **API endpoints**: `python tests/runners/unified_test_runner.py --api`
+- **Knowledge base**: `python tests/runners/unified_test_runner.py --knowledge`
+- **Evaluation/Performance**: `python tests/runners/unified_test_runner.py --evaluation`
+- **End-to-end**: `python tests/runners/unified_test_runner.py --e2e`
 
-## Lint/Format/Type
-- Format: `black . --line-length 88`
-- Lint: `ruff check . --fix`
-- Type check (if configured): `mypy framework/`
+## Test Organization
+**Comprehensive test suite** organized under [tests/](mdc:tests/README.md):
 
-## Local Dev
-- Backend: `uvicorn main:app --reload --port 8000`
-- Frontend (if present): run app in `agentflow-ui` repo.
+### Test Categories
+- **Unit tests** (`tests/unit/`): Individual component testing
+- **Component tests** (`tests/component/`): Framework integration testing
+- **Integration tests** (`tests/integration/`): End-to-end workflow testing
+- **Contract tests** (`tests/contract/`): API schema and data contract validation
+- **E2E tests** (`tests/e2e/`): Complete user journey testing
+- **Performance tests** (`tests/performance/`): Load and performance validation
+- **API tests** (`tests/api/`): Endpoint-specific testing
+- **Evaluation tests** (`tests/evaluation/`): RAG evaluation and benchmarking
+
+### Test Markers
+- **Standard markers**: `@pytest.mark.integration`, `@pytest.mark.slow`, `@pytest.mark.smoke`
+- **Custom markers**: `@pytest.mark.real_api`, `@pytest.mark.knowledge`, `@pytest.mark.evaluation`
+
+## Development Commands
+### Via Makefile (Recommended)
+- **Core tests**: `make test` - Docker-based core test execution
+- **Quick tests**: `make test-quick` - Fast development feedback
+- **CI tests**: `make test-ci` - Production-safe comprehensive tests
+- **Verbose tests**: `make test-verbose` - Detailed test output with explanations
+
+### Direct Execution
+- **Pytest categories**: `python -m pytest tests/unit/`, `tests/component/`, `tests/integration/`, etc.
+- **Coverage**: `python -m pytest --cov=framework tests/`
+- **Specific patterns**: `python -m pytest tests/unit/framework/test_agent.py -v`
+
+## Code Quality
+- **Format**: `black . --line-length 88`
+- **Lint**: `ruff check . --fix`
+- **Type check**: `mypy framework/` (when configured)
+- **Security scan**: `make security-scan`
+
+## Local Development
+- **Backend only**: `uvicorn main:app --reload --port 8000`
+- **Docker development**: `make dev` - Full environment with hot reload
+- **Docker production**: `make start` - Production stack with database and proxy
+- **Database access**: `make db-shell` - PostgreSQL shell
+- **Redis access**: `make redis-shell` - Redis CLI
 
 ## Troubleshooting
-- Import errors: run from project root with venv active.
-- Streaming issues: confirm SSE endpoints and CORS; prefer helper in [framework/utils/sse.py](mdc:framework/utils/sse.py).
-- Tool/agent registration: inspect registry via endpoints and framework registry helpers.
+- **Import errors**: Always run from project root with active virtual environment
+- **Streaming issues**: Verify SSE endpoints and CORS; use [framework/utils/sse.py](mdc:framework/utils/sse.py) helper
+- **Tool/agent registration**: Inspect via `/agents/uuids` endpoint and framework registry helpers
+- **Test failures**: Use `--failed-only` flag to rerun only failed tests
+- **Performance issues**: Use `--parallel N` to adjust worker count
+
+## Testing Best Practices
+- **Integration tests**: Required for any feature spanning multiple components
+- **Contract verification**: Use provided tools to verify knowledge framework data contracts
+- **API stability**: Keep contracts stable; update docs and tests when changing endpoints
+- **Performance baselines**: Use `--save-baseline` to establish performance benchmarks
+- **Docker testing**: Prefer `make test-*` commands for consistent environment
+
+## CRITICAL: Test Quality Standards
+
+### ❌ NEVER WRITE THESE TESTS (Security Theater)
+- **Ping Tests**: Tests that only check HTTP status codes without validating business logic
+- **Fake Data Tests**: Tests using hardcoded IDs like "test-approval-123" or "fake-user-id"
+- **Trivial Assertions**: Tests with meaningless checks like `isinstance(data, dict)`
+- **Skip-Heavy Tests**: Tests that skip when services aren't configured instead of proper setup
+
+### ✅ ALWAYS WRITE THESE TESTS (Real Protection)
+- **Business Logic Tests**: Validate actual state changes and workflows, not just responses
+- **Real Data Tests**: Use `RealTestDataFactory` to create actual UUIDs, timestamps, meaningful content
+- **Complete Workflow Tests**: Test end-to-end processes that would catch real regressions
+- **State Validation Tests**: Verify that operations actually change system state
+
+### Mandatory Test Quality Checklist
+Before merging any test, verify:
+- [ ] Uses `RealTestDataFactory` for all test data creation
+- [ ] No hardcoded fake IDs like "test-123", "fake-", "mock-", "dummy-"
+- [ ] Validates business logic and state changes, not just HTTP status
+- [ ] Would fail if the feature broke (regression protection)
+- [ ] Tests complete workflows, not individual methods in isolation
+- [ ] Uses real UUIDs, timestamps, and meaningful test content
+
+### Test Data Requirements
+- **REQUIRED**: Use `from tests.utils.real_data_factory import RealTestDataFactory`
+- **REQUIRED**: Validate test data with `TestDataValidator.validate_*()` methods
+- **FORBIDDEN**: Hardcoded test IDs, fake timestamps, empty/mock data
+- **REQUIRED**: Real files, real agents, real approval workflows for integration tests
+
+### Examples of BAD vs GOOD Tests
+
+#### ❌ BAD TEST (Delete Immediately)
+```python
+def test_get_approval():
+    test_id = "test-approval-123"  # Fake hardcoded ID
+    response = requests.get(f"/api/approvals/{test_id}")
+    assert response.status_code in [200, 404]  # Meaningless assertion
+```
+
+#### ✅ GOOD TEST (Follow This Pattern)
+```python
+async def test_complete_approval_workflow():
+    # Real approval request with real data
+    request = await RealTestDataFactory.create_real_approval_request()
+
+    # Real workflow execution
+    approval_task = asyncio.create_task(approval_manager.request_approval(request))
+    response = await approval_manager.respond_to_approval(request.id, True, "approver")
+
+    # Real business logic validation
+    assert response.status == ApprovalStatus.APPROVED
+    assert request.id not in approval_manager.pending_requests  # State change
+    assert approval_manager.get_stats().approved_count >= 1    # Real metrics
+```
+
+### Quality Enforcement
+- Tests that violate these standards MUST be rewritten or deleted
+- No exceptions for "quick fixes" - bad tests are worse than no tests
+- Use self-validation tests in `tests/integration/test_data_factory_validation.py`
+- Regular quality audits to identify and eliminate useless tests
