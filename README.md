@@ -463,43 +463,65 @@ RestrictedPython>=8.0       # Fallback secure Python execution
 
 ## 🧪 **Testing**
 
-AgentFlow uses a **unified test runner** with comprehensive pytest marker categorization for efficient test execution.
+AgentFlow uses a **reorganized test structure** with a **unified test runner** for comprehensive pytest marker categorization and efficient test execution.
+
+### **Test Organization**
+
+Tests are organized by **test type** and **system scope** for better maintainability:
+
+```
+tests/
+├── unit/           # Fast, isolated unit tests (< 5s)
+├── component/      # Component tests with minimal dependencies (10-60s)
+├── integration/    # Integration tests between components (30-120s)
+├── contract/       # API contract and schema tests
+├── e2e/           # End-to-end workflow tests (60-300s+)
+├── performance/    # Performance and benchmark tests
+└── runners/       # Test execution scripts
+```
 
 ### **Quick Start - Common Testing Scenarios**
 ```bash
 # 🚀 Default - Core functionality tests (~2-3 min)
-python tests/unified_test_runner.py
+python tests/runners/unified_test_runner.py
 
 # ⚡ Quick development feedback (~30 sec)
-python tests/unified_test_runner.py --profile quick
+python tests/runners/unified_test_runner.py --profile quick
 
 # 🏗️ Before commits - CI-safe tests (~10-15 min)
-python tests/unified_test_runner.py --profile ci
+python tests/runners/unified_test_runner.py --profile ci
 
 # 🔍 Full validation - All tests except real APIs (~20-30 min)
-python tests/unified_test_runner.py --profile full
+python tests/runners/unified_test_runner.py --profile full
 
 # 🌐 Production validation - Real API tests (~10-20 min, requires API keys)
-python tests/unified_test_runner.py --profile real
+python tests/runners/unified_test_runner.py --profile real
 ```
 
 ### **Category-Based Testing**
 ```bash
 # Test specific functionality areas
-python tests/unified_test_runner.py --unit              # Unit tests only
-python tests/unified_test_runner.py --core              # Core framework tests
-python tests/unified_test_runner.py --integration       # Integration tests
-python tests/unified_test_runner.py --api               # HTTP API tests
-python tests/unified_test_runner.py --knowledge         # Knowledge base tests
-python tests/unified_test_runner.py --evaluation        # Performance benchmarks
+python tests/runners/unified_test_runner.py --unit              # Unit tests only
+python tests/runners/unified_test_runner.py --core              # Core framework tests
+python tests/runners/unified_test_runner.py --integration       # Integration tests
+python tests/runners/unified_test_runner.py --api               # HTTP API tests
+python tests/runners/unified_test_runner.py --knowledge         # Knowledge base tests
+python tests/runners/unified_test_runner.py --evaluation        # Performance benchmarks
 ```
 
-### **Legacy Pytest Usage**
+### **Direct Pytest Usage**
 ```bash
-# Direct pytest usage
-python -m pytest tests/unit/              # Unit tests
-python -m pytest tests/integration/       # Integration tests
-python -m pytest tests/api/              # API tests
+# Test by category
+python -m pytest tests/unit/              # All unit tests
+python -m pytest tests/component/         # All component tests
+python -m pytest tests/integration/       # All integration tests
+python -m pytest tests/contract/          # All contract tests
+python -m pytest tests/e2e/              # All end-to-end tests
+
+# Test specific areas
+python -m pytest tests/unit/framework/    # Framework unit tests
+python -m pytest tests/component/agents/  # Agent component tests
+python -m pytest tests/integration/api_integration/  # API integration tests
 
 # With coverage
 python -m pytest --cov=framework tests/
@@ -525,10 +547,10 @@ mypy framework/
 python3 -m uvicorn main:app --host 0.0.0.0 --port 8000 --reload
 
 # Run quick tests during development
-python tests/unified_test_runner.py --profile quick
+python tests/runners/unified_test_runner.py --profile quick
 
 # Run all tests before committing
-python tests/unified_test_runner.py --profile ci
+python tests/runners/unified_test_runner.py --profile ci
 ```
 
 ## 📚 **API Reference**
