@@ -15,14 +15,14 @@ async def test_hybrid_search_faiss_and_chroma_with_filters(tmp_path):
     file2.write_text("Customer support ticket. Escalations and response SLAs. Account health.")
 
     # Common KB args
-    common_kwargs = dict(
-        source_paths=[str(file1), str(file2)],
-        chunk_size=128,
-        chunk_overlap=0,
-        top_k=3,
-        similarity_threshold=0.0,
-        enable_query_rewriting=False,
-    )
+    common_kwargs = {
+        "source_paths": [str(file1), str(file2)],
+        "chunk_size": 128,
+        "chunk_overlap": 0,
+        "top_k": 3,
+        "similarity_threshold": 0.0,
+        "enable_query_rewriting": False,
+    }
 
     # Create FAISS KB
     kb_faiss = KnowledgeBase(

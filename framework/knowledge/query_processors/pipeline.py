@@ -2,9 +2,8 @@ import asyncio
 import time
 from typing import Any
 
+from framework.knowledge.query_processors.base import BaseQueryProcessor, QueryProcessorResult
 from framework.logging.enhanced_logger import get_logger
-
-from .base import BaseQueryProcessor, QueryProcessorResult
 
 logger = get_logger()
 

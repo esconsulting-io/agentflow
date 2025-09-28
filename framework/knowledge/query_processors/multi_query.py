@@ -2,17 +2,17 @@ import asyncio
 import time
 from typing import Optional
 
-# LLMService imported lazily to avoid circular imports
-from framework.logging.enhanced_logger import get_logger
-from framework.services.service_registry import ServiceRegistry
-from framework.utils.timeout_utils import get_timeout
-
-from .base import (
+from framework.knowledge.query_processors.base import (
     BaseQueryProcessor,
     QueryProcessorConfig,
     QueryProcessorError,
     QueryProcessorResult,
 )
+
+# LLMService imported lazily to avoid circular imports
+from framework.logging.enhanced_logger import get_logger
+from framework.services.service_registry import ServiceRegistry
+from framework.utils.timeout_utils import get_timeout
 
 logger = get_logger()
 
@@ -98,7 +98,7 @@ Output (newline-separated, exactly {num_queries} lines):"""
                 self.llm_service = ServiceRegistry.get("llm_service", LLMService)
             except Exception as e:
                 logger.error(f"Failed to get LLM service from registry: {e}")
-                raise QueryProcessorError("LLM service not available", self.processor_type, "initialization")
+                raise QueryProcessorError("LLM service not available", self.processor_type, "initialization") from e
 
     async def process_query(self, query: str, **kwargs) -> QueryProcessorResult:
         """
@@ -209,7 +209,7 @@ Output (newline-separated, exactly {num_queries} lines):"""
                 raise
 
             logger.error(f"Multi-query processing failed: {str(e)}")
-            raise QueryProcessorError(
+            raise QueryProcessorError( from e
                 f"Failed to generate query variants: {str(e)}",
                 self.processor_type,
                 query,

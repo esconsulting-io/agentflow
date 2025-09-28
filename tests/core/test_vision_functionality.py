@@ -73,7 +73,6 @@ class TestVisionModelDetection:
         test_file_types = [".jpg", ".jpeg", ".png", ".webp"]
         for file_type in test_file_types:
             # Test that both detection methods work for the same file type
-            enum_detected = file_type in enum_image_types
 
             # Test that attachment grouping would work correctly
             # (This is what was broken before the fix)
@@ -110,17 +109,17 @@ class TestVisionModelDetection:
     def test_supports_vision_model(self):
         """Test vision model support detection."""
         # Vision-capable models
-        assert supports_vision_model("openai/gpt-4o") == True
-        assert supports_vision_model("openai/gpt-4o-mini") == True
-        assert supports_vision_model("openai/gpt-4-turbo") == True
-        assert supports_vision_model("openai/gpt-4-vision-preview") == True
+        assert supports_vision_model("openai/gpt-4o")
+        assert supports_vision_model("openai/gpt-4o-mini")
+        assert supports_vision_model("openai/gpt-4-turbo")
+        assert supports_vision_model("openai/gpt-4-vision-preview")
 
         # Text-only models
-        assert supports_vision_model("openai/gpt-4") == False
-        assert supports_vision_model("openai/gpt-3.5-turbo") == False
+        assert not supports_vision_model("openai/gpt-4")
+        assert not supports_vision_model("openai/gpt-3.5-turbo")
 
         # Invalid models
-        assert supports_vision_model("invalid-model") == False
+        assert not supports_vision_model("invalid-model")
 
     def test_get_vision_models(self):
         """Test getting list of vision models."""
@@ -135,14 +134,14 @@ class TestVisionModelDetection:
         """Test getting default vision model."""
         default_model = get_default_vision_model()
         assert default_model == "openai/gpt-4o"
-        assert supports_vision_model(default_model) == True
+        assert supports_vision_model(default_model)
 
     def test_is_text_only_model(self):
         """Test text-only model detection."""
-        assert is_text_only_model("openai/gpt-4") == True
-        assert is_text_only_model("openai/gpt-3.5-turbo") == True
-        assert is_text_only_model("openai/gpt-4o") == False
-        assert is_text_only_model("openai/gpt-4o-mini") == False
+        assert is_text_only_model("openai/gpt-4")
+        assert is_text_only_model("openai/gpt-3.5-turbo")
+        assert not is_text_only_model("openai/gpt-4o")
+        assert not is_text_only_model("openai/gpt-4o-mini")
 
 
 class TestImageUtils:
@@ -159,18 +158,18 @@ class TestImageUtils:
     def test_is_image_url(self):
         """Test image URL detection."""
         # Valid image URLs
-        assert is_image_url("https://example.com/image.jpg") == True
-        assert is_image_url("https://example.com/photo.png") == True
-        assert is_image_url("https://example.com/image.webp") == True
-        assert is_image_url("https://cdn.example.com/images/photo.jpeg") == True
+        assert is_image_url("https://example.com/image.jpg")
+        assert is_image_url("https://example.com/photo.png")
+        assert is_image_url("https://example.com/image.webp")
+        assert is_image_url("https://cdn.example.com/images/photo.jpeg")
 
         # URLs with 'image' in path
-        assert is_image_url("https://example.com/api/image/123") == True
+        assert is_image_url("https://example.com/api/image/123")
 
         # Non-image URLs
-        assert is_image_url("https://example.com/document.pdf") == False
-        assert is_image_url("https://example.com/page.html") == False
-        assert is_image_url("invalid-url") == False
+        assert not is_image_url("https://example.com/document.pdf")
+        assert not is_image_url("https://example.com/page.html")
+        assert not is_image_url("invalid-url")
 
     @patch("framework.vision.image_utils.os.path.getsize")
     def test_determine_detail_level(self, mock_getsize):
@@ -467,13 +466,13 @@ class TestVisionEndpointIntegration:
         file_type = file_content.get("metadata", {}).get("file_type", "")
         has_images = file_type in [".jpg", ".jpeg", ".png", ".webp"]
 
-        assert has_images == True
+        assert has_images
 
         # Test vision model auto-selection
         if has_images:
             default_model = get_default_vision_model()
             assert default_model == "openai/gpt-4o"
-            assert supports_vision_model(default_model) == True
+            assert supports_vision_model(default_model)
 
 
 if __name__ == "__main__":

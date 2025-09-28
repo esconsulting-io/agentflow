@@ -130,7 +130,7 @@ class PowerPointKnowledgeSource(BaseKnowledgeSource):
             except ImportError:
                 logger.warning("python-pptx not available, using fallback extraction")
                 # Fallback to basic text reading
-                with open(file_path, "rb") as f:
+                with open(file_path, "rb"):
                     # Very basic fallback - just return file info
                     return f"PowerPoint file: {os.path.basename(file_path)}", {"slide_count": 0}
 

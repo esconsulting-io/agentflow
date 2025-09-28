@@ -7,6 +7,7 @@ functionality for function wrapping, schema generation, OpenAI integration, and 
 
 import ast
 import asyncio
+import contextlib
 import inspect
 import json
 import os
@@ -20,17 +21,11 @@ from typing import (
     get_type_hints,
 )
 
-from ..llm.retry_manager import RetryManager
-from ..logging.enhanced_logger import get_logger
-from ..models.approval_models import ApprovalConfig  # for type hints only
-from ..models.enums import ExecutionType, RetryStrategy
-from ..models.executable import (
-    Event,
-    EventMetadata,
-    EventType,
-    Executable,
-    ExecutionContext,
-)
+from framework.llm.retry_manager import RetryManager
+from framework.logging.enhanced_logger import get_logger
+from framework.models.approval_models import ApprovalConfig  # for type hints only
+from framework.models.enums import ExecutionType, RetryStrategy
+from framework.models.executable import Event, EventMetadata, EventType, Executable, ExecutionContext
 
 logger = get_logger()
 
@@ -258,10 +253,8 @@ class SecureExecutor:
             # Try to get the result from the execution context
             result = restricted_globals.get("result")
             if result is None and "execute_analysis" in restricted_globals:
-                try:
+                with contextlib.suppress(Exception):
                     result = restricted_globals["execute_analysis"]()
-                except Exception:
-                    pass
 
             # Ensure output ends with a JSON of result so upstream can parse
             try:
@@ -458,7 +451,7 @@ class Tool(Executable):
             return None
 
         try:
-            from .clean_validation import create_model_from_signature
+            from framework.tools.clean_validation import create_model_from_signature
 
             return create_model_from_signature(
                 func=self.func,
@@ -477,7 +470,7 @@ class Tool(Executable):
         if not self.func:
             return None
         try:
-            from .clean_validation import create_model_from_signature
+            from framework.tools.clean_validation import create_model_from_signature
 
             return create_model_from_signature(
                 func=self.func,
@@ -551,7 +544,7 @@ class Tool(Executable):
             return args
 
         try:
-            from .clean_validation import validate_parameters_clean
+            from framework.tools.clean_validation import validate_parameters_clean
 
             return validate_parameters_clean(args=args, param_model=self.args_schema, tool_name=self.name)
 
@@ -639,7 +632,7 @@ class Tool(Executable):
         """
         try:
             if self.args_schema:
-                from .clean_validation import get_parameter_schema_clean
+                from framework.tools.clean_validation import get_parameter_schema_clean
 
                 parameters = get_parameter_schema_clean(self.args_schema)
             else:
@@ -815,7 +808,7 @@ class Tool(Executable):
         function_name = self._extract_function_name(self.function_code)
 
         # Convert args to tuple and kwargs
-        args = tuple()
+        args = ()
         kwargs = validated_args
 
         # Execute in thread pool to avoid blocking
@@ -839,11 +832,10 @@ class Tool(Executable):
             logger.debug(f"Tool '{self.name}' executed securely in {result.execution_time:.3f}s")
             return result.result
 
-        except asyncio.TimeoutError:
-            # Cancel the executor task to prevent thread leaks
+except asyncio.TimeoutError as e:            # Cancel the executor task to prevent thread leaks
             if executor_task and not executor_task.done():
                 executor_task.cancel()
-            raise RuntimeError(f"Tool execution timed out after {self.execution_timeout} seconds")
+            raise RuntimeError(f"Tool execution timed out after {self.execution_timeout} seconds") from e
         finally:
             # Ensure task is cleaned up
             if executor_task and not executor_task.done():
@@ -897,12 +889,8 @@ class Tool(Executable):
             ApprovalDeniedError: If approval is denied
             ApprovalError: For other approval-related errors
         """
-        from ..models.approval_models import (
-            ApprovalDeniedError,
-            ApprovalRequest,
-            ApprovalTimeoutError,
-        )
-        from ..services.approval_manager import get_approval_manager
+        from framework.models.approval_models import ApprovalDeniedError, ApprovalRequest, ApprovalTimeoutError
+        from framework.services.approval_manager import get_approval_manager
 
         # Create enhanced approval request
         approval_request = ApprovalRequest(
@@ -953,7 +941,7 @@ class Tool(Executable):
         Returns:
             Risk level as RiskLevel enum
         """
-        from ..models.approval_models import RiskLevel
+        from framework.models.approval_models import RiskLevel
 
         # Enhanced risk assessment
         high_risk_keywords = [
@@ -1052,11 +1040,10 @@ class Tool(Executable):
 
         # Handle approval requirement if configured
         if self.approval_config and self.approval_config.enabled:
-            request_id = None
             import asyncio as _asyncio
 
-            from ..models.approval_models import ApprovalRequest, ApprovalStatus
-            from ..services.approval_manager import get_approval_manager
+            from framework.models.approval_models import ApprovalRequest, ApprovalStatus
+            from framework.services.approval_manager import get_approval_manager
 
             mgr = get_approval_manager()
             timeout = int(getattr(self.approval_config, "timeout_seconds", 300))
@@ -1084,7 +1071,6 @@ class Tool(Executable):
             mgr.timeout_tasks[approval_request.id] = _asyncio.create_task(
                 mgr._handle_request_timeout(approval_request.id, timeout)
             )
-            request_id = approval_request.id
 
             # Emit approval_required with the actual request id
             yield Event(
@@ -1112,7 +1098,7 @@ class Tool(Executable):
             # Await decision
             response = await future
             if response.status == ApprovalStatus.DENIED:
-                try:
+                with contextlib.suppress(Exception):
                     yield Event(
                         type=EventType.APPROVAL_DENIED,
                         call_id=context.call_id,
@@ -1131,14 +1117,12 @@ class Tool(Executable):
                             content_type="approval",
                         ),
                     )
-                except Exception:
-                    pass
                 raise RuntimeError(f"Tool {self.name} execution denied by {getattr(response, 'approver', 'Unknown')}")
             elif response.status == ApprovalStatus.TIMEOUT:
                 raise RuntimeError("Approval request timed out")
             else:
                 # Approved / bypassed
-                try:
+                with contextlib.suppress(Exception):
                     yield Event(
                         type=EventType.APPROVAL_APPROVED,
                         call_id=context.call_id,
@@ -1157,8 +1141,6 @@ class Tool(Executable):
                             content_type="approval",
                         ),
                     )
-                except Exception:
-                    pass
 
         # Execute function with retry logic and security
         try:

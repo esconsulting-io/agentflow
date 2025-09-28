@@ -9,7 +9,7 @@ import logging
 import re
 from typing import Any
 
-from ...base.document import ContentType, LayoutElement
+from framework.knowledge.base.document import ContentType, LayoutElement
 
 logger = logging.getLogger(__name__)
 
@@ -106,10 +106,7 @@ class TableExtractor:
             return True
 
         # Check for table captions
-        if re.search(r"Table\s+\d+", line, re.IGNORECASE):
-            return True
-
-        return False
+        return bool(re.search(r"Table\s+\d+", line, re.IGNORECASE))
 
     def _parse_table_region(self, lines: list[str], start_line: int) -> LayoutElement | None:
         """Parse a table region into a structured LayoutElement."""

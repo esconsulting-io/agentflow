@@ -132,10 +132,7 @@ async def search_knowledge_bases(
                 mmr_lambda = 0.5  # type: ignore
 
         # Filter to specific KBs if requested
-        if kb_filter:
-            available_kbs = [kb for kb in all_kbs if kb.id in kb_filter]
-        else:
-            available_kbs = all_kbs
+        available_kbs = [kb for kb in all_kbs if kb.id in kb_filter] if kb_filter else all_kbs
 
         if not available_kbs:
             return {
@@ -589,7 +586,7 @@ async def describe_kb_metadata(kb_ids: list[str]) -> "pd.DataFrame":
     try:
         import pandas as pd  # Local import to keep tool light if pandas unused
     except Exception as e:
-        raise RuntimeError(f"pandas is required for describe_kb_metadata: {e}")
+        raise RuntimeError(f"pandas is required for describe_kb_metadata: {e}") from e
 
     rows: list[dict[str, Any]] = []
 
@@ -888,7 +885,7 @@ async def list_knowledge_bases(
         for kb in all_kbs:
             try:
                 # Get basic KB info
-                kb_info = kb.to_dict()
+                kb.to_dict()
 
                 # Get statistics
                 kb_stats = kb.get_stats()

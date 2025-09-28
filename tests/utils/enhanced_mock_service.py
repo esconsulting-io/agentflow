@@ -105,9 +105,8 @@ class EnhancedMockLLMService:
                     args.pop("b", None)  # Remove required parameter
 
             # Wrong parameter type error
-            if random.random() < self.behavior_config.wrong_parameter_type_rate:
-                if "a" in args:
-                    args["a"] = "not_a_number"  # Wrong type
+            if random.random() < self.behavior_config.wrong_parameter_type_rate and "a" in args:
+                args["a"] = "not_a_number"  # Wrong type
 
             # Extra parameter error
             if random.random() < self.behavior_config.extra_parameter_rate:
@@ -341,9 +340,8 @@ class EnhancedMockLLMService:
                 raise ConnectionError("Simulated network error")
 
         # Simulate rate limiting
-        if self.behavior_config.simulate_rate_limits:
-            if random.random() < self.behavior_config.rate_limit_rate:
-                raise Exception("Rate limit exceeded")
+        if self.behavior_config.simulate_rate_limits and random.random() < self.behavior_config.rate_limit_rate:
+            raise Exception("Rate limit exceeded")
 
         # If streaming is requested, delegate to stream method
         if stream:

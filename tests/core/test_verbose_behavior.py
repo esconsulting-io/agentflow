@@ -110,7 +110,6 @@ class TestVerboseBehavior:
 
         for event in events:
             call_id = event.call_id or ""
-            parent_call_id = event.parent_call_id or ""
 
             # Categorize based on call_id patterns and content
             if event.content and isinstance(event.content, dict):
@@ -149,7 +148,7 @@ class TestVerboseBehavior:
         call_id = build_call_id("master")
 
         # Create execution context
-        context = ExecutionContext(
+        ExecutionContext(
             call_id=call_id,
             parent_call_id=None,
             root_call_id=call_id,
@@ -259,7 +258,7 @@ class TestVerboseBehavior:
         call_id = build_call_id("master")
 
         # Create execution context
-        context = ExecutionContext(
+        ExecutionContext(
             call_id=call_id,
             parent_call_id=None,
             root_call_id=call_id,
@@ -451,11 +450,11 @@ class TestVerboseBehavior:
 
         # Analyze verbose=True results
         verbose_true_counts = self.count_events_by_type(events_verbose_true)
-        verbose_true_sources = self.analyze_event_sources(events_verbose_true)
+        self.analyze_event_sources(events_verbose_true)
 
         # Analyze verbose=False results
         verbose_false_counts = self.count_events_by_type(events_verbose_false)
-        verbose_false_sources = self.analyze_event_sources(events_verbose_false)
+        self.analyze_event_sources(events_verbose_false)
 
         print(f"📊 Verbose=True counts: {verbose_true_counts}")
         print(f"📊 Verbose=False counts: {verbose_false_counts}")

@@ -1,3 +1,4 @@
+import contextlib
 import sys
 import types
 
@@ -140,7 +141,7 @@ async def test_text_only_attachments_injected(monkeypatch):
 
     # Act
     req = exec_mod.BaseAgentRequest(
-        message="Please summarize @[%s]" % ("report.pdf"),
+        message="Please summarize @[{}]".format("report.pdf"),
         conversation_id="conv1",
         message_id="m1",
         stream=False,
@@ -197,7 +198,7 @@ async def test_text_only_docx_attachments_injected(monkeypatch):
     monkeypatch.setattr(exec_mod, "get_attachment_content", fake_get_attachment_content)
 
     req = exec_mod.BaseAgentRequest(
-        message="Please summarize @[%s]" % ("notes.docx"),
+        message="Please summarize @[{}]".format("notes.docx"),
         conversation_id="conv-docx",
         message_id="m-docx",
         stream=False,
@@ -325,10 +326,8 @@ This paragraph repeats the keyword widgets multiple times so that keyword search
         assert "<knowledge_base_context" in fake_agent.last_input
         assert "KB fact about widgets" in fake_agent.last_input
     finally:
-        try:
+        with contextlib.suppress(Exception):
             KnowledgeBase.clear()
-        except Exception:
-            pass
         shutil.rmtree(temp_dir, ignore_errors=True)
 
 
@@ -415,10 +414,8 @@ This ensures combined context formatting includes a knowledge_base_context block
         assert "data.csv" in fake_agent.last_input
         assert "KB content here" in fake_agent.last_input
     finally:
-        try:
+        with contextlib.suppress(Exception):
             KnowledgeBase.clear()
-        except Exception:
-            pass
         shutil.rmtree(temp_dir, ignore_errors=True)
 
 
@@ -599,8 +596,6 @@ Including multiple sentences and keywords like Tech info, API, guides, and examp
     assert "Uploaded Documents" in user_text and "doc.txt" in user_text
     assert "knowledge_base_context" in user_text
     # Cleanup KB
-    try:
+    with contextlib.suppress(Exception):
         KnowledgeBase.clear()
-    except Exception:
-        pass
     shutil.rmtree(temp_dir, ignore_errors=True)

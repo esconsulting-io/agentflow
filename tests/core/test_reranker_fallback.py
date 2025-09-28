@@ -20,7 +20,7 @@ def test_flashrank_reranker_fallback(monkeypatch):
     monkeypatch.setattr(st_mod, "Ranker", FakeRanker, raising=True)
 
     # Use invalid model id that previously caused 404
-    reranker = st_mod.SentenceTransformerReranker(model_name="sentence-transformers/all-MiniLM-L6-v2")
+    st_mod.SentenceTransformerReranker(model_name="sentence-transformers/all-MiniLM-L6-v2")
 
     # Ensure fallback model was used
     assert created.get("model_name") == "ms-marco-TinyBERT-L-2-v2"

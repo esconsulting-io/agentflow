@@ -11,8 +11,7 @@ from config.settings import MASTER_AGENT_NAME
 from framework.attachments.ingestion import ingest_file
 from framework.base_client import depends_on_client
 from framework.decorators import tool
-
-from .client_singleton import get_gdrive_client
+from tools.gdrive.client_singleton import get_gdrive_client
 
 
 @depends_on_client("gdrive")
@@ -247,7 +246,7 @@ async def export_gdrive_file(
             conversation_id=use_conversation_id,
         )
     except Exception as e:
-        raise ToolError(
+        raise ToolError( from e
             message=f"Failed to ingest exported file to S3: {e}",
             tool_name="export_gdrive_file",
             details={"local_path": local_path},

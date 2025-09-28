@@ -48,36 +48,35 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from framework.services import ServiceRegistry
-
-# LLMService imported lazily to avoid circular imports
-from ..logging.enhanced_logger import get_logger
-
 # Import knowledge base components
-from .base import BaseKnowledgeSource, BaseVectorDB
-from .base import Document as BaseDocument
+from framework.knowledge.base import BaseKnowledgeSource, BaseVectorDB
+from framework.knowledge.base import Document as BaseDocument
 
 # Import Embedder types
-from .embedders.sentence_transformer import SentenceTransformerEmbedder
+from framework.knowledge.embedders.sentence_transformer import SentenceTransformerEmbedder
 
 # Import Query Rewriters
 # from .query_rewriters.llm_rewriter import LLMQueryRewriter
 # Import Contextual Processor
-from .processors import ContextualConfig, ContxtProcessor
+from framework.knowledge.processors import ContextualConfig, ContxtProcessor
 
 # Import Query Processors
-from .query_processors import MultiQueryProcessor, QueryPipeline
-from .rerankers.sentence_transformer import SentenceTransformerReranker
-from .search_models import SearchRequest, SearchType
-from .search_orchestrator import SearchOrchestrator
+from framework.knowledge.query_processors import MultiQueryProcessor, QueryPipeline
+from framework.knowledge.rerankers.sentence_transformer import SentenceTransformerReranker
+from framework.knowledge.search_models import SearchRequest, SearchType
+from framework.knowledge.search_orchestrator import SearchOrchestrator
 
 # Import all source types
-from .sources.website import WebsiteKnowledgeSource
-from .vectordb.chroma_db import ChromaVectorDB
+from framework.knowledge.sources.website import WebsiteKnowledgeSource
+from framework.knowledge.vectordb.chroma_db import ChromaVectorDB
 
 # Import VDB types
-from .vectordb.faiss_db import FaissVectorDB
-from .vectordb.pgvector_db import PGVectorDB
+from framework.knowledge.vectordb.faiss_db import FaissVectorDB
+from framework.knowledge.vectordb.pgvector_db import PGVectorDB
+
+# LLMService imported lazily to avoid circular imports
+from framework.logging.enhanced_logger import get_logger
+from framework.services import ServiceRegistry
 
 logger = get_logger()
 
@@ -329,9 +328,8 @@ class KnowledgeBase:
                 search_type = "keyword"
             try:
                 return SearchType(search_type)
-            except ValueError:
-                valid_types = [t.value for t in SearchType]
-                raise ValueError(f"Invalid search type '{search_type}'. Valid types: {valid_types}")
+except ValueError as e:                valid_types = [t.value for t in SearchType]
+                raise ValueError(f"Invalid search type '{search_type}'. Valid types: {valid_types}") from e
         elif isinstance(search_type, SearchType):
             return search_type
         else:
@@ -607,7 +605,7 @@ class KnowledgeBase:
             try:
                 # Use same ServiceRegistry access pattern as other working features
                 llm_service = ServiceRegistry.get("llm_service")
-                from .query_rewriters.llm_rewriter import LLMQueryRewriter
+                from framework.knowledge.query_rewriters.llm_rewriter import LLMQueryRewriter
 
                 self._query_rewriter = LLMQueryRewriter(llm_service=llm_service)
                 logger.debug("Query rewriter created on demand")
@@ -631,9 +629,8 @@ class KnowledgeBase:
                 if config.get("multi_query", {}).get("enabled", True):
                     multi_config = config.get("multi_query", {})
                     # Only add MultiQueryProcessor if LLM service is available
+                    from framework.knowledge.query_processors.base import QueryProcessorConfig
                     from framework.services.service_registry import ServiceRegistry
-
-                    from .query_processors.base import QueryProcessorConfig
 
                     if not ServiceRegistry.has("llm_service"):
                         logger.info("LLM service not available; skipping MultiQueryProcessor")
@@ -1036,7 +1033,7 @@ class KnowledgeBase:
         )
 
         # Use SearchOrchestrator for proper advanced feature support
-        from .search_orchestrator import SearchOrchestrator
+        from framework.knowledge.search_orchestrator import SearchOrchestrator
 
         orchestrator = SearchOrchestrator(self)
         response = await orchestrator.search(request)
@@ -1502,7 +1499,7 @@ class KnowledgeBase:
         search_tasks = []
         kb_names = []
 
-        for id, kb in cls._knowledge_bases.items():
+        for _id, kb in cls._knowledge_bases.items():
             if kb.name not in exclude_kbs:
                 search_tasks.append(kb.search(query, **search_kwargs))
                 kb_names.append(kb.name)

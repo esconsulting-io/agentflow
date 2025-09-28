@@ -23,8 +23,7 @@ import pandas as pd
 
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.logging.enhanced_logger import get_logger
-
-from .rag_evaluator import BenchmarkResults, EvaluationResult, RAGEvaluator
+from tests.evaluation.rag_evaluator import BenchmarkResults, EvaluationResult, RAGEvaluator
 
 logger = get_logger()
 
@@ -148,17 +147,17 @@ class FramesBenchmarkRunner:
 
             sample_content = f"""
             Title: {title}
-            
+
             This is a sample Wikipedia article about {title}. In a production implementation,
             this would contain the full Wikipedia article content fetched from the Wikipedia API.
-            
+
             The article would include comprehensive information about the topic, including:
             - Introduction and overview
             - Historical background
             - Key facts and figures
             - Related topics and cross-references
             - Citations and references
-            
+
             URL: {link}
             """
 

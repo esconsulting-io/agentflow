@@ -111,11 +111,10 @@ class ApprovalRequest(BaseModel):
     @classmethod
     def set_expiration(cls, values):
         """Set expiration time based on timeout."""
-        if isinstance(values, dict):
-            if "expires_at" not in values or values["expires_at"] is None:
-                timestamp = values.get("timestamp", datetime.utcnow())
-                timeout = values.get("timeout_seconds", 300)
-                values["expires_at"] = timestamp + timedelta(seconds=timeout)
+        if isinstance(values, dict) and ("expires_at" not in values or values["expires_at"] is None):
+            timestamp = values.get("timestamp", datetime.utcnow())
+            timeout = values.get("timeout_seconds", 300)
+            values["expires_at"] = timestamp + timedelta(seconds=timeout)
         return values
 
     def is_expired(self) -> bool:
@@ -207,13 +206,7 @@ class BypassContext(BaseModel):
             return True
 
         # Auto-bypass for non-interactive environments
-        if not self.interactive_session and self.environment in [
-            EnvironmentType.SCRIPT,
-            EnvironmentType.NOTEBOOK,
-        ]:
-            return True
-
-        return False
+        return bool(not self.interactive_session and self.environment in [EnvironmentType.SCRIPT, EnvironmentType.NOTEBOOK])
 
 
 class ApprovalStats(BaseModel):

@@ -156,7 +156,7 @@ class TestMarkerAnalyzer:
         # Remove contradictory markers
         markers = self._clean_markers(markers)
 
-        return sorted(list(markers)), speed
+        return sorted(markers), speed
 
     def _has_comprehensive_markers(self, content: str) -> bool:
         """Check if file already has comprehensive marker coverage."""

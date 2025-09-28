@@ -8,7 +8,7 @@ from config.error_handling import ToolError
 from framework.logging.enhanced_logger import get_logger
 
 # Framework imports
-from .tool import Tool
+from framework.tools.tool import Tool
 
 logger = get_logger()
 
@@ -205,7 +205,7 @@ class ToolManager:
         except Exception as e:
             if isinstance(e, ToolError):
                 raise
-            raise ToolError(
+            raise ToolError( from e
                 tool_name="tool_manager",
                 message=f"Failed to remove tool '{tool_name}': {str(e)}",
                 error_type="EXECUTION_ERROR",

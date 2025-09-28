@@ -9,9 +9,9 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Any
 
-from ..logging.enhanced_logger import get_logger
-from ..models.enums import MessageRole
-from ..prompts.system_prompts import DEFAULT_CONVERSATION_SUMMARY_PROMPT
+from framework.logging.enhanced_logger import get_logger
+from framework.models.enums import MessageRole
+from framework.prompts.system_prompts import DEFAULT_CONVERSATION_SUMMARY_PROMPT
 
 logger = get_logger()
 

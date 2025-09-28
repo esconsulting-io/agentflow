@@ -117,7 +117,7 @@ class ContractVerifier:
     def verify_all_contracts(self) -> list[dict[str, Any]]:
         """Verify all component contracts."""
         results = []
-        for component_name in self.contracts.keys():
+        for component_name in self.contracts:
             result = self.verify_contract(component_name)
             results.append(result)
         return results
@@ -193,7 +193,7 @@ class ContractVerifier:
                     issues = []
 
                     # Check required fields exist
-                    for field, expected_type in self.contracts["metadata_extractor"]["output_contract"][
+                    for field, _expected_type in self.contracts["metadata_extractor"]["output_contract"][
                         "required_fields"
                     ].items():
                         if not hasattr(metadata, field):
@@ -288,7 +288,7 @@ class ContractVerifier:
                     required_fields = self.contracts["chunking_strategies"]["output_contract"]["required_fields"]
 
                     for i, chunk in enumerate(chunks):
-                        for field in required_fields.keys():
+                        for field in required_fields:
                             if isinstance(chunk.metadata, dict):
                                 if field not in chunk.metadata:
                                     issues.append(f"Chunk {i} missing dict field: {field}")

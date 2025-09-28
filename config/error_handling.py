@@ -478,21 +478,20 @@ class ErrorRecoveryManager:
 
     def _get_expected_format(self, error: Exception) -> dict[str, Any] | None:
         """Extract expected format from validation errors."""
-        if isinstance(error, ToolValidationError):
-            if hasattr(error, "details") and error.details:
-                required_fields = error.details.get("required_fields", [])
-                optional_fields = error.details.get("optional_fields", [])
+        if isinstance(error, ToolValidationError) and hasattr(error, "details") and error.details:
+            required_fields = error.details.get("required_fields", [])
+            optional_fields = error.details.get("optional_fields", [])
 
-                if required_fields or optional_fields:
-                    format_dict = {}
+            if required_fields or optional_fields:
+                format_dict = {}
 
-                    for field in required_fields:
-                        format_dict[field] = "<required>"
+                for field in required_fields:
+                    format_dict[field] = "<required>"
 
-                    for field in optional_fields:
-                        format_dict[field] = "<optional>"
+                for field in optional_fields:
+                    format_dict[field] = "<optional>"
 
-                    return format_dict
+                return format_dict
 
         return None
 

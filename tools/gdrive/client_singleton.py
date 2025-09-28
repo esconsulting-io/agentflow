@@ -54,8 +54,7 @@ def _load_service_account_credentials():
     elif creds_json_inline:
         try:
             info = json.loads(creds_json_inline)
-        except Exception:
-            raise ValueError("GDRIVE_SERVICE_ACCOUNT_JSON is not valid JSON")
+except Exception as e:            raise ValueError("GDRIVE_SERVICE_ACCOUNT_JSON is not valid JSON") from e
         credentials = service_account.Credentials.from_service_account_info(
             info,
             scopes=scopes,

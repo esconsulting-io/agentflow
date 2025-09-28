@@ -35,6 +35,8 @@ if parent_dir not in sys.path:
     sys.path.insert(0, parent_dir)
 
 # Core imports after environment setup
+import contextlib
+
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.decorators.sub_agent import sub_agent
@@ -221,17 +223,13 @@ async def collect_events_fast(generator, timeout=FAST_CONFIG["timeout"]):
         # Cancel the generator task if it times out
         if generator_task and not generator_task.done():
             generator_task.cancel()
-            try:
+            with contextlib.suppress(asyncio.CancelledError):
                 await generator_task
-            except asyncio.CancelledError:
-                pass
 
         # Close the generator properly
         if hasattr(generator, "aclose"):
-            try:
+            with contextlib.suppress(Exception):
                 await generator.aclose()
-            except Exception:
-                pass
 
         raise
 
@@ -239,17 +237,13 @@ async def collect_events_fast(generator, timeout=FAST_CONFIG["timeout"]):
         # Ensure generator is closed on any exception
         if generator_task and not generator_task.done():
             generator_task.cancel()
-            try:
+            with contextlib.suppress(asyncio.CancelledError):
                 await generator_task
-            except asyncio.CancelledError:
-                pass
 
         # Close the generator properly
         if hasattr(generator, "aclose"):
-            try:
+            with contextlib.suppress(Exception):
                 await generator.aclose()
-            except Exception:
-                pass
 
         raise
 

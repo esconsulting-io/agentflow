@@ -23,15 +23,15 @@ from functools import cached_property
 from typing import TYPE_CHECKING, Any, Optional
 
 if TYPE_CHECKING:
-    from ..services.conversation_store import ConversationStore
+    from framework.services.conversation_store import ConversationStore
 
 from pydantic import BaseModel, Field, create_model
 
-from ..logging.enhanced_logger import get_logger
-from ..models.enums import ExecutionType
-from ..models.executable import Event, ExecutionContext
-from ..utils.kwargs_utils import build_call_id
-from .agent import Agent
+from framework.agents.agent import Agent
+from framework.logging.enhanced_logger import get_logger
+from framework.models.enums import ExecutionType
+from framework.models.executable import Event, ExecutionContext
+from framework.utils.kwargs_utils import build_call_id
 
 logger = get_logger()
 
@@ -123,17 +123,15 @@ class SubAgent(Agent):
     def conversation_store(self) -> "ConversationStore | None":
         """Get conversation store with cached lookup and fallback creation."""
         try:
-            from ..services import ServiceRegistry
-            from ..services.conversation_store import ConversationStore
+            from framework.services import ServiceRegistry
+            from framework.services.conversation_store import ConversationStore
 
             return ServiceRegistry.get("conversation_store", ConversationStore)
         except Exception:
             # Lazy register an in-memory store to guarantee sub-agent memory works without full startup
             try:
-                from ..services import ServiceRegistry
-                from ..services.in_memory_conversation_store import (
-                    InMemoryConversationStore,
-                )
+                from framework.services import ServiceRegistry
+                from framework.services.in_memory_conversation_store import InMemoryConversationStore
 
                 ServiceRegistry.register("conversation_store", InMemoryConversationStore())
                 return ServiceRegistry.get("conversation_store", ConversationStore)
@@ -268,7 +266,7 @@ class SubAgent(Agent):
             required = schema_dict.get("required", [])
 
             # Remove Pydantic-specific fields
-            for prop_name, prop_def in properties.items():
+            for _prop_name, prop_def in properties.items():
                 prop_def.pop("title", None)
 
             parameters = {
@@ -425,7 +423,7 @@ class SubAgent(Agent):
         reset_requested = kwargs.pop("reset_conversation_history", None)
 
         try:
-            from ..services.conversation_store import build_thread_key
+            from framework.services.conversation_store import build_thread_key
 
             thread_key = build_thread_key(context.conversation_id, self.identifier)
             if thread_key:
@@ -438,10 +436,7 @@ class SubAgent(Agent):
                     context.conversation_history = prior_messages
 
                     # Apply memory management BEFORE execution (like main agent's _do start)
-                    from .conversation_memory import (
-                        ConversationMemoryManager,
-                        MemoryConfig,
-                    )
+                    from framework.agents.conversation_memory import ConversationMemoryManager, MemoryConfig
 
                     memory_config = MemoryConfig(
                         max_total_messages=self.config.max_conversation_messages,
@@ -483,7 +478,7 @@ class SubAgent(Agent):
 
         # After execution completes, save the updated conversation history to store
         try:
-            from ..services.conversation_store import build_thread_key
+            from framework.services.conversation_store import build_thread_key
 
             thread_key = build_thread_key(context.conversation_id, self.identifier)
             if thread_key:

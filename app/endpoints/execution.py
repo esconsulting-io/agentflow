@@ -11,18 +11,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Path
 
-from framework.attachments import get_attachment_content
-from framework.llm.token_counter import default_token_counter
-from framework.models.enums import FileType
-from framework.services.conversation_title_service import ConversationTitleService
-from framework.utils.sse import create_sse_response
-from framework.vision import (
-    create_vision_message,
-    get_default_vision_model,
-    supports_vision_model,
-)
-
-from .shared import (
+from app.endpoints.shared import (
     BaseAgentRequest,
     SubAgentCallRequest,
     ToolCallRequest,
@@ -32,6 +21,16 @@ from .shared import (
     extract_client_ids,
     get_agent_by_id,
     logger,
+)
+from framework.attachments import get_attachment_content
+from framework.llm.token_counter import default_token_counter
+from framework.models.enums import FileType
+from framework.services.conversation_title_service import ConversationTitleService
+from framework.utils.sse import create_sse_response
+from framework.vision import (
+    create_vision_message,
+    get_default_vision_model,
+    supports_vision_model,
 )
 
 # Create router
@@ -117,10 +116,7 @@ def transform_kb_mentions_in_message(message: str, kb_metadata: list[dict[str, A
                 kb_info = kb_name_to_info[mentioned_name]
 
                 # Determine the original mention format
-                if pattern.startswith(r"@\["):
-                    old_mention = f"@[{mentioned_name}]"
-                else:
-                    old_mention = f"@{mentioned_name}"
+                old_mention = f"@[{mentioned_name}]" if pattern.startswith(r"@\[") else f"@{mentioned_name}"
 
                 # Replace with contextual reference
                 short_uuid = kb_info["id"][:8] + "..."  # First 8 chars + ...
@@ -304,7 +300,6 @@ async def chat_with_agent(request: BaseAgentRequest, agent_id: str = Path(..., d
 
         # REMOVED: tracked data points processing for simplified unified mention system
         # Tracked data point resolution has been removed to simplify the mention system
-        tracked_data_resolved = None
 
         # Combine contexts: Use combined prompt if both files and KB results, otherwise use individual formats
         if request.attachment_ids and file_contents and kb_results:
@@ -628,7 +623,7 @@ Guidance: When referencing the above knowledge base material, include inline cit
         raise
     except Exception as e:
         logger.error(f"Error chatting with agent: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 # =============================================================================
@@ -675,7 +670,7 @@ async def run_tool_directly(
         raise
     except Exception as e:
         logger.error(f"Error running tool: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.post("/{agent_id}/call_tool/{tool_id}")
@@ -758,7 +753,7 @@ async def run_sub_agent_directly(
         raise
     except Exception as e:
         logger.error(f"Error running sub-agent: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
     # Note: legacy alias code removed from this endpoint; nothing beyond this line
 
 
@@ -792,7 +787,7 @@ async def get_conversation_title(conversation_id: str = Path(..., description="T
         raise
     except Exception as e:
         logger.error(f"Error getting conversation title for {conversation_id}: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.get("/conversations/titles")
@@ -803,7 +798,7 @@ async def get_all_conversation_titles():
         return {"titles": titles}
     except Exception as e:
         logger.error(f"Error getting conversation titles: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.put("/conversations/{conversation_id}/title")
@@ -826,7 +821,7 @@ async def update_conversation_title(
         raise
     except Exception as e:
         logger.error(f"Error updating conversation title: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.post("/conversations/{conversation_id}/title/generate")
@@ -863,4 +858,4 @@ async def generate_conversation_title(
         raise
     except Exception as e:
         logger.error(f"Error generating conversation title for {conversation_id}: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e

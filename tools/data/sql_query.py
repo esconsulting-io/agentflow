@@ -15,8 +15,7 @@ from config.settings import MASTER_AGENT_NAME
 from framework.decorators import tool
 from framework.logging.enhanced_logger import get_logger
 from framework.services import ServiceRegistry
-
-from .load_data import get_duckdb_connection
+from tools.data.load_data import get_duckdb_connection
 
 logger = get_logger()
 

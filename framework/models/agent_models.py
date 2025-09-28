@@ -26,10 +26,10 @@ from config.settings import (
 )
 
 # Import chunking config for knowledge base configuration
-from ..knowledge.chunking import ChunkingConfig
+from framework.knowledge.chunking import ChunkingConfig
 
 # Import core models
-from .core_models import BaseAgentInfo
+from framework.models.core_models import BaseAgentInfo
 
 
 class StepStatus(str, Enum):

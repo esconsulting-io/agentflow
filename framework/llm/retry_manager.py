@@ -362,5 +362,6 @@ def retry(
 
 
 # Backwards compatibility aliases
-with_retry_from_tool = lambda func: retry(from_tool=True)(func)
+def with_retry_from_tool(func):
+    return retry(from_tool=True)(func)
 with_retry = retry

@@ -1,3 +1,4 @@
+import contextlib
 import os as _os
 import tempfile
 from typing import Any
@@ -5,12 +6,11 @@ from typing import Any
 from fastapi import File, Form, HTTPException, UploadFile  # type: ignore
 from starlette.responses import StreamingResponse  # type: ignore
 
+from app.endpoints.knowledge_bases import logger, router
 from framework.knowledge.chunking import ChunkingStrategy, get_document_type_config
 from framework.llm.llm_service import LLMService
 from framework.services import ServiceRegistry
 from framework.utils.file_utils import SUPPORTED_FILE_TYPES, save_temp_file
-
-from . import logger, router
 
 
 def _strategy_from_str(name: str | None) -> ChunkingStrategy | None:
@@ -139,7 +139,7 @@ async def preview_knowledge_base(
 
                 per_file_meta = json.loads(per_file_metadata)
         except Exception as e:
-            raise HTTPException(status_code=400, detail=f"Invalid metadata JSON: {e}")
+            raise HTTPException(status_code=400, detail=f"Invalid metadata JSON: {e}") from e
 
         # Limit the number of files and chunks for preview (server-capped)
         MAX_FILES = max(1, min(5, int(max_files or 3)))
@@ -149,7 +149,7 @@ async def preview_knowledge_base(
         # Process each file individually using the appropriate source and config
         results: list[dict[str, Any]] = []
         metadata_keys = set()
-        field_candidates = set(["title", "section_title", "summary", "description"])  # defaults
+        field_candidates = {"title", "section_title", "summary", "description"}  # defaults
         supported_strategies = [
             "recursive",
             "character",
@@ -181,10 +181,8 @@ async def preview_knowledge_base(
             # Optional strategy override
             cs = _strategy_from_str(chunking_strategy)
             if cs:
-                try:
+                with contextlib.suppress(Exception):
                     chunking_config.strategy = cs
-                except Exception:
-                    pass
 
             # Choose source class based on file type
             if source_type == "pdf":
@@ -339,7 +337,7 @@ async def preview_knowledge_base(
                     if not mv_fields:
                         mv_fields = ["title", "summary"]
                     suggestions = {
-                        "user_metadata_keys": sorted(list(metadata_keys))[:20],
+                        "user_metadata_keys": sorted(metadata_keys)[:20],
                         "multi_vector_fields": mv_fields,
                         "llm_enrichment_recommended": enable_llm_enrichment
                         or any(k in metadata_keys for k in ("keywords", "llm_summary")),
@@ -379,7 +377,7 @@ async def preview_knowledge_base(
             mv_fields = ["title", "summary"]
 
         suggestions = {
-            "user_metadata_keys": sorted(list(metadata_keys))[:20],
+            "user_metadata_keys": sorted(metadata_keys)[:20],
             "multi_vector_fields": mv_fields,
             "llm_enrichment_recommended": enable_llm_enrichment
             or any(k in metadata_keys for k in ("keywords", "llm_summary")),
@@ -407,7 +405,7 @@ async def preview_knowledge_base(
                 "(2) up to 4 multi-vector fields (title, section_title, summary, description, or any robust field present), "
                 "(3) whether LLM enrichment is likely helpful. "
                 "Respond as JSON with keys: recommended_metadata_fields (array), multi_vector_fields (array), enrichment_helpful (boolean).\n\n"
-                f"Metadata keys: {sorted(list(metadata_keys))[:20]}\n\n"
+                f"Metadata keys: {sorted(metadata_keys)[:20]}\n\n"
                 f"Samples:\n{preview_blob}"
             )
             completion = await llm_service.create_chat_completion(
@@ -542,4 +540,4 @@ async def preview_knowledge_base(
         raise
     except Exception as e:
         logger.error(f"Error generating KB preview: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error generating preview: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Error generating preview: {str(e)}") from e

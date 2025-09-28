@@ -495,7 +495,7 @@ Risk mitigation involves identifying at-risk accounts and implementing retention
                 first_result = results[0]
                 metadata = first_result.metadata
                 has_contextual_metadata = any(
-                    key.startswith("contextual") or "context" in key.lower() for key in metadata.keys()
+                    key.startswith("contextual") or "context" in key.lower() for key in metadata
                 )
 
                 print(f"   Contextual metadata present: {has_contextual_metadata}")

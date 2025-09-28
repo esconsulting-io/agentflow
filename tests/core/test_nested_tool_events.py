@@ -90,10 +90,6 @@ class TestNestedToolEventStreaming:
 
         # Execute sub-agent through master agent's tool system
         # This simulates what happens when LLM calls the sub-agent as a tool
-        tool_call_args = {
-            "message": "Please add 5 and 3",
-            "additional_context": "Use the math_tool for this calculation",
-        }
 
         # Get the registered sub-agent tool
         sub_agent_tool = master_agent.tool_manager.get_tool("MathSubAgent")

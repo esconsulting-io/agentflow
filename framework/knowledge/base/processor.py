@@ -13,7 +13,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from .document import Document
+from framework.knowledge.base.document import Document
 
 
 class ProcessingStage(Enum):
@@ -174,7 +174,7 @@ class BaseDocumentProcessor(ABC):
             execution_time = (end_time - start_time) * 1000
 
             self.logger.error(f"Stage {stage.value} failed after {execution_time:.2f}ms: {e}")
-            raise ProcessingError(
+            raise ProcessingError( from e
                 message=f"Processing failed in stage {stage.value}: {str(e)}",
                 stage=stage,
                 recoverable=self.enable_fallback,

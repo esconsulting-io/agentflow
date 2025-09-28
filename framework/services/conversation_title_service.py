@@ -34,10 +34,7 @@ class ConversationTitleService:
             return self._conversation_titles[conversation_id]
 
         # Truncate very long messages to avoid excessive token usage
-        if len(message) > 1000:
-            truncated_message = message[:1000] + "...(truncated)"
-        else:
-            truncated_message = message
+        truncated_message = message[:1000] + "...(truncated)" if len(message) > 1000 else message
 
         try:
             # Get LLM service if not provided

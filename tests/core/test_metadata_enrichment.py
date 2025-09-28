@@ -156,7 +156,7 @@ def validate_metadata_enrichment_effectiveness(
     total_original_metadata = 0
     total_enriched_metadata = 0
 
-    for i, (original, enriched) in enumerate(zip(original_docs, enriched_docs, strict=False)):
+    for _i, (original, enriched) in enumerate(zip(original_docs, enriched_docs, strict=False)):
         # Count original metadata fields
         original_count = 0
         if original.metadata:

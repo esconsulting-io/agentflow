@@ -33,6 +33,8 @@ except ImportError:
             super().__init__(detail)
 
 
+import contextlib
+
 from framework.logging.enhanced_logger import get_logger
 from framework.services import ServiceRegistry
 
@@ -252,10 +254,8 @@ async def save_temp_file(content: bytes, suffix: str = "", prefix: str = "kb_") 
             f.write(content)
     except Exception:
         # Ensure descriptor closed on error
-        try:
+        with contextlib.suppress(Exception):
             os.close(fd)
-        except Exception:
-            pass
         raise
     return path
 

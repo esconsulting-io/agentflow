@@ -8,7 +8,7 @@ from typing import Any, Union
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from ..models.enums import VisionDetailLevel
+from framework.models.enums import VisionDetailLevel
 
 # Supported image formats for vision processing
 SUPPORTED_IMAGE_FORMATS = {".jpg", ".jpeg", ".png", ".webp", ".gif"}

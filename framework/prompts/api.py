@@ -8,10 +8,9 @@ to support the frontend's drag-and-drop prompt building interface.
 from typing import Any
 
 from framework.logging.enhanced_logger import get_logger
-
-from .builder.prompt_builder import PromptBuilder
-from .builder.registry import get_agent_default_blocks
-from .models.builder_models import PromptBlockMetadata
+from framework.prompts.builder.prompt_builder import PromptBuilder
+from framework.prompts.builder.registry import get_agent_default_blocks
+from framework.prompts.models.builder_models import PromptBlockMetadata
 
 logger = get_logger()
 
@@ -43,7 +42,7 @@ def get_agent_defaults(agent_name: str) -> dict[str, Any]:
     """
     all_block_ids = get_agent_default_blocks(agent_name)
 
-    from .builder.registry import list_all_agents
+    from framework.prompts.builder.registry import list_all_agents
 
     return {
         "agent_name": agent_name,
@@ -117,7 +116,7 @@ def build_prompt_preview(
                 def list_tools(self, format: str = "openai"):
                     try:
                         tools = self._base.list_tools(format="openai")
-                        from ..registry import global_tool_registry
+                        from framework.registry import global_tool_registry
 
                         filtered = []
                         for t in tools or []:
@@ -222,7 +221,7 @@ def validate_prompt_configuration(agent_name: str, blocks_config: dict[str, Any]
     warnings = []
 
     # Check if agent exists
-    from .builder.registry import list_all_agents
+    from framework.prompts.builder.registry import list_all_agents
 
     if agent_name not in list_all_agents():
         warnings.append(f"Agent '{agent_name}' not in registry, using default configuration")

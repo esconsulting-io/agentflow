@@ -1,10 +1,9 @@
 from fastapi import HTTPException, Path  # type: ignore
 
+from app.endpoints.knowledge_bases import logger, router
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.services import ServiceRegistry
 from framework.utils.file_utils import get_file_metadata
-
-from . import logger, router
 
 
 class FileInfoModel:  # lightweight schema mirroring FileInfo for response shape
@@ -72,4 +71,4 @@ async def list_kb_files(id: str = Path(...)):
         raise
     except Exception as e:
         logger.error(f"Error listing files for KB '{id}': {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error listing files: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Error listing files: {str(e)}") from e

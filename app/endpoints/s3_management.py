@@ -147,7 +147,7 @@ async def list_s3_files(
 
     except Exception as e:
         logger.error(f"Error listing S3 files: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.get("/stats", response_model=S3BucketStats)
@@ -184,7 +184,7 @@ async def get_s3_bucket_stats():
 
     except Exception as e:
         logger.error(f"Error getting S3 stats: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.post("/upload")
@@ -248,7 +248,7 @@ async def upload_file_to_s3(
 
     except Exception as e:
         logger.error(f"Error uploading file to S3: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.post("/migrate-attachments", response_model=MigrationStatus)
@@ -342,7 +342,7 @@ async def migrate_attachments_to_s3():
 
     except Exception as e:
         logger.error(f"Error during migration: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.delete("/file/{file_key:path}")
@@ -374,7 +374,7 @@ async def delete_s3_file(
         raise
     except Exception as e:
         logger.error(f"Error deleting S3 file: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.get("/download/{file_key:path}")
@@ -408,7 +408,7 @@ async def get_s3_download_url(
         raise
     except Exception as e:
         logger.error(f"Error generating download URL: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.post("/import-attachments")
@@ -544,7 +544,7 @@ async def import_s3_attachments_to_metadata():
 
     except Exception as e:
         logger.error(f"Error during S3 attachment import: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.post("/cleanup-temp")
@@ -588,4 +588,4 @@ async def cleanup_temp_files(
 
     except Exception as e:
         logger.error(f"Error during temp file cleanup: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e

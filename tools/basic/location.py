@@ -174,7 +174,7 @@ async def _get_ip_location() -> dict[str, Any]:
 
         except Exception as backup_error:
             logger.error(f"Backup IP geolocation also failed: {backup_error}")
-            raise Exception("All IP geolocation services failed")
+            raise Exception("All IP geolocation services failed") from backup_error
 
 
 async def _reverse_geocode(latitude: float, longitude: float) -> dict[str, Any]:

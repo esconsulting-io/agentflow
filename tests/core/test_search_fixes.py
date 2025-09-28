@@ -86,7 +86,7 @@ class TestSearchFixes:
     @pytest.fixture
     async def test_kb_faiss(self, sample_documents):
         """Create a test knowledge base with FAISS backend."""
-        with tempfile.TemporaryDirectory() as temp_dir:
+        with tempfile.TemporaryDirectory():
             kb = KnowledgeBase(
                 name="test_faiss_kb",
                 description="Test KB with FAISS",
@@ -228,7 +228,7 @@ class TestSearchFixes:
 
         start_time = time.time()
         await faiss_db.add_documents(initial_docs, initial_embeddings)
-        initial_time = time.time() - start_time
+        time.time() - start_time
 
         # Verify BM25 index was created
         assert faiss_db.bm25_index is not None
@@ -240,7 +240,7 @@ class TestSearchFixes:
 
         start_time = time.time()
         await faiss_db.add_documents(additional_docs, additional_embeddings)
-        incremental_time = time.time() - start_time
+        time.time() - start_time
 
         # Verify corpus grew incrementally
         assert len(faiss_db.bm25_corpus) == 5

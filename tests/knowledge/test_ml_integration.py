@@ -235,7 +235,7 @@ class TestMLIntegration:
         )
 
         # Should initialize successfully
-        assert source.enable_ml_processing == False
+        assert not source.enable_ml_processing
         assert source.ml_processor is None
 
     @pytest.mark.asyncio
@@ -255,9 +255,9 @@ class TestMLIntegration:
         )
 
         # Should have ML configuration
-        assert source.enable_ml_processing == True
-        assert source.enable_layout_detection == True
-        assert source.enable_table_extraction == True
+        assert source.enable_ml_processing
+        assert source.enable_layout_detection
+        assert source.enable_table_extraction
         assert source.ml_confidence_threshold == 0.7
 
         # ML processor availability depends on installed libraries

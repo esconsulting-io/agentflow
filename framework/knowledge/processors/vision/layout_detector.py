@@ -9,7 +9,7 @@ import logging
 import re
 from typing import Any
 
-from ...base.document import ContentType, LayoutElement
+from framework.knowledge.base.document import ContentType, LayoutElement
 
 logger = logging.getLogger(__name__)
 

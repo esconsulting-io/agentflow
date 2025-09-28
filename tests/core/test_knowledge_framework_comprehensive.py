@@ -229,9 +229,8 @@ def validate_metadata_accuracy(results: list[Document], expected_metadata_fields
         # Validate chunk_id format
         if hasattr(metadata, "chunk_id"):
             chunk_id = metadata.chunk_id
-            if chunk_id:
-                if not isinstance(chunk_id, (str, int)):
-                    issues.append(f"chunk_id should be string or int, got {type(chunk_id)}")
+            if chunk_id and not isinstance(chunk_id, (str, int)):
+                issues.append(f"chunk_id should be string or int, got {type(chunk_id)}")
 
         # Validate word_count is reasonable
         if hasattr(metadata, "word_count"):
@@ -829,12 +828,12 @@ class KnowledgeFrameworkTester:
         try:
             # Test invalid KB creation
             try:
-                invalid_kb = KnowledgeBase(
+                KnowledgeBase(
                     name="",  # Invalid empty name
                     description="Invalid KB",
                     source_paths=[],
                 )
-                assert False, "Should have failed with empty name"
+                raise AssertionError("Should have failed with empty name")
             except (ValueError, AssertionError):
                 pass  # Expected
 
@@ -851,16 +850,16 @@ class KnowledgeFrameworkTester:
 
             # Test invalid search type
             try:
-                results = await kb.search(
+                await kb.search(
                     query="test",
                     search_type="invalid_type",  # Invalid search type
                 )
-                assert False, "Should have failed with invalid search type"
+                raise AssertionError("Should have failed with invalid search type")
             except ValueError:
                 pass  # Expected
 
             # Test empty query
-            results = await kb.search(query="", search_type="keyword", top_k=1)
+            await kb.search(query="", search_type="keyword", top_k=1)
             # Should handle gracefully (may return empty results)
 
             # Test with non-existent source files
@@ -871,7 +870,7 @@ class KnowledgeFrameworkTester:
                     source_paths=["/nonexistent/file.txt"],
                 )
                 await bad_kb.initialize()
-                assert False, "Should have failed with nonexistent source file"
+                raise AssertionError("Should have failed with nonexistent source file")
             except Exception:
                 pass  # Expected to fail
 

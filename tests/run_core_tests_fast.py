@@ -100,7 +100,7 @@ class FastCoreTestRunner:
                 }
             )
 
-        total_duration = time.time() - self.start_time
+        time.time() - self.start_time
 
         # Create test suite for consolidated reporting
         suite = TestSuite(name="Core Tests Sequential")
@@ -131,7 +131,7 @@ class FastCoreTestRunner:
         parallel_tests = [(f, n, s) for f, n, s in self.test_files if s in ["fast", "medium"]]
         sequential_tests = [(f, n, s) for f, n, s in self.test_files if s == "slow"]
 
-        total_tests = len(self.test_files)
+        len(self.test_files)
         passed = 0
         failed = 0
 
@@ -195,7 +195,7 @@ class FastCoreTestRunner:
                     }
                 )
 
-        total_duration = time.time() - self.start_time
+        time.time() - self.start_time
 
         # Create test suite for consolidated reporting
         suite = TestSuite(name="Core Tests Hybrid")
@@ -234,10 +234,7 @@ def main():
 
     choice = input("Enter choice (1 or 2, default=2): ").strip() or "2"
 
-    if choice == "1":
-        success = runner.run_tests_sequential()
-    else:
-        success = runner.run_tests_parallel_safe()
+    success = runner.run_tests_sequential() if choice == "1" else runner.run_tests_parallel_safe()
 
     sys.exit(0 if success else 1)
 

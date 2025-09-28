@@ -1,8 +1,7 @@
 from fastapi import HTTPException, Path  # type: ignore
 
+from app.endpoints.knowledge_bases import logger, router
 from framework.knowledge.knowledge_base import KnowledgeBase
-
-from . import logger, router
 
 
 @router.get("/{id}/summary")
@@ -47,4 +46,4 @@ async def get_kb_content_summary(id: str = Path(...)):
         raise
     except Exception as e:
         logger.error(f"Error getting content summary for KB '{id}': {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error getting content summary: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Error getting content summary: {str(e)}") from e

@@ -82,7 +82,7 @@ async def run_filtered_evaluation(
     print("=" * 60)
 
     # Ensure we have the optimal KB
-    kb = await create_optimal_frames_kb()
+    await create_optimal_frames_kb()
 
     # Verify KB has content
     all_kbs = KnowledgeBase.get_all()

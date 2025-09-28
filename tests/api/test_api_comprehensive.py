@@ -463,7 +463,7 @@ class ComprehensiveAPITests:
         print_result(result)
         self.record_result(result)
         if not result.success:
-            assert False
+            raise AssertionError()
 
         # Get KB id by listing and matching name
         print_test("List knowledge bases to find created KB")
@@ -570,7 +570,7 @@ class ComprehensiveAPITests:
         if not result.success:
             print("❌ Server is not running or not accessible!")
             print("   Please start the server with: python3 -m uvicorn main:app --host 0.0.0.0 --port 8000 --reload")
-            assert False  # Test failed
+            raise AssertionError()  # Test failed
         print_test("API documentation endpoint")
         result = self.client.get("/docs")
         print_result(result, "OpenAPI documentation should be available")
@@ -646,7 +646,7 @@ class ComprehensiveAPITests:
 
         if not self.test_agent_id:
             print("❌ Failed to create test agent - cannot continue with agent-specific tests")
-            assert False  # Test failed
+            raise AssertionError()  # Test failed
         print_test("Get agent details")
         result = self.client.get(f"/agent/{self.test_agent_id}")
         print_result(result)
@@ -749,7 +749,7 @@ class ComprehensiveAPITests:
 
         if not self.test_agent_id:
             print("❌ No test agent available - skipping execution tests")
-            assert False  # Test failed
+            raise AssertionError()  # Test failed
         print_test("Agent execution - non-streaming")
         run_data = {
             "message": "Hello! Please respond with a brief greeting.",
@@ -904,7 +904,7 @@ class ComprehensiveAPITests:
 
         if not self.test_agent_id:
             print("❌ No test agent available - skipping capability tests")
-            assert False  # Test failed
+            raise AssertionError()  # Test failed
         print_test("Retrieve capability")
         retrieve_data = {
             "query": "artificial intelligence machine learning",
@@ -1225,7 +1225,7 @@ class ComprehensiveAPITests:
 
         if not self.test_agent_id:
             print("❌ No test agent available - skipping performance tests")
-            assert False  # Test failed
+            raise AssertionError()  # Test failed
         print_test("Response time - simple requests")
         simple_data = {
             "message": "Hello",
@@ -1236,7 +1236,7 @@ class ComprehensiveAPITests:
         }
 
         response_times = []
-        for i in range(3):
+        for _i in range(3):
             result = self.client.post(f"/agent/{self.test_agent_id}/chat", json=simple_data)
             if result.success:
                 response_times.append(result.response_time)

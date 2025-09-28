@@ -11,8 +11,8 @@ from typing import Any
 # Mark all tests in this module
 pytestmark = [pytest.mark.medium, pytest.mark.streaming]
 
-from .test_assertions import TestAssertions
-from .unified_test_utils import TestServiceFactory
+from tests.utils.test_assertions import TestAssertions
+from tests.utils.unified_test_utils import TestServiceFactory
 
 
 async def quick_agent_test(agent_config=None, message="Test message", expected_chunk_types=None):

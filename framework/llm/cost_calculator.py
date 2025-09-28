@@ -112,7 +112,7 @@ class CostCalculator:
     ) -> dict[str, Any]:
         """Calculate cost from messages and response."""
         # Import here to avoid circular import
-        from .token_counter import default_token_counter
+        from framework.llm.token_counter import default_token_counter
 
         counter = token_counter or default_token_counter
         input_tokens = counter.count_message_tokens(messages, model)
@@ -137,7 +137,7 @@ class CostCalculator:
     ) -> dict[str, Any]:
         """Estimate cost before making API call."""
         # Import here to avoid circular import
-        from .token_counter import default_token_counter
+        from framework.llm.token_counter import default_token_counter
 
         counter = token_counter or default_token_counter
         input_tokens = counter.count_tokens(input_text, model)

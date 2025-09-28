@@ -196,7 +196,7 @@ class CancellationAPITests:
         if not result.success:
             print("❌ Server is not running or not accessible!")
             print("   Please start the server with: python3 -m uvicorn main:app --host 0.0.0.0 --port 8000 --reload")
-            assert False  # Test failed
+            raise AssertionError()  # Test failed
         assert True  # Test passed
 
     @measure_time
@@ -214,13 +214,13 @@ class CancellationAPITests:
             data = result.response_data
             if not isinstance(data, dict) or "active_calls" not in data:
                 print("❌ Response format incorrect - missing 'active_calls'")
-                assert False  # Test failed
+                raise AssertionError()  # Test failed
             if data["active_calls"] != []:
                 print("❌ Expected empty active calls list")
-                assert False  # Test failed
+                raise AssertionError()  # Test failed
             if data["count"] != 0:
                 print("❌ Expected count to be 0")
-                assert False  # Test failed
+                raise AssertionError()  # Test failed
         print_test("Cancel non-existent call")
         fake_call_id = f"fake-call-{uuid.uuid4().hex[:8]}"
         result = self.client.post(f"/cancel/{fake_call_id}")
@@ -229,10 +229,10 @@ class CancellationAPITests:
 
         if result.success:
             print("❌ Expected failure for non-existent call")
-            assert False  # Test failed
+            raise AssertionError()  # Test failed
         if result.status_code != 500:  # Error is wrapped in 500 due to exception handling
             print(f"❌ Expected status code 500, got {result.status_code}")
-            assert False  # Test failed
+            raise AssertionError()  # Test failed
         print_test("Cancel all calls - empty state")
         result = self.client.post("/cancel/all")
         print_result(result, "Should succeed with 0 cancelled calls")
@@ -242,10 +242,10 @@ class CancellationAPITests:
             data = result.response_data
             if data["count"] != 0:
                 print("❌ Expected 0 cancelled calls")
-                assert False  # Test failed
+                raise AssertionError()  # Test failed
             if data["cancelled_calls"] != []:
                 print("❌ Expected empty cancelled calls list")
-                assert False  # Test failed
+                raise AssertionError()  # Test failed
         assert True  # Test passed
 
     @measure_time
@@ -260,11 +260,11 @@ class CancellationAPITests:
         self.record_result(result)
 
         if not result.success:
-            assert False  # Test failed
+            raise AssertionError()  # Test failed
         agents = result.response_data
         if not agents or len(agents) == 0:
             print("❌ No agents available for testing")
-            assert False  # Test failed
+            raise AssertionError()  # Test failed
         self.test_agent_id = agents[0]["id"]
         print(f"✅ Using agent ID: {self.test_agent_id}")
 
@@ -367,7 +367,7 @@ class CancellationAPITests:
             if len(active_calls) == 0:
                 print("❌ Expected at least one active call")
                 task.cancel()
-                assert False  # Test failed
+                raise AssertionError()  # Test failed
             call_to_cancel = active_calls[0]
             print(f"   Cancelling call: {call_to_cancel}")
 
@@ -377,7 +377,7 @@ class CancellationAPITests:
             if not cancelled:
                 print("❌ Failed to request cancellation")
                 task.cancel()
-                assert False  # Test failed
+                raise AssertionError()  # Test failed
             try:
                 events = await asyncio.wait_for(task, timeout=5.0)
                 print(f"   Task completed with {len(events)} events")
@@ -397,11 +397,10 @@ class CancellationAPITests:
                     assert True  # Test passed
                 else:
                     print(f"   ❌ No cancellation event found. Error events: {len(error_events)}")
-                    assert False  # Test failed
-            except asyncio.TimeoutError:
-                print("   ❌ Task did not complete in time")
+                    raise AssertionError()  # Test failed
+except asyncio.TimeoutError as e:                print("   ❌ Task did not complete in time")
                 task.cancel()
-                assert False  # Test failed
+                raise AssertionError()  # Test failed from e
 
         try:
             print_test("Testing direct cancellation flow")
@@ -428,7 +427,7 @@ class CancellationAPITests:
 
         except Exception as e:
             print(f"❌ Test execution failed: {e}")
-            assert False  # Test failed
+            raise AssertionError()  # Test failed
 
     @measure_time
     def test_cancel_all_functionality(self) -> bool:
@@ -437,7 +436,7 @@ class CancellationAPITests:
 
         if not self.test_agent_id:
             print("❌ No test agent available")
-            assert False  # Test failed
+            raise AssertionError()  # Test failed
         print_test("Starting multiple agent tasks")
         threads = []
         for i in range(2):
@@ -525,7 +524,7 @@ class CancellationAPITests:
             self.record_result(result)
             if not result.success:
                 print(f"❌ Call {i+1} failed")
-                assert False  # Test failed
+                raise AssertionError()  # Test failed
         duration = time.time() - start_time
         avg_time = duration / 10
 

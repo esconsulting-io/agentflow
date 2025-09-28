@@ -84,7 +84,7 @@ async def get_evaluation_overview():
 
     except Exception as e:
         logger.error(f"Failed to get evaluation overview: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.get("/configurations")
@@ -172,7 +172,7 @@ async def get_configuration_comparison(evaluation_file: str | None = None):
 
     except Exception as e:
         logger.error(f"Failed to get configuration comparison: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.get("/questions")
@@ -272,7 +272,7 @@ async def get_question_analysis(
 
     except Exception as e:
         logger.error(f"Failed to get question analysis: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.get("/question/{question_id}")
@@ -370,7 +370,7 @@ async def get_question_detail(question_id: str, evaluation_file: str | None = No
 
     except Exception as e:
         logger.error(f"Failed to get question detail: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.get("/performance-trends")
@@ -415,7 +415,7 @@ async def get_performance_trends():
 
                     # Track configuration usage
                     config_results = data.get("configuration_results", {})
-                    for config_name in config_results.keys():
+                    for config_name in config_results:
                         if config_name not in trends_data["configuration_popularity"]:
                             trends_data["configuration_popularity"][config_name] = 0
                         trends_data["configuration_popularity"][config_name] += 1
@@ -428,7 +428,7 @@ async def get_performance_trends():
 
     except Exception as e:
         logger.error(f"Failed to get performance trends: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.get("/baseline-comparison")
@@ -554,7 +554,7 @@ async def get_baseline_comparison(evaluation_file: str | None = None):
 
     except Exception as e:
         logger.error(f"Failed to get baseline comparison: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.get("/insights")
@@ -639,7 +639,7 @@ async def get_optimization_insights(evaluation_file: str | None = None):
 
     except Exception as e:
         logger.error(f"Failed to get optimization insights: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.post("/run-evaluation")
@@ -674,7 +674,7 @@ async def trigger_new_evaluation(
 
     except Exception as e:
         logger.error(f"Failed to run evaluation: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.get("/export/{format}")
@@ -786,4 +786,4 @@ async def export_evaluation_data(
 
     except Exception as e:
         logger.error(f"Failed to export data: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e

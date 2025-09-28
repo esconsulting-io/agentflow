@@ -1,9 +1,11 @@
+import contextlib
 import mimetypes
 from pathlib import Path as PathLib
 from typing import Any
 
 from fastapi import File, Form, HTTPException, UploadFile  # type: ignore
 
+from app.endpoints.knowledge_bases import logger, router
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.utils.file_utils import (
     SUPPORTED_FILE_TYPES,
@@ -11,8 +13,6 @@ from framework.utils.file_utils import (
     save_uploaded_files,
     validate_uploaded_files,
 )
-
-from . import logger, router
 
 
 @router.post("", status_code=201)
@@ -92,10 +92,8 @@ async def create_knowledge_base(
                                         continue
                                     mime, _ = mimetypes.guess_type(full)
                                     f = StarletteUploadFile(filename=_Path(full).name, file=open(full, "rb"))
-                                    try:
+                                    with contextlib.suppress(Exception):
                                         f.content_type = mime or "application/octet-stream"
-                                    except Exception:
-                                        pass
                                     all_files.append(f)  # type: ignore
                         except Exception as e:
                             logger.warning(f"Failed to process zip in files: {e}")
@@ -149,10 +147,8 @@ async def create_knowledge_base(
                                 continue
                             mime, _ = mimetypes.guess_type(full)
                             f = StarletteUploadFile(filename=_Path(full).name, file=open(full, "rb"))
-                            try:
+                            with contextlib.suppress(Exception):
                                 f.content_type = mime or "application/octet-stream"
-                            except Exception:
-                                pass
                             all_files.append(f)  # type: ignore
                 except Exception as e:
                     logger.warning(f"Failed to process archive: {e}")
@@ -184,7 +180,7 @@ async def create_knowledge_base(
                     if not isinstance(exclude_list, list):
                         raise ValueError("exclude_patterns must be a JSON array")
                 except Exception as e:
-                    raise HTTPException(status_code=400, detail=f"Invalid exclude_patterns JSON: {e}")
+                    raise HTTPException(status_code=400, detail=f"Invalid exclude_patterns JSON: {e}") from e
 
             include_list = None
             if include_patterns:
@@ -195,7 +191,7 @@ async def create_knowledge_base(
                     if not isinstance(include_list, list):
                         raise ValueError("include_patterns must be a JSON array")
                 except Exception as e:
-                    raise HTTPException(status_code=400, detail=f"Invalid include_patterns JSON: {e}")
+                    raise HTTPException(status_code=400, detail=f"Invalid include_patterns JSON: {e}") from e
 
         elif all_files:
             # File upload mode
@@ -231,10 +227,8 @@ async def create_knowledge_base(
                 ext_counts: dict[str, int] = {}
                 total_size = 0
                 for p in saved_files:
-                    try:
+                    with contextlib.suppress(Exception):
                         total_size += int(_os.path.getsize(p) or 0)
-                    except Exception:
-                        pass
                     try:
                         ext = _Path(p).suffix.lower().lstrip(".")
                         if ext:
@@ -307,8 +301,7 @@ async def create_knowledge_base(
                             if fv < 0.0 or fv > 1.0:
                                 raise ValueError()
                             default_field_alphas_map[str(k)] = fv
-                        except Exception:
-                            raise HTTPException(
+except Exception as e:                            raise HTTPException( from e
                                 status_code=400,
                                 detail=f"default_field_alphas['{k}'] must be a number between 0 and 1",
                             )

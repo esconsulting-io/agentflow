@@ -248,7 +248,7 @@ def validate_data_analysis_accuracy(
             valid_correlations = 0
             total_correlations = 0
 
-            for key, value in analysis_result.items():
+            for _key, value in analysis_result.items():
                 if isinstance(value, (int, float)):
                     total_correlations += 1
                     if -1 <= value <= 1:
@@ -757,10 +757,7 @@ result = {"should_not_reach": "this_point"}
         assert result["status"] == "error"
         # Handle case where result might be None
         error_info = result.get("result") or {}
-        if isinstance(error_info, dict):
-            error_text = str(error_info.get("error", ""))
-        else:
-            error_text = ""
+        error_text = str(error_info.get("error", "")) if isinstance(error_info, dict) else ""
         message_text = result.get("message", "")
         assert "KeyError" in error_text or "KeyError" in message_text
 

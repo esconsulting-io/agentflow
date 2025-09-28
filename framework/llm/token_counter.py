@@ -8,14 +8,14 @@ Tiktoken is required - the module will fail to import if tiktoken is not availab
 import logging
 from typing import Any
 
-from .model_registry import get_model_context_window
+from framework.llm.model_registry import get_model_context_window
 
 logger = logging.getLogger(__name__)
 
 try:
     import tiktoken  # type: ignore
-except ImportError:
-    raise ImportError("tiktoken is required for accurate token counting. " "Install with: pip install tiktoken")
+except ImportError as e:
+    raise ImportError("tiktoken is required for accurate token counting. " "Install with: pip install tiktoken") from e
 
 
 class TokenCounter:
@@ -49,7 +49,7 @@ class TokenCounter:
 
         except Exception as e:
             logger.error(f"Failed to get encoding for model {model}: {e}")
-            raise RuntimeError(f"Token counting failed for model {model}: {e}")
+            raise RuntimeError(f"Token counting failed for model {model}: {e}") from e
 
     def count_tokens(self, text: str, model: str = "gpt-4") -> int:
         """Count tokens in text using tiktoken."""

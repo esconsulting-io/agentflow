@@ -42,14 +42,13 @@ class TestAIChunkingOptimization:
             Dict with recommendation accuracy metrics
         """
         issues = []
-        recommendation_accuracy = 0.0
         strategy_appropriateness = 0.0
         parameter_optimization = 0.0
 
         # Analyze content characteristics
-        word_count = content_analysis.get("word_count", 0)
+        content_analysis.get("word_count", 0)
         complexity_score = content_analysis.get("complexity_score", 5)
-        has_tables = content_analysis.get("has_tables", False)
+        content_analysis.get("has_tables", False)
         has_code = content_analysis.get("has_code", False)
         has_structure = content_analysis.get("has_structure", False)
 
@@ -761,10 +760,10 @@ def format_currency(amount):
 
             # ML settings should be consistent
             if ml_rec["enable_table_extraction"] and not ml_rec["enable_ml_processing"]:
-                assert False, "Can't enable table extraction without ML processing"
+                raise AssertionError("Can't enable table extraction without ML processing")
 
             if ml_rec["enable_layout_detection"] and not ml_rec["enable_ml_processing"]:
-                assert False, "Can't enable layout detection without ML processing"
+                raise AssertionError("Can't enable layout detection without ML processing")
 
             # COMPREHENSIVE ACCURACY VALIDATION
             chunking_accuracy = self.validate_chunking_recommendation_accuracy(content_analysis, chunking_rec, content)
@@ -979,9 +978,8 @@ def format_currency(amount):
             "code",
             "json",
         ]
-        if "chunking_strategy" in corrected:
-            if corrected["chunking_strategy"] not in valid_strategies:
-                corrected["chunking_strategy"] = "recursive"
+        if "chunking_strategy" in corrected and corrected["chunking_strategy"] not in valid_strategies:
+            corrected["chunking_strategy"] = "recursive"
 
         # Confidence threshold validation
         if "ml_confidence_threshold" in corrected:
@@ -993,9 +991,8 @@ def format_currency(amount):
 
         # Vector DB validation
         valid_dbs = ["faiss", "chroma", "pgvector"]
-        if "vector_db_type" in corrected:
-            if corrected["vector_db_type"] not in valid_dbs:
-                corrected["vector_db_type"] = "faiss"
+        if "vector_db_type" in corrected and corrected["vector_db_type"] not in valid_dbs:
+            corrected["vector_db_type"] = "faiss"
 
         return corrected
 

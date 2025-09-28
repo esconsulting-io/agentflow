@@ -24,7 +24,7 @@ async def _approval_calc(a: int, b: int) -> int:
 @pytest.mark.asyncio
 async def test_tool_emits_approval_required_and_waits():
     t: Tool = _approval_calc.get()
-    ctx = ExecutionContext(call_id="t-approval", stream=False, verbose=False)
+    ExecutionContext(call_id="t-approval", stream=False, verbose=False)
 
     # Start tool execution and capture first event
     agen = t.run(input=json.dumps({"a": 2, "b": 3}))

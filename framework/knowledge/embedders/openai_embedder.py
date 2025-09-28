@@ -131,7 +131,7 @@ class OpenAIEmbedder(BaseEmbedder):
 
         # Fill in cached results
         cache_idx = 0
-        for i, doc in enumerate(documents):
+        for i, _doc in enumerate(documents):
             if final_embeddings[i] is None:
                 final_embeddings[i] = cached_results[cache_idx]
                 cache_idx += 1

@@ -208,7 +208,7 @@ Gadget A,Electronics,$299.99,25,4.9
         # Verify ML metadata is present
         for doc in documents:
             assert "ml_processing_applied" in doc.metadata
-            assert doc.metadata["ml_processing_applied"] == True
+            assert doc.metadata["ml_processing_applied"]
 
             if "ml_tables_extracted" in doc.metadata:
                 print(f"  Document {doc.id[:8]}: {doc.metadata['ml_tables_extracted']} tables extracted")
@@ -249,7 +249,7 @@ Gadget A,Electronics,$299.99,25,4.9
 
             # Verify ML parameters were stored
             assert hasattr(retrieved_kb, "enable_ml_processing")
-            assert retrieved_kb.enable_ml_processing == True
+            assert retrieved_kb.enable_ml_processing
 
             print(f"✅ Knowledge base '{kb_name}' created successfully with ML processing")
 

@@ -101,7 +101,7 @@ async def list_agent_knowledge_bases(agent_id: str = Path(..., description="The 
         raise
     except Exception as e:
         logger.error(f"Error listing knowledge bases: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.post("/{agent_id}/kb/{kb_id}/search")
@@ -133,7 +133,7 @@ async def search_agent_knowledge_base(
                 raise HTTPException(status_code=404, detail=f"Knowledge base '{kb_id}' not found")
         except Exception as e:
             logger.error(f"Error loading knowledge base {kb_id}: {e}")
-            raise HTTPException(status_code=500, detail=f"Error loading knowledge base: {str(e)}")
+            raise HTTPException(status_code=500, detail=f"Error loading knowledge base: {str(e)}") from e
 
         # Perform the search
         try:
@@ -170,10 +170,10 @@ async def search_agent_knowledge_base(
 
         except Exception as e:
             logger.error(f"Error searching knowledge base: {e}")
-            raise HTTPException(status_code=500, detail=f"Error searching knowledge base: {str(e)}")
+            raise HTTPException(status_code=500, detail=f"Error searching knowledge base: {str(e)}") from e
 
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Error in knowledge base search: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e

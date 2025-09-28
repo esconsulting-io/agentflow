@@ -17,7 +17,7 @@ from framework.models.agent_models import PlanOperation, PlanStep, StepStatus
 logger = get_logger()
 
 # Import the plan store from planning tool (shared storage)
-from .planning import _plan_store
+from tools.internal.planning import _plan_store
 
 
 @tool(

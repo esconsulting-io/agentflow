@@ -15,6 +15,7 @@ Notes:
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import json
 import os
@@ -114,18 +115,14 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
             # Create additional vector columns for configured fields
             for field in set(self.additional_vector_fields or []):
                 col = f"{field}_embedding"
-                try:
+                with contextlib.suppress(Exception):
                     await conn.execute(
                         f"ALTER TABLE {self.table_name} ADD COLUMN IF NOT EXISTS {col} VECTOR{vec_dim_clause};"
                     )
-                except Exception:
-                    pass
-                try:
+                with contextlib.suppress(Exception):
                     await conn.execute(
                         f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_{field}_ivf ON {self.table_name} USING ivfflat ({col} vector_cosine_ops) WITH (lists = 100);"
                     )
-                except Exception:
-                    pass
 
             # Rebuild BM25 corpus from DB
             await self._rebuild_bm25_from_pg(conn)
@@ -618,7 +615,6 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
         if not filters:
             return "", []
 
-        clauses: list[str] = []
         params: list[Any] = []
 
         def add_simple_clause(field: str, value: Any):
@@ -632,7 +628,7 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
                         return v
                 return v
 
-            if isinstance(value, dict) and any(op.startswith("$") for op in value.keys()):
+            if isinstance(value, dict) and any(op.startswith("$") for op in value):
                 parts = []
                 for op, v in value.items():
                     idx_inner = len(params) + 1

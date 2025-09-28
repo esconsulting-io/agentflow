@@ -78,8 +78,8 @@ def validate_query_expansion_effectiveness(normal_results: list, expanded_result
         issues.append(f"Query expansion degraded results by {abs(result_improvement):.2f}")
 
     # Check diversity increase (expanded search should find different/broader results)
-    normal_contents = set(getattr(r, "content", "")[:100] for r in normal_results)
-    expanded_contents = set(getattr(r, "content", "")[:100] for r in expanded_results)
+    normal_contents = {getattr(r, "content", "")[:100] for r in normal_results}
+    expanded_contents = {getattr(r, "content", "")[:100] for r in expanded_results}
 
     new_results = expanded_contents - normal_contents
     diversity_increase = len(new_results) / len(expanded_contents) if expanded_contents else 0
@@ -154,7 +154,7 @@ def validate_hyde_effectiveness(normal_results: list, hyde_results: list, query:
     # For HyDE evaluation, we look at conceptual/semantic improvements
     # rather than just term overlap, since HyDE generates hypothetical content
 
-    query_lower = query.lower()
+    query.lower()
 
     # Check if HyDE results cover more conceptual ground
     normal_concepts = set()
@@ -186,8 +186,8 @@ def validate_hyde_effectiveness(normal_results: list, hyde_results: list, query:
 
     # Check semantic improvement (HyDE should find more semantically relevant content)
     # This is approximated by looking at result diversity and quality
-    normal_unique = len(set(getattr(r, "content", "")[:200] for r in normal_results))
-    hyde_unique = len(set(getattr(r, "content", "")[:200] for r in hyde_results))
+    normal_unique = len({getattr(r, "content", "")[:200] for r in normal_results})
+    hyde_unique = len({getattr(r, "content", "")[:200] for r in hyde_results})
 
     if normal_unique > 0:
         semantic_improvement = (hyde_unique - normal_unique) / normal_unique
@@ -292,7 +292,7 @@ def validate_surrounding_chunks_relevance(main_results: list, surrounding_chunks
     coherence_violations = 0
 
     # Simple coherence check: surrounding chunks should not be too different from main content
-    for i, chunk in enumerate(surrounding_chunks):
+    for _i, chunk in enumerate(surrounding_chunks):
         chunk_content = getattr(chunk, "content", "")
 
         # Check if chunk has reasonable length and structure
@@ -654,7 +654,7 @@ async def test_search_parameters_performance(results, test_kbs: dict[str, Knowle
             query = "API authentication"
 
             all_results = []
-            for i in range(3):
+            for _i in range(3):
                 search_results = await test_kb.search(query=query, top_k=3)
                 all_results.append(search_results)
                 assert isinstance(search_results, list)

@@ -17,7 +17,7 @@ import inspect
 from collections.abc import Callable
 from typing import Any
 
-from ..logging.enhanced_logger import get_logger
+from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 
@@ -102,7 +102,7 @@ def agent(
 
     def decorator(cls: type) -> type:
         # Import here to avoid circular imports
-        from ..agents.agent import Agent
+        from framework.agents.agent import Agent
 
         # Extract defaults from class if not provided
         agent_name = name or cls.__name__
@@ -122,7 +122,7 @@ def agent(
             raise InvalidAgentDefinitionError(agent_name, f"Class '{cls.__name__}' must inherit from Agent")
 
         # Check if it's trying to use @agent on a SubAgent
-        from ..agents.sub_agent import SubAgent
+        from framework.agents.sub_agent import SubAgent
 
         if issubclass(cls, SubAgent):
             raise InvalidAgentDefinitionError(

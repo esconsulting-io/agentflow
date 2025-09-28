@@ -133,7 +133,7 @@ class TestLiveServerRetrieval:
             if response.status_code != 200:
                 raise Exception(f"Server not running on port 8000: {response.status_code}")
         except Exception as e:
-            raise Exception(f"Server not accessible: {e}")
+            raise Exception(f"Server not accessible: {e}") from e
 
     def get_main_agent_id(self) -> str | None:
         """Get MainAgent ID from live server."""
@@ -212,7 +212,7 @@ class TestLiveServerRetrieval:
                 print("❌ No evidence of retrieval tool usage. Event types:")
                 for e in events:
                     print(f"   {e.get('type')} - {str(e.get('content', {}))[:100]}")
-                assert False, "Should have retrieval tool execution"
+                raise AssertionError("Should have retrieval tool execution")
 
         # Find the END event from retrieval tool
         retrieval_end = next((e for e in retrieval_tool_events if e.get("type") == "end"), None)

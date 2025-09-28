@@ -18,7 +18,7 @@ async def list_knowledge_bases():
             try:
                 from main import agent_registry
 
-                for agent_id, agent in agent_registry.list_all():
+                for _agent_id, agent in agent_registry.list_all():
                     if hasattr(agent, "knowledge_bases") and getattr(agent, "knowledge_bases", None):
                         kb_list = getattr(agent, "knowledge_bases", [])
                         if kb.name in kb_list:
@@ -56,7 +56,7 @@ async def list_knowledge_bases():
         return kb_info_list
     except Exception as e:
         logger.error(f"Error listing knowledge bases: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error listing knowledge bases: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Error listing knowledge bases: {str(e)}") from e
 
 
 @router.get("/{id}")
@@ -88,7 +88,7 @@ async def get_knowledge_base(id: str = Path(...)):
         try:
             from main import agent_registry
 
-            for agent_id, agent in agent_registry.list_all():
+            for _agent_id, agent in agent_registry.list_all():
                 if hasattr(agent, "knowledge_bases") and getattr(agent, "knowledge_bases", None):
                     kb_list = getattr(agent, "knowledge_bases", [])
                     if kb.name in kb_list:
@@ -132,4 +132,4 @@ async def get_knowledge_base(id: str = Path(...)):
         raise
     except Exception as e:
         logger.error(f"Error getting knowledge base '{id}': {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error getting knowledge base: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Error getting knowledge base: {str(e)}") from e

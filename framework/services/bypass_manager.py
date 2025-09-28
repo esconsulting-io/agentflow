@@ -229,10 +229,7 @@ class BypassManager:
 
         # Check for test-specific environment variables
         test_vars = ["CI", "TESTING", "PYTEST_CURRENT_TEST", "UNIT_TEST"]
-        if any(os.getenv(var) for var in test_vars):
-            return True
-
-        return False
+        return bool(any(os.getenv(var) for var in test_vars))
 
     def _is_jupyter_environment(self) -> bool:
         """Detect if running in Jupyter notebook/lab."""

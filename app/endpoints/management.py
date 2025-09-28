@@ -77,7 +77,7 @@ async def get_agent_info(agent_id: str = Path(..., description="The agent ID")):
         raise
     except Exception as e:
         logger.error(f"Error getting agent info: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.get("/", response_model=list[AgentInfo])
@@ -109,14 +109,14 @@ async def list_agents():
         return agents_info
     except Exception as e:
         logger.error(f"Error listing agents: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.delete("/{agent_id}")
 async def remove_agent(agent_id: str = Path(..., description="The agent ID")):
     """Remove an agent from the registry."""
     try:
-        from .shared import get_agent_registry
+        from app.endpoints.shared import get_agent_registry
 
         registry = get_agent_registry()
 
@@ -129,7 +129,7 @@ async def remove_agent(agent_id: str = Path(..., description="The agent ID")):
         raise
     except Exception as e:
         logger.error(f"Error removing agent: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.get("/{agent_id}/config", response_model=AgentConfigResponse)
@@ -249,7 +249,7 @@ async def update_agent_config(
 
     except Exception as e:
         logger.error(f"Failed to update agent configuration: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to update agent configuration: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Failed to update agent configuration: {str(e)}") from e
 
     # Return updated configuration
     return AgentConfigResponse(
@@ -319,7 +319,7 @@ async def list_tools(agent_id: str = Path(..., description="The agent ID")):
         raise
     except Exception as e:
         logger.error(f"Error listing tools for agent {agent_id}: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.get("/{agent_id}/tools/{tool_identifier}")
@@ -356,7 +356,7 @@ async def get_tool_info(
         raise
     except Exception as e:
         logger.error(f"Error getting tool info: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 class ToolApprovalUpdate(BaseModel):
@@ -383,7 +383,7 @@ async def update_tool_approval(agent_id: str, tool_identifier: str, update: Tool
         raise
     except Exception as e:
         logger.error(f"Failed to update tool approval: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 # =============================================================================
@@ -425,7 +425,7 @@ async def list_sub_agents(agent_id: str = Path(..., description="The agent ID"))
         raise
     except Exception as e:
         logger.error(f"Error listing sub-agents: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.get("/{agent_id}/subagents/{subagent_id}")
@@ -463,7 +463,7 @@ async def get_sub_agent_info(
         raise
     except Exception as e:
         logger.error(f"Error getting sub-agent info: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 # =============================================================================
@@ -533,7 +533,7 @@ async def register_tool(
         return {"message": f"Tool '{request.name}' registered successfully with agent '{agent_id}'"}
     except Exception as e:
         logger.error(f"Error registering tool: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 # -----------------------------------------------------------------------------
@@ -716,7 +716,7 @@ async def generate_tool_code(
         raise
     except Exception as e:
         logger.error(f"Error generating tool code: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 # -----------------------------------------------------------------------------
@@ -753,7 +753,7 @@ async def dry_run_tool(request: ToolDryRunRequest, agent_id: str = Path(..., des
         raise
     except Exception as e:
         logger.error(f"Error during tool dry-run: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 # -----------------------------------------------------------------------------
@@ -790,7 +790,7 @@ async def persist_tool(
         raise
     except Exception as e:
         logger.error(f"Error persisting tool: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.delete("/{agent_id}/tools/{tool_identifier}")
@@ -818,7 +818,7 @@ async def unregister_tool(
         raise
     except Exception as e:
         logger.error(f"Error unregistering tool: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 # =============================================================================
@@ -896,7 +896,7 @@ async def register_sub_agent(
         raise
     except Exception as e:
         logger.error(f"Error registering sub-agent: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.delete("/{agent_id}/subagents/{subagent_id}")
@@ -923,7 +923,7 @@ async def unregister_sub_agent(
         raise
     except Exception as e:
         logger.error(f"Error unregistering sub-agent: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.get("/{agent_id}/subagents/{subagent_id}/tools", response_model=list[ToolInfo])
@@ -947,7 +947,7 @@ async def get_subagent_tools(agent_id: str, subagent_id: str) -> list[ToolInfo]:
         raise
     except Exception as e:
         logger.error(f"Error getting tools for sub-agent {subagent_id}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 # Note: The sub-agent tools endpoint returns only the sub-agent's registered tools.
@@ -997,7 +997,7 @@ async def register_subagent_tool(
         raise
     except Exception as e:
         logger.error(f"Error registering tool to sub-agent: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.post("/{agent_id}/subagents/{subagent_id}/tools/create")
@@ -1040,7 +1040,7 @@ async def create_subagent_tool(
         raise
     except Exception as e:
         logger.error(f"Error creating tool for sub-agent: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.delete("/{agent_id}/subagents/{subagent_id}/tools/{tool_identifier}")
@@ -1081,7 +1081,7 @@ async def unregister_subagent_tool(
         raise
     except Exception as e:
         logger.error(f"Error unregistering tool from sub-agent: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.get("/{agent_id}/subagents/{subagent_id}/config", response_model=SubAgentConfigResponse)
@@ -1213,7 +1213,7 @@ async def update_subagent_config(
 
     except Exception as e:
         logger.error(f"Failed to update sub-agent configuration: {e}")
-        raise HTTPException(
+        raise HTTPException( from e
             status_code=500,
             detail=f"Failed to update sub-agent configuration: {str(e)}",
         )
@@ -1992,4 +1992,4 @@ async def export_subagent_as_mcp(agent_id: str, subagent_id: str, options: MCPEx
         raise
     except Exception as e:
         logger.error(f"Error exporting MCP bundle: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e

@@ -195,7 +195,7 @@ def python_analysis(code: str, table_name: str | None = None, output_file: str |
             return {
                 "status": "error",
                 "message": f"Analysis execution failed: {final_result.get('error')}",
-                "output": "\n".join([l for l in output_lines[:-1]]),
+                "output": "\n".join(list(output_lines[:-1])),
                 "result": None,
                 "execution_time": result.execution_time,
                 "table_used": table_name,
@@ -204,7 +204,7 @@ def python_analysis(code: str, table_name: str | None = None, output_file: str |
         # Build success payload
         payload = {
             "status": "success",
-            "output": ("\n".join([l for l in output_lines[:-1]]) if len(output_lines) > 1 else ""),
+            "output": ("\n".join(list(output_lines[:-1])) if len(output_lines) > 1 else ""),
             "result": final_result,
             "execution_time": result.execution_time,
             "table_used": table_name,

@@ -21,8 +21,10 @@ from functools import cached_property
 from typing import TYPE_CHECKING, Any, Optional, Union
 
 if TYPE_CHECKING:
-    from ..llm.llm_service import LLMService
-    from .conversation_memory import ConversationMemoryManager
+    from framework.agents.conversation_memory import ConversationMemoryManager
+    from framework.llm.llm_service import LLMService
+
+import contextlib
 
 from config.settings import (
     DEFAULT_AGENT_LLM_CONFIG,
@@ -40,16 +42,16 @@ from config.settings import (
 )
 
 # LLMService imported lazily to avoid circular imports
-from ..llm.retry_manager import RetryManager
-from ..logging.enhanced_logger import get_logger
-from ..models.agent_models import AgentConfig
-from ..models.enums import ExecutionType, MessageRole
-from ..models.executable import Event, EventType, Executable, ExecutionContext
-from ..services import ServiceRegistry
-from ..tools.tool import Tool
-from ..tools.tool_manager import ToolManager
-from ..utils.kwargs_utils import build_call_id, build_llm_overrides_simple
-from ..utils.serialization import json_serialize_fallback, serialize_tool_result
+from framework.llm.retry_manager import RetryManager
+from framework.logging.enhanced_logger import get_logger
+from framework.models.agent_models import AgentConfig
+from framework.models.enums import ExecutionType, MessageRole
+from framework.models.executable import Event, EventType, Executable, ExecutionContext
+from framework.services import ServiceRegistry
+from framework.tools.tool import Tool
+from framework.tools.tool_manager import ToolManager
+from framework.utils.kwargs_utils import build_call_id, build_llm_overrides_simple
+from framework.utils.serialization import json_serialize_fallback, serialize_tool_result
 
 logger = get_logger()
 
@@ -213,7 +215,7 @@ class Agent(Executable):
         """
         try:
             # Import the global registry
-            from ..registry import global_tool_registry
+            from framework.registry import global_tool_registry
 
             # Get all capability tools from the global registry
             capability_tools = global_tool_registry.get_capability_tools()
@@ -263,7 +265,7 @@ class Agent(Executable):
         """
         try:
             # Import the global registry
-            from ..registry import global_tool_registry
+            from framework.registry import global_tool_registry
 
             # Get all tools targeted to this specific agent
             agent_tools = global_tool_registry.get_tools_for_agent(self.name)
@@ -291,7 +293,7 @@ class Agent(Executable):
         """
         try:
             # Import the global registry
-            from ..registry import global_tool_registry
+            from framework.registry import global_tool_registry
 
             # Get all tools targeted to this specific agent
             agent_tools = global_tool_registry.get_tools_for_agent(self.name)
@@ -364,9 +366,7 @@ class Agent(Executable):
 
         # Try to get from registry first
         try:
-            from ..llm.llm_service import (
-                LLMService,  # Lazy import to avoid circular dependency
-            )
+            from framework.llm.llm_service import LLMService
 
             return ServiceRegistry.get("llm_service", LLMService)
         except ValueError:
@@ -376,7 +376,7 @@ class Agent(Executable):
     @cached_property
     def memory_manager(self) -> "ConversationMemoryManager":
         """Get conversation memory manager with cached configuration."""
-        from .conversation_memory import ConversationMemoryManager, MemoryConfig
+        from framework.agents.conversation_memory import ConversationMemoryManager, MemoryConfig
 
         # Initialize memory manager with configurable limits
         memory_config = MemoryConfig(
@@ -405,7 +405,7 @@ class Agent(Executable):
             )
 
         # Create OpenAI client and service
-        from ..llm.llm_service import OpenAICompletionService
+        from framework.llm.llm_service import OpenAICompletionService
 
         openai_client = AsyncOpenAI(api_key=api_key)
         llm_service = OpenAICompletionService(client=openai_client)
@@ -420,9 +420,7 @@ class Agent(Executable):
         if self._llm_service is not None:
             return True
         try:
-            from ..llm.llm_service import (
-                LLMService,  # Lazy import to avoid circular dependency
-            )
+            from framework.llm.llm_service import LLMService
 
             ServiceRegistry.get("llm_service", LLMService)
             return True
@@ -492,7 +490,7 @@ class Agent(Executable):
     def tool_retry_config(self) -> dict[str, Any]:
         """Get tool retry configuration."""
         if self._tool_retry_config is None:
-            from ..models.core_models import RetryStrategy
+            from framework.models.core_models import RetryStrategy
 
             self._tool_retry_config = RetryManager.configure_retry(
                 strategy=RetryStrategy.EXPONENTIAL,
@@ -561,12 +559,12 @@ class Agent(Executable):
         self._sub_agents[agent.name] = agent
 
         # Register as tool with tool manager if it's a SubAgent
-        from ..agents.sub_agent import SubAgent
+        from framework.agents.sub_agent import SubAgent
 
         if isinstance(agent, SubAgent):
             # This is a SubAgent - register it as a tool
-            from ..models.enums import ExecutionType
-            from ..tools.tool import Tool
+            from framework.models.enums import ExecutionType
+            from framework.tools.tool import Tool
 
             # Create a tool wrapper for the sub-agent that streams all nested events
             async def sub_agent_tool_wrapper(
@@ -730,7 +728,7 @@ class Agent(Executable):
             knowledge_base: KnowledgeBase instance to register with this agent
         """
         # Import here to avoid circular dependency
-        from ..knowledge.knowledge_base import KnowledgeBase
+        from framework.knowledge.knowledge_base import KnowledgeBase
 
         # Validate that it's a KnowledgeBase instance
         if not isinstance(knowledge_base, KnowledgeBase):
@@ -755,7 +753,7 @@ class Agent(Executable):
 
             # Otherwise return all global KBs
             try:
-                from ..knowledge.knowledge_base import KnowledgeBase
+                from framework.knowledge.knowledge_base import KnowledgeBase
 
                 all_kbs = KnowledgeBase.list()
                 return [kb.name for kb in all_kbs if hasattr(kb, "name")]
@@ -1300,7 +1298,7 @@ class Agent(Executable):
             }
         )
 
-        tool_names = [tc["function"]["name"] for tc in tool_calls]
+        [tc["function"]["name"] for tc in tool_calls]
 
         # Use a queue to collect events from all tools
         event_queue = asyncio.Queue()
@@ -1332,7 +1330,6 @@ class Agent(Executable):
                             subagent_end_metrics = None
                             # Track accumulated text content for JSON wrapping
                             accumulated_content = ""
-                            first_delta_sent = False
 
                             # Parse arguments for the sub-agent wrapper function
                             import json
@@ -1346,7 +1343,7 @@ class Agent(Executable):
                             # Call the wrapper function directly (bypasses tool.run() START/END events)
                             # Synthesize a START for the sub-agent tool wrapper so UI has a container
                             try:
-                                from ..models.executable import EventMetadata
+                                from framework.models.executable import EventMetadata
 
                                 # Get the sub-agent's configured icon
                                 sub_agent_icon = "cloud"  # Default fallback
@@ -1478,9 +1475,7 @@ class Agent(Executable):
                                             # Re-emit DELTAs on the wrapper call when verbose to show sub-agent thinking
                                             if context.verbose:
                                                 try:
-                                                    from ..models.executable import (
-                                                        EventMetadata,
-                                                    )
+                                                    from framework.models.executable import EventMetadata
 
                                                     wrapper_delta_meta = EventMetadata(
                                                         icon="cloud",
@@ -1511,7 +1506,7 @@ class Agent(Executable):
                                         else:
                                             # When verbose is False, surface structured JSON deltas on the parent container
                                             if isinstance(event.content, (dict, list)):
-                                                try:
+                                                with contextlib.suppress(Exception):
                                                     await event_queue.put(
                                                         Event.delta(
                                                             call_id=context.call_id,
@@ -1521,8 +1516,6 @@ class Agent(Executable):
                                                             metadata=event.metadata or context.metadata,
                                                         )
                                                     )
-                                                except Exception:
-                                                    pass
                                         continue
 
                                     # 3) Intercept END events
@@ -1547,7 +1540,6 @@ class Agent(Executable):
                                             tool_result = (
                                                 f"Sub-agent tool {tool_name} failed with error (see event stream)"
                                             )
-                                            has_errors = True
                                             error_details.append(
                                                 {
                                                     "tool_name": tool_name,
@@ -1639,7 +1631,7 @@ class Agent(Executable):
                             try:
                                 metrics = None
                                 if subagent_end_metrics and isinstance(subagent_end_metrics, dict):
-                                    from ..models.executable import ExecutionMetrics
+                                    from framework.models.executable import ExecutionMetrics
 
                                     metrics = ExecutionMetrics(
                                         total_tokens=subagent_end_metrics.get("total_tokens"),
@@ -1652,7 +1644,7 @@ class Agent(Executable):
                                         context_usage_percentage=subagent_end_metrics.get("context_usage_percentage"),
                                         custom_metrics=subagent_end_metrics.get("custom_metrics") or {},
                                     )
-                                from ..models.executable import EventMetadata
+                                from framework.models.executable import EventMetadata
 
                                 wrapper_end_meta = EventMetadata(
                                     icon="cloud",
@@ -1723,7 +1715,6 @@ class Agent(Executable):
                                     tool_had_error = True
                                     tool_result = f"Tool {tool_name} failed with error (see event stream)"
                                     # Track error for parent agent
-                                    has_errors = True
                                     error_details.append(
                                         {
                                             "tool_name": tool_name,
@@ -1770,7 +1761,7 @@ class Agent(Executable):
                         "success": False,
                     }
                     # Stream an immediate ERROR event for this tool to ensure the client sees a terminal state
-                    try:
+                    with contextlib.suppress(Exception):
                         await event_queue.put(
                             Event.error(
                                 call_id=tool_call_id,
@@ -1781,15 +1772,13 @@ class Agent(Executable):
                                 metadata=context.metadata,
                             )
                         )
-                    except Exception:
-                        pass
 
             # Check if it's a sub-agent
             elif tool_name in self._sub_agents:
                 try:
                     # Parse arguments and call sub-agent
                     args = json.loads(tool_call["function"]["arguments"])
-                    message = args.get("message", "")
+                    args.get("message", "")
 
                     # Get the sub-agent instance
                     sub_agent = self._sub_agents[tool_name]
@@ -1848,7 +1837,6 @@ class Agent(Executable):
                                 sub_agent_had_error = True
                                 sub_agent_result = f"Sub-agent {tool_name} failed with error (see event stream)"
                                 # Track error for parent agent
-                                has_errors = True
                                 error_details.append(
                                     {
                                         "tool_name": tool_name,
@@ -1872,7 +1860,7 @@ class Agent(Executable):
                         if not sub_agent_had_error:
                             try:
                                 if subagent_end_metrics and isinstance(subagent_end_metrics, dict):
-                                    from ..models.executable import ExecutionMetrics
+                                    from framework.models.executable import ExecutionMetrics
 
                                     metrics = ExecutionMetrics(
                                         total_tokens=subagent_end_metrics.get("total_tokens"),
@@ -1931,7 +1919,7 @@ class Agent(Executable):
                         "success": False,
                     }
                     # Stream an immediate ERROR event for the sub-agent wrapper
-                    try:
+                    with contextlib.suppress(Exception):
                         await event_queue.put(
                             Event.error(
                                 call_id=tool_call_id,
@@ -1942,8 +1930,6 @@ class Agent(Executable):
                                 metadata=context.metadata,
                             )
                         )
-                    except Exception:
-                        pass
 
             else:
                 # Unknown tool
@@ -2205,8 +2191,6 @@ class Agent(Executable):
             content_buffer = ""
             tool_calls = []
             # Capture prompt builder metadata for sidebar (blocks + estimated tokens)
-            blocks_used = None
-            estimated_tokens = None
 
             async for event in self.chat(
                 messages=context.conversation_history.copy(),

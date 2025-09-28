@@ -294,14 +294,14 @@ if __name__ == "__main__":
                 else:
                     # Code files should typically disable ML processing
                     if "py" in scenario["file_types"] or "js" in scenario["file_types"]:
-                        assert expected["enable_ml_processing"] == False, "Code files shouldn't need ML processing"
+                        assert not expected["enable_ml_processing"], "Code files shouldn't need ML processing"
 
             # Reranking should depend on collection size
             if "enable_reranking" in expected:
                 large_collection = scenario["file_count"] > 10
                 # Large collections should generally enable reranking
                 if large_collection:
-                    assert expected["enable_reranking"] == True, "Large collections should use reranking"
+                    assert expected["enable_reranking"], "Large collections should use reranking"
 
             print("  ✅ Configuration recommendations validated")
 
@@ -414,7 +414,7 @@ if __name__ == "__main__":
             # Test ML processing expectations
             extension = Path(filename).suffix.lower()
 
-            if ml_expectation == True:
+            if ml_expectation:
                 # Should enable full ML processing
                 assert extension in [
                     ".pdf",
@@ -425,7 +425,7 @@ if __name__ == "__main__":
                     ".htm",
                     ".xml",
                 ]
-            elif ml_expectation == False:
+            elif not ml_expectation:
                 # Should disable ML processing
                 assert extension in [".py", ".js", ".ts", ".java", ".cpp"]
             elif ml_expectation == "layout_only":
@@ -752,7 +752,7 @@ if __name__ == "__main__":
         unsupported_recommendations = self._simulate_ai_recommendations(unsupported_analysis)
 
         # Should provide conservative defaults
-        assert unsupported_recommendations["enable_ml_processing"] == False
+        assert not unsupported_recommendations["enable_ml_processing"]
         assert unsupported_recommendations["chunking_strategy"] == "recursive"
 
         print("✅ AI error handling validated")
@@ -775,8 +775,8 @@ if __name__ == "__main__":
         ai_recommendations = self._simulate_ai_recommendations(file_analysis)
 
         # Validate AI is optimizing for this scenario
-        assert ai_recommendations["enable_ml_processing"] == True, "AI should enable ML for Office files"
-        assert ai_recommendations["enable_table_extraction"] == True, "AI should enable table extraction"
+        assert ai_recommendations["enable_ml_processing"], "AI should enable ML for Office files"
+        assert ai_recommendations["enable_table_extraction"], "AI should enable table extraction"
         assert ai_recommendations["chunk_size"] < 900, "AI should use smaller chunks for structured docs"
 
         # Manual mode behavior would use defaults

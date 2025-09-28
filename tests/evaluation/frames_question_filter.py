@@ -90,7 +90,7 @@ class FramesQuestionFilter:
             # Save available articles list for reference
             available_articles_file = self.corpus_dir / "available_articles.json"
             with open(available_articles_file, "w") as f:
-                json.dump(sorted(list(self.available_articles)), f, indent=2)
+                json.dump(sorted(self.available_articles), f, indent=2)
 
             logger.info(f"Saved available articles list to: {available_articles_file}")
         else:

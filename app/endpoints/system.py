@@ -45,10 +45,7 @@ async def list_all_tools():
         for tool in global_tools:
             target_agents = global_tool_registry._tool_target_agents.get(tool.name, set())
             if target_agents:
-                if "MasterAgent" in target_agents:
-                    primary_agent_name = "MasterAgent"
-                else:
-                    primary_agent_name = next(iter(target_agents))
+                primary_agent_name = "MasterAgent" if "MasterAgent" in target_agents else next(iter(target_agents))
             else:
                 primary_agent_name = "MasterAgent"
             tool_entry = {

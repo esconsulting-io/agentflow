@@ -141,7 +141,7 @@ class PlanningIntegrationTest:
         )
 
         # Verify step was added
-        original_count = len([s for s in self.previous_result["steps"]])
+        original_count = len(list(self.previous_result["steps"]))
         new_count = len(result["steps"])
         assert new_count == original_count + 1, f"Should have {original_count + 1} steps, got {new_count}"
 
@@ -204,7 +204,7 @@ class PlanningIntegrationTest:
 
         try:
             # Test 1: Create plan
-            result_1 = self.test_step_1_plan_creation()
+            self.test_step_1_plan_creation()
 
             # Test 2: Mark step complete
             result_2 = self.test_step_2_mark_complete()

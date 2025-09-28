@@ -250,11 +250,11 @@ async def search_knowledge_base(
     except ValueError as e:
         # Handle validation errors from our custom validators
         logger.warning(f"Validation error in search for KB '{id}': {e}")
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=str(e)) from e
     except Exception as e:
         # Handle unexpected errors
         logger.error(f"Unexpected error searching KB '{id}': {e}", exc_info=True)
-        raise HTTPException(
+        raise HTTPException( from e
             status_code=500,
             detail="An unexpected error occurred during search. Please try again.",
         )

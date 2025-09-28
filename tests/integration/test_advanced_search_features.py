@@ -85,7 +85,7 @@ class TestAdvancedSearchFeatures:
                     if value is not None:
                         actual_values.add(str(value))
 
-                generated_values = set(str(opt.get("value", "")) for opt in options)
+                generated_values = {str(opt.get("value", "")) for opt in options}
                 if not generated_values.issubset(actual_values):
                     issues.append(f"Facet {facet_key} contains values not in search results")
                     continue
@@ -585,7 +585,7 @@ class TestAdvancedSearchFeatures:
 
         for result in combined_results:
             assert result["metadata"]["file_extension"] == "pdf"
-            assert result["metadata"]["ml_processing_applied"] == True
+            assert result["metadata"]["ml_processing_applied"]
 
         # COMPREHENSIVE ACCURACY VALIDATION
         # Test filtering accuracy for each filter type
@@ -766,7 +766,7 @@ class TestAdvancedSearchFeatures:
             "execution_time": execution_time,
             "result_count": len(filtered_results),
             "facet_counts": {
-                "file_types": len(set(r["metadata"]["file_extension"] for r in filtered_results)),
+                "file_types": len({r["metadata"]["file_extension"] for r in filtered_results}),
                 "ai_processed": len([r for r in filtered_results if r["metadata"].get("ml_processing_applied")]),
             },
             "search_quality": self._calculate_search_quality(filtered_results, query),
@@ -849,7 +849,7 @@ class TestAdvancedSearchFeatures:
         # Validate configuration
         assert "searchFields" in search_options
         assert len(search_options["searchFields"]) > 0
-        assert search_options["enableFacets"] == True
+        assert search_options["enableFacets"]
         assert len(search_options["facets"]) > 0
 
         # Test facet configuration
@@ -1087,7 +1087,7 @@ class TestAdvancedSearchFeatures:
         avg_score = sum(r.get("score", 0) for r in results) / len(results)
 
         # Bonus for diverse file types
-        file_types = set(r.get("metadata", {}).get("file_extension") for r in results)
+        file_types = {r.get("metadata", {}).get("file_extension") for r in results}
         diversity_bonus = min(0.1, len(file_types) * 0.02)
 
         return min(1.0, avg_score + diversity_bonus)

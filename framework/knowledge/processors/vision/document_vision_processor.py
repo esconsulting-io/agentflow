@@ -9,11 +9,9 @@ import logging
 import time
 from typing import Any
 
-from ....vision.analyzer import VisionAnalyzer
-from ...base.document import (
-    Document,
-)
-from ...base.processor import BaseDocumentProcessor, ProcessingResult, ProcessingStage
+from framework.knowledge.base.document import Document
+from framework.knowledge.base.processor import BaseDocumentProcessor, ProcessingResult, ProcessingStage
+from framework.vision.analyzer import VisionAnalyzer
 
 logger = logging.getLogger(__name__)
 

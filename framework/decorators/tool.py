@@ -49,8 +49,8 @@ except ImportError:
 import docstring_parser
 from pydantic import BaseModel
 
-from ..logging.enhanced_logger import get_logger
-from ..tools.tool import Tool
+from framework.logging.enhanced_logger import get_logger
+from framework.tools.tool import Tool
 
 logger = get_logger()
 
@@ -509,7 +509,7 @@ def tool(
         approval_config = _process_approval_config(require_approval, func_name)
 
         # Import the global registry
-        from ..registry import global_tool_registry
+        from framework.registry import global_tool_registry
 
         # Check if tool already exists in global registry
         existing_tool = global_tool_registry.get_tool(func_name)
@@ -588,7 +588,7 @@ def _process_approval_config(require_approval: bool, tool_name: str) -> Optional
         return None
 
     # Import here to avoid circular imports
-    from ..models.approval_models import ApprovalConfig
+    from framework.models.approval_models import ApprovalConfig
 
     # Create approval config with sensible defaults
     return ApprovalConfig(

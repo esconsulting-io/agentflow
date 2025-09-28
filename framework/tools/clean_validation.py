@@ -219,7 +219,7 @@ def get_parameter_schema_clean(param_model: type[BaseModel]) -> dict[str, Any]:
         required = schema.get("required", [])
 
         # Remove Pydantic-specific fields
-        for prop_name, prop_def in properties.items():
+        for _prop_name, prop_def in properties.items():
             # Remove title, examples, etc.
             prop_def.pop("title", None)
             prop_def.pop("examples", None)

@@ -2,9 +2,8 @@ from typing import Any
 
 from fastapi import HTTPException, Path, Query  # type: ignore
 
+from app.endpoints.knowledge_bases import logger, router
 from framework.knowledge.knowledge_base import KnowledgeBase
-
-from . import logger, router
 
 
 @router.get("/{id}/content")
@@ -219,4 +218,4 @@ async def browse_kb_content(
         raise
     except Exception as e:
         logger.error(f"Error browsing content for KB '{id}': {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error browsing content: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Error browsing content: {str(e)}") from e

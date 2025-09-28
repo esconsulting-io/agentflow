@@ -1,9 +1,8 @@
 from fastapi import HTTPException, Path  # type: ignore
 
+from app.endpoints.knowledge_bases import logger, router
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.utils.file_utils import cleanup_kb_data
-
-from . import logger, router
 
 
 @router.delete("/{id}")
@@ -25,4 +24,4 @@ async def delete_knowledge_base(id: str = Path(...)):
         raise
     except Exception as e:
         logger.error(f"Error deleting knowledge base '{id}': {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error deleting knowledge base: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Error deleting knowledge base: {str(e)}") from e

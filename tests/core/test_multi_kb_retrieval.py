@@ -313,7 +313,6 @@ class TestMultiKBRetrieval:
     @pytest.mark.asyncio
     async def test_retrieval_tool_searches_all_kbs(self, multi_kb_fixture):
         """CRITICAL TEST: Verify retrieval tool searches ALL registered KBs"""
-        kbs = multi_kb_fixture
 
         # Use the retrieval tool with a query that could match content in multiple KBs
         query = "strategy and development"
@@ -415,7 +414,6 @@ class TestMultiKBRetrieval:
     @pytest.mark.asyncio
     async def test_retrieval_aggregates_results_from_multiple_sources(self, multi_kb_fixture):
         """Test that retrieval tool aggregates results from different KBs"""
-        kbs = multi_kb_fixture
 
         # Search for a term that appears across multiple KBs
         query = "development and management"
@@ -453,7 +451,6 @@ class TestMultiKBRetrieval:
     @pytest.mark.asyncio
     async def test_retrieval_with_kb_specific_queries(self, multi_kb_fixture):
         """Test retrieval tool with queries specific to each KB"""
-        kbs = multi_kb_fixture
 
         # Define queries that should primarily match specific KBs
         specific_queries = [
@@ -526,7 +523,6 @@ class TestMultiKBRetrieval:
         """Test that retrieval performance is reasonable with multiple KBs"""
         import time
 
-        kbs = multi_kb_fixture
 
         # Measure search time
         start_time = time.time()
@@ -558,7 +554,6 @@ class TestMultiKBRetrieval:
     @pytest.mark.asyncio
     async def test_retrieval_with_specific_knowledge_bases_parameter(self, multi_kb_fixture):
         """Test the new knowledge_bases parameter for targeted search"""
-        kbs = multi_kb_fixture
 
         # Get KB IDs for targeted search
         tech_kb = KnowledgeBase.get("test_tech_kb")
@@ -602,7 +597,6 @@ class TestMultiKBRetrieval:
     @pytest.mark.asyncio
     async def test_retrieval_single_kb_parameter(self, multi_kb_fixture):
         """Test retrieval with single KB in knowledge_bases list"""
-        kbs = multi_kb_fixture
 
         # Get just the tech KB
         tech_kb = KnowledgeBase.get("test_tech_kb")
@@ -634,7 +628,6 @@ class TestMultiKBRetrieval:
     @pytest.mark.asyncio
     async def test_retrieval_empty_knowledge_bases_defaults_to_all(self, multi_kb_fixture):
         """Test that empty knowledge_bases list defaults to searching all KBs"""
-        kbs = multi_kb_fixture
 
         # Test with empty list - should search all
         results = []
@@ -665,7 +658,6 @@ class TestKnowledgeBaseDiscovery:
     @pytest.mark.asyncio
     async def test_list_knowledge_bases_tool_exists(self, multi_kb_fixture):
         """Test that list_knowledge_bases tool is available and callable"""
-        kbs = multi_kb_fixture
 
         # Call the new list_knowledge_bases tool
         results = []
@@ -685,7 +677,6 @@ class TestKnowledgeBaseDiscovery:
     @pytest.mark.asyncio
     async def test_list_knowledge_bases_returns_comprehensive_metadata(self, multi_kb_fixture):
         """Test that list_knowledge_bases returns comprehensive KB metadata"""
-        kbs = multi_kb_fixture
 
         # Get KB list
         results = []
@@ -725,7 +716,6 @@ class TestKnowledgeBaseDiscovery:
     @pytest.mark.asyncio
     async def test_list_knowledge_bases_sorted_by_name(self, multi_kb_fixture):
         """Test that KBs are returned sorted alphabetically by name"""
-        kbs = multi_kb_fixture
 
         results = []
         async for result in list_knowledge_bases():
@@ -749,7 +739,6 @@ class TestIntegratedKBWorkflow:
     @pytest.mark.asyncio
     async def test_complete_discovery_and_search_workflow(self, multi_kb_fixture):
         """Test the complete workflow of discovering KBs then doing targeted search"""
-        kbs = multi_kb_fixture
 
         # Step 1: List available KBs
         kb_results = []
@@ -801,7 +790,6 @@ class TestIntegratedKBWorkflow:
     @pytest.mark.asyncio
     async def test_workflow_with_no_matching_kbs(self, multi_kb_fixture):
         """Test workflow when no KBs match the criteria"""
-        kbs = multi_kb_fixture
 
         # Step 1: List KBs
         kb_results = []
@@ -845,7 +833,6 @@ class TestIntegratedKBWorkflow:
         """Test performance comparison between all-KB search and targeted search"""
         import time
 
-        kbs = multi_kb_fixture
 
         # Get specific KB for targeted search
         tech_kb = KnowledgeBase.get("test_tech_kb")
@@ -899,7 +886,6 @@ class TestRetrievalToolIntegration:
     @pytest.mark.asyncio
     async def test_mt_product_highlights_search(self, multi_kb_fixture):
         """Test the specific search that was failing: 'MT product highlights'"""
-        kbs = multi_kb_fixture
 
         # This simulates the exact search that was reported as broken
         query = "MT product highlights"

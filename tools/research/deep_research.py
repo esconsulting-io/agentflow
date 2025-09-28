@@ -26,8 +26,7 @@ from framework.models.core_models import RetryConfig
 from framework.models.enums import RetryStrategy
 from framework.services import ServiceRegistry
 from framework.tools.exceptions import ToolError
-
-from .search_web import search_web
+from tools.research.search_web import search_web
 
 logger = get_logger()
 
@@ -226,7 +225,7 @@ async def deep_research(
         Exception: For other research execution errors
     """
     # Extract framework-injected context from kwargs
-    conversation_id = kwargs.get("conversation_id")
+    kwargs.get("conversation_id")
 
     logger.info(f"Starting deep research: query='{query[:50]}...', max_iterations={max_iterations}")
 
@@ -300,7 +299,7 @@ async def deep_research(
             search_tasks = []
             limited_queries = search_queries[:sources_per_iteration]
 
-            for i, search_query in enumerate(limited_queries):
+            for _i, search_query in enumerate(limited_queries):
                 logger.info(f"Preparing search task for: {search_query}")
                 task = search_web(
                     query=search_query,
@@ -326,7 +325,7 @@ async def deep_research(
             iteration_source_urls = []
             iteration_total_word_count = 0
 
-            for i, (search_query, search_results) in enumerate(
+            for _i, (search_query, search_results) in enumerate(
                 zip(
                     [query for query, _ in search_tasks],
                     all_search_results,
@@ -435,12 +434,12 @@ async def deep_research(
                     completion_message += f" including {', '.join(domains)}"
 
             # Enhanced metadata for frontend display
-            progress_metadata = {
+            {
                 "results_count": iteration_results_count,
                 "parallel_queries": len(limited_queries),
                 "source_urls": iteration_source_urls[:8],  # Limit to first 8 URLs for display
                 "unique_domains": list(
-                    set([url.split("/")[2] if "/" in url else url for url in iteration_source_urls[:15]])
+                    {url.split("/")[2] if "/" in url else url for url in iteration_source_urls[:15]}
                 ),
                 "total_word_count": iteration_total_word_count,
                 "search_iteration": state.iterations_completed,

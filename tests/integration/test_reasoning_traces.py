@@ -184,10 +184,9 @@ def validate_reasoning_trace_structure(response_data: dict) -> dict[str, Any]:
                 structure_score -= 0.2
 
         # Validate field types
-        if "has_reasoning" in reasoning:
-            if not isinstance(reasoning["has_reasoning"], bool):
-                issues.append("has_reasoning should be boolean")
-                structure_score -= 0.1
+        if "has_reasoning" in reasoning and not isinstance(reasoning["has_reasoning"], bool):
+            issues.append("has_reasoning should be boolean")
+            structure_score -= 0.1
 
         if "content" in reasoning:
             if reasoning["content"] is not None and not isinstance(reasoning["content"], str):

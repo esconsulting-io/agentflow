@@ -33,6 +33,9 @@ pytestmark = [
     pytest.mark.slow,
     pytest.mark.streaming,
 ]
+import builtins
+import contextlib
+
 import requests
 
 
@@ -59,7 +62,7 @@ class ServerIntegrationTest:
             Dict with accuracy metrics and validation results
         """
         results = retrieval_result.get("results", [])
-        search_metadata = retrieval_result.get("search_metadata", {})
+        retrieval_result.get("search_metadata", {})
 
         if not results:
             return {
@@ -147,14 +150,12 @@ class ServerIntegrationTest:
         """Start the server process with proper venv."""
         try:
             # Kill any existing process on our test port
-            try:
+            with contextlib.suppress(builtins.BaseException):
                 subprocess.run(
                     ["pkill", "-f", f"port {self.server_port}"],
                     capture_output=True,
                     timeout=5,
                 )
-            except:
-                pass
 
             # Start server with venv activation
             cmd = [
@@ -547,7 +548,7 @@ class TestServerRetrievalIntegration:
 
         assert final_event, "Should have final response event"
 
-        result = final_event["content"]["result"]
+        final_event["content"]["result"]
 
         # Verify we got retrieval results that can be used for citations
         retrieval_events = [

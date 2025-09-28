@@ -299,7 +299,7 @@ class SearchExecutor:
                     if not safe_sql.lower().startswith("select"):
                         safe_sql = f"SELECT id FROM docs WHERE {safe_sql}"
                     result = con.execute(safe_sql).fetchall()
-                    candidates = set(r[0] for r in result)
+                    candidates = {r[0] for r in result}
                     con.close()
                 if candidates:
                     # Run search and post-filter by candidate ids
@@ -431,7 +431,7 @@ class ResultProcessor:
 
     async def _apply_result_fusion(self, results: list[SearchResult]) -> list[SearchResult]:
         """Apply result fusion for multiple query results."""
-        if len(set(r.source_query for r in results)) <= 1:
+        if len({r.source_query for r in results}) <= 1:
             # Single query, no fusion needed
             return results
 
@@ -467,7 +467,7 @@ class ResultProcessor:
         """Convert SearchResult objects to final Document format."""
         documents = []
 
-        for i, result in enumerate(results):
+        for _i, result in enumerate(results):
             doc = result.to_document(
                 kb_name=self.kb.name,
                 enable_surrounding_chunks=request.enable_surrounding_chunks,

@@ -40,6 +40,6 @@ async def test_describe_kb_metadata_basic(tmp_path):
 
     df = await describe_kb_metadata(kb_ids=[kb.id])
     # Check essential columns exist
-    assert set(["kb_id", "kb_name", "field", "types", "coverage_pct", "example"]).issubset(set(df.columns))
+    assert {"kb_id", "kb_name", "field", "types", "coverage_pct", "example"}.issubset(set(df.columns))
 
     KnowledgeBase.clear()

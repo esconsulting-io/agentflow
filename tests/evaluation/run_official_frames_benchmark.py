@@ -150,7 +150,7 @@ class OfficialFramesBenchmark:
         logger.info("🚀 Starting Official FRAMES Benchmark Evaluation")
 
         # Ensure knowledge base exists
-        frames_kb = await self.ensure_knowledge_base_exists()
+        await self.ensure_knowledge_base_exists()
 
         # Create optimized search configuration for FRAMES
         default_search_config = {

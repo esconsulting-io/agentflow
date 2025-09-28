@@ -9,7 +9,7 @@ from typing import Any
 
 from pydantic import ConfigDict, Field
 
-from .prompt_models import PromptContext
+from framework.prompts.models.prompt_models import PromptContext
 
 
 class MeetingsOrgContext(PromptContext):

@@ -312,8 +312,8 @@ def validate_metadata_extraction_accuracy(metadata: dict, content: str, expected
                 issues.append(f"Header count mismatch: extracted {len(headers)}, found {len(actual_headers)}")
 
             # Check header content accuracy
-            content_headers = set(h.lower() for h in actual_headers)
-            extracted_headers = set(h.lower() for h in headers if isinstance(h, str))
+            content_headers = {h.lower() for h in actual_headers}
+            extracted_headers = {h.lower() for h in headers if isinstance(h, str)}
 
             overlap = len(content_headers.intersection(extracted_headers))
             if overlap < len(content_headers) * 0.8:  # Should extract at least 80% of headers
@@ -897,7 +897,7 @@ class TestStrategyCompatibility(IntegrationTestBase):
         chunks = await markdown_chunker.chunk_text_with_metadata(content, metadata={"source_file": "test.md"})
 
         # Markdown chunks may have section_title (not guaranteed for all chunks)
-        has_section_title = any(
+        any(
             (
                 chunk.metadata.get("section_title")
                 if isinstance(chunk.metadata, dict)

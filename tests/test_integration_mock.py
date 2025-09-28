@@ -1058,7 +1058,7 @@ async def test_invalid_input_handling(
 
     # All invalid inputs should raise exceptions
     with pytest.raises(Exception) as exc_info:
-        events = await collect_events(calculator_tool.run(input=invalid_input, stream=False, verbose=False))
+        await collect_events(calculator_tool.run(input=invalid_input, stream=False, verbose=False))
 
     # Validate that appropriate error was raised
     error_message = str(exc_info.value).lower()

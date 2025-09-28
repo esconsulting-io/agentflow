@@ -19,6 +19,9 @@ from framework.attachments import (
 )
 from framework.attachments.ingestion import get_attachment_metadata
 from framework.logging.enhanced_logger import get_logger
+
+# Module-level singleton to avoid B008 linting error
+_FILE_UPLOAD = File(..., description="File to upload")
 from framework.models.enums import FileType
 from framework.services import ServiceRegistry
 
@@ -58,7 +61,7 @@ class AttachmentUpdateRequest(BaseModel):
 async def upload_attachment(
     agent_id: str = Path(..., description="The agent ID"),
     conversation_id: str = Form(..., description="Conversation ID for the attachment"),
-    file: UploadFile = File(..., description="File to upload"),
+    file: UploadFile = _FILE_UPLOAD,
 ):
     """
     Upload and process file attachment for agent conversation.
@@ -71,8 +74,8 @@ async def upload_attachment(
     try:
         agent = get_agent_by_id(agent_id)
         logger.debug(f"Upload for agent: {agent.name}")
-    except Exception:
-        raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}")
+    except Exception as e:
+        raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}") from e
 
     # Validate file type
     if not file.filename:
@@ -95,7 +98,6 @@ async def upload_attachment(
         )
 
     # Create temp file for processing
-    temp_file = None
     try:
         # Create uploads directory structure
         upload_dir = f"uploads/attachments/{agent_id}_{conversation_id}"
@@ -148,7 +150,7 @@ async def upload_attachment(
             # Clean up file on processing error
             if os.path.exists(file_path):
                 os.remove(file_path)
-            raise HTTPException(status_code=400, detail=str(e))
+            raise HTTPException(status_code=400, detail=str(e)) from e
 
     except HTTPException:
         # Re-raise HTTP exceptions
@@ -156,7 +158,7 @@ async def upload_attachment(
     except Exception as e:
         # Clean up on unexpected error
         logger.error(f"Error processing upload: {e}")
-        raise HTTPException(status_code=500, detail=f"Error processing file: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Error processing file: {str(e)}") from e
 
 
 @router.get("/{agent_id}/attachments", response_model=AttachmentListResponse)
@@ -173,9 +175,9 @@ async def list_attachments(
 
     # Validate agent exists
     try:
-        agent = get_agent_by_id(agent_id)
-    except Exception:
-        raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}")
+        get_agent_by_id(agent_id)
+    except Exception as e:
+        raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}") from e
 
     try:
         # Search attachments
@@ -215,7 +217,7 @@ async def list_attachments(
 
     except Exception as e:
         logger.error(f"Error listing attachments: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.get("/{agent_id}/attachments/{file_id}")
@@ -227,9 +229,9 @@ async def get_attachment_details(
 
     # Validate agent exists
     try:
-        agent = get_agent_by_id(agent_id)
-    except Exception:
-        raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}")
+        get_agent_by_id(agent_id)
+    except Exception as e:
+        raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}") from e
 
     try:
         # Get attachment content
@@ -267,7 +269,7 @@ async def get_attachment_details(
         raise
     except Exception as e:
         logger.error(f"Error getting attachment details: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.put("/{agent_id}/attachments/{file_id}")
@@ -280,9 +282,9 @@ async def update_attachment_metadata_endpoint(
 
     # Validate agent exists
     try:
-        agent = get_agent_by_id(agent_id)
-    except Exception:
-        raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}")
+        get_agent_by_id(agent_id)
+    except Exception as e:
+        raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}") from e
 
     try:
         # Get attachment metadata to verify ownership
@@ -324,7 +326,7 @@ async def update_attachment_metadata_endpoint(
         raise
     except Exception as e:
         logger.error(f"Error updating attachment metadata: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.delete("/{agent_id}/attachments/{file_id}")
@@ -336,9 +338,9 @@ async def delete_attachment_endpoint(
 
     # Validate agent exists
     try:
-        agent = get_agent_by_id(agent_id)
-    except Exception:
-        raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}")
+        get_agent_by_id(agent_id)
+    except Exception as e:
+        raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}") from e
 
     try:
         # Get attachment metadata to verify ownership
@@ -367,7 +369,7 @@ async def delete_attachment_endpoint(
         raise
     except Exception as e:
         logger.error(f"Error deleting attachment: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.get("/{agent_id}/attachments/{file_id}/content")
@@ -379,9 +381,9 @@ async def get_attachment_content_endpoint(
 
     # Validate agent exists
     try:
-        agent = get_agent_by_id(agent_id)
-    except Exception:
-        raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}")
+        get_agent_by_id(agent_id)
+    except Exception as e:
+        raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}") from e
 
     try:
         # Get attachment content
@@ -413,7 +415,7 @@ async def get_attachment_content_endpoint(
         raise
     except Exception as e:
         logger.error(f"Error getting attachment content: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.get("/{agent_id}/attachments/{file_id}/download")
@@ -426,9 +428,9 @@ async def download_attachment(
 
     # Validate agent exists
     try:
-        agent = get_agent_by_id(agent_id)
-    except Exception:
-        raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}")
+        get_agent_by_id(agent_id)
+    except Exception as e:
+        raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}") from e
 
     try:
         # Get attachment metadata WITHOUT re-parsing content
@@ -542,7 +544,7 @@ async def download_attachment(
         raise
     except Exception as e:
         logger.error(f"Error downloading attachment: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 # Create additional router for universal attachments
@@ -553,7 +555,7 @@ universal_router = APIRouter(prefix="/api/attachments", tags=["universal-attachm
 @universal_router.post("", response_model=AttachmentResponse)
 async def upload_universal_attachment(
     conversation_id: str = Form(..., description="Conversation ID for the attachment"),
-    file: UploadFile = File(..., description="File to upload"),
+    file: UploadFile = _FILE_UPLOAD,
 ):
     """
     Upload and process file attachment universally (not tied to specific agent).
@@ -634,7 +636,7 @@ async def upload_universal_attachment(
             # Clean up file on processing error
             if os.path.exists(file_path):
                 os.remove(file_path)
-            raise HTTPException(status_code=400, detail=str(e))
+            raise HTTPException(status_code=400, detail=str(e)) from e
 
     except HTTPException:
         # Re-raise HTTP exceptions
@@ -642,7 +644,7 @@ async def upload_universal_attachment(
     except Exception as e:
         # Clean up on unexpected error
         logger.error(f"Error processing universal upload: {e}")
-        raise HTTPException(status_code=500, detail=f"Error processing file: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Error processing file: {str(e)}") from e
 
 
 # Universal attachment listing (no agent requirement)
@@ -695,7 +697,7 @@ async def list_universal_attachments(
 
     except Exception as e:
         logger.error(f"Error listing universal attachments: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 # Universal attachment details (no agent requirement)
@@ -737,7 +739,7 @@ async def get_universal_attachment_details(
         raise
     except Exception as e:
         logger.error(f"Error getting universal attachment details: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 # Universal attachment content (no agent requirement)
@@ -773,7 +775,7 @@ async def get_universal_attachment_content(
         raise
     except Exception as e:
         logger.error(f"Error getting universal attachment content: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 # Universal attachment deletion (no agent requirement)
@@ -804,7 +806,7 @@ async def delete_universal_attachment(
         raise
     except Exception as e:
         logger.error(f"Error deleting universal attachment: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 # Universal attachment download (no agent requirement)
@@ -929,4 +931,4 @@ async def download_universal_attachment(
         raise
     except Exception as e:
         logger.error(f"Error downloading universal attachment: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e

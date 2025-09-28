@@ -117,9 +117,9 @@ class TestRAGEvaluator:
 
     def test_exact_match_calculation(self, evaluator):
         """Test exact match metric"""
-        assert evaluator.calculate_exact_match("1969", "1969") == True
-        assert evaluator.calculate_exact_match("The answer is 1969", "1969") == False
-        assert evaluator.calculate_exact_match("Yes", "yes") == True
+        assert evaluator.calculate_exact_match("1969", "1969")
+        assert not evaluator.calculate_exact_match("The answer is 1969", "1969")
+        assert evaluator.calculate_exact_match("Yes", "yes")
 
     def test_semantic_similarity_calculation(self, evaluator):
         """Test semantic similarity calculation"""

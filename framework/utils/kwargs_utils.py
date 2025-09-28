@@ -226,7 +226,7 @@ def extract_override_fields(model_class: BaseModel, override_suffix: str = "_ove
     """
     override_fields = []
 
-    for field_name in model_class.model_fields.keys():
+    for field_name in model_class.model_fields:
         if field_name.endswith(override_suffix):
             base_name = field_name[: -len(override_suffix)]
             override_fields.append(base_name)

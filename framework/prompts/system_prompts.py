@@ -266,15 +266,15 @@ You MUST respond with valid JSON in exactly this format. Do not add any extra fi
 {
   "plan_steps": [
     "Step 1: [single specific action]",
-    "Step 2: [next specific action]", 
+    "Step 2: [next specific action]",
     "Step 3: [continue with specific actions]"
   ],
   "agent_instructions": "Plan created with tracking UUID. To update this plan (mark steps complete, add/remove steps), use the update_plan tool with the provided plan_uuid. Do not mention the UUID to users - use it only for internal plan management."
 }
 
-CRITICAL: 
+CRITICAL:
 - plan_steps must be an array of strings
-- Each step must start with "Step N: " 
+- Each step must start with "Step N: "
 - agent_instructions must be exactly the text shown above
 - Do not include any other fields
 - Do not include summaries, ingredients, timing, or explanatory content
@@ -826,7 +826,7 @@ def create_system_prompt(
     Returns:
         str: The customized system prompt
     """
-    from .builder.prompt_builder import PromptBuilder
+    from framework.prompts.builder.prompt_builder import PromptBuilder
 
     # Create builder with no defaults
     builder = PromptBuilder("custom")
@@ -840,7 +840,7 @@ def create_system_prompt(
 
     # Add custom blocks if provided
     if custom_blocks:
-        from .models.builder_models import PromptBlockCategory
+        from framework.prompts.models.builder_models import PromptBlockCategory
 
         for block_id, content in custom_blocks.items():
             builder.add_block(
@@ -853,7 +853,7 @@ def create_system_prompt(
     # Ensure all selected blocks exist by adding known blocks dynamically
     try:
         # Static content blocks available from blocks module
-        from .blocks import (
+        from framework.prompts.blocks import (
             ANSWER_FORMAT,
             BACKGROUND,
             COMMUNICATION,
@@ -865,7 +865,7 @@ def create_system_prompt(
             TOOL_GUIDANCE,
             UI_FORMATTING,
         )
-        from .models.builder_models import PromptBlockCategory
+        from framework.prompts.models.builder_models import PromptBlockCategory
 
         static_block_map = {
             "role": ROLE,
@@ -959,7 +959,7 @@ def get_system_prompt(
     currently use the modular builder with appropriate blocks.
     """
     try:
-        from .builder.registry import get_agent_default_blocks
+        from framework.prompts.builder.registry import get_agent_default_blocks
 
         selected_blocks = get_agent_default_blocks(agent_name)
         # If legacy path is requested, prefer a minimal subset when available

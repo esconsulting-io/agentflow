@@ -331,7 +331,7 @@ class UnifiedTestRunner:
     def _discover_tests(self) -> list[TestFile]:
         """Discover all available test files and categorize them."""
         test_files = []
-        tests_dir = Path("tests")
+        Path("tests")
 
         # Define test file mappings with metadata
         test_definitions = [
@@ -985,7 +985,7 @@ class UnifiedTestRunner:
         if failed_results:
             print("\n🔄 TO RERUN FAILED TESTS:")
             print("=" * 50)
-            categories = set(r.test_file.category.value for r in failed_results)
+            categories = {r.test_file.category.value for r in failed_results}
             for category in sorted(categories):
                 print(f"   python tests/unified_test_runner.py --{category}")
 
@@ -1068,7 +1068,7 @@ class UnifiedTestRunner:
                     for result in suite.results
                     if result.test_file.category.value == category and result.is_success
                 ]
-                for category in set(r.test_file.category.value for r in suite.results)
+                for category in {r.test_file.category.value for r in suite.results}
             },
         }
 

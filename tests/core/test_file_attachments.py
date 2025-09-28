@@ -105,10 +105,7 @@ def validate_text_parsing_accuracy(result: dict, original_content: str) -> dict[
             else:
                 # Check if summary mentions file type
                 summary_lower = summary.lower()
-                if "text" in summary_lower or "file" in summary_lower:
-                    summary_quality = 0.9
-                else:
-                    summary_quality = 0.6
+                summary_quality = 0.9 if "text" in summary_lower or "file" in summary_lower else 0.6
         else:
             issues.append("Summary should be a string")
             summary_quality = 0.0
@@ -177,9 +174,9 @@ def validate_csv_parsing_accuracy(result: dict, expected_data: list[dict]) -> di
                     content_matches = 0
                     total_fields = 0
 
-                    for i, (parsed_row, expected_row) in enumerate(zip(parsed_data, expected_data, strict=False)):
+                    for _i, (parsed_row, expected_row) in enumerate(zip(parsed_data, expected_data, strict=False)):
                         if isinstance(parsed_row, dict) and isinstance(expected_row, dict):
-                            for key in expected_row.keys():
+                            for key in expected_row:
                                 total_fields += 1
                                 if key in parsed_row and str(parsed_row[key]) == str(expected_row[key]):
                                     content_matches += 1
@@ -356,7 +353,7 @@ def validate_token_estimation_accuracy(text: str, estimated_tokens: int) -> dict
 
     # Basic reasonableness checks
     word_count = len(text.split())
-    char_count = len(text)
+    len(text)
 
     # Rough token estimation (words * 1.3 for subwords, punctuation, etc.)
     rough_estimate = max(1, int(word_count * 1.3))

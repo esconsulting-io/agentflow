@@ -9,7 +9,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from .prompt_models import PromptContext
+from framework.prompts.models.prompt_models import PromptContext
 
 
 class PromptBlockType(str, Enum):

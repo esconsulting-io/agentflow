@@ -203,7 +203,7 @@ class SearchResult:
             else self.document.metadata.copy()
         )
         # Ensure we don't mutate the original metadata by creating a new instance
-        from .base.document import DocumentMetadata as PydanticDocumentMetadata
+        from framework.knowledge.base.document import DocumentMetadata as PydanticDocumentMetadata
 
         if isinstance(base, PydanticDocumentMetadata):
             metadata = base.model_copy()

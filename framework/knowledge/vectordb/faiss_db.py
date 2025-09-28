@@ -286,7 +286,7 @@ class FaissVectorDB(BaseVectorDB, HybridSearchMixin):
             Document object
         """
         # Find the document by its ID across all stored documents
-        for faiss_id, doc in self.doc_map.items():
+        for _faiss_id, doc in self.doc_map.items():
             if doc.id == doc_id:
                 return doc
 
@@ -482,7 +482,7 @@ class FaissVectorDB(BaseVectorDB, HybridSearchMixin):
         self.doc_content_map = {}
         self.corpus_to_doc_map = []
 
-        for faiss_id, doc in self.doc_map.items():
+        for _faiss_id, doc in self.doc_map.items():
             self.doc_content_map[doc.id] = doc.content
             self.corpus_to_doc_map.append(doc.id)
 

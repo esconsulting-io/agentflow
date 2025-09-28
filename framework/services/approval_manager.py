@@ -239,9 +239,8 @@ class ApprovalManager:
                 continue
 
             # Filter by approver if specified
-            if approver_id and request.allowed_approvers:
-                if approver_id not in request.allowed_approvers:
-                    continue
+            if approver_id and request.allowed_approvers and approver_id not in request.allowed_approvers:
+                continue
 
             pending.append(request)
 

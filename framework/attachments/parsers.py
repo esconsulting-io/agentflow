@@ -32,11 +32,11 @@ class BasicPDFParser:
 
 # Try to import enhanced PDF parser, fall back to basic parser if dependencies missing
 try:
-    from .enhanced_pdf_parser import enhanced_pdf_parser
+    from framework.attachments.enhanced_pdf_parser import enhanced_pdf_parser
 except ImportError as e:
     logger.warning(f"Enhanced PDF parser not available ({e}), using basic PDF parser")
     enhanced_pdf_parser = BasicPDFParser()
-from ..vision.analyzer import VisionAnalyzer
+from framework.vision.analyzer import VisionAnalyzer
 
 logger = get_logger()
 

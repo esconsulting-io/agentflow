@@ -8,7 +8,7 @@ from config.settings import (
 )
 
 # Legacy imports for backwards compatibility
-from .startup import create_services, initialize_app
+from core.startup import create_services, initialize_app
 
 __all__ = [
     "initialize_app",

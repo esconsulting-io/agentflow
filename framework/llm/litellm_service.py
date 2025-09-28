@@ -12,11 +12,10 @@ from typing import Any
 
 import litellm
 
+from framework.llm.cost_calculator import CostCalculator, default_cost_calculator
+from framework.llm.token_counter import TokenCounter, default_token_counter
 from framework.logging.enhanced_logger import get_logger
 from framework.models.core_models import LLMParams
-
-from .cost_calculator import CostCalculator, default_cost_calculator
-from .token_counter import TokenCounter, default_token_counter
 
 logger = get_logger()
 
@@ -294,7 +293,7 @@ class LiteLLMService:
             input_tokens = litellm.token_counter(model=model, messages=messages)
 
             # Still need our logic for context window calculation
-            from .model_registry import get_model_context_window
+            from framework.llm.model_registry import get_model_context_window
 
             context_window = get_model_context_window(model)
             base_usage_percentage = (input_tokens / context_window * 100.0) if context_window else None
@@ -461,7 +460,7 @@ class LiteLLMService:
         target_model = model or self.default_model
 
         # Prepare parameters (same interface as OpenAI service)
-        params = self._prepare_llm_params(
+        self._prepare_llm_params(
             messages=messages,
             model=target_model,
             temperature=temperature,
@@ -617,7 +616,7 @@ class LiteLLMService:
                     context_window_size = None
                     context_usage_percentage = None
                     if self.enable_token_counting and metrics["input_tokens"] > 0:
-                        from .model_registry import get_model_context_window
+                        from framework.llm.model_registry import get_model_context_window
 
                         context_window = get_model_context_window(target_model)
                         if context_window is not None:

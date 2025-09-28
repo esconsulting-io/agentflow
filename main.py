@@ -568,7 +568,7 @@ async def _cleanup_knowledge_bases():
 async def _cleanup_agents():
     """Clean up agent resources."""
     try:
-        for agent_id, agent in agent_registry.list_all():
+        for _agent_id, agent in agent_registry.list_all():
             try:
                 logger.debug(f"Cleaning up agent: {agent.name}")
             except Exception as agent_error:
@@ -624,29 +624,29 @@ app = FastAPI(
     title="AgentFlow API",
     description="""
     **AgentFlow** is a comprehensive AI agent framework for building production-ready AI applications.
-    
+
     ## Features
-    
+
     * **Agent Management**: Create, configure, and manage AI agents with different capabilities
     * **Knowledge Bases**: Upload documents and create searchable knowledge bases
     * **Tool Integration**: Register and use custom tools with agents
     * **Sub-Agent Support**: Create hierarchical agent structures
     * **Streaming Support**: Real-time streaming responses for interactive experiences
     * **Production Ready**: Built-in monitoring, logging, and error handling
-    
+
     ## Quick Start
-    
+
     1. **List Agents**: `GET /agents` - See all available agents
     2. **Create Agent**: `POST /agents` - Create a new agent with specific capabilities
     3. **Chat**: `POST /chat` - Interact with agents using natural language
     4. **Knowledge Bases**: `POST /knowledge-bases` - Upload documents for agent knowledge
-    
+
     ## Authentication
-    
+
     Currently, the API is open for development. Authentication will be added in future versions.
-    
+
     ## Rate Limits
-    
+
     No rate limits are currently enforced, but they may be added in production deployments.
     """,
     version="1.0.0",
@@ -912,7 +912,7 @@ async def create_agent(
         return agent_dict
     except Exception as e:
         logger.error(f"Error creating agent: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Failed to create agent: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Failed to create agent: {str(e)}") from e
 
 
 def format_model_display_name(model_name: str, provider: str) -> str:
@@ -994,9 +994,9 @@ async def list_available_models():
     try:
         # Get LLM service to check availability (optional, just for future use)
         try:
-            llm_service = ServiceRegistry.get("llm_service")
+            ServiceRegistry.get("llm_service")
         except ValueError:
-            llm_service = None  # Service not available, that's okay
+            pass  # Service not available, that's okay
 
         # Define providers that have SVG assets available
         providers_with_svgs = {"openai", "xai", "anthropic", "gemini"}

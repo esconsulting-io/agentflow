@@ -230,7 +230,7 @@ class IntegrationTestRunner:
         print("=" * 70)
 
         # Overall status
-        all_passed = all(
+        all(
             phase_results.get("success", False)
             for phase_results in self.results.values()
             if isinstance(phase_results, dict)

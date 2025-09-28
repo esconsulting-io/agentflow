@@ -203,7 +203,7 @@ async def search_web(
             raise Exception(f"HTTP error occurred: {str(e)}")
         except Exception as e:
             logger.error(f"Error searching web: {str(e)}")
-            raise Exception(f"Error searching web: {str(e)}")
+            raise Exception(f"Error searching web: {str(e)}") from e
 
 
 def create_tool_error(error_type: str, message: str, inputs: dict[str, Any], is_retryable: bool) -> ToolError:

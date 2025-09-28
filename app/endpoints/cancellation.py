@@ -39,7 +39,7 @@ async def cancel_all_executions():
 
     except Exception as e:
         logger.error(f"Error cancelling all calls: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to cancel all calls: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Failed to cancel all calls: {str(e)}") from e
 
 
 @router.get("/active-calls")
@@ -61,7 +61,7 @@ async def get_active_executions():
 
     except Exception as e:
         logger.error(f"Error getting active calls: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to get active calls: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Failed to get active calls: {str(e)}") from e
 
 
 @router.post("/{call_id}")
@@ -91,4 +91,4 @@ async def cancel_execution(call_id: str = Path(..., description="The call ID of 
 
     except Exception as e:
         logger.error(f"Error cancelling call {call_id}: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to cancel call: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Failed to cancel call: {str(e)}") from e

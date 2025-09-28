@@ -37,7 +37,6 @@ class TestRetrievalStreamingFix:
         # Call the retrieval tool directly
         start_time = time.time()
         results_received = []
-        error_occurred = False
 
         try:
             async for result in retrieval(query=query, top_k=5, search_type="hybrid"):
@@ -50,7 +49,6 @@ class TestRetrievalStreamingFix:
                 assert hasattr(result, "search_metadata"), "RetrievalResult should have search_metadata"
 
         except Exception as e:
-            error_occurred = True
             logger.error(f"Exception during streaming: {e}")
             raise  # Re-raise to fail test
 

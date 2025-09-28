@@ -126,8 +126,7 @@ class RealEndToEndTester:
             print(f"   ✅ Real LLM service type: {type(llm_service).__name__}")
             print(f"   ✅ Real OpenAI client type: {type(llm_service.client).__name__}")
 
-        except ValueError:
-            raise RuntimeError("CRITICAL: No LLM service registered at all!")
+except ValueError as e:            raise RuntimeError("CRITICAL: No LLM service registered at all!") from e
 
     async def setup_real_environment(self):
         """Set up real production environment with validation."""
@@ -148,7 +147,7 @@ class RealEndToEndTester:
         print("   ✅ Cleared existing services")
 
         # 3. Initialize REAL services using the production startup code
-        services = await create_services()
+        await create_services()
         print("   ✅ Initialized real production services")
 
         # 4. Basic server connectivity check (non-fatal)
@@ -224,7 +223,6 @@ class RealEndToEndTester:
             print("\n🤖 Testing real agent conversation...")
 
             # Track initial state
-            initial_api_calls = self.total_api_calls
 
             # Create agent that will use real LLM service
             agent = Agent(
@@ -339,7 +337,6 @@ class RealEndToEndTester:
             # Validate real services
             self.ensure_no_mocks_present()
 
-            initial_api_calls = self.total_api_calls
 
             # Test tool calling
             events = []

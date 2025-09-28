@@ -6,6 +6,7 @@ Loads a JSONL file with fields: {"question": str, "answers": [str, ...]}
 """
 
 import asyncio
+import contextlib
 import json
 from dataclasses import asdict
 from datetime import datetime
@@ -16,8 +17,7 @@ import pandas as pd
 
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.logging.enhanced_logger import get_logger
-
-from .rag_evaluator import BenchmarkResults, EvaluationResult, RAGEvaluator
+from tests.evaluation.rag_evaluator import BenchmarkResults, EvaluationResult, RAGEvaluator
 
 logger = get_logger()
 
@@ -131,10 +131,8 @@ class NQOpenBenchmarkRunner:
                         async with lock:
                             processed_count += 1
                             current = processed_count
-                        try:
+                        with contextlib.suppress(Exception):
                             await self._progress_callback(current, len(self.questions_df))
-                        except Exception:
-                            pass
 
         tasks = [evaluate_row(i, row) for i, row in self.questions_df.iterrows()]
         evaluation_results = await asyncio.gather(*tasks, return_exceptions=True)

@@ -27,9 +27,9 @@ class HybridVisionProcessor:
 
         # Initialize ML components (may not be available)
         try:
-            from ...ml.layout_recognizer import MLLayoutDetector
-            from ...ml.model_manager import ModelManager
-            from ...ml.table_recognizer import MLTableExtractor
+            from framework.knowledge.ml.layout_recognizer import MLLayoutDetector
+            from framework.knowledge.ml.model_manager import ModelManager
+            from framework.knowledge.ml.table_recognizer import MLTableExtractor
 
             self.model_manager = ModelManager()
             self.ml_layout_detector = MLLayoutDetector(self.model_manager)

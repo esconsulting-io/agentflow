@@ -20,11 +20,10 @@ except ImportError:
     BM25Okapi = None
 
 from framework.knowledge.base import Document
+from framework.knowledge.mixins.metadata_filtering import MetadataFilterMixin
+from framework.knowledge.mixins.result_fusion import FusionStrategyFactory
+from framework.knowledge.mixins.tokenizer import TokenizerFactory
 from framework.knowledge.search_config import get_context_score, normalize_bm25_score
-
-from .metadata_filtering import MetadataFilterMixin
-from .result_fusion import FusionStrategyFactory
-from .tokenizer import TokenizerFactory
 
 logger = logging.getLogger(__name__)
 

@@ -22,8 +22,8 @@ from typing import Any, Optional
 
 from pydantic import BaseModel, Field, create_model
 
-from ..logging.enhanced_logger import get_logger
-from ..models.executable import ExecutionContext
+from framework.logging.enhanced_logger import get_logger
+from framework.models.executable import ExecutionContext
 
 logger = get_logger()
 
@@ -115,7 +115,7 @@ def sub_agent(
 
     def decorator(cls: type) -> type:
         # Import here to avoid circular imports
-        from ..agents.sub_agent import SubAgent
+        from framework.agents.sub_agent import SubAgent
 
         # Extract defaults from class if not provided
         agent_name = name or cls.__name__
@@ -196,7 +196,7 @@ def sub_agent(
             }
 
             # Register for auto-registration
-            from ..registry import register_sub_agent_for_auto_registration
+            from framework.registry import register_sub_agent_for_auto_registration
 
             register_sub_agent_for_auto_registration(cls, master_agents_list, config)
 
@@ -348,7 +348,7 @@ def create_sub_agent_wrapper(sub_agent_class: type, master_agent_name: str) -> C
 
         # Create execution context for this sub-agent call
         call_id = f"sub_agent_{uuid.uuid4().hex[:8]}"
-        execution_context = ExecutionContext(
+        ExecutionContext(
             call_id=call_id,
             parent_call_id=parent_call_id,
             root_call_id=kwargs.get("root_call_id", call_id),
@@ -418,7 +418,7 @@ def register_agent(master_agent: str) -> Callable:
 
     def decorator(cls: type) -> type:
         # Import here to avoid circular imports
-        from ..agents.sub_agent import SubAgent
+        from framework.agents.sub_agent import SubAgent
 
         # Type annotations to tell the type checker about dynamic attributes
         if hasattr(cls, "_agent_config"):
@@ -509,7 +509,7 @@ def _process_sub_agent_approval_config(require_approval: bool, agent_name: str) 
         return None
 
     # Import here to avoid circular imports
-    from ..models.approval_models import ApprovalConfig
+    from framework.models.approval_models import ApprovalConfig
 
     # Simple boolean configuration for sub-agents
     return ApprovalConfig(enabled=True, timeout=300)  # 5 minutes default

@@ -29,4 +29,4 @@ async def refresh_knowledge_base(id: str = Path(...)):
         raise
     except Exception as e:
         logger.error(f"Error refreshing knowledge base '{id}': {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error refreshing knowledge base: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Error refreshing knowledge base: {str(e)}") from e

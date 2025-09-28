@@ -92,7 +92,7 @@ class FramesKnowledgeBuilder:
                     cleaned_link = unquote(link.strip())
                     unique_links.add(cleaned_link)
 
-            self.unique_articles = sorted(list(unique_links))
+            self.unique_articles = sorted(unique_links)
             logger.info(f"Found {len(self.unique_articles)} unique Wikipedia articles")
 
             # Save article list for reference

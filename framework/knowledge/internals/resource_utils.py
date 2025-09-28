@@ -100,7 +100,7 @@ class ResourceManager:
             }
         else:
             all_stats = {}
-            for rt in self._stats.keys():
+            for rt in self._stats:
                 all_stats[rt] = await self.get_stats(rt)
             return all_stats
 
@@ -304,15 +304,15 @@ async def vector_db_connection(vector_db_type: str, **kwargs):
             # Use vdb
     """
     if vector_db_type == "faiss":
-        from ..vectordb.faiss_db import FaissVectorDB
+        from framework.knowledge.vectordb.faiss_db import FaissVectorDB
 
         vdb_class = FaissVectorDB
     elif vector_db_type == "chroma":
-        from ..vectordb.chroma_db import ChromaVectorDB
+        from framework.knowledge.vectordb.chroma_db import ChromaVectorDB
 
         vdb_class = ChromaVectorDB
     elif vector_db_type == "pgvector":
-        from ..vectordb.pgvector_db import PGVectorDB
+        from framework.knowledge.vectordb.pgvector_db import PGVectorDB
 
         vdb_class = PGVectorDB
     else:
@@ -338,11 +338,11 @@ async def embedder_connection(embedder_type: str, **kwargs):
             # Use embedder
     """
     if embedder_type == "openai":
-        from ..embedders.openai_embedder import OpenAIEmbedder
+        from framework.knowledge.embedders.openai_embedder import OpenAIEmbedder
 
         embedder_class = OpenAIEmbedder
     elif embedder_type == "sentence_transformer":
-        from ..embedders.sentence_transformer import SentenceTransformerEmbedder
+        from framework.knowledge.embedders.sentence_transformer import SentenceTransformerEmbedder
 
         embedder_class = SentenceTransformerEmbedder
     else:

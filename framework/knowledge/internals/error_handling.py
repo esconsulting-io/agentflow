@@ -224,7 +224,6 @@ async def with_error_recovery(
     Returns:
         Function result or None on unrecoverable error
     """
-    last_error = None
 
     for attempt in range(max_retries + 1):
         try:
@@ -237,7 +236,6 @@ async def with_error_recovery(
             return await func(*args, **kwargs)
 
         except Exception as e:
-            last_error = e
 
             if attempt < max_retries:
                 # Log retry attempt

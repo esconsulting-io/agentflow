@@ -10,10 +10,10 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
-from ...logging.enhanced_logger import get_logger
+from framework.logging.enhanced_logger import get_logger
 
 # Import all blocks from the main blocks module
-from ..blocks import (
+from framework.prompts.blocks import (
     ANSWER_FORMAT,
     BACKGROUND,
     COMMUNICATION,
@@ -32,7 +32,7 @@ from ..blocks import (
     get_salesforce_rep_hierarchy_context,
     get_salesforce_user_summary_context,
 )
-from ..models.builder_models import (
+from framework.prompts.models.builder_models import (
     PromptAssemblyResult,
     PromptBlock,
     PromptBlockCategory,
@@ -101,7 +101,7 @@ class PromptBuilder:
 
     def _load_default_blocks(self) -> None:
         """Load default blocks for the agent."""
-        from .registry import get_agent_default_blocks
+        from framework.prompts.builder.registry import get_agent_default_blocks
 
         # Get agent-specific defaults from registry
         default_blocks = get_agent_default_blocks(self.agent_name)
@@ -340,11 +340,7 @@ class PromptBuilder:
         if self.custom_blocks:
             for custom_block_data in self.custom_blocks:
                 # Create a PromptBlock from custom block data
-                from ..models.builder_models import (
-                    PromptBlock,
-                    PromptBlockCategory,
-                    PromptBlockType,
-                )
+                from framework.prompts.models.builder_models import PromptBlock, PromptBlockCategory, PromptBlockType
 
                 custom_block = PromptBlock(
                     id=custom_block_data.get("id", f"custom_{len(all_blocks)}"),
@@ -432,7 +428,7 @@ class PromptBuilder:
         # Add tool information if enabled and tool_manager provided
         if self.include_tools and tool_manager:
             try:
-                from ..system_prompts import format_tools_section
+                from framework.prompts.system_prompts import format_tools_section
 
                 tools_definitions = []
                 if hasattr(tool_manager, "list_tools"):

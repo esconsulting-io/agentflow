@@ -23,8 +23,8 @@ Usage:
         return str(x)
 """
 
-from .agent import agent
-from .sub_agent import register_agent, sub_agent
-from .tool import tool
+from framework.decorators.agent import agent
+from framework.decorators.sub_agent import register_agent, sub_agent
+from framework.decorators.tool import tool
 
 __all__ = ["tool", "agent", "sub_agent", "register_agent"]

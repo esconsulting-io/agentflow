@@ -99,9 +99,8 @@ async def _create_litellm_service():
     """Create and register LiteLLM service with multi-provider support."""
     try:
         from framework.llm.litellm_service import LiteLLMService
-    except ImportError:
-        logger.error("LiteLLM not installed. Run: pip install litellm")
-        raise ValueError("LiteLLM not installed. Please install with: pip install litellm")
+except ImportError as e:        logger.error("LiteLLM not installed. Run: pip install litellm")
+        raise ValueError("LiteLLM not installed. Please install with: pip install litellm") from e
 
     # Get LiteLLM configuration - default model from config, overrides from environment
     from config.settings import DEFAULT_AGENT_LLM_MODEL

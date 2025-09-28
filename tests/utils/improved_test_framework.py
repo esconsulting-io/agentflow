@@ -14,8 +14,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from framework.models.executable import Event
-
-from .test_error_detection import DetectedError, Validator
+from tests.utils.test_error_detection import DetectedError, Validator
 
 
 @dataclass

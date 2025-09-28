@@ -4,7 +4,7 @@ from pathlib import Path as PathLib
 
 from fastapi import File, HTTPException, Query, UploadFile  # type: ignore
 
-from . import doc_router, logger
+from app.endpoints.knowledge_bases import doc_router, logger
 
 
 @doc_router.get("/document")
@@ -66,7 +66,7 @@ async def get_document_content(file_path: str = Query(..., description="Path to 
         raise
     except Exception as e:
         logger.error(f"Error fetching document '{file_path}': {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error reading document: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Error reading document: {str(e)}") from e
 
 
 @doc_router.post("/document/preview")
@@ -114,8 +114,7 @@ async def preview_document_from_upload(file: UploadFile = File(...)):
         elif ext == ".docx":
             try:
                 import docx  # type: ignore
-            except Exception:
-                raise HTTPException(status_code=500, detail="DOCX support not available on server")
+except Exception as e:                raise HTTPException(status_code=500, detail="DOCX support not available on server") from e
             try:
                 await file.seek(0)
                 doc = docx.Document(file.file)  # type: ignore

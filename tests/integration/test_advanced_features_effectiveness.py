@@ -739,9 +739,9 @@ Neural networks and embedding models enable semantic understanding. Similarity a
                 assert isinstance(features, dict), "Advanced features not in expected format"
 
                 # Verify features were actually processed
-                assert features.get("query_expansion") == True, "Query expansion not processed"
-                assert features.get("hyde") == True, "HyDE not processed"
-                assert features.get("surrounding_chunks") == True, "Surrounding chunks not processed"
+                assert features.get("query_expansion"), "Query expansion not processed"
+                assert features.get("hyde"), "HyDE not processed"
+                assert features.get("surrounding_chunks"), "Surrounding chunks not processed"
 
         print("\\n🎉 COMPREHENSIVE SERVER INTEGRATION SUCCESSFUL!")
         print("   ✅ All advanced features accepted by API")

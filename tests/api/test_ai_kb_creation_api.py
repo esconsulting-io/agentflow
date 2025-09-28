@@ -104,11 +104,11 @@ class TestAIKBCreationAPI:
             assert kb.chunk_size == 750
             assert kb.chunk_overlap == 113
             assert kb.chunking_strategy == "recursive"
-            assert kb.enable_ml_processing == True
-            assert kb.enable_layout_detection == True
-            assert kb.enable_table_extraction == True
+            assert kb.enable_ml_processing
+            assert kb.enable_layout_detection
+            assert kb.enable_table_extraction
             assert kb.ml_confidence_threshold == 0.65
-            assert kb.enable_reranking == True
+            assert kb.enable_reranking
             assert kb.vector_db_type == "chroma"
 
             print("✅ KnowledgeBase stores all AI configuration correctly")
@@ -263,7 +263,7 @@ class TestAIKBCreationAPI:
 
         # Verify all supported formats are categorized
         all_categorized = set()
-        for category, extensions in file_type_categories.items():
+        for _category, extensions in file_type_categories.items():
             all_categorized.update(extensions)
 
         # Check against actual supported types

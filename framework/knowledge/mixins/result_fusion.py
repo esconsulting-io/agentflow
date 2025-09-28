@@ -299,14 +299,14 @@ class ReciprocalRankFusion(ResultFusionStrategy):
         keyword_results = normalize_scores_for_fusion(keyword_results, "keyword")
 
         # Process semantic results (RRF uses ranks, not raw scores)
-        for rank, (doc, score) in enumerate(semantic_results, 1):
+        for rank, (doc, _score) in enumerate(semantic_results, 1):
             doc_id = self._get_doc_id(doc)
             doc_map[doc_id] = doc
             rrf_scores[doc_id] += semantic_w * (1.0 / (local_k + rank))
             source_info[doc_id].append("semantic")
 
         # Process keyword results (RRF uses ranks, not raw scores)
-        for rank, (doc, score) in enumerate(keyword_results, 1):
+        for rank, (doc, _score) in enumerate(keyword_results, 1):
             doc_id = self._get_doc_id(doc)
             doc_map[doc_id] = doc
             rrf_scores[doc_id] += keyword_w * (1.0 / (local_k + rank))
@@ -495,14 +495,14 @@ class BordaCountFusion(ResultFusionStrategy):
         borda_scores: dict[str, float] = defaultdict(float)
 
         # Assign Borda points for semantic results
-        for rank, (doc, score) in enumerate(semantic_results):
+        for rank, (doc, _score) in enumerate(semantic_results):
             doc_id = self._get_doc_id(doc)
             doc_map[doc_id] = doc
             points = len(semantic_results) - rank
             borda_scores[doc_id] += points
 
         # Assign Borda points for keyword results
-        for rank, (doc, score) in enumerate(keyword_results):
+        for rank, (doc, _score) in enumerate(keyword_results):
             doc_id = self._get_doc_id(doc)
             doc_map[doc_id] = doc
             points = len(keyword_results) - rank

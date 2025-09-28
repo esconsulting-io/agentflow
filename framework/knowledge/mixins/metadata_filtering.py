@@ -64,9 +64,7 @@ class RangeFilter(MetadataFilter):
                 return False
             if "$gt" in filter_value and value <= filter_value["$gt"]:
                 return False
-            if "$lt" in filter_value and value >= filter_value["$lt"]:
-                return False
-            return True
+            return not ("$lt" in filter_value and value >= filter_value["$lt"])
 
         # Handle date ranges
         elif isinstance(value, str):
@@ -165,7 +163,7 @@ class MetadataFilterMixin:
                             continue
                         metadata_value = obj[candidate]
 
-                        if isinstance(condition, dict) and any(op.startswith("$") for op in condition.keys()):
+                        if isinstance(condition, dict) and any(op.startswith("$") for op in condition):
                             # Range or operator filter
                             if self._filter_registry["range"].matches(metadata_value, condition):
                                 matched_any_field = True
@@ -216,7 +214,7 @@ class MetadataFilterMixin:
         chroma_filters = {}
 
         for field, filter_value in filters.items():
-            if isinstance(filter_value, dict) and any(op.startswith("$") for op in filter_value.keys()):
+            if isinstance(filter_value, dict) and any(op.startswith("$") for op in filter_value):
                 # Range filters - convert to ChromaDB format
                 if "$gte" in filter_value:
                     chroma_filters[field] = {"$gte": filter_value["$gte"]}

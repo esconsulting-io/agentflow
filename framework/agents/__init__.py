@@ -9,6 +9,6 @@ Classes:
 """
 
 # from .base_agent import BaseAgent  # Temporarily disabled - using new Agent class
-from .agent import Agent
+from framework.agents.agent import Agent
 
 __all__ = ["Agent"]  # Temporarily disabled BaseAgent - using new Agent class

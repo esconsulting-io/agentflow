@@ -11,7 +11,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from .enums import ExecutionType, MessageRole, RetryStrategy
+from framework.models.enums import ExecutionType, MessageRole, RetryStrategy
 
 
 # === CORE MESSAGE MODELS ===

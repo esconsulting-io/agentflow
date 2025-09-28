@@ -20,6 +20,7 @@ from framework.logging.enhanced_logger import get_logger
 logger = get_logger()
 
 # Global DuckDB connection (in-memory) with thread safety
+import contextlib
 import threading
 
 _duckdb_connection = None
@@ -36,10 +37,8 @@ def get_duckdb_connection():
 
     # Determine persistent DB path
     db_path = os.getenv("DUCKDB_PATH") or os.path.join("uploads", ".cache", "duckdb", "agent_analysis.duckdb")
-    try:
+    with contextlib.suppress(Exception):
         Path(os.path.dirname(db_path)).mkdir(parents=True, exist_ok=True)
-    except Exception:
-        pass
 
     # Double-checked locking pattern for thread safety
     if _duckdb_connection is None:
@@ -107,7 +106,7 @@ def load_data(file_ids: list[str], table_prefix: str = "data") -> dict[str, Any]
                     # Use DuckDB's native CSV reader for better performance
                     conn.execute(
                         f"""
-                        CREATE OR REPLACE TABLE {table_name} AS 
+                        CREATE OR REPLACE TABLE {table_name} AS
                         SELECT * FROM read_csv_auto('{file_path}')
                     """
                     )

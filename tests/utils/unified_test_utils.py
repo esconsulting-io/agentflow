@@ -9,8 +9,7 @@ provides standardized mocking patterns.
 from typing import Any
 
 from framework.services import ServiceRegistry
-
-from .mock_services import MockLLMService, NoOpStreamHandler
+from tests.utils.mock_services import MockLLMService, NoOpStreamHandler
 
 
 class MockCallTracker:

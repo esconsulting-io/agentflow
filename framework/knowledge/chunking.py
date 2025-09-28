@@ -379,10 +379,7 @@ class BaseChunker(ABC):
             if check_max_tokens and token_count > self.config.max_tokens_per_chunk:
                 return False
 
-        if len(chunk.strip()) < self.config.min_chunk_size:
-            return False
-
-        return True
+        return not len(chunk.strip()) < self.config.min_chunk_size
 
     def _add_document_context(self, chunks: list[str], metadata: dict[str, Any] | None = None) -> list[str]:
         """Add document context to chunks if enabled."""
@@ -470,9 +467,8 @@ class RecursiveChunker(BaseChunker):
         current_position = 0
 
         for i, chunk in enumerate(chunks):
-            if not self._validate_chunk_quality(chunk):
-                if self.config.discard_short_chunks:
-                    continue
+            if not self._validate_chunk_quality(chunk) and self.config.discard_short_chunks:
+                continue
 
             quality_metrics = self._calculate_quality_metrics(chunk)
 
@@ -573,9 +569,8 @@ class SemanticChunker(BaseChunker):
 
             enhanced_docs = []
             for i, chunk in enumerate(chunks):
-                if not self._validate_chunk_quality(chunk):
-                    if self.config.discard_short_chunks:
-                        continue
+                if not self._validate_chunk_quality(chunk) and self.config.discard_short_chunks:
+                    continue
 
                 quality_metrics = self._calculate_quality_metrics(chunk)
 
@@ -750,9 +745,8 @@ class TokenAwareChunker(BaseChunker):
     ) -> EnhancedDocument:
         """Create an enhanced document with proper metadata."""
         # Validate chunk quality (but don't check max tokens since we handled that above)
-        if not self._validate_chunk_quality(chunk, check_max_tokens=False):
-            if self.config.discard_short_chunks:
-                logger.debug("Discarding low-quality chunk")
+        if not self._validate_chunk_quality(chunk, check_max_tokens=False) and self.config.discard_short_chunks:
+            logger.debug("Discarding low-quality chunk")
 
         quality_metrics = self._calculate_quality_metrics(chunk)
 

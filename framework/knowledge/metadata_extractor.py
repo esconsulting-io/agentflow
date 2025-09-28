@@ -551,7 +551,7 @@ class MetadataExtractor:
                         "type": "array",
                         "length": len(obj),
                         "depth": depth,
-                        "sample_types": list(set(type(item).__name__ for item in obj[:5])),
+                        "sample_types": list({type(item).__name__ for item in obj[:5]}),
                     }
                 else:
                     return {"type": type(obj).__name__, "depth": depth}

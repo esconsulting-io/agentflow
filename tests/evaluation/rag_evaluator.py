@@ -325,10 +325,7 @@ class RAGEvaluator:
                 return None
             value = float(match.group(0))
             # If it's a percentage-like score, convert to 0..1
-            if value > 1.0 or value < 0.0:
-                value = max(0.0, min(100.0, value)) / 100.0
-            else:
-                value = max(0.0, min(1.0, value))
+            value = max(0.0, min(100.0, value)) / 100.0 if value > 1.0 or value < 0.0 else max(0.0, min(1.0, value))
             return value
         except Exception:
             return None

@@ -57,7 +57,7 @@ async def call_retrieval_capability(request: CapabilityRequest, agent_id: str = 
         raise
     except Exception as e:
         logger.error(f"Error calling retrieval capability: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.post("/{agent_id}/capability/plan")
@@ -97,7 +97,7 @@ async def call_planning_capability(request: CapabilityRequest, agent_id: str = P
         raise
     except Exception as e:
         logger.error(f"Error calling planning capability: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.post("/{agent_id}/capability/reason")
@@ -137,7 +137,7 @@ async def call_reasoning_capability(request: CapabilityRequest, agent_id: str = 
         raise
     except Exception as e:
         logger.error(f"Error calling reasoning capability: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.post("/{agent_id}/capability/reflect")
@@ -186,4 +186,4 @@ async def call_reflection_capability(request: CapabilityRequest, agent_id: str =
         raise
     except Exception as e:
         logger.error(f"Error calling reflection capability: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e

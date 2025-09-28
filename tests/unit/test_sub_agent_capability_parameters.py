@@ -185,7 +185,7 @@ class TestSubAgentCapabilityParameters:
         all_agents = agent_registry.list_all()
         sub_agents = []
 
-        for agent_id, agent in all_agents:
+        for _agent_id, agent in all_agents:
             if isinstance(agent, SubAgent):
                 sub_agents.append(agent)
             # Also check master agent's sub-agents
@@ -214,7 +214,7 @@ class TestSubAgentCapabilityParameters:
             try:
                 # Test with a minimal event collection
                 event_count = 0
-                async for event in sub_agent._do(
+                async for _event in sub_agent._do(
                     input="Signature test",
                     context=context,
                     enable_retrieval=False,

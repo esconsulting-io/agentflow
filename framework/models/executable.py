@@ -21,8 +21,8 @@ from enum import Enum
 from typing import Any
 
 # Import cancellation utilities - we'll handle missing module later if needed
-from ..cancellation import OperationCancelled, deregister_call, register_call
-from .enums import ExecutionType
+from framework.cancellation import OperationCancelled, deregister_call, register_call
+from framework.models.enums import ExecutionType
 
 # Constants
 DEFAULT_TIMEOUT_SECONDS = 300  # 5 minutes default timeout
@@ -571,7 +571,7 @@ class Executable(ABC):
                     # Double-check by filtering out any None values as additional safety
                     filtered_result = [content for content in full_result if content is not None]
                     concatenated = "".join(filtered_result)
-                    from ..utils.serialization import safe_json_loads
+                    from framework.utils.serialization import safe_json_loads
 
                     raw_result = safe_json_loads(concatenated) or concatenated
                 else:

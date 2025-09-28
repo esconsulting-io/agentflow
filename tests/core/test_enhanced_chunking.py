@@ -127,15 +127,15 @@ class TestChunkingConfig:
         """Test document type specific configurations."""
         pdf_config = get_document_type_config("pdf")
         assert pdf_config.chunk_size == 800
-        assert pdf_config.preserve_paragraph_boundaries == True
+        assert pdf_config.preserve_paragraph_boundaries
 
         code_config = get_document_type_config("code")
         assert code_config.strategy == ChunkingStrategy.CODE
-        assert code_config.preserve_code_blocks == True
+        assert code_config.preserve_code_blocks
 
         markdown_config = get_document_type_config("markdown")
         assert markdown_config.strategy == ChunkingStrategy.MARKDOWN
-        assert markdown_config.preserve_headers == True
+        assert markdown_config.preserve_headers
 
 
 class TestDocumentSplitter:

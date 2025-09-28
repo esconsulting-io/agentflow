@@ -127,11 +127,11 @@ async def get_prompt_blocks(agent_id: str = Path(..., description="The agent ID"
     try:
         agent = get_agent_by_id(agent_id)
         blocks_metadata = list_prompt_blocks(agent.name)
-        defaults_data = get_agent_defaults(agent.name)
+        get_agent_defaults(agent.name)
 
         # Convert to dict for JSON serialization
         blocks_dict = [block.dict() for block in blocks_metadata]
-        categories = list(set(block.category for block in blocks_metadata))
+        categories = list({block.category for block in blocks_metadata})
 
         return PromptBlocksResponse(
             blocks=blocks_dict,
@@ -140,7 +140,7 @@ async def get_prompt_blocks(agent_id: str = Path(..., description="The agent ID"
         )
     except Exception as e:
         logger.error(f"Error getting prompt blocks for agent {agent_id}: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.get("/{agent_id}/prompts/config", response_model=PromptConfigurationResponse)
@@ -153,7 +153,7 @@ async def get_prompt_configuration(
         return _get_saved_config(agent_id, agent.name)
     except Exception as e:
         logger.error(f"Error getting prompt configuration for agent {agent_id}: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.post("/{agent_id}/prompts/config", response_model=PromptConfigurationResponse)
@@ -164,7 +164,7 @@ async def save_prompt_configuration(agent_id: str, request: PromptConfigurationR
         return _save_config(agent_id, agent.name, request)
     except Exception as e:
         logger.error(f"Error saving prompt configuration for agent {agent_id}: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.put("/{agent_id}/prompts/config", response_model=PromptConfigurationResponse)
@@ -185,7 +185,7 @@ async def reset_prompt_configuration(
         return _get_saved_config(agent_id, agent.name)  # Returns defaults
     except Exception as e:
         logger.error(f"Error resetting prompt configuration for agent {agent_id}: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.post("/{agent_id}/prompts/preview")
@@ -207,7 +207,7 @@ async def get_prompt_preview(agent_id: str, request: PromptConfigurationRequest)
     except HTTPException as e:
         if e.status_code == 404:
             logger.error(f"Agent {agent_id} not found - this may be due to server restart with stale frontend IDs")
-            raise HTTPException(
+            raise HTTPException( from e
                 status_code=404,
                 detail=f"Agent '{agent_id}' not found. This may be due to a server restart. Please refresh the page to get updated agent information.",
             )
@@ -215,7 +215,7 @@ async def get_prompt_preview(agent_id: str, request: PromptConfigurationRequest)
             raise e
     except Exception as e:
         logger.error(f"Error generating prompt preview for agent {agent_id}: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.post("/{agent_id}/prompts/full-preview", response_model=SystemPromptPreviewResponse)
@@ -237,7 +237,7 @@ async def preview_system_prompt(
 
         # 1. Handle file attachments
         if request.attachment_ids:
-            from .execution import (
+            from app.endpoints.execution import (
                 create_vision_message,
                 extract_text_parts_from_vision_content,
                 get_attachment_content,
@@ -352,7 +352,7 @@ async def preview_system_prompt(
         raise
     except Exception as e:
         logger.error(f"Error previewing system prompt for agent {agent_id}: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.post("/{agent_id}/prompts/validate")
@@ -363,7 +363,7 @@ async def validate_prompt_config(agent_id: str, request: PromptConfigurationRequ
         return validate_prompt_configuration(agent.name, {"selected_blocks": request.selected_blocks})
     except Exception as e:
         logger.error(f"Error validating prompt configuration for agent {agent_id}: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.get("/{agent_id}/prompts/blocks/{block_id}")
@@ -377,7 +377,7 @@ async def get_prompt_block_details(agent_id: str, block_id: str):
         return details
     except Exception as e:
         logger.error(f"Error getting block details for {block_id}: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.post("/{agent_id}/prompts/analyze")
@@ -468,7 +468,7 @@ async def analyze_prompt_configuration(agent_id: str, request: PromptConfigurati
 
     except Exception as e:
         logger.error(f"Error analyzing prompt configuration for agent {agent_id}: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 # =============================================================================
@@ -490,7 +490,7 @@ async def get_subagent_prompt_blocks(agent_id: str, subagent_id: str):
 
         blocks_metadata = list_prompt_blocks(sub_agent.name)
         blocks_dict = [block.dict() for block in blocks_metadata]
-        categories = list(set(block.category for block in blocks_metadata))
+        categories = list({block.category for block in blocks_metadata})
 
         return PromptBlocksResponse(
             blocks=blocks_dict,
@@ -502,7 +502,7 @@ async def get_subagent_prompt_blocks(agent_id: str, subagent_id: str):
         raise
     except Exception as e:
         logger.error(f"Error getting prompt blocks for sub-agent {subagent_id}: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.get("/{agent_id}/subagents/{subagent_id}/prompts/blocks/{block_id}")
@@ -525,7 +525,7 @@ async def get_subagent_prompt_block_details(agent_id: str, subagent_id: str, blo
         raise
     except Exception as e:
         logger.error(f"Error getting block details for sub-agent {subagent_id}, block {block_id}: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.get(
@@ -544,7 +544,7 @@ async def get_subagent_prompt_configuration(agent_id: str, subagent_id: str):
         return _get_saved_config(config_key, sub_agent.name)
     except Exception as e:
         logger.error(f"Error getting prompt configuration for sub-agent {subagent_id}: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.post(
@@ -563,7 +563,7 @@ async def save_subagent_prompt_configuration(agent_id: str, subagent_id: str, re
         return _save_config(config_key, sub_agent.name, request)
     except Exception as e:
         logger.error(f"Error saving prompt configuration for sub-agent {subagent_id}: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.put(
@@ -593,7 +593,7 @@ async def reset_subagent_prompt_configuration(agent_id: str, subagent_id: str):
         return _get_saved_config(config_key, sub_agent.name)  # Returns defaults
     except Exception as e:
         logger.error(f"Error resetting prompt configuration for sub-agent {subagent_id}: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.post("/{agent_id}/subagents/{subagent_id}/prompts/preview")
@@ -621,7 +621,7 @@ async def get_subagent_prompt_preview(agent_id: str, subagent_id: str, request: 
             logger.error(
                 f"Agent {agent_id} or sub-agent {subagent_id} not found - this may be due to server restart with stale frontend IDs"
             )
-            raise HTTPException(
+            raise HTTPException( from e
                 status_code=404,
                 detail=f"Agent '{agent_id}' or sub-agent '{subagent_id}' not found. This may be due to a server restart. Please refresh the page to get updated agent information.",
             )
@@ -629,4 +629,4 @@ async def get_subagent_prompt_preview(agent_id: str, subagent_id: str, request: 
             raise e
     except Exception as e:
         logger.error(f"Error generating prompt preview for sub-agent {subagent_id}: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e

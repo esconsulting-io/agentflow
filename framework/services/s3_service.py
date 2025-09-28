@@ -77,13 +77,13 @@ class S3Service:
         except ClientError as e:
             error_code = e.response["Error"]["Code"]
             if error_code == "404":
-                raise ValueError(f"S3 bucket '{self.bucket_name}' not found")
+                raise ValueError(f"S3 bucket '{self.bucket_name}' not found") from e
             elif error_code == "403":
-                raise ValueError(f"Access denied to S3 bucket '{self.bucket_name}'")
+                raise ValueError(f"Access denied to S3 bucket '{self.bucket_name}'") from e
             else:
-                raise ValueError(f"Error connecting to S3: {e}")
-        except NoCredentialsError:
-            raise ValueError("Invalid AWS credentials")
+                raise ValueError(f"Error connecting to S3: {e}") from e
+        except NoCredentialsError as e:
+            raise ValueError("Invalid AWS credentials") from e
 
     def _get_s3_key(self, file_type: str, *path_parts: str) -> str:
         """
@@ -251,7 +251,7 @@ class S3Service:
 
         except ClientError as e:
             if e.response["Error"]["Code"] == "NoSuchKey":
-                raise FileNotFoundError(f"File not found in S3: {s3_key}")
+                raise FileNotFoundError(f"File not found in S3: {s3_key}") from e
             else:
                 logger.error(f"Error downloading file from S3: {e}")
                 raise
@@ -409,7 +409,7 @@ class S3Service:
 
         except ClientError as e:
             if e.response["Error"]["Code"] == "NoSuchKey":
-                raise FileNotFoundError(f"File not found in S3: {s3_key}")
+                raise FileNotFoundError(f"File not found in S3: {s3_key}") from e
             else:
                 logger.error(f"Error getting file metadata: {e}")
                 raise

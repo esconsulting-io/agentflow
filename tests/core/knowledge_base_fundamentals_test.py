@@ -164,8 +164,8 @@ async def test_kb_creation_initialization(results: ResultsTracker, sample_files:
         assert kb_full.search_type == SearchType.HYBRID
         assert kb_full.top_k == 10
         assert kb_full.similarity_threshold == 0.8
-        assert kb_full.enable_reranking == True
-        assert kb_full.enable_query_rewriting == True
+        assert kb_full.enable_reranking
+        assert kb_full.enable_query_rewriting
 
         results.test_passed("Constructor with all parameters")
 
@@ -191,7 +191,7 @@ async def test_kb_creation_initialization(results: ResultsTracker, sample_files:
     # Test 1.4: Invalid search type handling
     try:
         try:
-            kb_invalid = KnowledgeBase(
+            KnowledgeBase(
                 name="test_invalid",
                 description="Invalid search type test",
                 source_paths=sample_files[:1],
@@ -316,7 +316,7 @@ async def test_search_functionality(results: ResultsTracker, sample_files: list[
 
         await kb_search.initialize()
 
-        assert kb_search._initialized == True
+        assert kb_search._initialized
         results.test_passed("Knowledge base initialization")
 
     except Exception as e:
@@ -387,7 +387,7 @@ async def test_stats_metadata(results: ResultsTracker, kb_search):
             assert isinstance(stats["total_documents"], int)
             assert isinstance(stats["total_chunks"], int)
             assert isinstance(stats["initialized"], bool)
-            assert stats["initialized"] == True
+            assert stats["initialized"]
 
             results.test_passed("Basic stats retrieval")
 
@@ -436,7 +436,7 @@ async def test_error_handling(results: ResultsTracker, sample_files: list[str]):
     # Test 5.1: Invalid search type in constructor
     try:
         try:
-            kb_invalid = KnowledgeBase(
+            KnowledgeBase(
                 name="test_invalid_search",
                 description="Test invalid search type",
                 source_paths=sample_files[:1],
@@ -466,7 +466,7 @@ async def test_error_handling(results: ResultsTracker, sample_files: list[str]):
         stats = kb_missing.get_stats()
         assert stats["total_documents"] == 0
         assert stats["total_chunks"] == 0
-        assert stats["initialized"] == True
+        assert stats["initialized"]
 
         results.test_passed("Missing source files")
 

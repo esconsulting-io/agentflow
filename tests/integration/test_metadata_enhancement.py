@@ -213,9 +213,9 @@ This section explains system architecture and implementation approaches.
 
                     # Check for contextual processing indicators
                     contextual_keys = [
-                        k for k in metadata.keys() if "context" in k.lower() or "contextual" in k.lower()
+                        k for k in metadata if "context" in k.lower() or "contextual" in k.lower()
                     ]
-                    llm_keys = [k for k in metadata.keys() if "llm" in k.lower() or "summary" in k.lower()]
+                    llm_keys = [k for k in metadata if "llm" in k.lower() or "summary" in k.lower()]
 
                     if contextual_keys:
                         contextual_metadata_found = True
@@ -317,9 +317,9 @@ The ML processing should extract these elements and add appropriate metadata.
                     metadata = result.metadata
 
                     # Check for ML processing indicators
-                    ml_keys = [k for k in metadata.keys() if "ml_" in k.lower()]
-                    table_keys = [k for k in metadata.keys() if "table" in k.lower()]
-                    layout_keys = [k for k in metadata.keys() if "layout" in k.lower() or "element" in k.lower()]
+                    ml_keys = [k for k in metadata if "ml_" in k.lower()]
+                    table_keys = [k for k in metadata if "table" in k.lower()]
+                    layout_keys = [k for k in metadata if "layout" in k.lower() or "element" in k.lower()]
 
                     if ml_keys:
                         ml_metadata_found = True

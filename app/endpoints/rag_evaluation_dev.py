@@ -6,6 +6,7 @@ Supports configurable question counts, parallelism, and KB settings.
 """
 
 import asyncio
+import contextlib
 import dataclasses
 import json
 import logging
@@ -160,10 +161,8 @@ async def stop_evaluation_worker():
         pass
     try:
         for t in _worker_tasks:
-            try:
+            with contextlib.suppress(Exception):
                 t.cancel()
-            except Exception:
-                pass
         _worker_tasks.clear()
     except Exception:
         pass
@@ -505,16 +504,12 @@ async def _execute_evaluation_task(evaluation_id: str, request: EvaluationReques
                 # Use a stable, deterministic list of all available articles (sorted)
                 articles_dir = Path("frames_wikipedia_corpus/text_corpus")
                 # Pull frames corpus from S3 if available
-                try:
+                with contextlib.suppress(Exception):
                     await _sync_frames_corpus_from_s3(articles_dir)
-                except Exception:
-                    pass
-                txt_files = sorted([p for p in articles_dir.glob("*.txt")])
+                txt_files = sorted(articles_dir.glob("*.txt"))
                 # Push any locally present files to S3
-                try:
+                with contextlib.suppress(Exception):
                     await _sync_frames_corpus_to_s3(articles_dir)
-                except Exception:
-                    pass
                 kb = KnowledgeBase(
                     name=kb_key,
                     description=f"FRAMES KB: chunk={request.kb_config.chunk_size}, search={request.kb_config.search_type}",
@@ -545,20 +540,14 @@ async def _execute_evaluation_task(evaluation_id: str, request: EvaluationReques
                 ds = "datasets/nq_open/nq_open_dev.jsonl"
                 out_dir = Path("nq_open_wikipedia_corpus/text_corpus")
                 # Pull any existing corpus from S3 first to minimize re-downloading
-                try:
+                with contextlib.suppress(Exception):
                     await _sync_nq_open_corpus_from_s3(out_dir)
-                except Exception:
-                    pass
-                try:
+                with contextlib.suppress(Exception):
                     ensure_corpus_for_questions(ds, str(out_dir), max_questions=request.question_count)
-                except Exception:
-                    pass
-                nq_files = sorted([p for p in out_dir.glob("*.txt")]) if out_dir.exists() else []
+                nq_files = sorted(out_dir.glob("*.txt")) if out_dir.exists() else []
                 # Push any newly-downloaded/created files to S3 for reuse
-                try:
+                with contextlib.suppress(Exception):
                     await _sync_nq_open_corpus_to_s3(out_dir)
-                except Exception:
-                    pass
                 kb = KnowledgeBase(
                     name=kb_key,
                     description=f"NQ-Open KB: chunk={request.kb_config.chunk_size}, search={request.kb_config.search_type}",
@@ -934,7 +923,7 @@ async def run_evaluation(request: EvaluationRequest, background_tasks: Backgroun
             except Exception as e:
                 active_evaluations[evaluation_id]["status"] = "failed"
                 active_evaluations[evaluation_id]["error"] = f"Queue submission failed: {e}"
-                raise HTTPException(status_code=503, detail="Evaluation queue is unavailable or full")
+                raise HTTPException(status_code=503, detail="Evaluation queue is unavailable or full") from e
             return {
                 "evaluation_id": evaluation_id,
                 "status": "queued",
@@ -956,7 +945,7 @@ async def run_evaluation(request: EvaluationRequest, background_tasks: Backgroun
         logger.error(f"Evaluation {evaluation_id} failed: {e}")
         active_evaluations[evaluation_id]["status"] = "failed"
         active_evaluations[evaluation_id]["error"] = str(e)
-        raise HTTPException(status_code=500, detail=f"Evaluation failed: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Evaluation failed: {str(e)}") from e
 
 
 @router.get("/status/{evaluation_id}")
@@ -1657,7 +1646,7 @@ async def get_evaluation_log(evaluation_id: str, lines: int = 200, location: str
                 text = _tail_file(Path(log_local), max(1, lines))
                 return {"evaluation_id": evaluation_id, "location": "s3", "lines": text}
         except Exception as e:
-            raise HTTPException(status_code=404, detail=f"Could not fetch log: {e}")
+            raise HTTPException(status_code=404, detail=f"Could not fetch log: {e}") from e
 
     raise HTTPException(status_code=404, detail="Log not found")
 
@@ -1696,7 +1685,6 @@ async def scan_evaluations(include_s3: bool = False):
                 status = None
                 progress = None
                 total = None
-                phase = None
                 if status_path.exists():
                     try:
                         with open(status_path, encoding="utf-8") as f:

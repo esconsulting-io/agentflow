@@ -6,22 +6,17 @@ Handles creation of OpenAI-compatible vision messages with text and images.
 
 from typing import Any
 
-from ..logging.enhanced_logger import get_logger
-from ..models.enums import FileType
-from .image_utils import (
+from framework.logging.enhanced_logger import get_logger
+from framework.models.enums import FileType
+from framework.vision.image_utils import (
     determine_detail_level,
     encode_image_to_base64,
     get_image_mime_type,
     is_image_url,
     validate_image_file,
 )
-from .models import supports_vision_model
-from .types import (
-    VISION_FILE_TYPES,
-    ImageContentPart,
-    TextContentPart,
-    VisionMessageContent,
-)
+from framework.vision.models import supports_vision_model
+from framework.vision.types import VISION_FILE_TYPES, ImageContentPart, TextContentPart, VisionMessageContent
 
 logger = get_logger()
 
@@ -105,7 +100,7 @@ def create_vision_message(
 
     if not has_vision_model or not has_images:
         # Fallback to text-based formatting for non-vision models or no images
-        from ..prompts import format_file_attachments, format_single_file_attachment
+        from framework.prompts import format_file_attachments, format_single_file_attachment
 
         if len(file_contents) == 1:
             return format_single_file_attachment(file_contents[0], text)
@@ -141,7 +136,7 @@ def create_vision_message(
 
     # Add text attachments using existing formatting
     if text_attachments:
-        from ..prompts import format_file_attachments, format_single_file_attachment
+        from framework.prompts import format_file_attachments, format_single_file_attachment
 
         if len(text_attachments) == 1:
             text_content = format_single_file_attachment(text_attachments[0], "")

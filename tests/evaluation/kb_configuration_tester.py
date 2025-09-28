@@ -254,7 +254,7 @@ class MultiKBConfigurationTester:
         Test a single KB configuration and return comprehensive results
         """
         logger.info(f"🧪 Testing configuration: {config.name}")
-        start_time = asyncio.get_event_loop().time()
+        asyncio.get_event_loop().time()
 
         try:
             # Create KB with this configuration

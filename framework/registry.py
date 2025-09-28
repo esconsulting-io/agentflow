@@ -10,9 +10,9 @@ import uuid
 from collections import defaultdict
 from typing import Any
 
-from .agents.sub_agent import SubAgent
-from .logging.enhanced_logger import get_logger
-from .tools.tool import Tool
+from framework.agents.sub_agent import SubAgent
+from framework.logging.enhanced_logger import get_logger
+from framework.tools.tool import Tool
 
 logger = get_logger()
 
@@ -214,7 +214,7 @@ class SubAgentRegistrationManager:
                 try:
                     sub_agent_class = registration_info["sub_agent_class"]
                     master_agent_names = registration_info["master_agent_names"]
-                    config = registration_info["config"]
+                    registration_info["config"]
 
                     # Create sub-agent instance
                     sub_agent_instance = sub_agent_class()

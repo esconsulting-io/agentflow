@@ -11,12 +11,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from framework.attachments.parsers import get_parser
 from framework.llm.token_counter import default_token_counter
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import FileType
 from framework.services import ServiceRegistry
-
-from .parsers import get_parser
 
 logger = get_logger()
 
@@ -431,11 +430,10 @@ def update_attachment_metadata(file_id: str, updates: dict[str, Any]) -> bool:
     # Apply updates for allowed fields only
     updated = False
     for field, value in updates.items():
-        if field in allowed_fields and field in metadata:
-            if metadata[field] != value:
-                metadata[field] = value
-                updated = True
-                logger.debug(f"Updated {field} for attachment {file_id}")
+        if field in allowed_fields and field in metadata and metadata[field] != value:
+            metadata[field] = value
+            updated = True
+            logger.debug(f"Updated {field} for attachment {file_id}")
 
     if updated:
         # Save the updated metadata

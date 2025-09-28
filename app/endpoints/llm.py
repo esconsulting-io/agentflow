@@ -1,3 +1,4 @@
+import contextlib
 import time
 from typing import Any
 
@@ -108,7 +109,7 @@ async def llm_chat(request: LLMChatRequest):
     try:
         llm_service = ServiceRegistry.get("llm_service")
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"LLM service unavailable: {e}")
+        raise HTTPException(status_code=500, detail=f"LLM service unavailable: {e}") from e
 
     # Defaults
     model = request.model or DEFAULT_AGENT_LLM_MODEL
@@ -210,7 +211,7 @@ async def llm_chat(request: LLMChatRequest):
             )
         except Exception as e:
             logger.error(f"LLM non-stream call failed: {e}")
-            raise HTTPException(status_code=500, detail=str(e))
+            raise HTTPException(status_code=500, detail=str(e)) from e
 
     # Streaming path
     try:
@@ -235,7 +236,6 @@ async def llm_chat(request: LLMChatRequest):
         async def normalized_stream():
             llm_start = time.perf_counter()
             first_logged = False
-            last_chunk: Any = None
             try:
                 async for chunk in stream_iter:
                     if not first_logged:
@@ -245,7 +245,6 @@ async def llm_chat(request: LLMChatRequest):
                         except Exception:
                             pass
                         first_logged = True
-                    last_chunk = chunk
                     reasoning_text = extract_streaming_reasoning(chunk)
                     content_delta = _extract_chunk_content(chunk)
 
@@ -271,14 +270,12 @@ async def llm_chat(request: LLMChatRequest):
                     pass
 
         resp = create_sse_response(normalized_stream())
-        try:
+        with contextlib.suppress(Exception):
             resp.headers["X-Handler-Prep-ms"] = f"{prep_ms:.1f}"
-        except Exception:
-            pass
         return resp
     except Exception as e:
         logger.error(f"LLM stream failed: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 # =========================
@@ -309,7 +306,7 @@ async def llm_recommend(request: LLMRecommendRequest):
     try:
         llm_service = ServiceRegistry.get("llm_service")
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"LLM service unavailable: {e}")
+        raise HTTPException(status_code=500, detail=f"LLM service unavailable: {e}") from e
 
     # Defaults
     model = request.model or DEFAULT_RECOMMENDER_LLM_MODEL
@@ -343,7 +340,7 @@ async def llm_recommend(request: LLMRecommendRequest):
             max_tokens=max_tokens,
         )
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
     # Extract content
     content: str | None = None

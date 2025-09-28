@@ -290,7 +290,7 @@ class ChromaVectorDB(BaseVectorDB, HybridSearchMixin):
             return semantic_results
 
         except Exception as e:
-            error_info = log_and_handle_error(
+            log_and_handle_error(
                 e,
                 {
                     "operation": "semantic_search",
