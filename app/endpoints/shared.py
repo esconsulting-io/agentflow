@@ -108,6 +108,9 @@ class BaseAgentRequest(BaseModel):
     reasoning_effort: str | None = None  # "low", "medium", "high"
     include_reasoning: bool | None = None
 
+    # Tool selection (for UI-based tool filtering)
+    selected_tools: list[str] | None = None  # List of enabled tool names/IDs
+
     @field_validator("model_override")
     @classmethod
     def validate_model_override(cls, v):

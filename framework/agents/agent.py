@@ -1130,6 +1130,7 @@ class Agent(Executable):
         frequency_penalty_override: float | None = None,
         presence_penalty_override: float | None = None,
         reasoning_effort: str | None = None,
+        selected_tools: list[str] | None = None,
     ) -> AsyncIterator[Event]:
         """
         Have a conversation with the LLM and stream the response.
@@ -1144,12 +1145,29 @@ class Agent(Executable):
             frequency_penalty_override: Override frequency penalty for this request
             presence_penalty_override: Override presence penalty for this request
             reasoning_effort: Override reasoning effort for this request
+            selected_tools: List of tool names/IDs to filter available tools, None for all tools
 
         Yields:
             Events with LLM response tokens
         """
-        # Get tools if available
-        tools = self.get_tool_definitions
+        # Get tools if available - apply filtering if selected_tools is provided
+        if selected_tools is not None:
+            tools = self.tool_manager.get_filtered_tool_definitions(tool_filter=selected_tools)
+            logger.debug(
+                f"Using filtered tools for agent '{self.name}': {len(tools)} tools selected from {len(self.tool_manager.list_tools())} total",
+                agent=self.name,
+                selected_tools=selected_tools,
+                filtered_count=len(tools),
+                total_count=len(self.tool_manager.list_tools()),
+            )
+        else:
+            tools = self.get_tool_definitions
+            logger.debug(
+                f"Using all available tools for agent '{self.name}': {len(tools)} tools",
+                agent=self.name,
+                tool_count=len(tools),
+            )
+
         # IMPORTANT: Capability tools always remain available for LLM tool-calling.
         # The capability flags only control automatic execution phases elsewhere.
 
@@ -2052,6 +2070,7 @@ class Agent(Executable):
         enable_planning: bool | None = None,
         enable_reasoning: bool | None = None,
         enable_reflection: bool | None = None,
+        selected_tools: list[str] | None = None,
         **kwargs,
     ) -> AsyncIterator[Event]:
         """
@@ -2245,6 +2264,7 @@ class Agent(Executable):
                 frequency_penalty_override=frequency_penalty_override,
                 presence_penalty_override=presence_penalty_override,
                 reasoning_effort=reasoning_effort,
+                selected_tools=selected_tools,
             ):
                 if event.type == EventType.DELTA:
                     # Check if it's the final response with tool calls

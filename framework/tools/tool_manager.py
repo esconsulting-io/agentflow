@@ -171,6 +171,93 @@ class ToolManager:
         """
         return self.get_openai_tools()
 
+    def get_filtered_tools(self, tool_filter: list[str] | None = None, format: str = "openai") -> list[Any]:
+        """
+        Get tools filtered by provided tool names/IDs.
+
+        Args:
+            tool_filter: List of tool names or IDs to include. If None, returns all tools.
+            format: Format to return tools in ("openai", "internal", "api", "names", "objects")
+
+        Returns:
+            List of filtered tools in the specified format
+        """
+        if tool_filter is None:
+            return self.list_tools(format=format)
+
+        # Filter tools by both name and ID for flexibility
+        filtered_tools = []
+        tool_filter_set = set(tool_filter)  # Convert to set for O(1) lookup
+
+        for tool in self._tools_by_id.values():
+            if tool.name in tool_filter_set or tool.id in tool_filter_set:
+                filtered_tools.append(tool)
+
+        # Log filtering results for debugging
+        if tool_filter:
+            total_tools = len(self._tools_by_id)
+            filtered_count = len(filtered_tools)
+            self.logger.debug(
+                f"Filtered tools for agent '{self.agent_name}': {filtered_count}/{total_tools} tools selected",
+                agent=self.agent_name,
+                tool_filter=tool_filter,
+                selected_count=filtered_count,
+                total_count=total_tools,
+            )
+
+        # Format the filtered results
+        if format == "openai":
+            return [tool.get_tool_definition() for tool in filtered_tools]
+        elif format == "internal":
+            return [
+                {
+                    "id": tool.id,
+                    "name": tool.name,
+                    "description": tool.description,
+                    "input_schema_openai": tool.input_schema_openai,
+                    "callable_type": tool.role,
+                    "tags": tool.tags,
+                    "group": tool.group,
+                    "icon": tool.icon,
+                }
+                for tool in filtered_tools
+            ]
+        elif format == "api":
+            return [
+                {
+                    "id": tool.id,
+                    "name": tool.name,
+                    "description": tool.description or "",
+                    "parameters": tool.input_schema_openai or {},
+                    "group": tool.group,
+                    "tags": tool.tags or [],
+                    "icon": tool.icon,
+                    "icon_variant": getattr(tool, "icon_variant", None),
+                    "icon_color": getattr(tool, "icon_color", None),
+                    "animation_type": getattr(tool, "animation_type", None),
+                    "examples": getattr(tool, "examples", []),
+                }
+                for tool in filtered_tools
+            ]
+        elif format == "names":
+            return [tool.name for tool in filtered_tools]
+        elif format == "objects":
+            return filtered_tools
+        else:
+            raise ValueError(f"Unsupported format for get_filtered_tools: {format}")
+
+    def get_filtered_tool_definitions(self, tool_filter: list[str] | None = None) -> list[dict[str, Any]]:
+        """
+        Get filtered tool definitions for LLM function calling.
+
+        Args:
+            tool_filter: List of tool names or IDs to include. If None, returns all tools.
+
+        Returns:
+            List of filtered tool definitions in OpenAI function calling format
+        """
+        return self.get_filtered_tools(tool_filter=tool_filter, format="openai")
+
     def remove_tool(self, tool_name: str) -> bool:
         """
         Removes a registered tool instance by name.
