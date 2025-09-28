@@ -12,8 +12,8 @@ from typing import Any
 from framework import tool
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.logging.enhanced_logger import get_logger
-from framework.tools.exceptions import ToolError
 from framework.models.agent_models import RetrievalResult
+from framework.tools.exceptions import ToolError
 
 logger = get_logger()
 
@@ -32,9 +32,7 @@ async def search_knowledge_bases(
     kb_filter: list[str] | None = None,  # Optional list of KB IDs to search
     agent_name: str | None = None,
     # New options
-    dynamic_threshold_percentile: (
-        float | None
-    ) = None,  # 0-100; when set, derive threshold per query
+    dynamic_threshold_percentile: float | None = None,  # 0-100; when set, derive threshold per query
     mmr_lambda: float = 0.5,  # Diversification strength for MMR
     # passthroughs accepted by vector backends/endpoints
     filters_sql: str | None = None,
@@ -85,9 +83,7 @@ async def search_knowledge_bases(
                     return value
                 # Dict-like
                 if isinstance(value, dict):
-                    return {
-                        str(_to_jsonable(k)): _to_jsonable(v) for k, v in value.items()
-                    }
+                    return {str(_to_jsonable(k)): _to_jsonable(v) for k, v in value.items()}
                 # Sequences and sets
                 if isinstance(value, (list, tuple, set)):
                     return [_to_jsonable(v) for v in value]
@@ -124,9 +120,7 @@ async def search_knowledge_bases(
                     get_global_dynamic_threshold_percentile,
                 )
 
-                dynamic_threshold_percentile = get_global_dynamic_threshold_percentile(
-                    None
-                )
+                dynamic_threshold_percentile = get_global_dynamic_threshold_percentile(None)
             except Exception:
                 dynamic_threshold_percentile = None
         if mmr_lambda is None:
@@ -138,10 +132,7 @@ async def search_knowledge_bases(
                 mmr_lambda = 0.5  # type: ignore
 
         # Filter to specific KBs if requested
-        if kb_filter:
-            available_kbs = [kb for kb in all_kbs if kb.id in kb_filter]
-        else:
-            available_kbs = all_kbs
+        available_kbs = [kb for kb in all_kbs if kb.id in kb_filter] if kb_filter else all_kbs
 
         if not available_kbs:
             return {
@@ -163,9 +154,7 @@ async def search_knowledge_bases(
                         "query_expansion": enable_query_expansion,
                         "hyde": enable_hyde,
                         "surrounding_chunks": enable_surrounding_chunks,
-                        "neighboring_chunks_count": (
-                            neighboring_chunks_count if enable_surrounding_chunks else 0
-                        ),
+                        "neighboring_chunks_count": (neighboring_chunks_count if enable_surrounding_chunks else 0),
                     },
                     "processing_time_ms": round((time.time() - start_time) * 1000, 2),
                     "knowledge_bases_searched": [],
@@ -200,9 +189,7 @@ async def search_knowledge_bases(
                 if enable_hyde:
                     search_kwargs["enable_hyde"] = enable_hyde
                 if enable_surrounding_chunks:
-                    search_kwargs["enable_surrounding_chunks"] = (
-                        enable_surrounding_chunks
-                    )
+                    search_kwargs["enable_surrounding_chunks"] = enable_surrounding_chunks
                 if neighboring_chunks_count:
                     search_kwargs["neighboring_chunks_count"] = neighboring_chunks_count
                 if metadata_filters:
@@ -243,9 +230,7 @@ async def search_knowledge_bases(
                         "message": f"KB search exceeded {KB_SEARCH_TIMEOUT_SEC}s",
                     }
                 )
-                logger.warning(
-                    f"KB '{kb.name}' search timed out after {KB_SEARCH_TIMEOUT_SEC}s"
-                )
+                logger.warning(f"KB '{kb.name}' search timed out after {KB_SEARCH_TIMEOUT_SEC}s")
                 return kb.name, [], duration_ms
             except Exception as e:
                 duration_ms = round((time.time() - _t0) * 1000, 2)
@@ -253,14 +238,10 @@ async def search_knowledge_bases(
                     {
                         "kb": getattr(kb, "id", getattr(kb, "name", "unknown")),
                         "error": type(e).__name__,
-                        "message": str(e)[
-                            :500
-                        ],  # Truncate to avoid including complex objects
+                        "message": str(e)[:500],  # Truncate to avoid including complex objects
                     }
                 )
-                logger.warning(
-                    f"Error searching KB '{kb.name}' with {search_type} search: {e}"
-                )
+                logger.warning(f"Error searching KB '{kb.name}' with {search_type} search: {e}")
                 return kb.name, [], duration_ms
 
         # Sequential execution
@@ -269,26 +250,18 @@ async def search_knowledge_bases(
             per_kb.append(await search_single_kb(kb))
 
         # Cross-KB RRF fusion across per-KB ranked lists
-        def rrf_fuse(
-            per_kb_lists: list[tuple[str, list]], k_param: float = 60.0
-        ) -> list:
+        def rrf_fuse(per_kb_lists: list[tuple[str, list]], k_param: float = 60.0) -> list:
             doc_scores: dict[str, float] = {}
             doc_sources: dict[str, list[str]] = {}
             doc_first_obj: dict[str, Any] = {}
             for kb_name, docs in per_kb_lists:
                 for rank, doc in enumerate(docs, 1):
-                    doc_id = (
-                        getattr(doc, "id", None) or doc.metadata.get("id")
-                        if hasattr(doc, "metadata")
-                        else None
-                    )
+                    doc_id = getattr(doc, "id", None) or doc.metadata.get("id") if hasattr(doc, "metadata") else None
                     if doc_id is None:
                         # fallback: content hash
                         doc_id = str(hash(getattr(doc, "content", "")))
                     doc_first_obj.setdefault(doc_id, doc)
-                    doc_scores[doc_id] = doc_scores.get(doc_id, 0.0) + (
-                        1.0 / (k_param + rank)
-                    )
+                    doc_scores[doc_id] = doc_scores.get(doc_id, 0.0) + (1.0 / (k_param + rank))
                     doc_sources.setdefault(doc_id, [])
                     if kb_name not in doc_sources[doc_id]:
                         doc_sources[doc_id].append(kb_name)
@@ -322,8 +295,7 @@ async def search_knowledge_bases(
         # Collect timings and build fusion input
         fused_documents = rrf_fuse([(name, docs) for (name, docs, _dur) in per_kb])
         per_kb_timings = [
-            {"kb_name": name, "duration_ms": dur, "result_count": len(docs)}
-            for (name, docs, dur) in per_kb
+            {"kb_name": name, "duration_ms": dur, "result_count": len(docs)} for (name, docs, dur) in per_kb
         ]
 
         # Flatten and collect KB names searched
@@ -337,15 +309,11 @@ async def search_knowledge_bases(
                 for kb in available_kbs:
                     vdb = getattr(kb, "vector_db", None)
                     bm25 = bool(getattr(vdb, "bm25_index", None)) if vdb else False
-                    bm25_docs = (
-                        len(getattr(vdb, "doc_content_map", {}) or {}) if vdb else 0
-                    )
+                    bm25_docs = len(getattr(vdb, "doc_content_map", {}) or {}) if vdb else 0
                     faiss_total = 0
                     try:
                         idx = getattr(vdb, "index", None)
-                        faiss_total = (
-                            int(getattr(idx, "ntotal", 0)) if idx is not None else 0
-                        )
+                        faiss_total = int(getattr(idx, "ntotal", 0)) if idx is not None else 0
                     except Exception:
                         faiss_total = 0
                     kb_debug.append(
@@ -377,9 +345,7 @@ async def search_knowledge_bases(
                         "query_expansion": enable_query_expansion,
                         "hyde": enable_hyde,
                         "surrounding_chunks": enable_surrounding_chunks,
-                        "neighboring_chunks_count": (
-                            neighboring_chunks_count if enable_surrounding_chunks else 0
-                        ),
+                        "neighboring_chunks_count": (neighboring_chunks_count if enable_surrounding_chunks else 0),
                     },
                     "processing_time_ms": round((time.time() - start_time) * 1000, 2),
                     "knowledge_bases_searched": kb_names_searched,
@@ -396,20 +362,14 @@ async def search_knowledge_bases(
                 scores = [
                     d.metadata.get("semantic_score")
                     for d in documents
-                    if hasattr(d, "metadata")
-                    and isinstance(d.metadata, dict)
-                    and "semantic_score" in d.metadata
+                    if hasattr(d, "metadata") and isinstance(d.metadata, dict) and "semantic_score" in d.metadata
                 ]
                 scores = [s for s in scores if isinstance(s, (int, float))]
                 if not scores:
                     return None
                 import numpy as np
 
-                pct = (
-                    dynamic_threshold_percentile
-                    if dynamic_threshold_percentile is not None
-                    else 90.0
-                )
+                pct = dynamic_threshold_percentile if dynamic_threshold_percentile is not None else 90.0
                 pct = max(0.0, min(100.0, pct))
                 return float(np.percentile(scores, pct))
             except Exception as e:
@@ -428,9 +388,7 @@ async def search_knowledge_bases(
                 return True
             src = doc.metadata.get("source", "")
             if src == "semantic" and effective_threshold is not None:
-                return float(doc.metadata.get("semantic_score", 0.0)) >= float(
-                    effective_threshold
-                )
+                return float(doc.metadata.get("semantic_score", 0.0)) >= float(effective_threshold)
             return True
 
         filtered_documents = [d for d in all_documents if keep_doc(d)]
@@ -474,9 +432,7 @@ async def search_knowledge_bases(
                 ):
                     # Guard the embedder call with a timeout to prevent hanging the entire retrieval
                     try:
-                        embeddings = await asyncio.wait_for(
-                            kb_list[0].embedder.embed_documents(contents), timeout=8.0
-                        )
+                        embeddings = await asyncio.wait_for(kb_list[0].embedder.embed_documents(contents), timeout=8.0)
                     except asyncio.TimeoutError:
                         # Timeout: skip embeddings; fallback to relevance-only diversification
                         embeddings = []
@@ -534,9 +490,7 @@ async def search_knowledge_bases(
             # Normalize metadata keys
             if "source" in metadata and "search_source" not in metadata:
                 metadata = {**metadata, "search_source": metadata.get("source")}
-            source_file = metadata.get("source_file") or metadata.get(
-                "source", "unknown"
-            )
+            source_file = metadata.get("source_file") or metadata.get("source", "unknown")
             score = (
                 metadata.get("score")
                 or metadata.get("weighted_score")
@@ -582,9 +536,7 @@ async def search_knowledge_bases(
                     "query_expansion": enable_query_expansion,
                     "hyde": enable_hyde,
                     "surrounding_chunks": enable_surrounding_chunks,
-                    "neighboring_chunks_count": (
-                        neighboring_chunks_count if enable_surrounding_chunks else 0
-                    ),
+                    "neighboring_chunks_count": (neighboring_chunks_count if enable_surrounding_chunks else 0),
                     "dynamic_threshold_percentile": dynamic_threshold_percentile,
                     "mmr_lambda": mmr_lambda,
                 },
@@ -616,9 +568,7 @@ async def search_knowledge_bases(
                     "query_expansion": enable_query_expansion,
                     "hyde": enable_hyde,
                     "surrounding_chunks": enable_surrounding_chunks,
-                    "neighboring_chunks_count": (
-                        neighboring_chunks_count if enable_surrounding_chunks else 0
-                    ),
+                    "neighboring_chunks_count": (neighboring_chunks_count if enable_surrounding_chunks else 0),
                 },
                 "processing_time_ms": round((time.time() - start_time) * 1000, 2),
                 "knowledge_bases_searched": [],
@@ -636,7 +586,7 @@ async def describe_kb_metadata(kb_ids: list[str]) -> "pd.DataFrame":
     try:
         import pandas as pd  # Local import to keep tool light if pandas unused
     except Exception as e:
-        raise RuntimeError(f"pandas is required for describe_kb_metadata: {e}")
+        raise RuntimeError(f"pandas is required for describe_kb_metadata: {e}") from e
 
     rows: list[dict[str, Any]] = []
 
@@ -694,9 +644,7 @@ async def describe_kb_metadata(kb_ids: list[str]) -> "pd.DataFrame":
             )
 
     # Ensure DataFrame has expected columns even if empty
-    df = pd.DataFrame(
-        rows, columns=["kb_id", "kb_name", "field", "types", "coverage_pct", "example"]
-    )
+    df = pd.DataFrame(rows, columns=["kb_id", "kb_name", "field", "types", "coverage_pct", "example"])
     return df
 
 
@@ -711,9 +659,7 @@ async def retrieval(
     query: str,
     conversation_history: list[dict[str, Any]] | None = None,
     agent_name: str | None = None,
-    knowledge_bases: (
-        list[str] | None
-    ) = None,  # Optional list of KB IDs to search (None = search all)
+    knowledge_bases: list[str] | None = None,  # Optional list of KB IDs to search (None = search all)
     top_k: int = 5,
     search_type: str = "hybrid",  # Default to hybrid for best results
     similarity_threshold: float | None = None,
@@ -826,20 +772,14 @@ async def retrieval(
 
         execution_time = time.time() - start_time
         result_count = result.get("total_results", 0)
-        logger.info(
-            f"[Retrieval] Search completed successfully in {execution_time:.2f}s, found {result_count} results"
-        )
+        logger.info(f"[Retrieval] Search completed successfully in {execution_time:.2f}s, found {result_count} results")
 
         # Convert to Pydantic model for structured content type
         retrieval_result = RetrievalResult(**result)
-        logger.info(
-            f"[Retrieval] Yielding RetrievalResult with {len(retrieval_result.results)} results"
-        )
+        logger.info(f"[Retrieval] Yielding RetrievalResult with {len(retrieval_result.results)} results")
         yield retrieval_result
 
-        logger.info(
-            f"[Retrieval] Tool execution completed successfully in {execution_time:.2f}s"
-        )
+        logger.info(f"[Retrieval] Tool execution completed successfully in {execution_time:.2f}s")
 
     except asyncio.TimeoutError:
         execution_time = time.time() - start_time
@@ -855,9 +795,7 @@ async def retrieval(
             batch_size=len(knowledge_bases) if knowledge_bases else None,
         )
 
-        logger.error(
-            f"[Retrieval] Tool execution timed out after {execution_time:.2f}s (limit: {timeout_limit}s)"
-        )
+        logger.error(f"[Retrieval] Tool execution timed out after {execution_time:.2f}s (limit: {timeout_limit}s)")
 
         # Create a timeout-specific error result
         error_result = {
@@ -875,9 +813,7 @@ async def retrieval(
                     "query_expansion": enable_query_expansion,
                     "hyde": enable_hyde,
                     "surrounding_chunks": enable_surrounding_chunks,
-                    "neighboring_chunks_count": (
-                        neighboring_chunks_count if enable_surrounding_chunks else 0
-                    ),
+                    "neighboring_chunks_count": (neighboring_chunks_count if enable_surrounding_chunks else 0),
                 },
                 "processing_time_ms": round(execution_time * 1000, 2),
                 "knowledge_bases_searched": [],
@@ -889,9 +825,7 @@ async def retrieval(
         logger.info("[Retrieval] Yielding error result for timeout")
         yield RetrievalResult(**error_result)
 
-        logger.info(
-            "[Retrieval] Timeout error handling completed, streaming should terminate properly"
-        )
+        logger.info("[Retrieval] Timeout error handling completed, streaming should terminate properly")
 
     except GeneratorExit:
         # Handle async generator cleanup - consumer stopped consuming
@@ -909,7 +843,7 @@ async def retrieval(
         raise ToolError(
             f"Retrieval failed: {str(e)}",
             tool_name="retrieval",
-            error_type="RETRIEVAL_EXECUTION_ERROR", 
+            error_type="RETRIEVAL_EXECUTION_ERROR",
             is_retryable=True,
         ) from e
 
@@ -951,7 +885,7 @@ async def list_knowledge_bases(
         for kb in all_kbs:
             try:
                 # Get basic KB info
-                kb_info = kb.to_dict()
+                kb.to_dict()
 
                 # Get statistics
                 kb_stats = kb.get_stats()
@@ -965,15 +899,9 @@ async def list_knowledge_bases(
                     "chunk_count": kb_stats.get("total_chunks", 0),
                     "created_at": kb_stats.get("created_at", ""),
                     "updated_at": kb_stats.get("updated_at", ""),
-                    "search_type": (
-                        kb.search_type.value
-                        if hasattr(kb.search_type, "value")
-                        else str(kb.search_type)
-                    ),
+                    "search_type": (kb.search_type.value if hasattr(kb.search_type, "value") else str(kb.search_type)),
                     "enable_reranking": getattr(kb, "enable_reranking", False),
-                    "enable_query_rewrite": getattr(
-                        kb, "enable_query_rewriting", False
-                    ),
+                    "enable_query_rewrite": getattr(kb, "enable_query_rewriting", False),
                 }
 
                 # Add optional fields if they exist

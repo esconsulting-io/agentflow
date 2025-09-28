@@ -156,20 +156,16 @@ class TestMarkerAnalyzer:
         # Remove contradictory markers
         markers = self._clean_markers(markers)
 
-        return sorted(list(markers)), speed
+        return sorted(markers), speed
 
     def _has_comprehensive_markers(self, content: str) -> bool:
         """Check if file already has comprehensive marker coverage."""
         # Check for pytestmark with multiple markers
-        if re.search(
-            r"pytestmark\s*=\s*\[.*pytest\.mark\.\w+.*,.*pytest\.mark\.\w+.*\]", content
-        ):
+        if re.search(r"pytestmark\s*=\s*\[.*pytest\.mark\.\w+.*,.*pytest\.mark\.\w+.*\]", content):
             return True
 
         # Check for multiple individual markers
-        marker_count = len(
-            re.findall(r"@pytest\.mark\.(?!asyncio|skipif|parametrize)\w+", content)
-        )
+        marker_count = len(re.findall(r"@pytest\.mark\.(?!asyncio|skipif|parametrize)\w+", content))
         return marker_count >= 2
 
     def _get_directory_markers(self, file_path: Path) -> set[str]:
@@ -183,19 +179,11 @@ class TestMarkerAnalyzer:
                 break
 
         # Root level tests - analyze filename for category
-        if (
-            "tests" in parts
-            and len([p for p in parts if p in self.directory_markers]) == 0
-        ):
+        if "tests" in parts and len([p for p in parts if p in self.directory_markers]) == 0:
             filename = file_path.name
             if "integration" in filename:
                 markers.update(["integration"])
-            elif (
-                "real" in filename
-                or "e2e" in filename
-                or "end_to_end" in filename
-                or "production" in filename
-            ):
+            elif "real" in filename or "e2e" in filename or "end_to_end" in filename or "production" in filename:
                 markers.update(["real_api", "critical"])
             elif "salesforce" in filename:
                 markers.update(["integration"])
@@ -281,9 +269,7 @@ class TestMarkerAnalyzer:
 
             # Create marker line
             marker_imports = ", ".join(f"pytest.mark.{m}" for m in markers)
-            marker_line = (
-                f"\n# Mark all tests in this module\npytestmark = [{marker_imports}]\n"
-            )
+            marker_line = f"\n# Mark all tests in this module\npytestmark = [{marker_imports}]\n"
 
             # Insert markers
             lines = content.split("\n")
@@ -378,9 +364,7 @@ def main():
         markers, speed = analyzer.analyze_file(test_file)
 
         if markers:
-            success = analyzer.add_markers_to_file(
-                test_file, markers, args.dry_run, args.verbose
-            )
+            success = analyzer.add_markers_to_file(test_file, markers, args.dry_run, args.verbose)
             if success:
                 added_count += 1
         elif args.verbose:

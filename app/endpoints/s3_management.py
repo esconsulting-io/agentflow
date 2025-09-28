@@ -97,9 +97,7 @@ async def get_s3_status():
 @router.get("/files", response_model=list[S3FileInfo])
 async def list_s3_files(
     prefix: str = Query("", description="File path prefix to filter by"),
-    max_files: int = Query(
-        100, ge=1, le=1000, description="Maximum number of files to return"
-    ),
+    max_files: int = Query(100, ge=1, le=1000, description="Maximum number of files to return"),
     file_type: str | None = Query(
         None,
         description="Filter by file type (attachments, knowledge_bases, query_results)",
@@ -149,7 +147,7 @@ async def list_s3_files(
 
     except Exception as e:
         logger.error(f"Error listing S3 files: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.get("/stats", response_model=S3BucketStats)
@@ -164,9 +162,7 @@ async def get_s3_bucket_stats():
         # Get files by category
         attachments = await s3_service.list_files(prefix="attachments/", max_keys=1000)
         kb_files = await s3_service.list_files(prefix="knowledge_bases/", max_keys=1000)
-        query_results = await s3_service.list_files(
-            prefix="query_results/", max_keys=1000
-        )
+        query_results = await s3_service.list_files(prefix="query_results/", max_keys=1000)
         temp_files = await s3_service.list_files(prefix="temp/", max_keys=1000)
 
         # Calculate totals
@@ -183,14 +179,12 @@ async def get_s3_bucket_stats():
             temp_files_count=len(temp_files),
         )
 
-        logger.info(
-            f"S3 bucket stats: {stats.total_files} files, {stats.total_size_mb} MB"
-        )
+        logger.info(f"S3 bucket stats: {stats.total_files} files, {stats.total_size_mb} MB")
         return stats
 
     except Exception as e:
         logger.error(f"Error getting S3 stats: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.post("/upload")
@@ -224,11 +218,7 @@ async def upload_file_to_s3(
 
         try:
             # Upload to S3
-            path_parts = (
-                path_components.strip("/").split("/")
-                if path_components.strip("/")
-                else []
-            )
+            path_parts = path_components.strip("/").split("/") if path_components.strip("/") else []
             s3_key = await s3_service.upload_file(
                 temp_file_path,
                 file_type,
@@ -258,7 +248,7 @@ async def upload_file_to_s3(
 
     except Exception as e:
         logger.error(f"Error uploading file to S3: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.post("/migrate-attachments", response_model=MigrationStatus)
@@ -352,7 +342,7 @@ async def migrate_attachments_to_s3():
 
     except Exception as e:
         logger.error(f"Error during migration: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.delete("/file/{file_key:path}")
@@ -384,15 +374,13 @@ async def delete_s3_file(
         raise
     except Exception as e:
         logger.error(f"Error deleting S3 file: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.get("/download/{file_key:path}")
 async def get_s3_download_url(
     file_key: str = FastAPIPath(..., description="S3 file key"),
-    expiration: int = Query(
-        3600, ge=60, le=86400, description="URL expiration in seconds"
-    ),
+    expiration: int = Query(3600, ge=60, le=86400, description="URL expiration in seconds"),
 ):
     """Generate a presigned download URL for an S3 file."""
     try:
@@ -407,9 +395,7 @@ async def get_s3_download_url(
             raise HTTPException(status_code=404, detail=f"File not found: {file_key}")
 
         # Generate presigned URL
-        download_url = s3_service.generate_presigned_url(
-            file_key, expiration=expiration
-        )
+        download_url = s3_service.generate_presigned_url(file_key, expiration=expiration)
 
         logger.info(f"Generated download URL for: {file_key}")
         return {
@@ -422,7 +408,7 @@ async def get_s3_download_url(
         raise
     except Exception as e:
         logger.error(f"Error generating download URL: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.post("/import-attachments")
@@ -523,9 +509,7 @@ async def import_s3_attachments_to_metadata():
                     "conversation_id": conversation_id,
                     "uploaded_at": s3_file["last_modified"],
                     "estimated_tokens": 0,  # Will be calculated when first accessed
-                    "summary": s3_metadata.get(
-                        "summary", f"S3 imported file: {original_name}"
-                    ),
+                    "summary": s3_metadata.get("summary", f"S3 imported file: {original_name}"),
                     "file_path": None,  # No local file path for S3-only files
                     "s3_key": s3_key,
                     "s3_imported": True,
@@ -547,9 +531,7 @@ async def import_s3_attachments_to_metadata():
         if imported_count > 0:
             save_metadata(all_metadata)
 
-        logger.info(
-            f"S3 import completed: {imported_count} imported, {skipped_count} skipped, {len(errors)} errors"
-        )
+        logger.info(f"S3 import completed: {imported_count} imported, {skipped_count} skipped, {len(errors)} errors")
 
         return {
             "message": "S3 attachment import completed",
@@ -562,14 +544,12 @@ async def import_s3_attachments_to_metadata():
 
     except Exception as e:
         logger.error(f"Error during S3 attachment import: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.post("/cleanup-temp")
 async def cleanup_temp_files(
-    older_than_hours: int = Query(
-        24, ge=1, le=168, description="Delete temp files older than X hours"
-    ),
+    older_than_hours: int = Query(24, ge=1, le=168, description="Delete temp files older than X hours"),
 ):
     """Clean up temporary files in S3."""
     try:
@@ -588,22 +568,16 @@ async def cleanup_temp_files(
         deleted_files = []
         for file_info in temp_files:
             # Parse last modified time
-            file_time = datetime.fromisoformat(
-                file_info["last_modified"].replace("Z", "+00:00")
-            )
+            file_time = datetime.fromisoformat(file_info["last_modified"].replace("Z", "+00:00"))
 
             if file_time < cutoff_time:
                 try:
                     await s3_service.delete_file(file_info["key"])
                     deleted_files.append(file_info["key"])
                 except Exception as e:
-                    logger.warning(
-                        f"Failed to delete temp file {file_info['key']}: {e}"
-                    )
+                    logger.warning(f"Failed to delete temp file {file_info['key']}: {e}")
 
-        logger.info(
-            f"Cleaned up {len(deleted_files)} temp files older than {older_than_hours} hours"
-        )
+        logger.info(f"Cleaned up {len(deleted_files)} temp files older than {older_than_hours} hours")
 
         return {
             "message": "Cleanup completed",
@@ -614,4 +588,4 @@ async def cleanup_temp_files(
 
     except Exception as e:
         logger.error(f"Error during temp file cleanup: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e

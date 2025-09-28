@@ -21,9 +21,7 @@ router = APIRouter(prefix="/agent", tags=["agent-capabilities"])
 
 
 @router.post("/{agent_id}/capability/retrieve")
-async def call_retrieval_capability(
-    request: CapabilityRequest, agent_id: str = Path(..., description="The agent ID")
-):
+async def call_retrieval_capability(request: CapabilityRequest, agent_id: str = Path(..., description="The agent ID")):
     """Call the retrieval capability of an agent."""
     try:
         agent = get_agent_by_id(agent_id)
@@ -59,13 +57,11 @@ async def call_retrieval_capability(
         raise
     except Exception as e:
         logger.error(f"Error calling retrieval capability: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.post("/{agent_id}/capability/plan")
-async def call_planning_capability(
-    request: CapabilityRequest, agent_id: str = Path(..., description="The agent ID")
-):
+async def call_planning_capability(request: CapabilityRequest, agent_id: str = Path(..., description="The agent ID")):
     """Call the planning capability of an agent."""
     try:
         agent = get_agent_by_id(agent_id)
@@ -101,13 +97,11 @@ async def call_planning_capability(
         raise
     except Exception as e:
         logger.error(f"Error calling planning capability: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.post("/{agent_id}/capability/reason")
-async def call_reasoning_capability(
-    request: CapabilityRequest, agent_id: str = Path(..., description="The agent ID")
-):
+async def call_reasoning_capability(request: CapabilityRequest, agent_id: str = Path(..., description="The agent ID")):
     """Call the reasoning capability of an agent."""
     try:
         agent = get_agent_by_id(agent_id)
@@ -143,13 +137,11 @@ async def call_reasoning_capability(
         raise
     except Exception as e:
         logger.error(f"Error calling reasoning capability: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.post("/{agent_id}/capability/reflect")
-async def call_reflection_capability(
-    request: CapabilityRequest, agent_id: str = Path(..., description="The agent ID")
-):
+async def call_reflection_capability(request: CapabilityRequest, agent_id: str = Path(..., description="The agent ID")):
     """Call the reflection capability of an agent."""
     try:
         agent = get_agent_by_id(agent_id)
@@ -194,4 +186,4 @@ async def call_reflection_capability(
         raise
     except Exception as e:
         logger.error(f"Error calling reflection capability: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e

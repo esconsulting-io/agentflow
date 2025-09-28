@@ -58,9 +58,7 @@ class PromptBuilder:
     - Dynamic block registration
     """
 
-    def __init__(
-        self, agent_name: str = "default", config: PromptBuilderConfig | None = None
-    ):
+    def __init__(self, agent_name: str = "default", config: PromptBuilderConfig | None = None):
         """
         Initialize the prompt builder.
 
@@ -192,13 +190,9 @@ class PromptBuilder:
                         priority=0,
                     )
                 else:
-                    self.add_block(
-                        block_id, name, category_enum, content=content, priority=0
-                    )
+                    self.add_block(block_id, name, category_enum, content=content, priority=0)
             else:
-                logger.warning(
-                    f"Unknown block '{block_id}' in defaults for agent '{self.agent_name}'"
-                )
+                logger.warning(f"Unknown block '{block_id}' in defaults for agent '{self.agent_name}'")
 
     def _register_builtin_generators(self) -> None:
         """Register built-in block generators."""
@@ -299,9 +293,7 @@ class PromptBuilder:
         self.include_tools = include
         return self
 
-    def set_block_overrides(
-        self, overrides: dict[str, dict[str, Any]]
-    ) -> "PromptBuilder":
+    def set_block_overrides(self, overrides: dict[str, dict[str, Any]]) -> "PromptBuilder":
         """Set block content overrides for modified blocks."""
         self.block_overrides = overrides or {}
         return self
@@ -394,11 +386,7 @@ class PromptBuilder:
         if self.context_data:
             for name, context in self.context_data.items():
                 if hasattr(context, "dict"):
-                    merged_context[name] = (
-                        context.model_dump()
-                        if hasattr(context, "model_dump")
-                        else context.dict()
-                    )
+                    merged_context[name] = context.model_dump() if hasattr(context, "model_dump") else context.dict()
                 else:
                     merged_context[name] = context
         if additional_context and isinstance(additional_context, dict):
@@ -415,9 +403,7 @@ class PromptBuilder:
                 if content:
                     # Only wrap content if it doesn't already have XML tags
                     content_stripped = content.strip()
-                    if content_stripped.startswith(
-                        f"<{block.id}>"
-                    ) and content_stripped.endswith(f"</{block.id}>"):
+                    if content_stripped.startswith(f"<{block.id}>") and content_stripped.endswith(f"</{block.id}>"):
                         # Content already has proper XML tags, use as-is
                         prompt_parts.append(content)
                     else:
@@ -477,17 +463,13 @@ class PromptBuilder:
                 "agent_name": self.agent_name,
                 "total_blocks": len(enabled_blocks),
                 "context_data_count": len(merged_context),
-                "dynamic_sections": self._get_dynamic_sections_info(
-                    blocks_used, tool_manager
-                ),
+                "dynamic_sections": self._get_dynamic_sections_info(blocks_used, tool_manager),
                 "static_sections": self._get_static_sections_info(blocks_used),
                 "build_timestamp": datetime.now().isoformat(),
             },
         )
 
-    def _get_dynamic_sections_info(
-        self, blocks_used: list[str], tool_manager: Any = None
-    ) -> dict[str, Any]:
+    def _get_dynamic_sections_info(self, blocks_used: list[str], tool_manager: Any = None) -> dict[str, Any]:
         """Get information about dynamic sections that were included in the prompt."""
         dynamic_info = {}
 
@@ -500,9 +482,7 @@ class PromptBuilder:
                         "type": "generator_block",
                         "generator": block.generator,
                         "description": (
-                            f"Dynamic content via {block.generator}()"
-                            if block.generator
-                            else "Dynamic block"
+                            f"Dynamic content via {block.generator}()" if block.generator else "Dynamic block"
                         ),
                     }
 
@@ -549,8 +529,7 @@ class PromptBuilder:
                     static_info[block_id] = {
                         "type": "static_block",
                         "category": str(block.category),
-                        "description": block.description
-                        or f"{block.name} - static content",
+                        "description": block.description or f"{block.name} - static content",
                     }
 
         return static_info
@@ -584,9 +563,7 @@ class PromptBuilder:
 
             generator = self._block_generators.get(block.generator)
             if not generator:
-                logger.warning(
-                    f"Generator function '{block.generator}' not found for block '{block.id}'"
-                )
+                logger.warning(f"Generator function '{block.generator}' not found for block '{block.id}'")
                 return ""
 
             try:
@@ -629,12 +606,10 @@ class PromptBuilder:
         return {
             "agent_name": self.agent_name,
             "blocks": [
-                block.model_dump() if hasattr(block, "model_dump") else block.dict()
-                for block in self.blocks.values()
+                block.model_dump() if hasattr(block, "model_dump") else block.dict() for block in self.blocks.values()
             ],
             "context_data": {
-                k: (v.model_dump() if hasattr(v, "model_dump") else v.dict())
-                for k, v in self.context_data.items()
+                k: (v.model_dump() if hasattr(v, "model_dump") else v.dict()) for k, v in self.context_data.items()
             },
             "include_datetime": self.include_datetime,
             "include_tools": self.include_tools,
@@ -657,11 +632,7 @@ class PromptBuilder:
             context_dependencies = []
 
             if block.content:
-                preview = (
-                    block.content[:100] + "..."
-                    if len(block.content) > 100
-                    else block.content
-                )
+                preview = block.content[:100] + "..." if len(block.content) > 100 else block.content
             elif block.generator:
                 preview = f"Dynamic content via {block.generator}()"
 
@@ -758,9 +729,7 @@ class PromptBuilder:
                 sig = inspect.signature(generator)
                 params = list(sig.parameters.keys())
                 analysis["context_dependencies"] = params
-                analysis["variability_description"] = (
-                    f"Dynamic content generated by {generator_name} function"
-                )
+                analysis["variability_description"] = f"Dynamic content generated by {generator_name} function"
             except Exception:
                 pass
 

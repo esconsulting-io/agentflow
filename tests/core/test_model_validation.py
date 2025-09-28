@@ -56,9 +56,7 @@ class TestSupportedModelEnum:
         supported_models = SupportedModel.get_supported_models()
 
         for model in expected_models:
-            assert (
-                model in supported_models
-            ), f"Expected model '{model}' not in supported models"
+            assert model in supported_models, f"Expected model '{model}' not in supported models"
             assert SupportedModel.is_valid(model), f"Model '{model}' should be valid"
 
     def test_invalid_claude_models_rejected(self):
@@ -73,9 +71,7 @@ class TestSupportedModelEnum:
         ]
 
         for model in invalid_claude_models:
-            assert not SupportedModel.is_valid(
-                model
-            ), f"Invalid Claude model '{model}' should be rejected"
+            assert not SupportedModel.is_valid(model), f"Invalid Claude model '{model}' should be rejected"
 
     def test_invalid_models_rejected(self):
         """Test that completely invalid model names are rejected."""
@@ -92,9 +88,7 @@ class TestSupportedModelEnum:
 
         for model in invalid_models:
             if model is not None:  # Skip None for is_valid check
-                assert not SupportedModel.is_valid(
-                    model
-                ), f"Invalid model '{model}' should be rejected"
+                assert not SupportedModel.is_valid(model), f"Invalid model '{model}' should be rejected"
 
     def test_enum_values_access(self):
         """Test direct enum value access."""
@@ -173,9 +167,7 @@ class TestModelValidationErrorMessages:
         # Check that all supported models are mentioned in error
         supported_models = SupportedModel.get_supported_models()
         for model in supported_models:
-            assert (
-                model in error_message
-            ), f"Supported model '{model}' not in error message"
+            assert model in error_message, f"Supported model '{model}' not in error message"
 
     def test_error_message_format(self):
         """Test that error messages follow expected format."""
@@ -192,9 +184,7 @@ class TestModelValidationErrorMessages:
         # Check error message components
         assert "Unsupported model 'claude-3-5-sonnet-20241022'" in error_message
         assert "Supported models are:" in error_message
-        assert (
-            "openai/gpt-4o" in error_message
-        )  # Should contain at least one valid model
+        assert "openai/gpt-4o" in error_message  # Should contain at least one valid model
 
 
 class TestModelValidationEdgeCases:

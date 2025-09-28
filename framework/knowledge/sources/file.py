@@ -64,9 +64,7 @@ class FileKnowledgeSource(BaseKnowledgeSource):
                 self.enable_ml_processing = False
 
         # Use provided config or create default with legacy parameters
-        self.chunking_config = self._configure_chunking(
-            chunking_config, chunk_size, chunk_overlap, "text"
-        )
+        self.chunking_config = self._configure_chunking(chunking_config, chunk_size, chunk_overlap, "text")
 
         # Create appropriate chunker
         self.chunker = DocumentSplitter.create_chunker(self.chunking_config)
@@ -77,9 +75,7 @@ class FileKnowledgeSource(BaseKnowledgeSource):
         """
         for file_path in self.paths:
             if not os.path.isfile(file_path):
-                logger.warning(
-                    f"Path {file_path} does not exist or is not a file. Skipping."
-                )
+                logger.warning(f"Path {file_path} does not exist or is not a file. Skipping.")
                 continue
 
             try:
@@ -130,13 +126,9 @@ class FileKnowledgeSource(BaseKnowledgeSource):
                         )
 
                         # Enhance content with ML results
-                        if ml_results.get("tables") or ml_results.get(
-                            "layout_elements"
-                        ):
-                            enhanced_content, ml_metadata = (
-                                await self.ml_processor.enhance_document_content(
-                                    content, file_path, ml_results
-                                )
+                        if ml_results.get("tables") or ml_results.get("layout_elements"):
+                            enhanced_content, ml_metadata = await self.ml_processor.enhance_document_content(
+                                content, file_path, ml_results
                             )
                             content = enhanced_content
                             chunking_metadata.update(ml_metadata)
@@ -179,9 +171,7 @@ class FileKnowledgeSource(BaseKnowledgeSource):
                             "chunk_quality": (
                                 (
                                     enhanced_doc.quality_metrics.model_dump()
-                                    if hasattr(
-                                        enhanced_doc.quality_metrics, "model_dump"
-                                    )
+                                    if hasattr(enhanced_doc.quality_metrics, "model_dump")
                                     else enhanced_doc.quality_metrics.dict()
                                 )
                                 if enhanced_doc.quality_metrics
@@ -189,25 +179,15 @@ class FileKnowledgeSource(BaseKnowledgeSource):
                             ),
                             "chunking_strategy": self.chunking_config.strategy.value,
                             "token_count": (
-                                enhanced_doc.quality_metrics.token_count
-                                if enhanced_doc.quality_metrics
-                                else None
+                                enhanced_doc.quality_metrics.token_count if enhanced_doc.quality_metrics else None
                             ),
                             "character_count": (
-                                enhanced_doc.quality_metrics.character_count
-                                if enhanced_doc.quality_metrics
-                                else None
+                                enhanced_doc.quality_metrics.character_count if enhanced_doc.quality_metrics else None
                             ),
                             # ML processing results
                             "ml_processing_applied": self.enable_ml_processing,
-                            "ml_tables_extracted": (
-                                len(ml_results.get("tables", [])) if ml_results else 0
-                            ),
-                            "ml_elements_extracted": (
-                                len(ml_results.get("layout_elements", []))
-                                if ml_results
-                                else 0
-                            ),
+                            "ml_tables_extracted": (len(ml_results.get("tables", [])) if ml_results else 0),
+                            "ml_elements_extracted": (len(ml_results.get("layout_elements", [])) if ml_results else 0),
                         },
                     )
 

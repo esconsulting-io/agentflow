@@ -26,7 +26,4 @@ raise ValueError("boom")
     assert isinstance(resp, dict)
     assert resp.get("status") == "error"
     # Should include message about failure
-    assert (
-        "failed" in resp.get("message", "").lower()
-        or "error" in resp.get("message", "").lower()
-    )
+    assert "failed" in resp.get("message", "").lower() or "error" in resp.get("message", "").lower()

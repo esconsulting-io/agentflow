@@ -42,9 +42,7 @@ class PdfKnowledgeSource(BaseKnowledgeSource):
         self.per_file_metadata = per_file_metadata or {}
 
         # Use provided config or create default with legacy parameters
-        self.chunking_config = self._configure_chunking(
-            chunking_config, chunk_size, chunk_overlap, "pdf"
-        )
+        self.chunking_config = self._configure_chunking(chunking_config, chunk_size, chunk_overlap, "pdf")
 
         # Create appropriate chunker
         self.chunker = DocumentSplitter.create_chunker(self.chunking_config)
@@ -102,9 +100,7 @@ class PdfKnowledgeSource(BaseKnowledgeSource):
                     content, pdf_metadata = await self._read_pdf(file_path)
 
                 if not content.strip():
-                    logger.warning(
-                        f"No text content found in PDF {file_path}. Skipping."
-                    )
+                    logger.warning(f"No text content found in PDF {file_path}. Skipping.")
                     continue
 
                 # Get file metadata
@@ -150,20 +146,14 @@ class PdfKnowledgeSource(BaseKnowledgeSource):
                         metadata={
                             **enhanced_doc.metadata,
                             "chunk_quality": (
-                                enhanced_doc.quality_metrics.dict()
-                                if enhanced_doc.quality_metrics
-                                else None
+                                enhanced_doc.quality_metrics.dict() if enhanced_doc.quality_metrics else None
                             ),
                             "chunking_strategy": self.chunking_config.strategy.value,
                             "token_count": (
-                                enhanced_doc.quality_metrics.token_count
-                                if enhanced_doc.quality_metrics
-                                else None
+                                enhanced_doc.quality_metrics.token_count if enhanced_doc.quality_metrics else None
                             ),
                             "character_count": (
-                                enhanced_doc.quality_metrics.character_count
-                                if enhanced_doc.quality_metrics
-                                else None
+                                enhanced_doc.quality_metrics.character_count if enhanced_doc.quality_metrics else None
                             ),
                         },
                     )

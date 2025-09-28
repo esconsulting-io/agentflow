@@ -101,9 +101,7 @@ async def test_approval_events_visible_when_verbose_false():
         )
     ]
 
-    assert (
-        len(approval_events) >= 1
-    ), "Approval events should be surfaced even when verbose=false"
+    assert len(approval_events) >= 1, "Approval events should be surfaced even when verbose=false"
     assert all(
         e.call_id == context.call_id for e in approval_events
     ), "Approval events should attach to parent container when verbose=false"

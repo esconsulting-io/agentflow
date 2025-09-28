@@ -17,9 +17,7 @@ from framework.services import ServiceRegistry
 from framework.services.in_memory_conversation_store import InMemoryConversationStore
 
 
-@sub_agent(
-    name="MemoryTestSubAgent", description="Sub-agent for testing conversation history"
-)
+@sub_agent(name="MemoryTestSubAgent", description="Sub-agent for testing conversation history")
 class MemoryTestSubAgent(SubAgent):
     """Simple sub-agent that echoes back what it remembers."""
 
@@ -102,7 +100,7 @@ async def test_sub_agent_conversation_history_reset(setup_conversation_store):
     conversation_id = "test_conv_reset_456"
 
     # First call - establish some history
-    async for event in sub_agent.execute_as_tool(
+    async for _event in sub_agent.execute_as_tool(
         message="Remember: the secret code is 12345", conversation_id=conversation_id
     ):
         pass
@@ -113,7 +111,7 @@ async def test_sub_agent_conversation_history_reset(setup_conversation_store):
     assert len(stored_messages) >= 2
 
     # Second call with reset flag
-    async for event in sub_agent.execute_as_tool(
+    async for _event in sub_agent.execute_as_tool(
         message="What was the secret code?",
         conversation_id=conversation_id,
         reset_conversation_history=True,
@@ -138,16 +136,12 @@ async def test_sub_agent_conversation_isolation(setup_conversation_store):
 
     # First conversation
     conv1_id = "conv_isolation_1"
-    async for event in sub_agent.execute_as_tool(
-        message="I like pizza", conversation_id=conv1_id
-    ):
+    async for _event in sub_agent.execute_as_tool(message="I like pizza", conversation_id=conv1_id):
         pass
 
     # Second conversation (different ID)
     conv2_id = "conv_isolation_2"
-    async for event in sub_agent.execute_as_tool(
-        message="I like burgers", conversation_id=conv2_id
-    ):
+    async for _event in sub_agent.execute_as_tool(message="I like burgers", conversation_id=conv2_id):
         pass
 
     # Verify conversations are isolated

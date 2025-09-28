@@ -53,9 +53,7 @@ class ApprovalConfig(BaseModel):
 
     enabled: bool = True
     timeout_seconds: int = Field(300, ge=30, le=3600)  # 30 seconds to 1 hour
-    auto_approve_after_success: int = Field(
-        0, ge=0
-    )  # Auto-approve after N successful runs
+    auto_approve_after_success: int = Field(0, ge=0)  # Auto-approve after N successful runs
     escalate_on_timeout: bool = False
     allowed_approvers: list[str] | None = None
     require_reason_on_denial: bool = True
@@ -113,11 +111,10 @@ class ApprovalRequest(BaseModel):
     @classmethod
     def set_expiration(cls, values):
         """Set expiration time based on timeout."""
-        if isinstance(values, dict):
-            if "expires_at" not in values or values["expires_at"] is None:
-                timestamp = values.get("timestamp", datetime.utcnow())
-                timeout = values.get("timeout_seconds", 300)
-                values["expires_at"] = timestamp + timedelta(seconds=timeout)
+        if isinstance(values, dict) and ("expires_at" not in values or values["expires_at"] is None):
+            timestamp = values.get("timestamp", datetime.utcnow())
+            timeout = values.get("timeout_seconds", 300)
+            values["expires_at"] = timestamp + timedelta(seconds=timeout)
         return values
 
     def is_expired(self) -> bool:
@@ -155,12 +152,7 @@ class ApprovalResponse(BaseModel):
     @classmethod
     def validate_reason_for_denial(cls, v, info):
         """Require reason for denied requests."""
-        if (
-            hasattr(info, "data")
-            and info.data
-            and info.data.get("status") == ApprovalStatus.DENIED
-            and not v
-        ):
+        if hasattr(info, "data") and info.data and info.data.get("status") == ApprovalStatus.DENIED and not v:
             raise ValueError("Reason is required for denied approvals")
         return v
 
@@ -214,13 +206,9 @@ class BypassContext(BaseModel):
             return True
 
         # Auto-bypass for non-interactive environments
-        if not self.interactive_session and self.environment in [
-            EnvironmentType.SCRIPT,
-            EnvironmentType.NOTEBOOK,
-        ]:
-            return True
-
-        return False
+        return bool(
+            not self.interactive_session and self.environment in [EnvironmentType.SCRIPT, EnvironmentType.NOTEBOOK]
+        )
 
 
 class ApprovalStats(BaseModel):
@@ -253,9 +241,7 @@ class ApprovalStats(BaseModel):
         successful = self.approved_count + self.auto_approved_count
         return successful / self.total_requests
 
-    def should_auto_approve(
-        self, min_requests: int = 5, min_success_rate: float = 0.95
-    ) -> bool:
+    def should_auto_approve(self, min_requests: int = 5, min_success_rate: float = 0.95) -> bool:
         """Determine if this tool should be auto-approved."""
         if self.total_requests < min_requests:
             return False
@@ -275,9 +261,7 @@ class ApprovalTimeoutError(ApprovalError):
     def __init__(self, request_id: str, timeout_seconds: int):
         self.request_id = request_id
         self.timeout_seconds = timeout_seconds
-        super().__init__(
-            f"Approval request {request_id} timed out after {timeout_seconds} seconds"
-        )
+        super().__init__(f"Approval request {request_id} timed out after {timeout_seconds} seconds")
 
 
 class ApprovalDeniedError(ApprovalError):
@@ -307,9 +291,7 @@ class ApprovalPermissionError(ApprovalError):
     def __init__(self, user_id: str, request_id: str):
         self.user_id = user_id
         self.request_id = request_id
-        super().__init__(
-            f"User {user_id} is not authorized to approve request {request_id}"
-        )
+        super().__init__(f"User {user_id} is not authorized to approve request {request_id}")
 
 
 # Event types for approval workflow

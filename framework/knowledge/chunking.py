@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 # Use LiteLLM for token counting instead of tiktoken for better performance
 try:
     import litellm
+
     LITELLM_AVAILABLE = True
 except ImportError:
     LITELLM_AVAILABLE = False
@@ -18,6 +19,7 @@ except ImportError:
 # Legacy tiktoken fallback (deprecated - prefer LiteLLM)
 try:
     import tiktoken
+
     TIKTOKEN_AVAILABLE = True
 except ImportError:
     TIKTOKEN_AVAILABLE = False
@@ -47,9 +49,9 @@ except ImportError:
 
 import hashlib
 
+from framework.constants import CHARS_PER_TOKEN_ESTIMATE
 from framework.knowledge.base.document import Document
 from framework.knowledge.metadata_extractor import DocumentMetadata, metadata_extractor
-from framework.constants import CHARS_PER_TOKEN_ESTIMATE
 
 logger = logging.getLogger(__name__)
 
@@ -57,19 +59,19 @@ logger = logging.getLogger(__name__)
 def _count_tokens_optimized(text: str, model: str = "gpt-4") -> int:
     """
     Optimized token counting using LiteLLM (preferred) or tiktoken (fallback).
-    
+
     🚀 PERFORMANCE: Uses LiteLLM's fast token counting when available.
     """
     if not text:
         return 0
-        
+
     # Prefer LiteLLM for performance
     if LITELLM_AVAILABLE and litellm:
         try:
             return litellm.token_counter(model=model, text=text)
         except Exception as e:
             logger.debug(f"LiteLLM token counting failed: {e}")
-    
+
     # Fallback to tiktoken if LiteLLM fails
     if TIKTOKEN_AVAILABLE and tiktoken:
         try:
@@ -77,7 +79,7 @@ def _count_tokens_optimized(text: str, model: str = "gpt-4") -> int:
             return len(encoding.encode(text))
         except Exception as e:
             logger.debug(f"Tiktoken counting failed: {e}")
-    
+
     # Final fallback: character estimation
     return max(1, len(text) // CHARS_PER_TOKEN_ESTIMATE)
 
@@ -108,11 +110,7 @@ def extract_chunk_provenance(
     }
 
     # Extract page information if available
-    if (
-        document_metadata
-        and hasattr(document_metadata, "page_count")
-        and document_metadata.page_count
-    ):
+    if document_metadata and hasattr(document_metadata, "page_count") and document_metadata.page_count:
         # Estimate page number based on position (rough approximation)
         chars_per_page = len(text) / document_metadata.page_count
         estimated_page = int(chunk_start / chars_per_page) + 1
@@ -233,9 +231,7 @@ class BaseChunker(ABC):
                     self.tokenizer = tiktoken.get_encoding(self.config.encoding_name)
                     logger.warning("Using tiktoken fallback (slower than LiteLLM) - consider installing LiteLLM")
                 except Exception as e:
-                    logger.warning(
-                        f"Failed to load tokenizer {self.config.encoding_name}: {e}"
-                    )
+                    logger.warning(f"Failed to load tokenizer {self.config.encoding_name}: {e}")
                     logger.warning("Falling back to character-based length function")
                     self.config.length_function = LengthFunction.CHARACTER
             else:
@@ -244,9 +240,7 @@ class BaseChunker(ABC):
                 )
                 self.config.length_function = LengthFunction.CHARACTER
 
-    def chunk_text(
-        self, text: str, metadata: dict[str, Any] | None = None
-    ) -> list[EnhancedDocument]:
+    def chunk_text(self, text: str, metadata: dict[str, Any] | None = None) -> list[EnhancedDocument]:
         """Chunk text into documents with enhanced metadata.
         Subclasses should override; default raises NotImplementedError but keeps class concrete for testing.
         """
@@ -264,10 +258,7 @@ class BaseChunker(ABC):
         Create a chunk Document compatible with legacy tests, setting common chunk fields.
         """
         try:
-            ct = (
-                chunk_type
-                or getattr(self.config, "strategy", ChunkingStrategy.RECURSIVE).value
-            )
+            ct = chunk_type or getattr(self.config, "strategy", ChunkingStrategy.RECURSIVE).value
         except Exception:
             ct = "chunk"
         return Document(
@@ -291,10 +282,7 @@ class BaseChunker(ABC):
         Basic validation used by legacy tests: flag empty and oversized chunks.
         """
         warnings: list[str] = []
-        if any(
-            (not getattr(c, "content", "") or not str(c.content).strip())
-            for c in chunks
-        ):
+        if any((not getattr(c, "content", "") or not str(c.content).strip()) for c in chunks):
             warnings.append("Empty chunks detected")
         max_size = getattr(self.config, "chunk_size", 1000)
         if any(len(getattr(c, "content", "") or "") > max_size for c in chunks):
@@ -351,24 +339,16 @@ class BaseChunker(ABC):
                     "document_type": document_metadata.file_type,
                     "file_size": document_metadata.file_size,
                     "created_date": (
-                        document_metadata.created_date.isoformat()
-                        if document_metadata.created_date
-                        else None
+                        document_metadata.created_date.isoformat() if document_metadata.created_date else None
                     ),
                     "modified_date": (
-                        document_metadata.modified_date.isoformat()
-                        if document_metadata.modified_date
-                        else None
+                        document_metadata.modified_date.isoformat() if document_metadata.modified_date else None
                     ),
                     "word_count": document_metadata.word_count,
                     "language": document_metadata.language,
                     "headers": document_metadata.headers,
                     "keywords": document_metadata.keywords,
-                    "llm_summary": (
-                        document_metadata.summary
-                        if hasattr(document_metadata, "summary")
-                        else None
-                    ),
+                    "llm_summary": (document_metadata.summary if hasattr(document_metadata, "summary") else None),
                 }
                 chunk.metadata = enhanced_metadata
             else:
@@ -389,9 +369,7 @@ class BaseChunker(ABC):
             chunk_start = chunk.metadata.get("chunk_position", 0)
             chunk_end = chunk_start + len(chunk.content)
 
-            provenance = extract_chunk_provenance(
-                text, chunk_start, chunk_end, document_metadata
-            )
+            provenance = extract_chunk_provenance(text, chunk_start, chunk_end, document_metadata)
             chunk_provenance.update(provenance)
 
             # Update chunk metadata with provenance info
@@ -447,9 +425,7 @@ class BaseChunker(ABC):
             paragraph_count=paragraph_count,
         )
 
-    def _validate_chunk_quality(
-        self, chunk: str, check_max_tokens: bool = True
-    ) -> bool:
+    def _validate_chunk_quality(self, chunk: str, check_max_tokens: bool = True) -> bool:
         """Validate if chunk meets quality requirements."""
         if self.tokenizer:
             if self.tokenizer == "litellm":
@@ -467,9 +443,7 @@ class BaseChunker(ABC):
 
         return True
 
-    def _add_document_context(
-        self, chunks: list[str], metadata: dict[str, Any] | None = None
-    ) -> list[str]:
+    def _add_document_context(self, chunks: list[str], metadata: dict[str, Any] | None = None) -> list[str]:
         """Add document context to chunks if enabled."""
         if not self.config.add_document_context or not metadata:
             return chunks
@@ -498,14 +472,10 @@ class BaseChunker(ABC):
         for chunk in chunks:
             if self.tokenizer == "litellm":
                 chunk_tokens = _count_tokens_optimized(chunk, "gpt-4")
-                current_tokens = (
-                    _count_tokens_optimized(current_chunk, "gpt-4") if current_chunk else 0
-                )
+                current_tokens = _count_tokens_optimized(current_chunk, "gpt-4") if current_chunk else 0
             else:
                 chunk_tokens = len(self.tokenizer.encode(chunk))
-                current_tokens = (
-                    len(self.tokenizer.encode(current_chunk)) if current_chunk else 0
-                )
+                current_tokens = len(self.tokenizer.encode(current_chunk)) if current_chunk else 0
 
             # If current chunk is empty, start with this chunk
             if not current_chunk:
@@ -536,9 +506,7 @@ class BaseChunker(ABC):
 class RecursiveChunker(BaseChunker):
     """Enhanced recursive character text splitter."""
 
-    def chunk_text(
-        self, text: str, metadata: dict[str, Any] | None = None
-    ) -> list[EnhancedDocument]:
+    def chunk_text(self, text: str, metadata: dict[str, Any] | None = None) -> list[EnhancedDocument]:
         length_function = self._get_length_function()
         overlap = self._calculate_overlap(self.config.chunk_size)
 
@@ -606,9 +574,7 @@ class SemanticChunker(BaseChunker):
         super().__init__(config)
 
         if not SEMANTIC_CHUNKING_AVAILABLE:
-            logger.warning(
-                "Semantic chunking not available, falling back to recursive chunking."
-            )
+            logger.warning("Semantic chunking not available, falling back to recursive chunking.")
             self.semantic_splitter = None
             return
 
@@ -645,26 +611,20 @@ class SemanticChunker(BaseChunker):
                         from langchain_openai import OpenAIEmbeddings
 
                         openai_embeddings = OpenAIEmbeddings()
-                        self.semantic_splitter = SemanticChunker(
-                            embeddings=openai_embeddings
-                        )
+                        self.semantic_splitter = SemanticChunker(embeddings=openai_embeddings)
                         semantic_splitter_created = True
                         logger.debug("SemanticChunker created with OpenAI embeddings")
                 except (TypeError, ImportError):
                     pass
 
             if not semantic_splitter_created:
-                raise ValueError(
-                    "Could not create SemanticChunker with any supported API"
-                )
+                raise ValueError("Could not create SemanticChunker with any supported API")
         except Exception as e:
             logger.error(f"Failed to initialize semantic chunker: {e}")
             logger.warning("Falling back to recursive chunking")
             self.semantic_splitter = None
 
-    def chunk_text(
-        self, text: str, metadata: dict[str, Any] | None = None
-    ) -> list[EnhancedDocument]:
+    def chunk_text(self, text: str, metadata: dict[str, Any] | None = None) -> list[EnhancedDocument]:
         if not self.semantic_splitter:
             # Fallback to recursive chunking
             recursive_chunker = RecursiveChunker(self.config)
@@ -737,9 +697,7 @@ class _LocalHashEmbeddings:
 class TokenAwareChunker(BaseChunker):
     """Token-aware chunking optimized for LLMs."""
 
-    def chunk_text(
-        self, text: str, metadata: dict[str, Any] | None = None
-    ) -> list[EnhancedDocument]:
+    def chunk_text(self, text: str, metadata: dict[str, Any] | None = None) -> list[EnhancedDocument]:
         if not self.tokenizer:
             logger.warning("No tokenizer available, falling back to recursive chunking")
             recursive_chunker = RecursiveChunker(self.config)
@@ -762,9 +720,7 @@ class TokenAwareChunker(BaseChunker):
 
         return self._process_chunks_iteratively(chunks, metadata)
 
-    def _process_chunks_iteratively(
-        self, chunks: list[str], metadata: dict[str, Any] | None
-    ) -> list[EnhancedDocument]:
+    def _process_chunks_iteratively(self, chunks: list[str], metadata: dict[str, Any] | None) -> list[EnhancedDocument]:
         """Process chunks iteratively to handle oversized chunks without recursion."""
         # Constants for readability
         MAX_SPLIT_DEPTH = 5
@@ -786,15 +742,11 @@ class TokenAwareChunker(BaseChunker):
 
             # Handle oversized chunks
             if token_count > self.config.max_tokens_per_chunk:
-                sub_chunks = self._split_oversized_chunk(
-                    chunk, split_depth, MAX_SPLIT_DEPTH, MIN_SPLIT_SIZE
-                )
+                sub_chunks = self._split_oversized_chunk(chunk, split_depth, MAX_SPLIT_DEPTH, MIN_SPLIT_SIZE)
                 if sub_chunks:
                     # Add sub-chunks back to processing queue
                     for sub_chunk in sub_chunks:
-                        chunks_to_process.append(
-                            (sub_chunk, original_index, split_depth + 1)
-                        )
+                        chunks_to_process.append((sub_chunk, original_index, split_depth + 1))
                     continue
 
             # Create final enhanced document
@@ -813,14 +765,9 @@ class TokenAwareChunker(BaseChunker):
 
     def _should_skip_chunk(self, token_count: int) -> bool:
         """Check if chunk should be skipped based on minimum requirements."""
-        return (
-            token_count < self.config.min_tokens_per_chunk
-            and self.config.discard_short_chunks
-        )
+        return token_count < self.config.min_tokens_per_chunk and self.config.discard_short_chunks
 
-    def _split_oversized_chunk(
-        self, chunk: str, split_depth: int, max_depth: int, min_size: int
-    ) -> list[str] | None:
+    def _split_oversized_chunk(self, chunk: str, split_depth: int, max_depth: int, min_size: int) -> list[str] | None:
         """Attempt to split an oversized chunk into smaller pieces."""
         # Prevent infinite loops
         if split_depth >= max_depth:
@@ -828,14 +775,10 @@ class TokenAwareChunker(BaseChunker):
             return None
 
         # Calculate target size with gradual reduction
-        target_char_size = max(
-            self.config.max_tokens_per_chunk * 4 // (split_depth + 1), min_size
-        )
+        target_char_size = max(self.config.max_tokens_per_chunk * 4 // (split_depth + 1), min_size)
 
         if target_char_size < min_size:
-            logger.warning(
-                f"Target chunk size too small ({target_char_size}), keeping oversized chunk"
-            )
+            logger.warning(f"Target chunk size too small ({target_char_size}), keeping oversized chunk")
             return None
 
         try:
@@ -851,9 +794,7 @@ class TokenAwareChunker(BaseChunker):
 
             # Only return sub-chunks if we actually split successfully
             if len(sub_chunks) > 1:
-                logger.debug(
-                    f"Split chunk into {len(sub_chunks)} pieces at depth {split_depth}"
-                )
+                logger.debug(f"Split chunk into {len(sub_chunks)} pieces at depth {split_depth}")
                 return sub_chunks
             else:
                 logger.debug(f"Failed to split chunk at depth {split_depth}")
@@ -902,9 +843,7 @@ class TokenAwareChunker(BaseChunker):
 class JsonChunker(BaseChunker):
     """Chunker for JSON documents."""
 
-    def chunk_text(
-        self, text: str, metadata: dict[str, Any] | None = None
-    ) -> list[EnhancedDocument]:
+    def chunk_text(self, text: str, metadata: dict[str, Any] | None = None) -> list[EnhancedDocument]:
         splitter = RecursiveJsonSplitter()
         chunks = splitter.split_text(json_data=text)
 
@@ -925,9 +864,7 @@ class JsonChunker(BaseChunker):
 class MarkdownChunker(BaseChunker):
     """Chunker for Markdown documents."""
 
-    def chunk_text(
-        self, text: str, metadata: dict[str, Any] | None = None
-    ) -> list[EnhancedDocument]:
+    def chunk_text(self, text: str, metadata: dict[str, Any] | None = None) -> list[EnhancedDocument]:
         splitter = MarkdownHeaderTextSplitter(
             headers_to_split_on=[
                 ("#", "Header 1"),
@@ -965,9 +902,7 @@ class MarkdownChunker(BaseChunker):
 class HtmlChunker(BaseChunker):
     """Chunker for HTML documents."""
 
-    def chunk_text(
-        self, text: str, metadata: dict[str, Any] | None = None
-    ) -> list[EnhancedDocument]:
+    def chunk_text(self, text: str, metadata: dict[str, Any] | None = None) -> list[EnhancedDocument]:
         splitter = HTMLHeaderTextSplitter(
             headers_to_split_on=[
                 ("h1", "Header 1"),
@@ -1005,9 +940,7 @@ class HtmlChunker(BaseChunker):
 class CodeChunker(BaseChunker):
     """Chunker for code documents."""
 
-    def chunk_text(
-        self, text: str, metadata: dict[str, Any] | None = None
-    ) -> list[EnhancedDocument]:
+    def chunk_text(self, text: str, metadata: dict[str, Any] | None = None) -> list[EnhancedDocument]:
         language = metadata.get("language", "python") if metadata else "python"
         splitter = PythonCodeTextSplitter()
         chunks = splitter.split_text(text)
@@ -1041,9 +974,7 @@ class DocumentSplitter:
     }
 
     @staticmethod
-    def create_chunker(
-        config: ChunkingConfig, embedder: Any | None = None
-    ) -> BaseChunker:
+    def create_chunker(config: ChunkingConfig, embedder: Any | None = None) -> BaseChunker:
         """Create appropriate chunker based on configuration."""
 
         chunker_class = DocumentSplitter.CHUNKERS.get(config.strategy)
@@ -1051,16 +982,12 @@ class DocumentSplitter:
         if chunker_class:
             if config.strategy == ChunkingStrategy.SEMANTIC:
                 if not SEMANTIC_CHUNKING_AVAILABLE:
-                    logger.warning(
-                        "Semantic chunking not available, falling back to recursive."
-                    )
+                    logger.warning("Semantic chunking not available, falling back to recursive.")
                     return RecursiveChunker(config)
                 return SemanticChunker(config, embedder=embedder)
             return chunker_class(config)
         else:
-            logger.warning(
-                f"Unknown chunking strategy: {config.strategy}, falling back to recursive"
-            )
+            logger.warning(f"Unknown chunking strategy: {config.strategy}, falling back to recursive")
             return RecursiveChunker(config)
 
 
@@ -1076,9 +1003,7 @@ def _load_chunking_configs() -> dict[str, ChunkingConfig]:
         return _cached_configs
 
     # Get the config file path
-    config_dir = os.path.dirname(
-        os.path.dirname(os.path.dirname(__file__))
-    )  # Go up to agentflow/
+    config_dir = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))  # Go up to agentflow/
     config_path = os.path.join(config_dir, "config", "chunking_defaults.yaml")
 
     try:
@@ -1104,9 +1029,7 @@ def _load_chunking_configs() -> dict[str, ChunkingConfig]:
                     "code": ChunkingStrategy.CODE,
                     "json": ChunkingStrategy.JSON,
                 }
-                merged_config["strategy"] = strategy_map.get(
-                    merged_config["strategy"], ChunkingStrategy.RECURSIVE
-                )
+                merged_config["strategy"] = strategy_map.get(merged_config["strategy"], ChunkingStrategy.RECURSIVE)
 
             # Convert length_function string to enum
             if "length_function" in merged_config:
@@ -1141,18 +1064,14 @@ def _load_chunking_configs() -> dict[str, ChunkingConfig]:
         return {"text": default_config}
 
 
-def get_document_type_config(
-    source_type: str, custom_config: ChunkingConfig | None = None
-) -> ChunkingConfig:
+def get_document_type_config(source_type: str, custom_config: ChunkingConfig | None = None) -> ChunkingConfig:
     """Get chunking configuration for document type."""
     configs = _load_chunking_configs()
     base_config = configs.get(source_type, configs.get("text", ChunkingConfig()))
 
     if custom_config:
         # Merge custom config with base config
-        return ChunkingConfig(
-            **{**base_config.dict(), **custom_config.dict(exclude_unset=True)}
-        )
+        return ChunkingConfig(**{**base_config.dict(), **custom_config.dict(exclude_unset=True)})
 
     return base_config
 

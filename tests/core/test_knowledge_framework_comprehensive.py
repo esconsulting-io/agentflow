@@ -105,9 +105,7 @@ def validate_search_result_relevance(
         quality_score = 0
         if hasattr(result, "content") and result.content:
             quality_score += 0.4
-        if hasattr(result, "metadata") and isinstance(
-            result.metadata, DocumentMetadata
-        ):
+        if hasattr(result, "metadata") and isinstance(result.metadata, DocumentMetadata):
             quality_score += 0.4
         if hasattr(result, "id") and result.id:
             quality_score += 0.2
@@ -132,12 +130,8 @@ def validate_search_result_relevance(
                 and current.content
                 and next_result.content
             ):
-                current_terms = len(
-                    query_terms.intersection(set(current.content.lower().split()))
-                )
-                next_terms = len(
-                    query_terms.intersection(set(next_result.content.lower().split()))
-                )
+                current_terms = len(query_terms.intersection(set(current.content.lower().split())))
+                next_terms = len(query_terms.intersection(set(next_result.content.lower().split())))
 
                 if current_terms < next_terms:
                     ranking_violations += 1
@@ -145,9 +139,7 @@ def validate_search_result_relevance(
         ranking_consistency = 1.0 - (ranking_violations / (len(results) - 1))
 
     if relevance_score < expected_relevance_score:
-        issues.append(
-            f"Only {relevance_score:.2f} of results meet relevance threshold {expected_relevance_score}"
-        )
+        issues.append(f"Only {relevance_score:.2f} of results meet relevance threshold {expected_relevance_score}")
 
     # Overall assessment
     overall_score = (relevance_score + result_quality + ranking_consistency) / 3
@@ -173,9 +165,7 @@ def validate_search_result_relevance(
     }
 
 
-def validate_metadata_accuracy(
-    results: list[Document], expected_metadata_fields: list[str]
-) -> dict[str, Any]:
+def validate_metadata_accuracy(results: list[Document], expected_metadata_fields: list[str]) -> dict[str, Any]:
     """
     Validate metadata accuracy and completeness in search results.
 
@@ -206,12 +196,8 @@ def validate_metadata_accuracy(
     consistency_violations = 0
 
     for result in results:
-        if not hasattr(result, "metadata") or not isinstance(
-            result.metadata, DocumentMetadata
-        ):
-            issues.append(
-                f"Result missing proper DocumentMetadata: {type(result.metadata)}"
-            )
+        if not hasattr(result, "metadata") or not isinstance(result.metadata, DocumentMetadata):
+            issues.append(f"Result missing proper DocumentMetadata: {type(result.metadata)}")
             continue
 
         metadata = result.metadata
@@ -236,20 +222,15 @@ def validate_metadata_accuracy(
             source_file = metadata.source_file
             if source_file:
                 if not isinstance(source_file, str):
-                    issues.append(
-                        f"source_file should be string, got {type(source_file)}"
-                    )
+                    issues.append(f"source_file should be string, got {type(source_file)}")
                 elif len(source_file) < 3:
                     issues.append(f"source_file too short: '{source_file}'")
 
         # Validate chunk_id format
         if hasattr(metadata, "chunk_id"):
             chunk_id = metadata.chunk_id
-            if chunk_id:
-                if not isinstance(chunk_id, (str, int)):
-                    issues.append(
-                        f"chunk_id should be string or int, got {type(chunk_id)}"
-                    )
+            if chunk_id and not isinstance(chunk_id, (str, int)):
+                issues.append(f"chunk_id should be string or int, got {type(chunk_id)}")
 
         # Validate word_count is reasonable
         if hasattr(metadata, "word_count"):
@@ -262,9 +243,7 @@ def validate_metadata_accuracy(
 
     # Check metadata consistency across results
     if len(results) > 1:
-        first_metadata = (
-            results[0].metadata if hasattr(results[0], "metadata") else None
-        )
+        first_metadata = results[0].metadata if hasattr(results[0], "metadata") else None
 
         for result in results[1:]:
             if hasattr(result, "metadata"):
@@ -283,21 +262,11 @@ def validate_metadata_accuracy(
 
                     if first_ext != current_ext:
                         consistency_violations += 1
-                        issues.append(
-                            f"Inconsistent file extensions: {first_ext} vs {current_ext}"
-                        )
+                        issues.append(f"Inconsistent file extensions: {first_ext} vs {current_ext}")
 
-    completeness_score = (
-        fields_present / total_fields_checked if total_fields_checked > 0 else 1.0
-    )
+    completeness_score = fields_present / total_fields_checked if total_fields_checked > 0 else 1.0
     accuracy_score = 1.0 - (
-        len(
-            [
-                issue
-                for issue in issues
-                if "should be" in issue or "cannot be" in issue or "too" in issue
-            ]
-        )
+        len([issue for issue in issues if "should be" in issue or "cannot be" in issue or "too" in issue])
         / max(1, accuracy_checks)
     )
     consistency_score = 1.0 - (consistency_violations / max(1, len(results)))
@@ -361,21 +330,15 @@ def validate_knowledge_base_performance(
         if exec_time <= threshold:
             operations_within_threshold += 1
         else:
-            issues.append(
-                f"Performance regression: {operation} took {exec_time:.3f}s (threshold: {threshold:.3f}s)"
-            )
+            issues.append(f"Performance regression: {operation} took {exec_time:.3f}s (threshold: {threshold:.3f}s)")
             regression_indicators += 1
 
         # Check for unreasonably slow operations
         if exec_time > 60:  # More than 1 minute
-            issues.append(
-                f"Excessively slow operation: {operation} took {exec_time:.3f}s"
-            )
+            issues.append(f"Excessively slow operation: {operation} took {exec_time:.3f}s")
             regression_indicators += 1
 
-    performance_score = (
-        operations_within_threshold / total_operations if total_operations > 0 else 1.0
-    )
+    performance_score = operations_within_threshold / total_operations if total_operations > 0 else 1.0
 
     # Overall assessment
     if performance_score >= 0.9 and regression_indicators == 0:
@@ -515,20 +478,12 @@ class KnowledgeFrameworkTester:
             )
 
             # Verify basic properties
-            assert (
-                kb.name == "test_creation_kb"
-            ), f"Expected name 'test_creation_kb', got '{kb.name}'"
+            assert kb.name == "test_creation_kb", f"Expected name 'test_creation_kb', got '{kb.name}'"
             assert kb.description == "Test knowledge base for creation functionality"
-            assert (
-                kb.search_type.value == "hybrid"
-            ), f"Expected search_type 'hybrid', got '{kb.search_type.value}'"
+            assert kb.search_type.value == "hybrid", f"Expected search_type 'hybrid', got '{kb.search_type.value}'"
             assert kb.chunk_size == 200, f"Expected chunk_size 200, got {kb.chunk_size}"
-            assert (
-                kb.chunk_overlap == 50
-            ), f"Expected chunk_overlap 50, got {kb.chunk_overlap}"
-            assert (
-                len(kb.source_paths) == 1
-            ), f"Expected 1 source path, got {len(kb.source_paths)}"
+            assert kb.chunk_overlap == 50, f"Expected chunk_overlap 50, got {kb.chunk_overlap}"
+            assert len(kb.source_paths) == 1, f"Expected 1 source path, got {len(kb.source_paths)}"
 
             # Test initialization
             await kb.initialize()
@@ -539,9 +494,7 @@ class KnowledgeFrameworkTester:
                 "ready",
                 "initialized",
             ], f"KB not properly initialized: {stats['status']}"
-            assert (
-                stats["total_chunks"] > 0
-            ), f"No chunks created: {stats['total_chunks']}"
+            assert stats["total_chunks"] > 0, f"No chunks created: {stats['total_chunks']}"
 
             context.knowledge_bases["creation_test"] = kb
 
@@ -578,26 +531,18 @@ class KnowledgeFrameworkTester:
             await kb.initialize()
 
             # Test semantic search
-            semantic_results = await kb.search(
-                query="machine learning algorithms", search_type="semantic", top_k=3
-            )
+            semantic_results = await kb.search(query="machine learning algorithms", search_type="semantic", top_k=3)
 
             assert len(semantic_results) > 0, "Semantic search returned no results"
-            assert all(
-                isinstance(r, Document) for r in semantic_results
-            ), "Results are not Document instances"
+            assert all(isinstance(r, Document) for r in semantic_results), "Results are not Document instances"
 
             # Test keyword search
-            keyword_results = await kb.search(
-                query="artificial intelligence", search_type="keyword", top_k=3
-            )
+            keyword_results = await kb.search(query="artificial intelligence", search_type="keyword", top_k=3)
 
             assert len(keyword_results) > 0, "Keyword search returned no results"
 
             # Test hybrid search
-            hybrid_results = await kb.search(
-                query="neural networks", search_type="hybrid", top_k=3
-            )
+            hybrid_results = await kb.search(query="neural networks", search_type="hybrid", top_k=3)
 
             assert len(hybrid_results) > 0, "Hybrid search returned no results"
 
@@ -605,9 +550,7 @@ class KnowledgeFrameworkTester:
             for result in hybrid_results:
                 assert hasattr(result, "content"), "Result missing content"
                 assert hasattr(result, "metadata"), "Result missing metadata"
-                assert isinstance(
-                    result.metadata, DocumentMetadata
-                ), "Result metadata not DocumentMetadata instance"
+                assert isinstance(result.metadata, DocumentMetadata), "Result metadata not DocumentMetadata instance"
 
             context.knowledge_bases["search_test"] = kb
 
@@ -674,13 +617,10 @@ class KnowledgeFrameworkTester:
             ), f"Metadata accuracy too low: {metadata_accuracy['accuracy_score']:.3f}"
 
             # SUCCESS CRITERIA: Must pass all accuracy thresholds
-            assert (
-                semantic_relevance["overall_quality"]
-                in [
-                    "good",
-                    "excellent",
-                ]
-            ), f"Semantic search accuracy failed: {semantic_relevance['overall_quality']}"
+            assert semantic_relevance["overall_quality"] in [
+                "good",
+                "excellent",
+            ], f"Semantic search accuracy failed: {semantic_relevance['overall_quality']}"
             assert keyword_relevance["overall_quality"] in [
                 "good",
                 "excellent",
@@ -726,9 +666,7 @@ class KnowledgeFrameworkTester:
                 await kb.initialize()
 
             # Perform search with metadata enrichment features
-            results = await kb.search(
-                query="machine learning", search_type="hybrid", top_k=2
-            )
+            results = await kb.search(query="machine learning", search_type="hybrid", top_k=2)
 
             # Verify metadata enrichment
             for result in results:
@@ -738,17 +676,15 @@ class KnowledgeFrameworkTester:
                 has_search_metadata = (
                     hasattr(metadata, "custom")
                     and metadata.custom
-                    and any(
-                        key in metadata.custom for key in ["source", "search_source"]
-                    )
+                    and any(key in metadata.custom for key in ["source", "search_source"])
                 )
 
-                assert has_search_metadata, f"Result missing search metadata: {metadata.custom if hasattr(metadata, 'custom') else 'no custom field'}"
+                assert (
+                    has_search_metadata
+                ), f"Result missing search metadata: {metadata.custom if hasattr(metadata, 'custom') else 'no custom field'}"
 
                 # Verify content exists and is reasonable
-                assert (
-                    len(result.content.strip()) > 10
-                ), f"Content too short: '{result.content[:50]}...'"
+                assert len(result.content.strip()) > 10, f"Content too short: '{result.content[:50]}...'"
 
             duration = time.time() - start_time
             context.add_execution_time("test_metadata_enrichment", duration)
@@ -866,9 +802,7 @@ class KnowledgeFrameworkTester:
 
                 search_time = time.time() - search_start
 
-                assert (
-                    search_time < max_search_time
-                ), f"Search too slow: {search_time:.2f}s for query '{query}'"
+                assert search_time < max_search_time, f"Search too slow: {search_time:.2f}s for query '{query}'"
                 assert len(results) > 0, f"No results for query '{query}'"
 
                 print(".3f")
@@ -894,12 +828,12 @@ class KnowledgeFrameworkTester:
         try:
             # Test invalid KB creation
             try:
-                invalid_kb = KnowledgeBase(
+                KnowledgeBase(
                     name="",  # Invalid empty name
                     description="Invalid KB",
                     source_paths=[],
                 )
-                assert False, "Should have failed with empty name"
+                raise AssertionError("Should have failed with empty name")
             except (ValueError, AssertionError):
                 pass  # Expected
 
@@ -916,16 +850,16 @@ class KnowledgeFrameworkTester:
 
             # Test invalid search type
             try:
-                results = await kb.search(
+                await kb.search(
                     query="test",
                     search_type="invalid_type",  # Invalid search type
                 )
-                assert False, "Should have failed with invalid search type"
+                raise AssertionError("Should have failed with invalid search type")
             except ValueError:
                 pass  # Expected
 
             # Test empty query
-            results = await kb.search(query="", search_type="keyword", top_k=1)
+            await kb.search(query="", search_type="keyword", top_k=1)
             # Should handle gracefully (may return empty results)
 
             # Test with non-existent source files
@@ -936,7 +870,7 @@ class KnowledgeFrameworkTester:
                     source_paths=["/nonexistent/file.txt"],
                 )
                 await bad_kb.initialize()
-                assert False, "Should have failed with nonexistent source file"
+                raise AssertionError("Should have failed with nonexistent source file")
             except Exception:
                 pass  # Expected to fail
 
@@ -998,9 +932,7 @@ class KnowledgeFrameworkTester:
                     passed += 1
                     test_results[test_name] = {
                         "status": "PASSED",
-                        "duration": context.execution_times.get(
-                            f"test_{test_name.lower().replace(' ', '_')}", 0
-                        ),
+                        "duration": context.execution_times.get(f"test_{test_name.lower().replace(' ', '_')}", 0),
                     }
                 else:
                     failed += 1
@@ -1032,9 +964,7 @@ class KnowledgeFrameworkTester:
                 "passed": passed,
                 "failed": failed,
                 "total": passed + failed,
-                "success_rate": (
-                    (passed / (passed + failed)) * 100 if (passed + failed) > 0 else 0
-                ),
+                "success_rate": ((passed / (passed + failed)) * 100 if (passed + failed) > 0 else 0),
                 "test_results": test_results,
                 "performance": context.execution_times,
                 "total_time": sum(context.execution_times.values()),
@@ -1085,9 +1015,7 @@ The implementation details follow with comprehensive information about the archi
 Core implementation steps are described here with enough detail to create meaningful chunks."""
 
             # Create chunks with provenance
-            chunks = await chunker.chunk_text_with_metadata(
-                test_text, metadata={"source_file": "test_provenance.md"}
-            )
+            chunks = await chunker.chunk_text_with_metadata(test_text, metadata={"source_file": "test_provenance.md"})
 
             # Verify chunks were created
             assert len(chunks) >= 1, f"Expected at least 1 chunk, got {len(chunks)}"
@@ -1095,30 +1023,18 @@ Core implementation steps are described here with enough detail to create meanin
             # Verify basic positional fields are present
             for i, chunk in enumerate(chunks):
                 # Check basic positional fields
-                assert hasattr(
-                    chunk.metadata, "chunk_position"
-                ), f"Chunk {i} missing chunk_position"
-                assert hasattr(
-                    chunk.metadata, "chunk_end_position"
-                ), f"Chunk {i} missing chunk_end_position"
-                assert hasattr(
-                    chunk.metadata, "chunk_length"
-                ), f"Chunk {i} missing chunk_length"
-                assert hasattr(
-                    chunk.metadata, "page_number"
-                ), f"Chunk {i} missing page_number"
+                assert hasattr(chunk.metadata, "chunk_position"), f"Chunk {i} missing chunk_position"
+                assert hasattr(chunk.metadata, "chunk_end_position"), f"Chunk {i} missing chunk_end_position"
+                assert hasattr(chunk.metadata, "chunk_length"), f"Chunk {i} missing chunk_length"
+                assert hasattr(chunk.metadata, "page_number"), f"Chunk {i} missing page_number"
                 assert (
                     getattr(chunk.metadata, "chunk_position", None) is not None
                     and getattr(chunk.metadata, "chunk_position", 0) >= 0
                 ), f"Invalid chunk_position: {chunk.metadata.chunk_position}"
 
                 # Check neighbor pointers
-                assert hasattr(
-                    chunk.metadata, "prev_chunk_id"
-                ), f"Chunk {i} missing prev_chunk_id"
-                assert hasattr(
-                    chunk.metadata, "next_chunk_id"
-                ), f"Chunk {i} missing next_chunk_id"
+                assert hasattr(chunk.metadata, "prev_chunk_id"), f"Chunk {i} missing prev_chunk_id"
+                assert hasattr(chunk.metadata, "next_chunk_id"), f"Chunk {i} missing next_chunk_id"
 
                 # Verify neighbor pointer chain (only check if we have multiple chunks)
                 if len(chunks) > 1:
@@ -1136,23 +1052,15 @@ Core implementation steps are described here with enough detail to create meanin
 
                     # First chunk should have no previous
                     if i == 0:
-                        assert (
-                            chunk.metadata.prev_chunk_id is None
-                        ), "First chunk should have no prev_chunk_id"
+                        assert chunk.metadata.prev_chunk_id is None, "First chunk should have no prev_chunk_id"
 
                     # Last chunk should have no next
                     if i == len(chunks) - 1:
-                        assert (
-                            chunk.metadata.next_chunk_id is None
-                        ), "Last chunk should have no next_chunk_id"
+                        assert chunk.metadata.next_chunk_id is None, "Last chunk should have no next_chunk_id"
                 else:
                     # Single chunk case
-                    assert (
-                        chunk.metadata.prev_chunk_id is None
-                    ), "Single chunk should have no prev_chunk_id"
-                    assert (
-                        chunk.metadata.next_chunk_id is None
-                    ), "Single chunk should have no next_chunk_id"
+                    assert chunk.metadata.prev_chunk_id is None, "Single chunk should have no prev_chunk_id"
+                    assert chunk.metadata.next_chunk_id is None, "Single chunk should have no next_chunk_id"
 
             duration = time.time() - start_time
             context.add_execution_time("test_chunk_provenance", duration)
@@ -1179,9 +1087,7 @@ Core implementation steps are described here with enough detail to create meanin
             from framework.knowledge.chunking import ChunkingConfig, RecursiveChunker
 
             # Create chunker
-            config = ChunkingConfig(
-                chunk_size=200, chunk_overlap=50, min_tokens_per_chunk=10
-            )
+            config = ChunkingConfig(chunk_size=200, chunk_overlap=50, min_tokens_per_chunk=10)
             chunker = RecursiveChunker(config)
 
             # Create a temporary markdown file with headers
@@ -1213,42 +1119,20 @@ Implementation details."""
             for chunk in chunks:
                 # Check basic positional fields exist (should always be present)
                 if isinstance(chunk.metadata, dict):
-                    assert (
-                        "prev_chunk_id" in chunk.metadata
-                    ), "Missing prev_chunk_id field"
-                    assert (
-                        "next_chunk_id" in chunk.metadata
-                    ), "Missing next_chunk_id field"
-                    assert (
-                        "chunk_position" in chunk.metadata
-                    ), "Missing chunk_position field"
-                    assert (
-                        "chunk_end_position" in chunk.metadata
-                    ), "Missing chunk_end_position field"
-                    assert (
-                        "chunk_length" in chunk.metadata
-                    ), "Missing chunk_length field"
+                    assert "prev_chunk_id" in chunk.metadata, "Missing prev_chunk_id field"
+                    assert "next_chunk_id" in chunk.metadata, "Missing next_chunk_id field"
+                    assert "chunk_position" in chunk.metadata, "Missing chunk_position field"
+                    assert "chunk_end_position" in chunk.metadata, "Missing chunk_end_position field"
+                    assert "chunk_length" in chunk.metadata, "Missing chunk_length field"
                     assert "page_number" in chunk.metadata, "Missing page_number field"
                 else:
                     # DocumentMetadata object
-                    assert hasattr(
-                        chunk.metadata, "prev_chunk_id"
-                    ), "Missing prev_chunk_id field"
-                    assert hasattr(
-                        chunk.metadata, "next_chunk_id"
-                    ), "Missing next_chunk_id field"
-                    assert hasattr(
-                        chunk.metadata, "chunk_position"
-                    ), "Missing chunk_position field"
-                    assert hasattr(
-                        chunk.metadata, "chunk_end_position"
-                    ), "Missing chunk_end_position field"
-                    assert hasattr(
-                        chunk.metadata, "chunk_length"
-                    ), "Missing chunk_length field"
-                    assert hasattr(
-                        chunk.metadata, "page_number"
-                    ), "Missing page_number field"
+                    assert hasattr(chunk.metadata, "prev_chunk_id"), "Missing prev_chunk_id field"
+                    assert hasattr(chunk.metadata, "next_chunk_id"), "Missing next_chunk_id field"
+                    assert hasattr(chunk.metadata, "chunk_position"), "Missing chunk_position field"
+                    assert hasattr(chunk.metadata, "chunk_end_position"), "Missing chunk_end_position field"
+                    assert hasattr(chunk.metadata, "chunk_length"), "Missing chunk_length field"
+                    assert hasattr(chunk.metadata, "page_number"), "Missing page_number field"
 
             duration = time.time() - start_time
             context.add_execution_time("test_chunk_provenance_with_metadata", duration)
@@ -1293,24 +1177,12 @@ Implementation details."""
 
             for doc in results:
                 # Check that basic positional fields exist
-                assert hasattr(
-                    doc.metadata, "prev_chunk_id"
-                ), "Missing prev_chunk_id in search result"
-                assert hasattr(
-                    doc.metadata, "next_chunk_id"
-                ), "Missing next_chunk_id in search result"
-                assert hasattr(
-                    doc.metadata, "chunk_position"
-                ), "Missing chunk_position in search result"
-                assert hasattr(
-                    doc.metadata, "chunk_end_position"
-                ), "Missing chunk_end_position in search result"
-                assert hasattr(
-                    doc.metadata, "chunk_length"
-                ), "Missing chunk_length in search result"
-                assert hasattr(
-                    doc.metadata, "page_number"
-                ), "Missing page_number in search result"
+                assert hasattr(doc.metadata, "prev_chunk_id"), "Missing prev_chunk_id in search result"
+                assert hasattr(doc.metadata, "next_chunk_id"), "Missing next_chunk_id in search result"
+                assert hasattr(doc.metadata, "chunk_position"), "Missing chunk_position in search result"
+                assert hasattr(doc.metadata, "chunk_end_position"), "Missing chunk_end_position in search result"
+                assert hasattr(doc.metadata, "chunk_length"), "Missing chunk_length in search result"
+                assert hasattr(doc.metadata, "page_number"), "Missing page_number in search result"
 
                 # Neighbor pointers can be None (for first/last chunks) or strings
                 prev_id = doc.metadata.prev_chunk_id
@@ -1329,17 +1201,11 @@ Implementation details."""
                 length = doc.metadata.chunk_length
 
                 assert isinstance(position, int), "chunk_position should be an int"
-                assert isinstance(
-                    end_position, int
-                ), "chunk_end_position should be an int"
+                assert isinstance(end_position, int), "chunk_end_position should be an int"
                 assert isinstance(length, int), "chunk_length should be an int"
                 assert position >= 0, "chunk_position should be non-negative"
-                assert (
-                    end_position >= position
-                ), "chunk_end_position should be >= chunk_position"
-                assert length == (
-                    end_position - position
-                ), "chunk_length should equal end_position - position"
+                assert end_position >= position, "chunk_end_position should be >= chunk_position"
+                assert length == (end_position - position), "chunk_length should equal end_position - position"
 
             # Test with surrounding chunks to ensure compatibility
             context_results = await kb.search(
@@ -1351,21 +1217,11 @@ Implementation details."""
 
             # Context results should also have basic positional fields
             for doc in context_results:
-                assert hasattr(
-                    doc.metadata, "prev_chunk_id"
-                ), "Context chunk missing prev_chunk_id"
-                assert hasattr(
-                    doc.metadata, "next_chunk_id"
-                ), "Context chunk missing next_chunk_id"
-                assert hasattr(
-                    doc.metadata, "chunk_position"
-                ), "Context chunk missing chunk_position"
-                assert hasattr(
-                    doc.metadata, "chunk_end_position"
-                ), "Context chunk missing chunk_end_position"
-                assert hasattr(
-                    doc.metadata, "chunk_length"
-                ), "Context chunk missing chunk_length"
+                assert hasattr(doc.metadata, "prev_chunk_id"), "Context chunk missing prev_chunk_id"
+                assert hasattr(doc.metadata, "next_chunk_id"), "Context chunk missing next_chunk_id"
+                assert hasattr(doc.metadata, "chunk_position"), "Context chunk missing chunk_position"
+                assert hasattr(doc.metadata, "chunk_end_position"), "Context chunk missing chunk_end_position"
+                assert hasattr(doc.metadata, "chunk_length"), "Context chunk missing chunk_length"
 
             duration = time.time() - start_time
             context.add_execution_time("test_neighbor_pointers_integration", duration)
@@ -1401,50 +1257,28 @@ Implementation details."""
             )
 
             # Test with empty text
-            empty_chunks = await chunker.chunk_text_with_metadata(
-                "", metadata={"source_file": "empty.md"}
-            )
-            assert (
-                len(empty_chunks) == 0
-            ), f"Empty text should produce 0 chunks, got {len(empty_chunks)}"
+            empty_chunks = await chunker.chunk_text_with_metadata("", metadata={"source_file": "empty.md"})
+            assert len(empty_chunks) == 0, f"Empty text should produce 0 chunks, got {len(empty_chunks)}"
 
             # Test with very short text (may be filtered out)
             short_text = "Short text."
-            short_chunks = await chunker.chunk_text_with_metadata(
-                short_text, metadata={"source_file": "short.md"}
-            )
+            short_chunks = await chunker.chunk_text_with_metadata(short_text, metadata={"source_file": "short.md"})
             # Short text may not produce chunks due to quality filters
             assert len(short_chunks) >= 0, "Short text should produce 0 or more chunks"
 
             # Test with longer text and no metadata
             test_text = "This is a test text that should be long enough to create at least one chunk."
-            no_meta_chunks = await chunker.chunk_text_with_metadata(
-                test_text, metadata=None
-            )
-            assert (
-                len(no_meta_chunks) >= 1
-            ), "Should create chunks even with no metadata"
+            no_meta_chunks = await chunker.chunk_text_with_metadata(test_text, metadata=None)
+            assert len(no_meta_chunks) >= 1, "Should create chunks even with no metadata"
 
             # Verify basic positional fields are still present even with minimal metadata
             for chunk in no_meta_chunks:
-                assert hasattr(
-                    chunk.metadata, "chunk_position"
-                ), "Missing chunk_position even with no metadata"
-                assert hasattr(
-                    chunk.metadata, "chunk_end_position"
-                ), "Missing chunk_end_position even with no metadata"
-                assert hasattr(
-                    chunk.metadata, "chunk_length"
-                ), "Missing chunk_length even with no metadata"
-                assert hasattr(
-                    chunk.metadata, "page_number"
-                ), "Missing page_number even with no metadata"
-                assert hasattr(
-                    chunk.metadata, "prev_chunk_id"
-                ), "Missing prev_chunk_id even with no metadata"
-                assert hasattr(
-                    chunk.metadata, "next_chunk_id"
-                ), "Missing next_chunk_id even with no metadata"
+                assert hasattr(chunk.metadata, "chunk_position"), "Missing chunk_position even with no metadata"
+                assert hasattr(chunk.metadata, "chunk_end_position"), "Missing chunk_end_position even with no metadata"
+                assert hasattr(chunk.metadata, "chunk_length"), "Missing chunk_length even with no metadata"
+                assert hasattr(chunk.metadata, "page_number"), "Missing page_number even with no metadata"
+                assert hasattr(chunk.metadata, "prev_chunk_id"), "Missing prev_chunk_id even with no metadata"
+                assert hasattr(chunk.metadata, "next_chunk_id"), "Missing next_chunk_id even with no metadata"
 
             # Test with None document_metadata (just don't pass file_path)
             none_meta_chunks = await chunker.chunk_text_with_metadata(
@@ -1454,18 +1288,10 @@ Implementation details."""
 
             for chunk in none_meta_chunks:
                 # Basic positional fields should still be present
-                assert hasattr(
-                    chunk.metadata, "chunk_position"
-                ), "Missing chunk_position field"
-                assert hasattr(
-                    chunk.metadata, "chunk_end_position"
-                ), "Missing chunk_end_position field"
-                assert hasattr(
-                    chunk.metadata, "chunk_length"
-                ), "Missing chunk_length field"
-                assert hasattr(
-                    chunk.metadata, "page_number"
-                ), "Missing page_number field"
+                assert hasattr(chunk.metadata, "chunk_position"), "Missing chunk_position field"
+                assert hasattr(chunk.metadata, "chunk_end_position"), "Missing chunk_end_position field"
+                assert hasattr(chunk.metadata, "chunk_length"), "Missing chunk_length field"
+                assert hasattr(chunk.metadata, "page_number"), "Missing page_number field"
 
             duration = time.time() - start_time
             context.add_execution_time("test_provenance_edge_cases", duration)
@@ -1497,21 +1323,13 @@ async def test_comprehensive_knowledge_framework(knowledge_tester):
     results = await knowledge_tester.run_all_tests()
 
     # Assert all tests passed
-    assert (
-        results["failed"] == 0
-    ), f"{results['failed']} tests failed. Check output above for details."
-    assert (
-        results["success_rate"] == 100.0
-    ), f"Test success rate: {results['success_rate']}%"
+    assert results["failed"] == 0, f"{results['failed']} tests failed. Check output above for details."
+    assert results["success_rate"] == 100.0, f"Test success rate: {results['success_rate']}%"
 
     # Assert reasonable performance
-    assert (
-        results["total_time"] < 60.0
-    ), f"Tests took too long: {results['total_time']:.2f}s"
+    assert results["total_time"] < 60.0, f"Tests took too long: {results['total_time']:.2f}s"
 
-    print(
-        f"\n🎯 Knowledge Framework Tests: {results['passed']}/{results['total']} PASSED"
-    )
+    print(f"\n🎯 Knowledge Framework Tests: {results['passed']}/{results['total']} PASSED")
 
 
 if __name__ == "__main__":

@@ -64,9 +64,7 @@ class RangeFilter(MetadataFilter):
                 return False
             if "$gt" in filter_value and value <= filter_value["$gt"]:
                 return False
-            if "$lt" in filter_value and value >= filter_value["$lt"]:
-                return False
-            return True
+            return not ("$lt" in filter_value and value >= filter_value["$lt"])
 
         # Handle date ranges
         elif isinstance(value, str):
@@ -76,9 +74,7 @@ class RangeFilter(MetadataFilter):
 
                 for op, filter_date in filter_value.items():
                     if isinstance(filter_date, str):
-                        filter_date = datetime.fromisoformat(
-                            filter_date.replace("Z", "+00:00")
-                        )
+                        filter_date = datetime.fromisoformat(filter_date.replace("Z", "+00:00"))
 
                     if (
                         op == "$gte"
@@ -115,9 +111,7 @@ class MetadataFilterMixin:
             "range": RangeFilter(),
         }
 
-    def matches_metadata_filters(
-        self, metadata: dict[str, Any], filters: dict[str, Any] | None
-    ) -> bool:
+    def matches_metadata_filters(self, metadata: dict[str, Any], filters: dict[str, Any] | None) -> bool:
         """
         Check if document metadata matches all provided filters.
 
@@ -169,13 +163,9 @@ class MetadataFilterMixin:
                             continue
                         metadata_value = obj[candidate]
 
-                        if isinstance(condition, dict) and any(
-                            op.startswith("$") for op in condition.keys()
-                        ):
+                        if isinstance(condition, dict) and any(op.startswith("$") for op in condition):
                             # Range or operator filter
-                            if self._filter_registry["range"].matches(
-                                metadata_value, condition
-                            ):
+                            if self._filter_registry["range"].matches(metadata_value, condition):
                                 matched_any_field = True
                                 break
                         elif isinstance(condition, list):
@@ -183,20 +173,14 @@ class MetadataFilterMixin:
                             if metadata_value in condition:
                                 matched_any_field = True
                                 break
-                        elif isinstance(condition, str) and isinstance(
-                            metadata_value, str
-                        ):
+                        elif isinstance(condition, str) and isinstance(metadata_value, str):
                             if self._filter_registry["contains"].matches(
                                 metadata_value, condition
-                            ) or self._filter_registry["exact"].matches(
-                                metadata_value, condition
-                            ):
+                            ) or self._filter_registry["exact"].matches(metadata_value, condition):
                                 matched_any_field = True
                                 break
                         else:
-                            if self._filter_registry["exact"].matches(
-                                metadata_value, condition
-                            ):
+                            if self._filter_registry["exact"].matches(metadata_value, condition):
                                 matched_any_field = True
                                 break
 
@@ -214,9 +198,7 @@ class MetadataFilterMixin:
             logger.warning(f"Error applying metadata filters: {e}")
             return False
 
-    def convert_filters_to_chroma_format(
-        self, filters: dict[str, Any] | None
-    ) -> dict[str, Any] | None:
+    def convert_filters_to_chroma_format(self, filters: dict[str, Any] | None) -> dict[str, Any] | None:
         """
         Convert generic filters to ChromaDB-specific format.
 
@@ -232,9 +214,7 @@ class MetadataFilterMixin:
         chroma_filters = {}
 
         for field, filter_value in filters.items():
-            if isinstance(filter_value, dict) and any(
-                op.startswith("$") for op in filter_value.keys()
-            ):
+            if isinstance(filter_value, dict) and any(op.startswith("$") for op in filter_value):
                 # Range filters - convert to ChromaDB format
                 if "$gte" in filter_value:
                     chroma_filters[field] = {"$gte": filter_value["$gte"]}
@@ -256,9 +236,7 @@ class MetadataFilterMixin:
 
         return chroma_filters if chroma_filters else None
 
-    def filter_documents_by_metadata(
-        self, documents: list[Any], filters: dict[str, Any] | None
-    ) -> list[Any]:
+    def filter_documents_by_metadata(self, documents: list[Any], filters: dict[str, Any] | None) -> list[Any]:
         """
         Filter a list of documents by metadata criteria.
 

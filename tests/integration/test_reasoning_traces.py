@@ -75,16 +75,12 @@ def validate_reasoning_trace_accuracy(
                 "blue",
                 "rayleigh",
             ]
-            relevant_terms.update(
-                term for term in physics_terms if term in content_lower
-            )
+            relevant_terms.update(term for term in physics_terms if term in content_lower)
         elif question_topic == "math":
             math_terms = ["add", "plus", "sum", "equals", "total", "calculate"]
             relevant_terms.update(term for term in math_terms if term in content_lower)
 
-        content_relevance = min(
-            1.0, len(relevant_terms) / 3
-        )  # At least 3 relevant terms
+        content_relevance = min(1.0, len(relevant_terms) / 3)  # At least 3 relevant terms
 
         # Check logical coherence (should have logical flow)
         logical_indicators = [
@@ -102,9 +98,7 @@ def validate_reasoning_trace_accuracy(
             "process",
         ]
 
-        logical_count = sum(
-            1 for indicator in logical_indicators if indicator in content_lower
-        )
+        logical_count = sum(1 for indicator in logical_indicators if indicator in content_lower)
         logical_coherence = min(1.0, logical_count / 4)  # At least 4 logical indicators
 
         # Check reasoning quality (length, structure, completeness)
@@ -127,11 +121,7 @@ def validate_reasoning_trace_accuracy(
 
         # Validate answer elements are present in final response
         final_content = response_data.get("content", "").lower()
-        elements_found = sum(
-            1
-            for element in expected_answer_elements
-            if element.lower() in final_content
-        )
+        elements_found = sum(1 for element in expected_answer_elements if element.lower() in final_content)
 
         if elements_found == 0:
             issues.append("Expected answer elements not found in final response")
@@ -194,15 +184,12 @@ def validate_reasoning_trace_structure(response_data: dict) -> dict[str, Any]:
                 structure_score -= 0.2
 
         # Validate field types
-        if "has_reasoning" in reasoning:
-            if not isinstance(reasoning["has_reasoning"], bool):
-                issues.append("has_reasoning should be boolean")
-                structure_score -= 0.1
+        if "has_reasoning" in reasoning and not isinstance(reasoning["has_reasoning"], bool):
+            issues.append("has_reasoning should be boolean")
+            structure_score -= 0.1
 
         if "content" in reasoning:
-            if reasoning["content"] is not None and not isinstance(
-                reasoning["content"], str
-            ):
+            if reasoning["content"] is not None and not isinstance(reasoning["content"], str):
                 issues.append("reasoning.content should be string or null")
                 structure_score -= 0.1
     else:
@@ -225,11 +212,7 @@ def validate_reasoning_trace_structure(response_data: dict) -> dict[str, Any]:
         "issues": issues,
         "fields_present": len([f for f in required_fields if f in response_data]),
         "reasoning_fields_present": len(
-            [
-                f
-                for f in ["has_reasoning", "content"]
-                if f in metadata.get("reasoning", {})
-            ]
+            [f for f in ["has_reasoning", "content"] if f in metadata.get("reasoning", {})]
         ),
     }
 
@@ -277,16 +260,12 @@ class TestReasoningTraces:
         assert data["model"] == "openai/gpt-4o-mini"
 
         # Validate reasoning fields are NOT present when include_reasoning=false
-        assert (
-            "metadata" not in data or data.get("metadata", {}).get("reasoning") is None
-        )
+        assert "metadata" not in data or data.get("metadata", {}).get("reasoning") is None
         assert "reasoning_trace" not in data or data.get("reasoning_trace") is None
         assert "reasoning_summary" not in data or data.get("reasoning_summary") is None
         assert "reasoning_blocks" not in data or data.get("reasoning_blocks") is None
 
-        print(
-            f"✅ Non-stream without reasoning: {len(data.get('content', ''))} chars content, no reasoning fields"
-        )
+        print(f"✅ Non-stream without reasoning: {len(data.get('content', ''))} chars content, no reasoning fields")
 
     def test_llm_chat_non_stream_with_reasoning_true(self):
         """Test non-streaming /llm/chat with include_reasoning=true."""
@@ -321,13 +300,9 @@ class TestReasoningTraces:
             # If reasoning is provided, validate structure
             if reasoning.get("content"):
                 assert isinstance(reasoning["content"], str)
-                print(
-                    f"✅ Reasoning content found in metadata: {reasoning['content'][:50]}..."
-                )
+                print(f"✅ Reasoning content found in metadata: {reasoning['content'][:50]}...")
 
-            print(
-                f"✅ Reasoning metadata structure: has_reasoning={reasoning.get('has_reasoning')}"
-            )
+            print(f"✅ Reasoning metadata structure: has_reasoning={reasoning.get('has_reasoning')}")
 
         # Legacy fields should only be present when there's actual reasoning content
         # For non-reasoning models like gpt-4o-mini, they may not be present
@@ -340,9 +315,7 @@ class TestReasoningTraces:
         print("📊 Reasoning Trace Structure:")
         print(f"   Structure Score: {structure_accuracy['structure_score']:.3f}")
         print(f"   Fields Present: {structure_accuracy['fields_present']}/3")
-        print(
-            f"   Reasoning Fields: {structure_accuracy['reasoning_fields_present']}/2"
-        )
+        print(f"   Reasoning Fields: {structure_accuracy['reasoning_fields_present']}/2")
         print(f"   Overall Quality: {structure_accuracy['overall_quality'].upper()}")
 
         # Validate reasoning content accuracy
@@ -388,9 +361,7 @@ class TestReasoningTraces:
             "excellent",
         ], f"Reasoning accuracy failed: {trace_accuracy['overall_quality']}"
 
-        print(
-            "✅ Non-stream with reasoning: response includes standardized metadata.reasoning structure"
-        )
+        print("✅ Non-stream with reasoning: response includes standardized metadata.reasoning structure")
 
     def test_llm_chat_stream_with_reasoning_true(self):
         """Test streaming /llm/chat with include_reasoning=true for real-time reasoning deltas."""
@@ -403,9 +374,7 @@ class TestReasoningTraces:
         }
 
         headers = {"Accept": "text/event-stream"}
-        response = requests.post(
-            f"{BASE_URL}/llm/chat", json=body, headers=headers, stream=True, timeout=30
-        )
+        response = requests.post(f"{BASE_URL}/llm/chat", json=body, headers=headers, stream=True, timeout=30)
         assert response.status_code == 200
 
         events_received = 0
@@ -442,16 +411,12 @@ class TestReasoningTraces:
                 reasoning = metadata.get("reasoning", {})
                 if reasoning.get("delta"):
                     reasoning_deltas_found = True
-                    print(
-                        f"✅ Found real-time reasoning in metadata: {reasoning.get('delta', '')[:50]}..."
-                    )
+                    print(f"✅ Found real-time reasoning in metadata: {reasoning.get('delta', '')[:50]}...")
 
                 # Also check legacy fields for backward compatibility
                 if "reasoning_delta" in event_data:
                     reasoning_deltas_found = True
-                    print(
-                        f"✅ Found legacy reasoning delta: {event_data.get('reasoning_delta', '')[:50]}..."
-                    )
+                    print(f"✅ Found legacy reasoning delta: {event_data.get('reasoning_delta', '')[:50]}...")
 
             except json.JSONDecodeError:
                 continue
@@ -462,18 +427,12 @@ class TestReasoningTraces:
         # Note: reasoning_deltas_found may be False if the model doesn't provide reasoning
         # That's OK - the important thing is that the endpoint accepts the parameter and
         # the structure is ready for reasoning-capable models
-        print(
-            f"✅ Stream with reasoning: {events_received} events, {len(content_chunks)} content chunks"
-        )
+        print(f"✅ Stream with reasoning: {events_received} events, {len(content_chunks)} content chunks")
         if reasoning_deltas_found:
             print("✅ Real-time reasoning deltas were streamed with content")
         else:
-            print(
-                "ℹ️ No reasoning deltas provided by model (expected for non-reasoning models like gpt-4o-mini)"
-            )
-            print(
-                "   Structure is ready for reasoning-capable models (gpt-5, o3, claude with thinking, etc.)"
-            )
+            print("ℹ️ No reasoning deltas provided by model (expected for non-reasoning models like gpt-4o-mini)")
+            print("   Structure is ready for reasoning-capable models (gpt-5, o3, claude with thinking, etc.)")
 
     def test_llm_chat_reasoning_parameters_accepted(self):
         """Test that new reasoning parameters are accepted without errors."""

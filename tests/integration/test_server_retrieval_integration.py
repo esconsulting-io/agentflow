@@ -33,6 +33,9 @@ pytestmark = [
     pytest.mark.slow,
     pytest.mark.streaming,
 ]
+import builtins
+import contextlib
+
 import requests
 
 
@@ -59,7 +62,7 @@ class ServerIntegrationTest:
             Dict with accuracy metrics and validation results
         """
         results = retrieval_result.get("results", [])
-        search_metadata = retrieval_result.get("search_metadata", {})
+        retrieval_result.get("search_metadata", {})
 
         if not results:
             return {
@@ -93,45 +96,30 @@ class ServerIntegrationTest:
                 content_issues.append(f"Result {i}: Content too short")
 
             # Check for expected content markers (should contain relevant keywords)
-            has_relevant = any(
-                keyword.lower() in content for keyword in relevant_keywords
-            )
+            has_relevant = any(keyword.lower() in content for keyword in relevant_keywords)
             if has_relevant:
                 relevant_count += 1
 
             # Check irrelevance
             if irrelevant_keywords:
-                has_irrelevant = any(
-                    keyword.lower() in content for keyword in irrelevant_keywords
-                )
+                has_irrelevant = any(keyword.lower() in content for keyword in irrelevant_keywords)
                 if has_irrelevant:
                     irrelevant_found.append(f"Result {i}: Contains irrelevant keyword")
 
         precision = relevant_count / len(results) if results else 0.0
 
         # Calculate recall (simplified: assume we expect at least some relevant results)
-        expected_relevant = max(
-            1, len(results) // 2
-        )  # Expect at least half to be relevant
+        expected_relevant = max(1, len(results) // 2)  # Expect at least half to be relevant
         recall = min(relevant_count / expected_relevant, 1.0)
 
         # F1 Score
-        f1_score = (
-            2 * (precision * recall) / (precision + recall)
-            if (precision + recall) > 0
-            else 0.0
-        )
+        f1_score = 2 * (precision * recall) / (precision + recall) if (precision + recall) > 0 else 0.0
 
         # Overall assessment
         content_integrity_valid = len(content_issues) == 0
         irrelevance_valid = len(irrelevant_found) == 0
 
-        if (
-            precision >= 0.7
-            and recall >= 0.6
-            and content_integrity_valid
-            and irrelevance_valid
-        ):
+        if precision >= 0.7 and recall >= 0.6 and content_integrity_valid and irrelevance_valid:
             overall_accuracy = "excellent" if precision >= 0.9 else "good"
         elif precision >= 0.5 and recall >= 0.4:
             overall_accuracy = "acceptable"
@@ -162,14 +150,12 @@ class ServerIntegrationTest:
         """Start the server process with proper venv."""
         try:
             # Kill any existing process on our test port
-            try:
+            with contextlib.suppress(builtins.BaseException):
                 subprocess.run(
                     ["pkill", "-f", f"port {self.server_port}"],
                     capture_output=True,
                     timeout=5,
                 )
-            except:
-                pass
 
             # Start server with venv activation
             cmd = [
@@ -195,16 +181,9 @@ class ServerIntegrationTest:
                     if response.status_code == 200:
                         # Check if KBs are loaded
                         agents = response.json()
-                        main_agent = next(
-                            (a for a in agents if a.get("name") == "MainAgent"), None
-                        )
-                        if (
-                            main_agent
-                            and main_agent.get("knowledge_base_count", 0) >= 2
-                        ):
-                            print(
-                                f"✅ Server started on port {self.server_port} with KBs loaded"
-                            )
+                        main_agent = next((a for a in agents if a.get("name") == "MainAgent"), None)
+                        if main_agent and main_agent.get("knowledge_base_count", 0) >= 2:
+                            print(f"✅ Server started on port {self.server_port} with KBs loaded")
                             return True
                         else:
                             print(
@@ -308,9 +287,7 @@ class ServerIntegrationTest:
             }
 
             print("🔧 Testing non-streaming retrieval...")
-            response = requests.post(
-                f"{self.server_url}/agent/{agent_id}/chat", json=payload, timeout=60
-            )
+            response = requests.post(f"{self.server_url}/agent/{agent_id}/chat", json=payload, timeout=60)
 
             if response.status_code != 200:
                 print(f"❌ Non-streaming request failed: {response.status_code}")
@@ -321,9 +298,7 @@ class ServerIntegrationTest:
             events = data.get("events", [])
 
             # Look for retrieval tool events
-            retrieval_events = [
-                e for e in events if "retrieval" in str(e.get("content", {}))
-            ]
+            retrieval_events = [e for e in events if "retrieval" in str(e.get("content", {}))]
             if not retrieval_events:
                 print("❌ No retrieval tool events found")
                 return False
@@ -333,9 +308,7 @@ class ServerIntegrationTest:
             retrieval_end = None
             for event in end_events:
                 content = event.get("content", {})
-                if isinstance(content, dict) and "results" in str(
-                    content.get("result", {})
-                ):
+                if isinstance(content, dict) and "results" in str(content.get("result", {})):
                     retrieval_end = event
                     break
 
@@ -394,30 +367,20 @@ class ServerIntegrationTest:
             print(
                 f"   Content Integrity: {'✅ Valid' if accuracy_metrics['content_integrity']['valid'] else '❌ Issues'}"
             )
-            print(
-                f"   Irrelevance Check: {'✅ Valid' if accuracy_metrics['irrelevance_check'] else '❌ Issues'}"
-            )
-            print(
-                f"   Overall Accuracy: {accuracy_metrics['overall_accuracy'].upper()}"
-            )
+            print(f"   Irrelevance Check: {'✅ Valid' if accuracy_metrics['irrelevance_check'] else '❌ Issues'}")
+            print(f"   Overall Accuracy: {accuracy_metrics['overall_accuracy'].upper()}")
 
             # STRICT ACCURACY REQUIREMENTS
             if accuracy_metrics["precision"] < 0.6:
-                print(
-                    f"❌ Server retrieval precision too low: {accuracy_metrics['precision']:.3f}"
-                )
+                print(f"❌ Server retrieval precision too low: {accuracy_metrics['precision']:.3f}")
                 return False
 
             if not accuracy_metrics["content_integrity"]["valid"]:
-                print(
-                    f"❌ Content integrity issues: {accuracy_metrics['content_integrity']['issues']}"
-                )
+                print(f"❌ Content integrity issues: {accuracy_metrics['content_integrity']['issues']}")
                 return False
 
             if not accuracy_metrics["irrelevance_check"]:
-                print(
-                    f"❌ Irrelevant content found: {accuracy_metrics['irrelevant_found']}"
-                )
+                print(f"❌ Irrelevant content found: {accuracy_metrics['irrelevant_found']}")
                 return False
 
             return True
@@ -470,15 +433,11 @@ class ServerIntegrationTest:
                         events_received.append(event_data)
 
                         # Track retrieval tool events
-                        if event_data.get("type") == "start" and "retrieval" in str(
-                            event_data.get("content", {})
-                        ):
+                        if event_data.get("type") == "start" and "retrieval" in str(event_data.get("content", {})):
                             retrieval_start_seen = True
                             print("   📡 Retrieval START event received")
 
-                        if event_data.get("type") == "end" and "results" in str(
-                            event_data.get("content", {})
-                        ):
+                        if event_data.get("type") == "end" and "results" in str(event_data.get("content", {})):
                             retrieval_end_seen = True
                             print("   🏁 Retrieval END event received")
 
@@ -550,9 +509,7 @@ class TestServerRetrievalIntegration:
 
         # Test streaming retrieval
         streaming_works = await test_instance.test_streaming_retrieval()
-        assert (
-            streaming_works
-        ), "Streaming retrieval should complete without chunked encoding errors"
+        assert streaming_works, "Streaming retrieval should complete without chunked encoding errors"
 
     @pytest.mark.asyncio
     async def test_end_to_end_citation_flow(self, server_integration):
@@ -577,9 +534,7 @@ class TestServerRetrievalIntegration:
             timeout=60,
         )
 
-        assert (
-            response.status_code == 200
-        ), f"Chat request should succeed: {response.status_code}"
+        assert response.status_code == 200, f"Chat request should succeed: {response.status_code}"
 
         data = response.json()
         events = data.get("events", [])
@@ -593,39 +548,27 @@ class TestServerRetrievalIntegration:
 
         assert final_event, "Should have final response event"
 
-        result = final_event["content"]["result"]
+        final_event["content"]["result"]
 
         # Verify we got retrieval results that can be used for citations
         retrieval_events = [
-            e
-            for e in events
-            if e.get("type") == "end" and "search_metadata" in str(e.get("content", {}))
+            e for e in events if e.get("type") == "end" and "search_metadata" in str(e.get("content", {}))
         ]
 
-        assert (
-            len(retrieval_events) > 0
-        ), "Should have retrieval tool results for citations"
+        assert len(retrieval_events) > 0, "Should have retrieval tool results for citations"
 
         retrieval_result = retrieval_events[0]["content"]["result"]
         search_metadata = retrieval_result.get("search_metadata", {})
 
         # Verify citation-ready data
-        assert (
-            len(search_metadata.get("knowledge_bases_searched", [])) >= 2
-        ), "Should search multiple KBs"
-        assert (
-            len(retrieval_result.get("results", [])) > 0
-        ), "Should have results for citations"
+        assert len(search_metadata.get("knowledge_bases_searched", [])) >= 2, "Should search multiple KBs"
+        assert len(retrieval_result.get("results", [])) > 0, "Should have results for citations"
 
         # Verify each result has citation metadata
         for result_item in retrieval_result["results"]:
             chunk = result_item.get("chunk", {})
-            assert (
-                "source_file" in chunk
-            ), "Results should have source_file for citations"
-            assert (
-                "chunk_index" in chunk
-            ), "Results should have chunk_index for citations"
+            assert "source_file" in chunk, "Results should have source_file for citations"
+            assert "chunk_index" in chunk, "Results should have chunk_index for citations"
 
         print("✅ Citation flow data verified")
 

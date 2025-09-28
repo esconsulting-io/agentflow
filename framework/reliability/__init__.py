@@ -7,7 +7,7 @@ This module provides production-ready reliability patterns including:
 - Health monitoring and system observability
 """
 
-from .circuit_breaker import (
+from framework.reliability.circuit_breaker import (
     CircuitBreaker,
     CircuitBreakerConfig,
     CircuitBreakerError,
@@ -17,7 +17,7 @@ from .circuit_breaker import (
     create_circuit_breaker,
     global_circuit_breaker_manager,
 )
-from .health_monitor import (
+from framework.reliability.health_monitor import (
     HealthCheckProvider,
     HealthCheckResult,
     HealthMetrics,
@@ -30,7 +30,7 @@ from .health_monitor import (
     record_system_request,
     register_health_check,
 )
-from .rate_limiter import (
+from framework.reliability.rate_limiter import (
     GlobalRateLimiter,
     RateLimiter,
     RateLimiterConfig,

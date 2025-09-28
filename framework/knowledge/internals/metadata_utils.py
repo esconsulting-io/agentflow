@@ -41,9 +41,7 @@ class LazyMetadataProxy:
         else:
             self._updates[key] = value
 
-    def update_multiple(
-        self, updates: dict[str, Any], custom_updates: dict[str, Any] | None = None
-    ):
+    def update_multiple(self, updates: dict[str, Any], custom_updates: dict[str, Any] | None = None):
         """Update multiple metadata fields efficiently."""
         self._updates.update(updates)
         if custom_updates:
@@ -66,10 +64,7 @@ class LazyMetadataProxy:
                 if hasattr(self._materialized, key):
                     setattr(self._materialized, key, value)
                 elif hasattr(self._materialized, "custom"):
-                    if (
-                        not hasattr(self._materialized, "custom")
-                        or self._materialized.custom is None
-                    ):
+                    if not hasattr(self._materialized, "custom") or self._materialized.custom is None:
                         self._materialized.custom = {}
                     self._materialized.custom[key] = value
                 else:
@@ -131,9 +126,7 @@ def batch_enrich_metadata(metadata_objects: list, updates_list: list) -> list:
 _metadata_cache = WeakValueDictionary()
 
 
-def get_cached_metadata_pattern(
-    updates: dict[str, Any], custom_updates: dict[str, Any] | None = None
-) -> str:
+def get_cached_metadata_pattern(updates: dict[str, Any], custom_updates: dict[str, Any] | None = None) -> str:
     """
     Get a cache key for metadata update patterns.
 

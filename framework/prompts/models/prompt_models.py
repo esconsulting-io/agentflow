@@ -14,9 +14,7 @@ class PromptContext(BaseModel):
     """Base context model for prompt injection."""
 
     name: str | None = Field(None, description="Context name for debugging")
-    priority: int = Field(
-        0, description="Priority for context ordering (higher = earlier)"
-    )
+    priority: int = Field(0, description="Priority for context ordering (higher = earlier)")
 
 
 class UserContext(PromptContext):
@@ -38,9 +36,7 @@ class TeamContext(PromptContext):
     department: str | None = Field(None, description="Department name")
     goals: list[str] | None = Field(None, description="Team goals and objectives")
     processes: list[str] | None = Field(None, description="Team processes or workflows")
-    tools_used: list[str] | None = Field(
-        None, description="Tools and systems the team uses"
-    )
+    tools_used: list[str] | None = Field(None, description="Tools and systems the team uses")
 
     model_config = ConfigDict(extra="allow")
 
@@ -48,12 +44,8 @@ class TeamContext(PromptContext):
 class ProductContext(PromptContext):
     """Context about products or services being used."""
 
-    products_used: list[str] = Field(
-        ..., description="List of products or services in use"
-    )
-    usage_summary: str | None = Field(
-        None, description="Summary of how products are used"
-    )
+    products_used: list[str] = Field(..., description="List of products or services in use")
+    usage_summary: str | None = Field(None, description="Summary of how products are used")
     integrations: list[str] | None = Field(None, description="Integrations in place")
     data_sources: list[str] | None = Field(None, description="Connected data sources")
 
@@ -65,15 +57,9 @@ class CompanyContext(PromptContext):
 
     company_name: str = Field(..., description="Company name")
     industry: str | None = Field(None, description="Industry vertical")
-    size: str | None = Field(
-        None, description="Company size (startup, SMB, enterprise)"
-    )
-    platform_name: str | None = Field(
-        None, description="Platform the agent is integrated with"
-    )
-    platform_description: str | None = Field(
-        None, description="Description of the platform"
-    )
+    size: str | None = Field(None, description="Company size (startup, SMB, enterprise)")
+    platform_name: str | None = Field(None, description="Platform the agent is integrated with")
+    platform_description: str | None = Field(None, description="Description of the platform")
 
     model_config = ConfigDict(extra="allow")
 
@@ -83,11 +69,7 @@ class TaskContext(PromptContext):
 
     task_type: str = Field(..., description="Type of task being performed")
     session_goal: str | None = Field(None, description="Goal for the current session")
-    constraints: list[str] | None = Field(
-        None, description="Any constraints or limitations"
-    )
-    expected_output: str | None = Field(
-        None, description="Expected output format or type"
-    )
+    constraints: list[str] | None = Field(None, description="Any constraints or limitations")
+    expected_output: str | None = Field(None, description="Expected output format or type")
 
     model_config = ConfigDict(extra="allow")

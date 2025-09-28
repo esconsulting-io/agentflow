@@ -22,9 +22,7 @@ class FakeCompletion:
 
 
 class FakeLLMService:
-    async def create_chat_completion(
-        self, messages, model, temperature, max_tokens=None, stream=False, **_
-    ):
+    async def create_chat_completion(self, messages, model, temperature, max_tokens=None, stream=False, **_):
         # Return three newline-separated variants
         return FakeCompletion("Alt one\nAlt two\nAlt three")
 

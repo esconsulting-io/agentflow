@@ -235,9 +235,7 @@ class TestAgentToolRegistration:
         @pytest.mark.asyncio
         async def test_agent_execution():
             events = []
-            async for event in agent.call_tool(
-                "executable_agent_tool", {"input_value": "test"}
-            ):
+            async for event in agent.call_tool("executable_agent_tool", {"input_value": "test"}):
                 events.append(event)
             return events
 
@@ -274,9 +272,7 @@ class TestToolCapabilityRegistration:
         # Check if any tools are available (capability tools are registered automatically)
         tools = agent.list_tools()
         # Should have at least some tools registered
-        assert (
-            len(tools) >= 0
-        )  # Capability tools may or may not be registered depending on implementation
+        assert len(tools) >= 0  # Capability tools may or may not be registered depending on implementation
 
     def test_reasoning_capability_tool_registration(self, full_test_environment):
         """Test that reasoning capability registers appropriate tools."""
@@ -313,15 +309,11 @@ class TestToolCapabilityRegistration:
         tool_names = [t.name for t in tool_objects if hasattr(t, "name")]
 
         # Should include at least the main retrieval tool
-        assert (
-            "retrieval" in tool_names
-        ), f"'retrieval' tool should be registered. Available tools: {tool_names}"
+        assert "retrieval" in tool_names, f"'retrieval' tool should be registered. Available tools: {tool_names}"
 
         # Check if list_knowledge_bases is available (may not be auto-registered in all test environments)
         retrieval_tools_count = sum(
-            1
-            for name in tool_names
-            if "retrieval" in name.lower() or "knowledge" in name.lower()
+            1 for name in tool_names if "retrieval" in name.lower() or "knowledge" in name.lower()
         )
         assert (
             retrieval_tools_count >= 1
@@ -375,18 +367,14 @@ class TestToolIntegration:
         @pytest.mark.asyncio
         async def test_double():
             events = []
-            async for event in agent.call_tool(
-                "integration_tool", {"operation": "double", "value": 5}
-            ):
+            async for event in agent.call_tool("integration_tool", {"operation": "double", "value": 5}):
                 events.append(event)
             return events
 
         @pytest.mark.asyncio
         async def test_square():
             events = []
-            async for event in agent.call_tool(
-                "integration_tool", {"operation": "square", "value": 4}
-            ):
+            async for event in agent.call_tool("integration_tool", {"operation": "square", "value": 4}):
                 events.append(event)
             return events
 
@@ -414,9 +402,7 @@ class TestToolIntegration:
         @pytest.mark.asyncio
         async def test_success():
             events = []
-            async for event in agent.call_tool(
-                "error_prone_tool", {"should_error": False}
-            ):
+            async for event in agent.call_tool("error_prone_tool", {"should_error": False}):
                 events.append(event)
             return events
 
@@ -425,9 +411,7 @@ class TestToolIntegration:
         async def test_error():
             events = []
             try:
-                async for event in agent.call_tool(
-                    "error_prone_tool", {"should_error": True}
-                ):
+                async for event in agent.call_tool("error_prone_tool", {"should_error": True}):
                     events.append(event)
             except Exception as e:
                 events.append(f"Exception: {e}")
@@ -443,9 +427,7 @@ class TestToolIntegration:
         """Test tool parameter validation."""
 
         @tool(name="validated_tool")
-        async def validated_function(
-            required_string: str, required_int: int, optional_bool: bool = True
-        ):
+        async def validated_function(required_string: str, required_int: int, optional_bool: bool = True):
             """Tool with parameter validation."""
             return {
                 "string": required_string,

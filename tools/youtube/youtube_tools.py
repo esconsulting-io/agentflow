@@ -4,8 +4,7 @@ from typing import Any
 
 from framework.base_client import depends_on_client
 from framework.decorators.tool import tool
-
-from .client_singleton import get_youtube_client
+from tools.youtube.client_singleton import get_youtube_client
 
 
 @tool(
@@ -17,9 +16,7 @@ from .client_singleton import get_youtube_client
     group="YouTube",
 )
 @depends_on_client("youtube")
-async def youtube_search_videos(
-    query: str, max_results: int = 10, order: str = "relevance"
-) -> dict[str, Any]:
+async def youtube_search_videos(query: str, max_results: int = 10, order: str = "relevance") -> dict[str, Any]:
     """Search YouTube for videos.
 
     Args:

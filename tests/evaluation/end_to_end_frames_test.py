@@ -40,9 +40,7 @@ async def create_and_test_frames_kb():
 
     if len(txt_files) == 0:
         print("❌ No Wikipedia articles found!")
-        print(
-            "💡 Please run: python tests/evaluation/frames_knowledge_builder.py --max-articles 50"
-        )
+        print("💡 Please run: python tests/evaluation/frames_knowledge_builder.py --max-articles 50")
         return
 
     print(f"📄 Found {len(txt_files)} Wikipedia articles")
@@ -90,9 +88,7 @@ async def create_and_test_frames_kb():
 
     # Test global search function
     print("\n🌐 Testing global search function...")
-    global_result = await search_knowledge_bases(
-        query="Olympics", top_k=3, search_type="hybrid"
-    )
+    global_result = await search_knowledge_bases(query="Olympics", top_k=3, search_type="hybrid")
 
     global_results = global_result.get("results", [])
     print(f"Global search results: {len(global_results)}")
@@ -161,9 +157,7 @@ async def create_and_test_frames_kb():
         print(f"  Retrieved chunks: {len(sample.retrieved_context)}")
 
         if sample.retrieved_context:
-            print(
-                f"  Best match: {sample.retrieved_context[0].get('content', '')[:100]}..."
-            )
+            print(f"  Best match: {sample.retrieved_context[0].get('content', '')[:100]}...")
 
     # Final comparison to baselines
     print("\n🏆 BASELINE COMPARISON")
@@ -180,9 +174,7 @@ async def create_and_test_frames_kb():
     for name, baseline in baselines.items():
         diff = accuracy_pct - baseline
         symbol = "🔥" if diff > 5 else "✅" if diff > 0 else "⚠️" if diff > -5 else "❌"
-        print(
-            f"  {symbol} {name}: {baseline}% vs Our {accuracy_pct:.1f}% ({diff:+.1f}%)"
-        )
+        print(f"  {symbol} {name}: {baseline}% vs Our {accuracy_pct:.1f}% ({diff:+.1f}%)")
 
     print("\n✅ End-to-end test completed!")
     return results

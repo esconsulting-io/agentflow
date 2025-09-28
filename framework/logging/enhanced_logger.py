@@ -51,9 +51,7 @@ class LogEventType:
 request_id_var: ContextVar[str | None] = ContextVar("request_id", default=None)
 agent_var: ContextVar[str | None] = ContextVar("agent", default=None)
 tool_var: ContextVar[str | None] = ContextVar("tool", default=None)
-conversation_id_var: ContextVar[str | None] = ContextVar(
-    "conversation_id", default=None
-)
+conversation_id_var: ContextVar[str | None] = ContextVar("conversation_id", default=None)
 message_id_var: ContextVar[str | None] = ContextVar("message_id", default=None)
 call_id_var: ContextVar[str | None] = ContextVar("call_id", default=None)
 
@@ -90,9 +88,7 @@ class EnhancedJSONFormatter(logging.Formatter):
     """Formatter that outputs JSON strings after parsing the log record."""
 
     def format(self, record):
-        log_timestamp = datetime.fromtimestamp(
-            record.created, tz=timezone.utc
-        ).isoformat()
+        log_timestamp = datetime.fromtimestamp(record.created, tz=timezone.utc).isoformat()
 
         log_data = {
             "timestamp": log_timestamp,
@@ -101,9 +97,7 @@ class EnhancedJSONFormatter(logging.Formatter):
             "message": record.getMessage(),
         }
 
-        conversation_id = getattr(
-            record, "conversation_id", conversation_id_var.get(None)
-        )
+        conversation_id = getattr(record, "conversation_id", conversation_id_var.get(None))
         message_id = getattr(record, "message_id", message_id_var.get(None))
         call_id = getattr(record, "call_id", call_id_var.get(None))
         agent = getattr(record, "agent", agent_var.get(None))
@@ -125,11 +119,7 @@ class EnhancedJSONFormatter(logging.Formatter):
 
         if hasattr(record, "data") and record.data:
             log_data["data"] = record.data
-            if (
-                isinstance(record.data, dict)
-                and "call_id" in record.data
-                and not log_data.get("call_id")
-            ):
+            if isinstance(record.data, dict) and "call_id" in record.data and not log_data.get("call_id"):
                 log_data["call_id"] = record.data["call_id"]
 
         if record.exc_info:
@@ -142,9 +132,7 @@ class EnhancedJSONFormatter(logging.Formatter):
             fallback_log["logging_error"] = f"Failed to dump log record to JSON: {e}"
             fallback_log["message"] = record.getMessage()
             if "data" in fallback_log:
-                fallback_log["data"] = (
-                    f"<data serialization failed: {type(fallback_log.get('data'))}>"
-                )
+                fallback_log["data"] = f"<data serialization failed: {type(fallback_log.get('data'))}>"
             return json.dumps(fallback_log, default=str)
 
 
@@ -168,10 +156,7 @@ class EnhancedLogger:
         self._registered_tools = {}
 
         if not self.logger.handlers:
-            has_json_formatter = any(
-                isinstance(h.formatter, EnhancedJSONFormatter)
-                for h in self.logger.handlers
-            )
+            has_json_formatter = any(isinstance(h.formatter, EnhancedJSONFormatter) for h in self.logger.handlers)
             if not has_json_formatter:
                 formatter = EnhancedJSONFormatter()
                 console_handler = logging.StreamHandler()
@@ -198,9 +183,7 @@ class EnhancedLogger:
         self.min_level = numeric_level
         self.logger.setLevel(self.min_level)
         # Use getLevelName for int -> str conversion
-        logging.info(
-            f"Logger '{self.name}' level set to {logging.getLevelName(self.min_level)}"
-        )
+        logging.info(f"Logger '{self.name}' level set to {logging.getLevelName(self.min_level)}")
 
     def register_tool(self, tool_name: str, agent_name: str):
         """Register a tool for summary logging."""
@@ -317,9 +300,7 @@ class EnhancedLogger:
         }
         extra_context = {k: v for k, v in extra_context.items() if v is not None}
 
-        self.logger.log(
-            level, msg, exc_info=exc_info, extra=extra_context, stacklevel=2
-        )
+        self.logger.log(level, msg, exc_info=exc_info, extra=extra_context, stacklevel=2)
 
     def debug(
         self,
@@ -332,9 +313,7 @@ class EnhancedLogger:
         **kwargs,
     ):
         """Log a debug message."""
-        self._log(
-            logging.DEBUG, msg, event, data, agent, tool, call_id=call_id, **kwargs
-        )
+        self._log(logging.DEBUG, msg, event, data, agent, tool, call_id=call_id, **kwargs)
 
     def info(
         self,
@@ -347,9 +326,7 @@ class EnhancedLogger:
         **kwargs,
     ):
         """Log an info message."""
-        self._log(
-            logging.INFO, msg, event, data, agent, tool, call_id=call_id, **kwargs
-        )
+        self._log(logging.INFO, msg, event, data, agent, tool, call_id=call_id, **kwargs)
 
     def warning(
         self,
@@ -362,9 +339,7 @@ class EnhancedLogger:
         **kwargs,
     ):
         """Log a warning message."""
-        self._log(
-            logging.WARNING, msg, event, data, agent, tool, call_id=call_id, **kwargs
-        )
+        self._log(logging.WARNING, msg, event, data, agent, tool, call_id=call_id, **kwargs)
 
     def error(
         self,
@@ -450,9 +425,7 @@ class EnhancedLogger:
         **kwargs,
     ):
         """Log a message at the specified level."""
-        self._log(
-            level, msg, event, data, agent, tool, exc_info, call_id=call_id, **kwargs
-        )
+        self._log(level, msg, event, data, agent, tool, exc_info, call_id=call_id, **kwargs)
 
     def with_context(
         self,
@@ -470,9 +443,7 @@ class EnhancedLogger:
         """
 
         class ContextManager:
-            def __init__(
-                self, logger, conversation_id, message_id, call_id, agent, tool
-            ):
+            def __init__(self, logger, conversation_id, message_id, call_id, agent, tool):
                 self.logger = logger
                 self.tokens = {}
                 self.vars = {
@@ -505,8 +476,6 @@ def get_logger() -> EnhancedLogger:
     """Returns the singleton EnhancedLogger instance."""
     global _enhanced_logger_singleton
     if _enhanced_logger_singleton is None:
-        _enhanced_logger_singleton = EnhancedLogger(
-            "agent_framework", level=logging.INFO
-        )
+        _enhanced_logger_singleton = EnhancedLogger("agent_framework", level=logging.INFO)
         logging.info("EnhancedLogger singleton created.")
     return _enhanced_logger_singleton

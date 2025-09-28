@@ -123,12 +123,8 @@ class TestKnowledgeBaseline:
         for query, search_type in test_queries:
             results = await kb.search(query=query, search_type=search_type, top_k=3)
 
-            assert (
-                len(results) > 0
-            ), f"No results for {search_type} search with query '{query}'"
-            assert all(
-                isinstance(r, Document) for r in results
-            ), "All results should be Document instances"
+            assert len(results) > 0, f"No results for {search_type} search with query '{query}'"
+            assert all(isinstance(r, Document) for r in results), "All results should be Document instances"
 
             # Verify metadata
             for result in results:
@@ -136,9 +132,7 @@ class TestKnowledgeBaseline:
                 assert hasattr(result, "metadata"), "Result should have metadata"
 
     @pytest.mark.asyncio
-    async def test_knowledge_base_registry_operations(
-        self, temp_kb_files, clean_kb_registry
-    ):
+    async def test_knowledge_base_registry_operations(self, temp_kb_files, clean_kb_registry):
         """Test KB registry operations (register, lookup, list)."""
         # Create and register KBs
         tech_kb = KnowledgeBase(
@@ -199,12 +193,8 @@ class TestKnowledgeBaseline:
             assert metadata.custom, "Custom field should not be empty"
 
             # Should have source information
-            has_source_info = any(
-                key in metadata.custom for key in ["source", "search_source"]
-            )
-            assert (
-                has_source_info
-            ), f"Missing source info in metadata: {metadata.custom}"
+            has_source_info = any(key in metadata.custom for key in ["source", "search_source"])
+            assert has_source_info, f"Missing source info in metadata: {metadata.custom}"
 
     @pytest.mark.asyncio
     async def test_error_handling_edge_cases(self, clean_kb_registry):
@@ -230,9 +220,7 @@ class TestKnowledgeBaseline:
 
     @pytest.mark.asyncio
     @pytest.mark.performance
-    async def test_search_performance_regression(
-        self, temp_kb_files, clean_kb_registry
-    ):
+    async def test_search_performance_regression(self, temp_kb_files, clean_kb_registry):
         """Test that searches complete within acceptable time limits."""
         kb = KnowledgeBase(
             name="test_performance",
@@ -259,15 +247,11 @@ class TestKnowledgeBaseline:
 
             search_time = time.time() - start_time
 
-            assert (
-                search_time < max_time_per_search
-            ), f"Search too slow: {search_time:.2f}s for '{query}'"
+            assert search_time < max_time_per_search, f"Search too slow: {search_time:.2f}s for '{query}'"
             assert len(results) > 0, f"No results for query '{query}'"
 
     @pytest.mark.asyncio
-    async def test_knowledge_base_stats_accuracy(
-        self, temp_kb_files, clean_kb_registry
-    ):
+    async def test_knowledge_base_stats_accuracy(self, temp_kb_files, clean_kb_registry):
         """Test that KB statistics are accurate and informative."""
         kb = KnowledgeBase(
             name="test_stats",
@@ -349,11 +333,7 @@ async def test_search_type_parametrized(search_type, temp_kb_files, clean_kb_reg
 
     await kb.initialize()
 
-    results = await kb.search(
-        query="machine learning", search_type=search_type, top_k=2
-    )
+    results = await kb.search(query="machine learning", search_type=search_type, top_k=2)
 
     assert len(results) > 0, f"{search_type} search should return results"
-    assert all(
-        isinstance(r, Document) for r in results
-    ), "All results should be Documents"
+    assert all(isinstance(r, Document) for r in results), "All results should be Documents"

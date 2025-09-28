@@ -15,9 +15,7 @@ from agentflow.main import app  # import FastAPI app
 from fastapi.testclient import TestClient
 
 
-@pytest.mark.skip(
-    reason="Temporarily skipping MCP export smoke test during provider fixes"
-)
+@pytest.mark.skip(reason="Temporarily skipping MCP export smoke test during provider fixes")
 def test_export_mcp_bundle_smoke(monkeypatch):
     client = TestClient(app)
 

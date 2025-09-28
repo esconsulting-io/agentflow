@@ -32,9 +32,7 @@ class BaseClientSingleton(Generic[T]):
         self._instance: T | None = None
         self._is_initialized = False
         self._name = name or client_class.__name__.lower()
-        self.logger = logging.getLogger(
-            f"{self.__class__.__module__}.{self.__class__.__name__}"
-        )
+        self.logger = logging.getLogger(f"{self.__class__.__module__}.{self.__class__.__name__}")
 
     async def get_instance(self) -> T | None:
         """Get the client instance, initializing if needed."""
@@ -71,9 +69,7 @@ def client(name: str | None = None):
 
     def decorator(cls):
         if not issubclass(cls, BaseClientSingleton):
-            raise TypeError(
-                f"Class {cls.__name__} is not a subclass of BaseClientSingleton"
-            )
+            raise TypeError(f"Class {cls.__name__} is not a subclass of BaseClientSingleton")
 
         # Create singleton instance
         instance = cls()

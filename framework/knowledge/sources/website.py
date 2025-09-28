@@ -76,9 +76,7 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
         self.per_file_metadata = per_file_metadata or {}
 
         # Use provided config or create default with legacy parameters
-        self.chunking_config = self._configure_chunking(
-            chunking_config, chunk_size, chunk_overlap, "html"
-        )
+        self.chunking_config = self._configure_chunking(chunking_config, chunk_size, chunk_overlap, "html")
 
         # Create appropriate chunker
         self.chunker = DocumentSplitter.create_chunker(self.chunking_config)
@@ -109,10 +107,7 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
 
         # Skip common non-content URLs
         path_lower = parsed.path.lower()
-        if any(
-            path_lower.endswith(ext)
-            for ext in [".pdf", ".jpg", ".jpeg", ".png", ".gif", ".css", ".js", ".ico"]
-        ):
+        if any(path_lower.endswith(ext) for ext in [".pdf", ".jpg", ".jpeg", ".png", ".gif", ".css", ".js", ".ico"]):
             return False
 
         # Check exclude patterns
@@ -123,9 +118,7 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
 
         # Check include patterns (if specified)
         if self.include_patterns:
-            if not any(
-                pattern.lower() in url.lower() for pattern in self.include_patterns
-            ):
+            if not any(pattern.lower() in url.lower() for pattern in self.include_patterns):
                 return False
 
         return True
@@ -133,9 +126,7 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
     def _extract_main_content(self, soup: BeautifulSoup, url: str) -> str:
         """Extract the main content from a webpage."""
         # Remove unwanted elements
-        for element in soup(
-            ["script", "style", "nav", "footer", "header", "aside", "noscript"]
-        ):
+        for element in soup(["script", "style", "nav", "footer", "header", "aside", "noscript"]):
             element.decompose()
 
         # Try to find main content areas
@@ -175,9 +166,7 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
                 text_parts.append(f"# {title}\n\n")
 
         # Extract structured content
-        for element in main_content.find_all(
-            ["h1", "h2", "h3", "h4", "h5", "h6", "p", "div", "section"]
-        ):
+        for element in main_content.find_all(["h1", "h2", "h3", "h4", "h5", "h6", "p", "div", "section"]):
             text = element.get_text().strip()
             if not text or len(text) < 10:  # Skip very short text blocks
                 continue
@@ -195,9 +184,7 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
 
         return "\n".join(text_parts).strip()
 
-    async def _fetch_page_content(
-        self, session: aiohttp.ClientSession, url: str
-    ) -> tuple[str, dict]:
+    async def _fetch_page_content(self, session: aiohttp.ClientSession, url: str) -> tuple[str, dict]:
         """Fetch and extract content from a single page."""
         try:
             headers = {
@@ -208,9 +195,7 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
                 "Connection": "keep-alive",
             }
 
-            async with session.get(
-                url, headers=headers, timeout=self.timeout
-            ) as response:
+            async with session.get(url, headers=headers, timeout=self.timeout) as response:
                 if response.status != 200:
                     logger.warning(f"Failed to fetch {url}: HTTP {response.status}")
                     return "", {
@@ -287,9 +272,7 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
                     # Only extract links if we haven't reached our page limit
                     if len(results) < self.max_pages and current_depth < self.max_depth:
                         try:
-                            async with session.get(
-                                current_url, timeout=self.timeout
-                            ) as response:
+                            async with session.get(current_url, timeout=self.timeout) as response:
                                 if response.status == 200:
                                     html = await response.text()
                                     soup = BeautifulSoup(html, "html.parser")
@@ -301,20 +284,12 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
 
                                         # Clean up the URL
                                         parsed = urlparse(full_url)
-                                        clean_url = parsed._replace(
-                                            fragment="", query=""
-                                        ).geturl()
+                                        clean_url = parsed._replace(fragment="", query="").geturl()
 
-                                        if self._should_crawl_url(
-                                            clean_url, current_depth + 1
-                                        ):
-                                            self.urls_to_visit.append(
-                                                (clean_url, current_depth + 1)
-                                            )
+                                        if self._should_crawl_url(clean_url, current_depth + 1):
+                                            self.urls_to_visit.append((clean_url, current_depth + 1))
                         except Exception as e:
-                            logger.warning(
-                                f"Error extracting links from {current_url}: {e}"
-                            )
+                            logger.warning(f"Error extracting links from {current_url}: {e}")
 
                 # Rate limiting - add delay between requests
                 if self.urls_to_visit:
@@ -383,26 +358,18 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
                     metadata={
                         **enhanced_doc.metadata,
                         "chunk_quality": (
-                            enhanced_doc.quality_metrics.dict()
-                            if enhanced_doc.quality_metrics
-                            else None
+                            enhanced_doc.quality_metrics.dict() if enhanced_doc.quality_metrics else None
                         ),
                         "chunking_strategy": self.chunking_config.strategy.value,
                         "token_count": (
-                            enhanced_doc.quality_metrics.token_count
-                            if enhanced_doc.quality_metrics
-                            else None
+                            enhanced_doc.quality_metrics.token_count if enhanced_doc.quality_metrics else None
                         ),
                         "character_count": (
-                            enhanced_doc.quality_metrics.character_count
-                            if enhanced_doc.quality_metrics
-                            else None
+                            enhanced_doc.quality_metrics.character_count if enhanced_doc.quality_metrics else None
                         ),
                     },
                 )
 
-            logger.info(
-                f"Processed page {url} into {len(enhanced_chunks)} chunks (depth: {metadata.get('depth', 0)})"
-            )
+            logger.info(f"Processed page {url} into {len(enhanced_chunks)} chunks (depth: {metadata.get('depth', 0)})")
 
         logger.info(f"Completed website crawling for {self.start_url}")

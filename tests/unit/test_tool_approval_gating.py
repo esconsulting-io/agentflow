@@ -24,7 +24,7 @@ async def _approval_calc(a: int, b: int) -> int:
 @pytest.mark.asyncio
 async def test_tool_emits_approval_required_and_waits():
     t: Tool = _approval_calc.get()
-    ctx = ExecutionContext(call_id="t-approval", stream=False, verbose=False)
+    ExecutionContext(call_id="t-approval", stream=False, verbose=False)
 
     # Start tool execution and capture first event
     agen = t.run(input=json.dumps({"a": 2, "b": 3}))
@@ -45,22 +45,16 @@ async def test_tool_emits_approval_required_and_waits():
     # Approve via approval manager
     mgr = get_approval_manager()
     # Fallback to internal futures if test path used
-    if hasattr(mgr, "response_futures") and req_id in getattr(
-        mgr, "response_futures", {}
-    ):
+    if hasattr(mgr, "response_futures") and req_id in getattr(mgr, "response_futures", {}):
         from framework.models.approval_models import ApprovalStatus
 
-        await mgr.respond_to_approval(
-            req_id, status=ApprovalStatus.APPROVED, approver_id="tester"
-        )  # type: ignore
+        await mgr.respond_to_approval(req_id, status=ApprovalStatus.APPROVED, approver_id="tester")  # type: ignore
     else:
         # If respond API differs, simulate approved result by setting future
         try:
             await mgr.respond_to_approval(
                 req_id,
-                __import__(
-                    "framework.models.approval_models"
-                ).framework.models.approval_models.ApprovalStatus.APPROVED,
+                __import__("framework.models.approval_models").framework.models.approval_models.ApprovalStatus.APPROVED,
                 "tester",
             )  # type: ignore
         except Exception:

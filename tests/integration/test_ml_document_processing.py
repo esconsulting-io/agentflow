@@ -175,18 +175,14 @@ Gadget A,Electronics,$299.99,25,4.9
             (
                 enhanced_content,
                 enhanced_metadata,
-            ) = await processor.enhance_document_content(
-                original_content, file_path, result
-            )
+            ) = await processor.enhance_document_content(original_content, file_path, result)
 
             # Enhanced content should be longer (includes extracted info)
             if result.get("tables"):
                 assert len(enhanced_content) > len(original_content)
                 assert "EXTRACTED TABLES" in enhanced_content
 
-            print(
-                f"  Content enhanced: {len(enhanced_content)} chars (was {len(original_content)})"
-            )
+            print(f"  Content enhanced: {len(enhanced_content)} chars (was {len(original_content)})")
 
     @pytest.mark.asyncio
     async def test_knowledge_source_ml_integration(self, sample_documents):
@@ -212,12 +208,10 @@ Gadget A,Electronics,$299.99,25,4.9
         # Verify ML metadata is present
         for doc in documents:
             assert "ml_processing_applied" in doc.metadata
-            assert doc.metadata["ml_processing_applied"] == True
+            assert doc.metadata["ml_processing_applied"]
 
             if "ml_tables_extracted" in doc.metadata:
-                print(
-                    f"  Document {doc.id[:8]}: {doc.metadata['ml_tables_extracted']} tables extracted"
-                )
+                print(f"  Document {doc.id[:8]}: {doc.metadata['ml_tables_extracted']} tables extracted")
 
     @pytest.mark.asyncio
     async def test_end_to_end_knowledge_base_creation(self, sample_documents):
@@ -255,17 +249,13 @@ Gadget A,Electronics,$299.99,25,4.9
 
             # Verify ML parameters were stored
             assert hasattr(retrieved_kb, "enable_ml_processing")
-            assert retrieved_kb.enable_ml_processing == True
+            assert retrieved_kb.enable_ml_processing
 
-            print(
-                f"✅ Knowledge base '{kb_name}' created successfully with ML processing"
-            )
+            print(f"✅ Knowledge base '{kb_name}' created successfully with ML processing")
 
             # Test basic search functionality
             if retrieved_kb._initialized:
-                search_result = await retrieved_kb.search(
-                    query="product information", search_type="hybrid", top_k=5
-                )
+                search_result = await retrieved_kb.search(query="product information", search_type="hybrid", top_k=5)
 
                 # Handle different return formats - search can return dict or list
                 documents = []
@@ -278,13 +268,8 @@ Gadget A,Electronics,$299.99,25,4.9
 
                 # Verify some results contain ML-enhanced content
                 for doc in documents[:2]:  # Check first 2 results
-                    if (
-                        hasattr(doc, "metadata")
-                        and "ml_processing_applied" in doc.metadata
-                    ):
-                        print(
-                            f"  Document has ML metadata: {doc.metadata.get('ml_tables_extracted', 0)} tables"
-                        )
+                    if hasattr(doc, "metadata") and "ml_processing_applied" in doc.metadata:
+                        print(f"  Document has ML metadata: {doc.metadata.get('ml_tables_extracted', 0)} tables")
 
         finally:
             # Cleanup
@@ -314,9 +299,7 @@ Gadget A,Electronics,$299.99,25,4.9
 
         for file_paths, expected_type in test_cases:
             result = determine_source_type(file_paths)
-            assert (
-                result == expected_type
-            ), f"Files {file_paths} should detect as {expected_type}, got {result}"
+            assert result == expected_type, f"Files {file_paths} should detect as {expected_type}, got {result}"
             print(f"✅ {file_paths} → {result}")
 
     @pytest.mark.asyncio
@@ -366,9 +349,7 @@ Gadget A,Electronics,$299.99,25,4.9
         ]
 
         for fmt in new_formats:
-            assert (
-                fmt in SUPPORTED_FILE_TYPES
-            ), f"Format {fmt} should be in SUPPORTED_FILE_TYPES"
+            assert fmt in SUPPORTED_FILE_TYPES, f"Format {fmt} should be in SUPPORTED_FILE_TYPES"
 
         print(f"✅ All {len(new_formats)} new formats are supported")
         print(f"Total supported formats: {len(SUPPORTED_FILE_TYPES)}")

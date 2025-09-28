@@ -85,9 +85,7 @@ class TestVerboseBehavior:
         self.master_agent.register_tool(self.calculator_tool)
         self.master_agent.register_sub_agent(self.calculator_sub_agent)
 
-    async def collect_events(
-        self, event_generator, filter_by_call_id=None
-    ) -> list[Event]:
+    async def collect_events(self, event_generator, filter_by_call_id=None) -> list[Event]:
         """Collect all events from an async generator."""
         events = []
         async for event in event_generator:
@@ -101,9 +99,7 @@ class TestVerboseBehavior:
         """Count events by their type."""
         counts = {"start": 0, "delta": 0, "end": 0, "error": 0}
         for event in events:
-            event_type = (
-                event.type.value if hasattr(event.type, "value") else str(event.type)
-            )
+            event_type = event.type.value if hasattr(event.type, "value") else str(event.type)
             if event_type in counts:
                 counts[event_type] += 1
         return counts
@@ -114,7 +110,6 @@ class TestVerboseBehavior:
 
         for event in events:
             call_id = event.call_id or ""
-            parent_call_id = event.parent_call_id or ""
 
             # Categorize based on call_id patterns and content
             if event.content and isinstance(event.content, dict):
@@ -153,7 +148,7 @@ class TestVerboseBehavior:
         call_id = build_call_id("master")
 
         # Create execution context
-        context = ExecutionContext(
+        ExecutionContext(
             call_id=call_id,
             parent_call_id=None,
             root_call_id=call_id,
@@ -206,15 +201,11 @@ class TestVerboseBehavior:
         events.append(tool_end)
 
         # Master agent DELTA event
-        master_delta = Event.delta(
-            call_id=call_id, content="Based on the calculation, the answer is 8."
-        )
+        master_delta = Event.delta(call_id=call_id, content="Based on the calculation, the answer is 8.")
         events.append(master_delta)
 
         # Master agent END event
-        master_end = Event.end(
-            call_id=call_id, result="I calculated 5 + 3 = 8 using the calculator tool."
-        )
+        master_end = Event.end(call_id=call_id, result="I calculated 5 + 3 = 8 using the calculator tool.")
         events.append(master_end)
 
         # Filter events as the Executable.run() method would with verbose=True
@@ -244,26 +235,16 @@ class TestVerboseBehavior:
         )
 
         # Assertions for verbose=True
-        assert (
-            len(filtered_events) == 6
-        ), f"Expected 6 events with verbose=True, got {len(filtered_events)}"
-        assert (
-            event_counts["start"] >= 2
-        ), "Should see START events from master agent and tools"
-        assert (
-            event_counts["end"] >= 2
-        ), "Should see END events from master agent and tools"
+        assert len(filtered_events) == 6, f"Expected 6 events with verbose=True, got {len(filtered_events)}"
+        assert event_counts["start"] >= 2, "Should see START events from master agent and tools"
+        assert event_counts["end"] >= 2, "Should see END events from master agent and tools"
         assert event_counts["delta"] >= 1, "Should see DELTA events"
 
         # Should see events from both master agent and tools
         assert len(event_sources["master_agent"]) >= 1, "Should see master agent events"
-        assert (
-            len(event_sources["tools"]) >= 1
-        ), "Should see tool events with verbose=True"
+        assert len(event_sources["tools"]) >= 1, "Should see tool events with verbose=True"
 
-        print(
-            "✅ verbose=True correctly shows all events including tool/sub-agent events"
-        )
+        print("✅ verbose=True correctly shows all events including tool/sub-agent events")
 
     @pytest.mark.asyncio
     async def test_verbose_false_hides_nested_events(self):
@@ -277,7 +258,7 @@ class TestVerboseBehavior:
         call_id = build_call_id("master")
 
         # Create execution context
-        context = ExecutionContext(
+        ExecutionContext(
             call_id=call_id,
             parent_call_id=None,
             root_call_id=call_id,
@@ -330,15 +311,11 @@ class TestVerboseBehavior:
         events.append(tool_end)
 
         # Master agent DELTA event
-        master_delta = Event.delta(
-            call_id=call_id, content="Based on the calculation, the answer is 8."
-        )
+        master_delta = Event.delta(call_id=call_id, content="Based on the calculation, the answer is 8.")
         events.append(master_delta)
 
         # Master agent END event
-        master_end = Event.end(
-            call_id=call_id, result="I calculated 5 + 3 = 8 using the calculator tool."
-        )
+        master_end = Event.end(call_id=call_id, result="I calculated 5 + 3 = 8 using the calculator tool.")
         events.append(master_end)
 
         # Filter events as the Executable.run() method would with verbose=False
@@ -369,26 +346,20 @@ class TestVerboseBehavior:
         )
 
         # Assertions for verbose=False
-        assert (
-            event_counts["start"] == 0
-        ), "Should NOT see any START events with verbose=False"
+        assert event_counts["start"] == 0, "Should NOT see any START events with verbose=False"
         assert len(filtered_events) < 6, "Should see fewer events with verbose=False"
 
         # Should primarily see events from master agent
         master_events = [e for e in filtered_events if e.call_id == call_id]
         tool_events = [e for e in filtered_events if e.call_id == tool_call_id]
 
-        print(
-            f"📊 Master events: {len(master_events)}, Tool events: {len(tool_events)}"
-        )
+        print(f"📊 Master events: {len(master_events)}, Tool events: {len(tool_events)}")
 
         # We should see master agent's DELTA and END, and tool's END (because stream=True)
         # But NO START events at all
         assert len(master_events) >= 1, "Should see master agent events"
 
-        print(
-            "✅ verbose=False correctly hides START events while keeping necessary events"
-        )
+        print("✅ verbose=False correctly hides START events while keeping necessary events")
 
     @pytest.mark.asyncio
     async def test_sub_agent_verbose_behavior(self):
@@ -448,9 +419,7 @@ class TestVerboseBehavior:
         )
 
         # Master agent END
-        master_end = Event.end(
-            call_id=master_call_id, result="The sub-agent calculated 2^3 = 8"
-        )
+        master_end = Event.end(call_id=master_call_id, result="The sub-agent calculated 2^3 = 8")
 
         all_events = [
             master_start,
@@ -481,20 +450,18 @@ class TestVerboseBehavior:
 
         # Analyze verbose=True results
         verbose_true_counts = self.count_events_by_type(events_verbose_true)
-        verbose_true_sources = self.analyze_event_sources(events_verbose_true)
+        self.analyze_event_sources(events_verbose_true)
 
         # Analyze verbose=False results
         verbose_false_counts = self.count_events_by_type(events_verbose_false)
-        verbose_false_sources = self.analyze_event_sources(events_verbose_false)
+        self.analyze_event_sources(events_verbose_false)
 
         print(f"📊 Verbose=True counts: {verbose_true_counts}")
         print(f"📊 Verbose=False counts: {verbose_false_counts}")
 
         # Assertions
         assert verbose_true_counts["start"] > 0, "verbose=True should show START events"
-        assert (
-            verbose_false_counts["start"] == 0
-        ), "verbose=False should hide START events"
+        assert verbose_false_counts["start"] == 0, "verbose=False should hide START events"
 
         # Both should show END events
         assert verbose_true_counts["end"] > 0, "Should see END events in both modes"
@@ -510,9 +477,7 @@ class TestVerboseBehavior:
     @pytest.mark.asyncio
     async def test_internal_processing_still_works(self):
         """Test that tool/sub-agent results are still processed internally even with verbose=False."""
-        print(
-            "\n🧪 Testing that internal processing works regardless of verbose setting..."
-        )
+        print("\n🧪 Testing that internal processing works regardless of verbose setting...")
 
         # This test verifies that even when verbose=False hides events from the client,
         # the agent still receives and processes tool/sub-agent results for conversation history
@@ -533,28 +498,18 @@ class TestVerboseBehavior:
         conversation_history.append(conversation_entry)
 
         # The agent should be able to reference this in subsequent responses
-        assert (
-            len(conversation_history) == 1
-        ), "Tool result should be added to conversation history"
-        assert (
-            conversation_history[0]["content"] == tool_result
-        ), "Tool result should be preserved"
-        assert (
-            conversation_history[0]["role"] == "tool"
-        ), "Should maintain tool role in history"
+        assert len(conversation_history) == 1, "Tool result should be added to conversation history"
+        assert conversation_history[0]["content"] == tool_result, "Tool result should be preserved"
+        assert conversation_history[0]["role"] == "tool", "Should maintain tool role in history"
 
-        print(
-            "✅ Internal processing and conversation history work correctly with verbose=False"
-        )
+        print("✅ Internal processing and conversation history work correctly with verbose=False")
 
     def test_event_filtering_logic(self):
         """Test the core event filtering logic used by Executable.run()."""
         print("\n🧪 Testing event filtering logic...")
 
         # Test the exact logic from Executable.run() method
-        def should_emit_event(
-            event_type: EventType, stream: bool, verbose: bool, is_main_call: bool
-        ) -> bool:
+        def should_emit_event(event_type: EventType, stream: bool, verbose: bool, is_main_call: bool) -> bool:
             """Replicate the filtering logic from Executable.run()."""
             if event_type == EventType.DELTA:
                 return stream

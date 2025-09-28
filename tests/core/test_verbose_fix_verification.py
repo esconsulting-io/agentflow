@@ -73,9 +73,7 @@ class TestVerboseFixVerification:
         self.test_sub_agent = TestSubAgent()
 
         # Create master agent
-        self.master_agent = Agent(
-            name="TestMasterAgent", description="Master agent for testing verbose fixes"
-        )
+        self.master_agent = Agent(name="TestMasterAgent", description="Master agent for testing verbose fixes")
         self.master_agent.register_tool(self.test_tool)
         self.master_agent.register_sub_agent(self.test_sub_agent)
 
@@ -85,19 +83,13 @@ class TestVerboseFixVerification:
 
         async for event in event_generator:
             if isinstance(event, Event):
-                event_type = (
-                    event.type.value
-                    if hasattr(event.type, "value")
-                    else str(event.type)
-                )
+                event_type = event.type.value if hasattr(event.type, "value") else str(event.type)
                 if event_type in events_by_type:
                     events_by_type[event_type].append(event)
 
         return events_by_type
 
-    def analyze_event_sources(
-        self, events_by_type: dict[str, list[Event]]
-    ) -> dict[str, Any]:
+    def analyze_event_sources(self, events_by_type: dict[str, list[Event]]) -> dict[str, Any]:
         """Analyze the sources of events."""
         analysis = {
             "total_start_events": len(events_by_type["start"]),
@@ -154,9 +146,7 @@ class TestVerboseFixVerification:
         ), f"Expected START events with verbose=True, but got {analysis['total_start_events']}"
 
         # Should see END events too
-        assert (
-            analysis["total_end_events"] > 0
-        ), f"Expected END events, but got {analysis['total_end_events']}"
+        assert analysis["total_end_events"] > 0, f"Expected END events, but got {analysis['total_end_events']}"
 
         print("✅ verbose=True correctly shows START events")
 
@@ -243,14 +233,10 @@ class TestVerboseFixVerification:
         print("\n🧪 Testing BaseAgentRequest verbose default...")
 
         # Create request with defaults
-        request = BaseAgentRequest(
-            message="Test message", conversation_id="test-conv", message_id="test-msg"
-        )
+        request = BaseAgentRequest(message="Test message", conversation_id="test-conv", message_id="test-msg")
 
         # Should default to False
-        assert (
-            request.verbose is False
-        ), f"Expected verbose=False by default, got {request.verbose}"
+        assert request.verbose is False, f"Expected verbose=False by default, got {request.verbose}"
 
         # Test explicit setting
         request_verbose = BaseAgentRequest(
@@ -260,9 +246,7 @@ class TestVerboseFixVerification:
             verbose=True,
         )
 
-        assert (
-            request_verbose.verbose is True
-        ), f"Expected verbose=True when set, got {request_verbose.verbose}"
+        assert request_verbose.verbose is True, f"Expected verbose=True when set, got {request_verbose.verbose}"
 
         print("✅ BaseAgentRequest verbose handling works correctly")
 
@@ -296,12 +280,8 @@ class TestVerboseFixVerification:
         analysis_true = self.analyze_event_sources(events_verbose_true)
         analysis_false = self.analyze_event_sources(events_verbose_false)
 
-        print(
-            f"📊 Direct sub-agent verbose=True START events: {analysis_true['total_start_events']}"
-        )
-        print(
-            f"📊 Direct sub-agent verbose=False START events: {analysis_false['total_start_events']}"
-        )
+        print(f"📊 Direct sub-agent verbose=True START events: {analysis_true['total_start_events']}")
+        print(f"📊 Direct sub-agent verbose=False START events: {analysis_false['total_start_events']}")
 
         # Direct execution should respect verbose flag
         assert (

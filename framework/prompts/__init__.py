@@ -1,6 +1,6 @@
 # Export functions from system_prompts for backward compatibility
 # API functions for frontend
-from .api import (
+from framework.prompts.api import (
     build_prompt_preview,
     export_prompt_configuration,
     get_block_details,
@@ -10,14 +10,9 @@ from .api import (
 )
 
 # Modular prompt system
-from .builder import (
-    PromptBuilder,
-)
-from .builder.registry import (
-    get_agent_default_blocks,
-    list_all_agents,
-)
-from .models import (
+from framework.prompts.builder import PromptBuilder
+from framework.prompts.builder.registry import get_agent_default_blocks, list_all_agents
+from framework.prompts.models import (
     CompanyContext,
     ProductContext,
     PromptAssemblyResult,
@@ -31,40 +26,33 @@ from .models import (
     TeamContext,
     UserContext,
 )
-from .system_prompts import (
+from framework.prompts.system_prompts import (
     DEFAULT_BASE_SYSTEM_PROMPT,
     DEFAULT_COMBINED_CONTEXT_PROMPT,
     DEFAULT_PLANNING_CONTEXT_PROMPT,
-    # Capability execution prompts
     DEFAULT_PLANNING_PROMPT,
     DEFAULT_QUERY_REWRITE_PROMPT,
     DEFAULT_REASONING_CONTEXT_PROMPT,
     DEFAULT_REASONING_PROMPT,
     DEFAULT_REFINEMENT_PROMPT,
     DEFAULT_REFLECTION_CONTEXT_PROMPT,
-    # Context integration prompts
     DEFAULT_RETRIEVAL_CONTEXT_PROMPT,
     DEFAULT_SELF_REFLECTION_PROMPT,
-    # Base system prompt
     create_system_prompt,
     estimate_attachment_tokens,
     format_context_section,
     format_datetime_section,
     format_documents,
     format_examples,
-    # File attachment formatting
     format_file_attachments,
     format_file_documents_for_context,
     format_key_insights,
-    # Formatting helper functions
     format_plan_steps,
     format_reasoning_steps,
     format_single_file_attachment,
     format_tools_section,
-    # Utility functions
     get_current_time_info,
     get_modular_system_prompt,
-    # Compatibility wrappers
     get_system_prompt,
 )
 

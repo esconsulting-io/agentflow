@@ -62,9 +62,8 @@ class SycamorePartitionClient:
     async def partition_document(self, pdf_path: str) -> list[DocumentComponent]:
         """Partition PDF locally using the open-source Sycamore library."""
         try:
-            from sycamore.transforms.partition import ArynPartitioner
-
             import sycamore
+            from sycamore.transforms.partition import ArynPartitioner
 
             logger.info(f"Processing {pdf_path} with local Sycamore")
             context = sycamore.init()
@@ -86,24 +85,18 @@ class SycamorePartitionClient:
                         content=element.text_representation or "",
                         bbox=getattr(element, "bbox", None),
                         page_number=(
-                            getattr(element.properties, "page_number", None)
-                            if hasattr(element, "properties")
-                            else None
+                            getattr(element.properties, "page_number", None) if hasattr(element, "properties") else None
                         ),
                         metadata=getattr(element, "properties", {}),
                         confidence=(
-                            getattr(element.properties, "score", None)
-                            if hasattr(element, "properties")
-                            else None
+                            getattr(element.properties, "score", None) if hasattr(element, "properties") else None
                         ),
                     )
                     result.append(component)
             return result
 
         except ImportError:
-            logger.warning(
-                "Sycamore library not available. Install 'sycamore-ai' for enhanced processing."
-            )
+            logger.warning("Sycamore library not available. Install 'sycamore-ai' for enhanced processing.")
             return []
         except Exception as e:
             logger.error(f"Local Sycamore processing failed: {e}")
@@ -129,23 +122,15 @@ class EnhancedPDFParser:
             doc.close()
 
             strategy = self._determine_strategy(page_count)
-            logger.info(
-                f"Processing {file_path} ({page_count} pages) using {strategy.value}"
-            )
+            logger.info(f"Processing {file_path} ({page_count} pages) using {strategy.value}")
 
             # Process based on strategy
             if strategy == ProcessingStrategy.VISION_API:
-                enhanced_content = await self._process_with_vision(
-                    file_path, page_count
-                )
+                enhanced_content = await self._process_with_vision(file_path, page_count)
             elif strategy == ProcessingStrategy.SYCAMORE:
-                enhanced_content = await self._process_with_sycamore(
-                    file_path, page_count
-                )
+                enhanced_content = await self._process_with_sycamore(file_path, page_count)
             else:  # FALLBACK
-                enhanced_content = await self._process_with_fallback(
-                    file_path, page_count
-                )
+                enhanced_content = await self._process_with_fallback(file_path, page_count)
 
             return self._format_output(enhanced_content)
 
@@ -166,9 +151,7 @@ class EnhancedPDFParser:
         else:
             return ProcessingStrategy.FALLBACK
 
-    async def _process_with_vision(
-        self, file_path: str, page_count: int
-    ) -> EnhancedPDFContent:
+    async def _process_with_vision(self, file_path: str, page_count: int) -> EnhancedPDFContent:
         """Process single-page PDF with OpenAI Vision API."""
         import importlib as _imp
 
@@ -214,9 +197,7 @@ class EnhancedPDFParser:
             processing_strategy=ProcessingStrategy.VISION_API,
         )
 
-    async def _process_with_sycamore(
-        self, file_path: str, page_count: int
-    ) -> EnhancedPDFContent:
+    async def _process_with_sycamore(self, file_path: str, page_count: int) -> EnhancedPDFContent:
         """Process multi-page PDF with local Sycamore."""
         components = await self.partition_client.partition_document(file_path)
 
@@ -236,9 +217,7 @@ class EnhancedPDFParser:
         component_counts = {}
         for component in components:
             component_type = component.type.lower()
-            component_counts[f"{component_type}_count"] = (
-                component_counts.get(f"{component_type}_count", 0) + 1
-            )
+            component_counts[f"{component_type}_count"] = component_counts.get(f"{component_type}_count", 0) + 1
 
         # Build metadata with component counts
         metadata = {
@@ -255,9 +234,7 @@ class EnhancedPDFParser:
             processing_strategy=ProcessingStrategy.SYCAMORE,
         )
 
-    async def _process_with_fallback(
-        self, file_path: str, page_count: int
-    ) -> EnhancedPDFContent:
+    async def _process_with_fallback(self, file_path: str, page_count: int) -> EnhancedPDFContent:
         """Fallback processing with traditional PyMuPDF."""
         import importlib as _imp
 

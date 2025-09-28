@@ -4,21 +4,38 @@ AgentFlow Framework
 This module provides the core framework for building AI agents, tools, and workflows.
 """
 
+# Fix bs4.__spec__ issue before any imports that might trigger transformers
+try:
+    from fix_bs4_spec import fix_bs4_spec
+
+    fix_bs4_spec()
+except ImportError:
+    # Inline fix if the separate module isn't available
+    try:
+        import importlib.util
+
+        import bs4
+
+        if not hasattr(bs4, "__spec__") or bs4.__spec__ is None:
+            bs4.__spec__ = importlib.util.find_spec("bs4")
+    except:
+        pass
+
 # from .agents.base_agent import BaseAgent  # Temporarily disabled - using new Agent class
-from .agents.agent import Agent
-from .agents.sub_agent import SubAgent
+from framework.agents.agent import Agent
+from framework.agents.sub_agent import SubAgent
 
 # Import decorators
-from .decorators import agent, register_agent, tool
+from framework.decorators import agent, register_agent, tool
 
 # LLMService imported lazily to avoid circular imports
 # Import model classes
-from .models.core_models import ToolRequest, ToolResponse
-from .models.enums import ExecutionType
-from .models.executable import Event, EventType, Executable, ExecutionContext
-from .services import ServiceRegistry
-from .tools.tool import Tool
-from .tools.tool_manager import ToolManager
+from framework.models.core_models import ToolRequest, ToolResponse
+from framework.models.enums import ExecutionType
+from framework.models.executable import Event, EventType, Executable, ExecutionContext
+from framework.services import ServiceRegistry
+from framework.tools.tool import Tool
+from framework.tools.tool_manager import ToolManager
 
 # Define what gets imported with `from framework import *`
 __all__ = [

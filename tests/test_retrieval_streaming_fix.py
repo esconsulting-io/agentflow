@@ -37,7 +37,6 @@ class TestRetrievalStreamingFix:
         # Call the retrieval tool directly
         start_time = time.time()
         results_received = []
-        error_occurred = False
 
         try:
             async for result in retrieval(query=query, top_k=5, search_type="hybrid"):
@@ -45,28 +44,19 @@ class TestRetrievalStreamingFix:
                 logger.info(f"Received result: {type(result)}")
 
                 # Check that we get proper RetrievalResult
-                assert isinstance(
-                    result, RetrievalResult
-                ), f"Expected RetrievalResult, got {type(result)}"
+                assert isinstance(result, RetrievalResult), f"Expected RetrievalResult, got {type(result)}"
                 assert hasattr(result, "results"), "RetrievalResult should have results"
-                assert hasattr(
-                    result, "search_metadata"
-                ), "RetrievalResult should have search_metadata"
+                assert hasattr(result, "search_metadata"), "RetrievalResult should have search_metadata"
 
         except Exception as e:
-            error_occurred = True
             logger.error(f"Exception during streaming: {e}")
             raise  # Re-raise to fail test
 
         execution_time = time.time() - start_time
-        logger.info(
-            f"Streaming completed in {execution_time:.2f}s, received {len(results_received)} results"
-        )
+        logger.info(f"Streaming completed in {execution_time:.2f}s, received {len(results_received)} results")
 
         # Verify we received exactly one result (retrieval yields single result)
-        assert (
-            len(results_received) == 1
-        ), f"Should receive exactly 1 result, got {len(results_received)}"
+        assert len(results_received) == 1, f"Should receive exactly 1 result, got {len(results_received)}"
 
         # Verify the result has proper structure
         result = results_received[0]
@@ -76,13 +66,9 @@ class TestRetrievalStreamingFix:
         # Check that search_metadata has required fields
         metadata = result.search_metadata
         assert "query" in metadata, "Should have query in metadata"
-        assert (
-            metadata["query"] == query
-        ), f"Query should match: {metadata['query']} != {query}"
+        assert metadata["query"] == query, f"Query should match: {metadata['query']} != {query}"
 
-        logger.info(
-            f"✅ Direct retrieval tool streaming test passed - found {len(result.results)} results"
-        )
+        logger.info(f"✅ Direct retrieval tool streaming test passed - found {len(result.results)} results")
 
     @pytest.mark.asyncio
     async def test_retrieval_tool_error_handling(self):
@@ -119,9 +105,7 @@ class TestRetrievalStreamingFix:
         assert len(events_received) > 0, "Should receive events even during error"
 
         # Should have received some result/error events (not hang)
-        result_events = [
-            e for e in events_received if e.type.value not in ["START", "END"]
-        ]
+        result_events = [e for e in events_received if e.type.value not in ["START", "END"]]
         assert len(result_events) > 0, "Should receive result events even for errors"
 
         logger.info("✅ Retrieval tool error handling test passed")
@@ -156,8 +140,7 @@ class TestRetrievalStreamingFix:
                 if (
                     event.type.value == "DELTA"
                     and isinstance(event.content, RetrievalResult)
-                    and event.content.search_metadata.get("error_type")
-                    == "TimeoutError"
+                    and event.content.search_metadata.get("error_type") == "TimeoutError"
                 ):
                     timeout_detected = True
                     logger.info("Timeout error properly handled")
@@ -170,9 +153,7 @@ class TestRetrievalStreamingFix:
         logger.info(f"Timeout test completed in {execution_time:.2f}s")
 
         # Should not hang indefinitely (60 second timeout in code)
-        assert (
-            execution_time < 120
-        ), f"Test should not hang, completed in {execution_time:.2f}s"
+        assert execution_time < 120, f"Test should not hang, completed in {execution_time:.2f}s"
 
         # Should have received some events
         assert len(events_received) > 0, "Should receive events"

@@ -95,9 +95,7 @@ class HealthMetrics:
         self.start_time = time.time()
         self._lock = asyncio.Lock()
 
-        logger.info(
-            f"{self.name} health metrics initialized with window size {window_size}"
-        )
+        logger.info(f"{self.name} health metrics initialized with window size {window_size}")
 
     async def record_request(
         self,
@@ -124,9 +122,7 @@ class HealthMetrics:
             if not success:
                 self.total_errors += 1
 
-            logger.debug(
-                f"{self.name} recorded request: {duration:.3f}s, success={success}"
-            )
+            logger.debug(f"{self.name} recorded request: {duration:.3f}s, success={success}")
 
     async def get_health_stats(self) -> dict[str, Any]:
         """Get current health statistics."""
@@ -148,27 +144,13 @@ class HealthMetrics:
                 }
 
             # Calculate recent metrics (from sliding window)
-            recent_error_count = sum(
-                1 for status in self.request_statuses if not status["success"]
-            )
-            recent_error_rate = (
-                recent_error_count / len(self.request_statuses)
-                if self.request_statuses
-                else 0.0
-            )
+            recent_error_count = sum(1 for status in self.request_statuses if not status["success"])
+            recent_error_rate = recent_error_count / len(self.request_statuses) if self.request_statuses else 0.0
             avg_response_time = sum(self.request_times) / len(self.request_times)
 
             # Calculate overall metrics
-            overall_error_rate = (
-                self.total_errors / self.total_requests
-                if self.total_requests > 0
-                else 0.0
-            )
-            overall_avg_response_time = (
-                self.total_duration / self.total_requests
-                if self.total_requests > 0
-                else 0.0
-            )
+            overall_error_rate = self.total_errors / self.total_requests if self.total_requests > 0 else 0.0
+            overall_avg_response_time = self.total_duration / self.total_requests if self.total_requests > 0 else 0.0
 
             # Determine health status
             status = self._determine_health_status(recent_error_rate, avg_response_time)
@@ -183,12 +165,8 @@ class HealthMetrics:
                 "overall_error_rate": overall_error_rate,
                 "avg_response_time": avg_response_time,
                 "overall_avg_response_time": overall_avg_response_time,
-                "max_response_time": (
-                    max(self.request_times) if self.request_times else 0.0
-                ),
-                "min_response_time": (
-                    min(self.request_times) if self.request_times else 0.0
-                ),
+                "max_response_time": (max(self.request_times) if self.request_times else 0.0),
+                "min_response_time": (min(self.request_times) if self.request_times else 0.0),
                 "uptime_seconds": time.time() - self.start_time,
                 "window_size": self.window_size,
                 "thresholds": {
@@ -199,9 +177,7 @@ class HealthMetrics:
                 },
             }
 
-    def _determine_health_status(
-        self, error_rate: float, avg_response_time: float
-    ) -> HealthStatus:
+    def _determine_health_status(self, error_rate: float, avg_response_time: float) -> HealthStatus:
         """Determine health status based on metrics."""
         # Check critical conditions first
         if (
@@ -211,10 +187,7 @@ class HealthMetrics:
             return HealthStatus.UNHEALTHY
 
         # Check warning conditions
-        if (
-            error_rate > self.thresholds.error_rate_warning
-            or avg_response_time > self.thresholds.response_time_warning
-        ):
+        if error_rate > self.thresholds.error_rate_warning or avg_response_time > self.thresholds.response_time_warning:
             return HealthStatus.DEGRADED
 
         # All good
@@ -243,15 +216,9 @@ class HealthMetrics:
                     error_types[error_type] = error_types.get(error_type, 0) + 1
 
             return {
-                "total_errors": len(
-                    [s for s in self.request_statuses if not s["success"]]
-                ),
+                "total_errors": len([s for s in self.request_statuses if not s["success"]]),
                 "error_types": error_types,
-                "most_common_error": (
-                    max(error_types.items(), key=lambda x: x[1])[0]
-                    if error_types
-                    else None
-                ),
+                "most_common_error": (max(error_types.items(), key=lambda x: x[1])[0] if error_types else None),
             }
 
 
@@ -306,10 +273,7 @@ class SystemHealthMonitor:
                 # Determine overall status (worst status wins)
                 if result.status == HealthStatus.UNHEALTHY:
                     overall_status = HealthStatus.UNHEALTHY
-                elif (
-                    result.status == HealthStatus.DEGRADED
-                    and overall_status == HealthStatus.HEALTHY
-                ):
+                elif result.status == HealthStatus.DEGRADED and overall_status == HealthStatus.HEALTHY:
                     overall_status = HealthStatus.DEGRADED
 
             except Exception as e:
@@ -357,8 +321,6 @@ async def get_system_health_stats() -> dict[str, Any]:
     return await global_health_monitor.get_system_stats()
 
 
-async def record_system_request(
-    duration: float, success: bool, error_type: str | None = None
-):
+async def record_system_request(duration: float, success: bool, error_type: str | None = None):
     """Record a system request for health monitoring."""
     await global_health_monitor.metrics.record_request(duration, success, error_type)

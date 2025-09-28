@@ -193,9 +193,7 @@ class SearchResult:
     source_type: str  # 'semantic', 'keyword', 'hybrid', 'both'
     processing_metadata: dict[str, Any] = field(default_factory=dict)
 
-    def to_document(
-        self, kb_name: str, enable_surrounding_chunks: bool = False
-    ) -> Document:
+    def to_document(self, kb_name: str, enable_surrounding_chunks: bool = False) -> Document:
         """Convert to final Document with enriched metadata."""
         # Pydantic v2: copy via model_copy to avoid deprecation
         # Create a shallow copy of the pydantic model then update fields via attribute assignment
@@ -205,7 +203,7 @@ class SearchResult:
             else self.document.metadata.copy()
         )
         # Ensure we don't mutate the original metadata by creating a new instance
-        from .base.document import DocumentMetadata as PydanticDocumentMetadata
+        from framework.knowledge.base.document import DocumentMetadata as PydanticDocumentMetadata
 
         if isinstance(base, PydanticDocumentMetadata):
             metadata = base.model_copy()
@@ -234,9 +232,7 @@ class SearchResult:
                 }
             )
 
-        return Document(
-            id=self.document.id, content=self.document.content, metadata=metadata
-        )
+        return Document(id=self.document.id, content=self.document.content, metadata=metadata)
 
 
 @dataclass
@@ -267,11 +263,7 @@ class SearchResponse:
             "results": [
                 {
                     "id": doc.id,
-                    "content": (
-                        doc.content[:200] + "..."
-                        if len(doc.content) > 200
-                        else doc.content
-                    ),
+                    "content": (doc.content[:200] + "..." if len(doc.content) > 200 else doc.content),
                     "score": doc.metadata.get("score", 0.0),
                     "source_type": doc.metadata.get("source_type", "unknown"),
                 }
@@ -295,9 +287,7 @@ from framework.knowledge.search_config import SearchQuality
 # ============ PRESET FACTORY FUNCTIONS ============
 
 
-def create_search_request(
-    query: str, quality: SearchQuality = SearchQuality.BALANCED, **overrides
-) -> SearchRequest:
+def create_search_request(query: str, quality: SearchQuality = SearchQuality.BALANCED, **overrides) -> SearchRequest:
     """
     Create a SearchRequest with predefined quality settings from YAML config.
 

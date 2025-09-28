@@ -79,9 +79,7 @@ class ResultsTracker:
         self.logger.info(f"✅ Passed: {self.passed}")
         self.logger.info(f"❌ Failed: {self.failed}")
         self.logger.info(f"⏱️  Duration: {duration:.2f}s")
-        self.logger.info(
-            f"📈 Success Rate: {(self.passed/(self.passed+self.failed)*100):.1f}%"
-        )
+        self.logger.info(f"📈 Success Rate: {(self.passed/(self.passed+self.failed)*100):.1f}%")
 
         if self.errors:
             self.logger.error("\n🔍 Errors:")
@@ -112,9 +110,7 @@ def cleanup_test_kbs(logger: logging.Logger):
         logger.warning(f"⚠️  Cleanup warning: {e}")
 
 
-async def test_kb_creation_initialization(
-    results: ResultsTracker, sample_files: list[str]
-):
+async def test_kb_creation_initialization(results: ResultsTracker, sample_files: list[str]):
     """Test KnowledgeBase Creation & Initialization"""
     results.start_section("1. KnowledgeBase Creation & Initialization")
 
@@ -168,8 +164,8 @@ async def test_kb_creation_initialization(
         assert kb_full.search_type == SearchType.HYBRID
         assert kb_full.top_k == 10
         assert kb_full.similarity_threshold == 0.8
-        assert kb_full.enable_reranking == True
-        assert kb_full.enable_query_rewriting == True
+        assert kb_full.enable_reranking
+        assert kb_full.enable_query_rewriting
 
         results.test_passed("Constructor with all parameters")
 
@@ -195,7 +191,7 @@ async def test_kb_creation_initialization(
     # Test 1.4: Invalid search type handling
     try:
         try:
-            kb_invalid = KnowledgeBase(
+            KnowledgeBase(
                 name="test_invalid",
                 description="Invalid search type test",
                 source_paths=sample_files[:1],
@@ -213,9 +209,7 @@ async def test_kb_creation_initialization(
 
     # Test 1.5: Empty source paths handling
     try:
-        kb_empty = KnowledgeBase(
-            name="test_empty", description="Empty source paths test", source_paths=[]
-        )
+        kb_empty = KnowledgeBase(name="test_empty", description="Empty source paths test", source_paths=[])
 
         assert kb_empty.source_paths == []
         results.test_passed("Empty source paths handling")
@@ -322,7 +316,7 @@ async def test_search_functionality(results: ResultsTracker, sample_files: list[
 
         await kb_search.initialize()
 
-        assert kb_search._initialized == True
+        assert kb_search._initialized
         results.test_passed("Knowledge base initialization")
 
     except Exception as e:
@@ -331,9 +325,7 @@ async def test_search_functionality(results: ResultsTracker, sample_files: list[
 
     # Test 3.2: Basic semantic search
     try:
-        search_results = await kb_search.search(
-            query="machine learning algorithms", top_k=3
-        )
+        search_results = await kb_search.search(query="machine learning algorithms", top_k=3)
 
         assert isinstance(search_results, list)
         assert len(search_results) > 0
@@ -358,9 +350,7 @@ async def test_search_functionality(results: ResultsTracker, sample_files: list[
 
         for query, search_type in queries:
             try:
-                search_results = await kb_search.search(
-                    query=query, search_type=search_type, top_k=2
-                )
+                search_results = await kb_search.search(query=query, search_type=search_type, top_k=2)
 
                 assert isinstance(search_results, list)
                 assert len(search_results) > 0
@@ -397,7 +387,7 @@ async def test_stats_metadata(results: ResultsTracker, kb_search):
             assert isinstance(stats["total_documents"], int)
             assert isinstance(stats["total_chunks"], int)
             assert isinstance(stats["initialized"], bool)
-            assert stats["initialized"] == True
+            assert stats["initialized"]
 
             results.test_passed("Basic stats retrieval")
 
@@ -446,21 +436,17 @@ async def test_error_handling(results: ResultsTracker, sample_files: list[str]):
     # Test 5.1: Invalid search type in constructor
     try:
         try:
-            kb_invalid = KnowledgeBase(
+            KnowledgeBase(
                 name="test_invalid_search",
                 description="Test invalid search type",
                 source_paths=sample_files[:1],
                 search_type="invalid_search_type",
             )
-            results.test_failed(
-                "Invalid search type in constructor", "Expected ValueError not raised"
-            )
+            results.test_failed("Invalid search type in constructor", "Expected ValueError not raised")
         except ValueError:
             results.test_passed("Invalid search type in constructor")
         except Exception as e:
-            results.test_failed(
-                "Invalid search type in constructor", f"Unexpected error: {str(e)}"
-            )
+            results.test_failed("Invalid search type in constructor", f"Unexpected error: {str(e)}")
 
     except Exception as e:
         results.test_failed("Invalid search type in constructor", str(e))
@@ -480,7 +466,7 @@ async def test_error_handling(results: ResultsTracker, sample_files: list[str]):
         stats = kb_missing.get_stats()
         assert stats["total_documents"] == 0
         assert stats["total_chunks"] == 0
-        assert stats["initialized"] == True
+        assert stats["initialized"]
 
         results.test_passed("Missing source files")
 
@@ -603,12 +589,8 @@ def setup_logging(verbose: bool = False, log_file: str | None = None) -> logging
 
 def main():
     """Main entry point for the test script"""
-    parser = argparse.ArgumentParser(
-        description="Run Knowledge Base Fundamentals Tests"
-    )
-    parser.add_argument(
-        "--verbose", "-v", action="store_true", help="Enable verbose logging"
-    )
+    parser = argparse.ArgumentParser(description="Run Knowledge Base Fundamentals Tests")
+    parser.add_argument("--verbose", "-v", action="store_true", help="Enable verbose logging")
     parser.add_argument("--log-file", "-l", type=str, help="Log output to file")
 
     args = parser.parse_args()

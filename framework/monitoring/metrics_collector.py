@@ -54,9 +54,7 @@ class Counter:
         self.created_at = datetime.utcnow()
         self._lock = asyncio.Lock()
 
-    async def increment(
-        self, amount: int | float = 1, labels: dict[str, str] | None = None
-    ):
+    async def increment(self, amount: int | float = 1, labels: dict[str, str] | None = None):
         """Increment counter by amount."""
         async with self._lock:
             self.value += amount
@@ -114,9 +112,7 @@ class Gauge:
 class Histogram:
     """Histogram metric - distribution of values."""
 
-    def __init__(
-        self, name: str, description: str = "", buckets: list[float] | None = None
-    ):
+    def __init__(self, name: str, description: str = "", buckets: list[float] | None = None):
         self.name = name
         self.description = description
         self.buckets = buckets or [0.1, 0.5, 1.0, 2.5, 5.0, 10.0, 25.0, 50.0, 100.0]
@@ -227,27 +223,17 @@ class MetricsCollector:
     def _setup_system_metrics(self):
         """Setup built-in system metrics."""
         # Execution metrics
-        self.execution_counter = Counter(
-            "executions_total", "Total number of executions"
-        )
-        self.execution_duration = Histogram(
-            "execution_duration_seconds", "Execution duration in seconds"
-        )
-        self.execution_errors = Counter(
-            "execution_errors_total", "Total number of execution errors"
-        )
+        self.execution_counter = Counter("executions_total", "Total number of executions")
+        self.execution_duration = Histogram("execution_duration_seconds", "Execution duration in seconds")
+        self.execution_errors = Counter("execution_errors_total", "Total number of execution errors")
 
         # LLM metrics
-        self.llm_requests = Counter(
-            "llm_requests_total", "Total number of LLM requests"
-        )
+        self.llm_requests = Counter("llm_requests_total", "Total number of LLM requests")
         self.llm_tokens = Counter("llm_tokens_total", "Total number of LLM tokens used")
         self.llm_cost = Counter("llm_cost_total", "Total LLM cost in USD")
 
         # System metrics
-        self.active_connections = Gauge(
-            "active_connections", "Number of active connections"
-        )
+        self.active_connections = Gauge("active_connections", "Number of active connections")
         self.memory_usage = Gauge("memory_usage_bytes", "Memory usage in bytes")
         self.cpu_usage = Gauge("cpu_usage_percent", "CPU usage percentage")
 
@@ -286,9 +272,7 @@ class MetricsCollector:
             self.metrics[name] = gauge
             return gauge
 
-    async def create_histogram(
-        self, name: str, description: str = "", buckets: list[float] | None = None
-    ) -> Histogram:
+    async def create_histogram(self, name: str, description: str = "", buckets: list[float] | None = None) -> Histogram:
         """Create a new histogram metric."""
         async with self._lock:
             if name in self.metrics:
@@ -298,9 +282,7 @@ class MetricsCollector:
             self.metrics[name] = histogram
             return histogram
 
-    async def create_summary(
-        self, name: str, description: str = "", max_age: int = 600
-    ) -> Summary:
+    async def create_summary(self, name: str, description: str = "", max_age: int = 600) -> Summary:
         """Create a new summary metric."""
         async with self._lock:
             if name in self.metrics:
@@ -310,16 +292,12 @@ class MetricsCollector:
             self.metrics[name] = summary
             return summary
 
-    async def get_metric(
-        self, name: str
-    ) -> Counter | Gauge | Histogram | Summary | None:
+    async def get_metric(self, name: str) -> Counter | Gauge | Histogram | Summary | None:
         """Get a metric by name."""
         async with self._lock:
             return self.metrics.get(name)
 
-    async def record_execution(
-        self, duration: float, success: bool, error_type: str | None = None
-    ):
+    async def record_execution(self, duration: float, success: bool, error_type: str | None = None):
         """Record execution metrics."""
         await self.execution_counter.increment()
         await self.execution_duration.observe(duration)
@@ -333,9 +311,7 @@ class MetricsCollector:
         await self.llm_tokens.increment(tokens)
         await self.llm_cost.increment(cost)
 
-    async def set_custom_metric(
-        self, name: str, value: Any, labels: dict[str, str] | None = None
-    ):
+    async def set_custom_metric(self, name: str, value: Any, labels: dict[str, str] | None = None):
         """Set a custom metric value."""
         async with self._lock:
             self.custom_metrics[name] = {
@@ -424,9 +400,7 @@ global_metrics_collector = MetricsCollector()
 
 
 # Convenience functions
-async def record_execution_metrics(
-    duration: float, success: bool, error_type: str | None = None
-):
+async def record_execution_metrics(duration: float, success: bool, error_type: str | None = None):
     """Record execution metrics globally."""
     await global_metrics_collector.record_execution(duration, success, error_type)
 
@@ -436,9 +410,7 @@ async def record_llm_metrics(tokens: int, cost: float):
     await global_metrics_collector.record_llm_usage(tokens, cost)
 
 
-async def set_custom_metric(
-    name: str, value: Any, labels: dict[str, str] | None = None
-):
+async def set_custom_metric(name: str, value: Any, labels: dict[str, str] | None = None):
     """Set custom metric globally."""
     await global_metrics_collector.set_custom_metric(name, value, labels)
 

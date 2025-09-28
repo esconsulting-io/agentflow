@@ -8,7 +8,7 @@ This module provides comprehensive monitoring capabilities including:
 - Built-in execution and LLM metrics
 """
 
-from .metrics_collector import (
+from framework.monitoring.metrics_collector import (
     Counter,
     Gauge,
     Histogram,

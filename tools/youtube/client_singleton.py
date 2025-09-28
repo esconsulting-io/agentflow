@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 from typing import Any
@@ -22,10 +23,8 @@ class YouTubeClient:
 
     def __init__(self, api_key: str | None = None) -> None:
         # Load .env to ensure GOOGLE_API_KEY is available
-        try:
+        with contextlib.suppress(Exception):
             load_dotenv(override=True)
-        except Exception:
-            pass
 
         self._api_key = api_key or os.getenv("GOOGLE_API_KEY")
         if not self._api_key:
@@ -35,14 +34,10 @@ class YouTubeClient:
         self._client = httpx.AsyncClient(base_url=self.BASE_URL, timeout=30.0)
 
     async def close(self) -> None:
-        try:
+        with contextlib.suppress(Exception):
             await self._client.aclose()
-        except Exception:
-            pass
 
-    async def search_videos(
-        self, query: str, max_results: int = 10, order: str = "relevance"
-    ) -> dict[str, Any]:
+    async def search_videos(self, query: str, max_results: int = 10, order: str = "relevance") -> dict[str, Any]:
         params = {
             "part": "snippet",
             "q": query,

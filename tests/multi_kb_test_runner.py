@@ -132,9 +132,7 @@ def run_multi_kb_tests(quick=False, verbose=False):
 def main():
     parser = argparse.ArgumentParser(description="Multi-KB Test Runner")
     parser.add_argument("--quick", action="store_true", help="Run only critical tests")
-    parser.add_argument(
-        "--verbose", "-v", action="store_true", help="Show verbose output"
-    )
+    parser.add_argument("--verbose", "-v", action="store_true", help="Show verbose output")
 
     args = parser.parse_args()
 

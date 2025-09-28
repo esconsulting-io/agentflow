@@ -31,9 +31,7 @@ def register_client_sync(name: str, init_func: Callable[[], Awaitable[Any]]) -> 
         init_func: Async function that initializes and returns the client
     """
     if name in _client_initializers:
-        logging.getLogger(__name__).warning(
-            f"Client '{name}' already registered, overwriting previous registration"
-        )
+        logging.getLogger(__name__).warning(f"Client '{name}' already registered, overwriting previous registration")
 
     _client_initializers[name] = init_func
     logging.getLogger(__name__).info(f"Registered client initializer (sync): {name}")
@@ -48,9 +46,7 @@ async def register_client(name: str, init_func: Callable[[], Awaitable[Any]]) ->
         init_func: Async function that initializes and returns the client
     """
     if name in _client_initializers:
-        logger.warning(
-            f"Client '{name}' already registered, overwriting previous registration"
-        )
+        logger.warning(f"Client '{name}' already registered, overwriting previous registration")
 
     _client_initializers[name] = init_func
     logger.info(f"Registered client initializer: {name}")
@@ -87,9 +83,7 @@ async def register_tool_dependency(tool_name: str, client_name: str) -> None:
         _tool_dependencies[tool_name] = set()
 
     _tool_dependencies[tool_name].add(client_name)
-    logger.debug(
-        f"Registered dependency: tool '{tool_name}' depends on client '{client_name}'"
-    )
+    logger.debug(f"Registered dependency: tool '{tool_name}' depends on client '{client_name}'")
 
 
 async def initialize_all_clients() -> bool:
@@ -118,9 +112,7 @@ async def initialize_all_clients() -> bool:
                 else:
                     logger.info(f"Successfully initialized client: {name}")
             except Exception as e:
-                logger.error(
-                    f"Failed to initialize client '{name}': {e}", exc_info=True
-                )
+                logger.error(f"Failed to initialize client '{name}': {e}", exc_info=True)
                 _initialized_clients[name] = None
                 success = False
 
@@ -146,9 +138,7 @@ async def get_client(name: str) -> Any:
             if _initialized_clients[name] is None:
                 logger.error(f"Lazy initialization of client '{name}' returned None")
         except Exception as e:
-            logger.error(
-                f"Failed to lazy initialize client '{name}': {e}", exc_info=True
-            )
+            logger.error(f"Failed to lazy initialize client '{name}': {e}", exc_info=True)
             _initialized_clients[name] = None
 
     return _initialized_clients.get(name)
@@ -185,9 +175,7 @@ async def initialize_clients_for_tools(tool_names: list[str]) -> bool:
         logger.info(f"No client dependencies found for tools: {tool_names}")
         return True
 
-    logger.info(
-        f"Initializing {len(clients_to_initialize)} clients for tools: {tool_names}"
-    )
+    logger.info(f"Initializing {len(clients_to_initialize)} clients for tools: {tool_names}")
     success = True
 
     for client_name in clients_to_initialize:

@@ -65,9 +65,7 @@ class TimeoutConfig:
     ) -> float:
         """Get the appropriate timeout for a specific operation."""
         # Start with base timeout for category
-        timeout = self.category_overrides.get(
-            category, getattr(self, f"{category.value}_timeout")
-        )
+        timeout = self.category_overrides.get(category, getattr(self, f"{category.value}_timeout"))
 
         # Apply operation-specific override
         if operation:
@@ -116,9 +114,7 @@ class CircuitBreaker:
                 self.state = CircuitBreakerState.HALF_OPEN
                 self.success_count = 0
             else:
-                logger.warning(
-                    f"Circuit breaker {self.name} is OPEN, rejecting request"
-                )
+                logger.warning(f"Circuit breaker {self.name} is OPEN, rejecting request")
                 return None
 
         try:
@@ -142,9 +138,7 @@ class CircuitBreaker:
 
             if self.failure_count >= self.failure_threshold:
                 self.state = CircuitBreakerState.OPEN
-                logger.warning(
-                    f"Circuit breaker {self.name} opened due to {self.failure_count} failures"
-                )
+                logger.warning(f"Circuit breaker {self.name} opened due to {self.failure_count} failures")
 
             raise e
 
@@ -180,9 +174,7 @@ class TimeoutManager:
         **kwargs,
     ) -> T:
         """Execute a function with appropriate timeout and circuit breaker protection."""
-        timeout = self.config.get_timeout(
-            category, operation, batch_size, is_retry, is_large_doc
-        )
+        timeout = self.config.get_timeout(category, operation, batch_size, is_retry, is_large_doc)
 
         # Get circuit breaker if enabled
         circuit_breaker = None
@@ -193,13 +185,9 @@ class TimeoutManager:
 
         try:
             if circuit_breaker:
-                result = await circuit_breaker.call(
-                    self._execute_with_timeout_wrapper, func, timeout, *args, **kwargs
-                )
+                result = await circuit_breaker.call(self._execute_with_timeout_wrapper, func, timeout, *args, **kwargs)
             else:
-                result = await self._execute_with_timeout_wrapper(
-                    func, timeout, *args, **kwargs
-                )
+                result = await self._execute_with_timeout_wrapper(func, timeout, *args, **kwargs)
 
             # Record success metrics
             execution_time = time.time() - start_time
@@ -210,9 +198,7 @@ class TimeoutManager:
         except asyncio.TimeoutError:
             execution_time = time.time() - start_time
             self._record_timeout(operation, execution_time, timeout)
-            logger.warning(
-                f"Operation {operation} timed out after {execution_time:.2f}s (limit: {timeout}s)"
-            )
+            logger.warning(f"Operation {operation} timed out after {execution_time:.2f}s (limit: {timeout}s)")
             raise
 
         except Exception as e:
@@ -220,15 +206,11 @@ class TimeoutManager:
             self._record_failure(operation, execution_time, str(e))
             raise
 
-    async def _execute_with_timeout_wrapper(
-        self, func: Callable[..., T], timeout: float, *args, **kwargs
-    ) -> T:
+    async def _execute_with_timeout_wrapper(self, func: Callable[..., T], timeout: float, *args, **kwargs) -> T:
         """Wrapper to execute function with timeout."""
         return await asyncio.wait_for(func(*args, **kwargs), timeout=timeout)
 
-    def _record_success(
-        self, operation: str | None, execution_time: float, timeout: float
-    ):
+    def _record_success(self, operation: str | None, execution_time: float, timeout: float):
         """Record successful operation metrics."""
         if operation:
             if operation not in self.operation_metrics:
@@ -247,9 +229,7 @@ class TimeoutManager:
             metrics["max_time"] = max(metrics["max_time"], execution_time)
             metrics["avg_time"] = metrics["total_time"] / metrics["success_count"]
 
-    def _record_timeout(
-        self, operation: str | None, execution_time: float, timeout: float
-    ):
+    def _record_timeout(self, operation: str | None, execution_time: float, timeout: float):
         """Record timeout metrics."""
         if operation:
             if operation not in self.operation_metrics:
@@ -302,9 +282,7 @@ timeout_manager = TimeoutManager()
 
 
 @asynccontextmanager
-async def timeout_context(
-    category: TimeoutCategory, operation: str | None = None, **kwargs
-):
+async def timeout_context(category: TimeoutCategory, operation: str | None = None, **kwargs):
     """
     Context manager for timeout-protected operations.
 
@@ -326,37 +304,21 @@ async def timeout_context(
 
 
 # Convenience functions for common timeout patterns
-async def with_embedding_timeout(
-    func: Callable[..., T], operation: str = "embedding", **kwargs
-) -> T:
+async def with_embedding_timeout(func: Callable[..., T], operation: str = "embedding", **kwargs) -> T:
     """Execute embedding operation with appropriate timeout."""
-    return await timeout_manager.execute_with_timeout(
-        func, TimeoutCategory.EMBEDDING, operation, **kwargs
-    )
+    return await timeout_manager.execute_with_timeout(func, TimeoutCategory.EMBEDDING, operation, **kwargs)
 
 
-async def with_search_timeout(
-    func: Callable[..., T], operation: str = "search", **kwargs
-) -> T:
+async def with_search_timeout(func: Callable[..., T], operation: str = "search", **kwargs) -> T:
     """Execute search operation with appropriate timeout."""
-    return await timeout_manager.execute_with_timeout(
-        func, TimeoutCategory.SEARCH, operation, **kwargs
-    )
+    return await timeout_manager.execute_with_timeout(func, TimeoutCategory.SEARCH, operation, **kwargs)
 
 
-async def with_network_timeout(
-    func: Callable[..., T], operation: str = "network", **kwargs
-) -> T:
+async def with_network_timeout(func: Callable[..., T], operation: str = "network", **kwargs) -> T:
     """Execute network operation with appropriate timeout."""
-    return await timeout_manager.execute_with_timeout(
-        func, TimeoutCategory.NETWORK, operation, **kwargs
-    )
+    return await timeout_manager.execute_with_timeout(func, TimeoutCategory.NETWORK, operation, **kwargs)
 
 
-async def with_processing_timeout(
-    func: Callable[..., T], operation: str = "processing", **kwargs
-) -> T:
+async def with_processing_timeout(func: Callable[..., T], operation: str = "processing", **kwargs) -> T:
     """Execute processing operation with appropriate timeout."""
-    return await timeout_manager.execute_with_timeout(
-        func, TimeoutCategory.PROCESSING, operation, **kwargs
-    )
+    return await timeout_manager.execute_with_timeout(func, TimeoutCategory.PROCESSING, operation, **kwargs)

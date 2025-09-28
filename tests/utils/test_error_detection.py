@@ -199,10 +199,7 @@ class ErrorDetector:
 
     def should_fail_test(self, errors: list[DetectedError]) -> bool:
         """Determine if test should fail based on detected errors."""
-        return any(
-            error.severity in [ErrorSeverity.CRITICAL, ErrorSeverity.ERROR]
-            for error in errors
-        )
+        return any(error.severity in [ErrorSeverity.CRITICAL, ErrorSeverity.ERROR] for error in errors)
 
     def get_failure_summary(self, errors: list[DetectedError]) -> str:
         """Generate a summary of failures for test reporting."""
@@ -278,15 +275,9 @@ class Validator:
             "should_fail": should_fail,
             "errors": all_errors,
             "error_count": len(all_errors),
-            "critical_error_count": len(
-                [e for e in all_errors if e.severity == ErrorSeverity.CRITICAL]
-            ),
-            "regular_error_count": len(
-                [e for e in all_errors if e.severity == ErrorSeverity.ERROR]
-            ),
-            "warning_count": len(
-                [e for e in all_errors if e.severity == ErrorSeverity.WARNING]
-            ),
+            "critical_error_count": len([e for e in all_errors if e.severity == ErrorSeverity.CRITICAL]),
+            "regular_error_count": len([e for e in all_errors if e.severity == ErrorSeverity.ERROR]),
+            "warning_count": len([e for e in all_errors if e.severity == ErrorSeverity.WARNING]),
             "failure_summary": self.detector.get_failure_summary(all_errors),
             "passed": not should_fail,
         }

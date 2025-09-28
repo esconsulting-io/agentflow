@@ -60,9 +60,7 @@ def generate_ids(
     return extract_client_ids(request)
 
 
-def build_overrides(
-    request: BaseModel, allowed_keys: list[str], override_suffix: str = "_override"
-) -> dict[str, Any]:
+def build_overrides(request: BaseModel, allowed_keys: list[str], override_suffix: str = "_override") -> dict[str, Any]:
     """
     Build a dictionary of overrides from a request model.
 
@@ -87,9 +85,7 @@ def build_overrides(
     return overrides
 
 
-def build_capability_overrides(
-    request: BaseModel, capabilities: list[str] | None = None
-) -> dict[str, Any]:
+def build_capability_overrides(request: BaseModel, capabilities: list[str] | None = None) -> dict[str, Any]:
     """
     Build capability overrides from a request model.
 
@@ -136,29 +132,17 @@ def build_llm_overrides(request: BaseModel) -> dict[str, Any]:
         overrides["model_override"] = request.model_override
 
     # Handle temperature_override
-    if (
-        hasattr(request, "temperature_override")
-        and request.temperature_override is not None
-    ):
+    if hasattr(request, "temperature_override") and request.temperature_override is not None:
         overrides["temperature_override"] = request.temperature_override
 
     # Optional generation controls
-    if (
-        hasattr(request, "max_tokens_override")
-        and request.max_tokens_override is not None
-    ):
+    if hasattr(request, "max_tokens_override") and request.max_tokens_override is not None:
         overrides["max_tokens_override"] = request.max_tokens_override
     if hasattr(request, "top_p_override") and request.top_p_override is not None:
         overrides["top_p_override"] = request.top_p_override
-    if (
-        hasattr(request, "frequency_penalty_override")
-        and request.frequency_penalty_override is not None
-    ):
+    if hasattr(request, "frequency_penalty_override") and request.frequency_penalty_override is not None:
         overrides["frequency_penalty_override"] = request.frequency_penalty_override
-    if (
-        hasattr(request, "presence_penalty_override")
-        and request.presence_penalty_override is not None
-    ):
+    if hasattr(request, "presence_penalty_override") and request.presence_penalty_override is not None:
         overrides["presence_penalty_override"] = request.presence_penalty_override
 
     return overrides
@@ -229,9 +213,7 @@ def build_call_id(prefix: str = "call") -> str:
     return f"{prefix}_{uuid.uuid4().hex[:8]}"
 
 
-def extract_override_fields(
-    model_class: BaseModel, override_suffix: str = "_override"
-) -> list[str]:
+def extract_override_fields(model_class: BaseModel, override_suffix: str = "_override") -> list[str]:
     """
     Extract all override field names from a Pydantic model class.
 
@@ -244,7 +226,7 @@ def extract_override_fields(
     """
     override_fields = []
 
-    for field_name in model_class.model_fields.keys():
+    for field_name in model_class.model_fields:
         if field_name.endswith(override_suffix):
             base_name = field_name[: -len(override_suffix)]
             override_fields.append(base_name)

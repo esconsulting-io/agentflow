@@ -57,20 +57,20 @@ async def run_with_timeout(
             timeout=timeout,
         )
         return result
-    except asyncio.TimeoutError:
+    except asyncio.TimeoutError as e:
         raise ToolError(
             tool_name="timeout_utils",
             message=f"Operation timed out after {timeout} seconds",
             error_type="TIMEOUT_ERROR",
             inputs={"timeout": timeout, "timeout_type": timeout_type},
-        )
+        ) from e
     except Exception as e:
         raise ToolError(
             tool_name="timeout_utils",
             message=f"Operation failed: {str(e)}",
             error_type="EXECUTION_ERROR",
             inputs={"timeout": timeout, "timeout_type": timeout_type},
-        )
+        ) from e
 
 
 def get_timeout(operation_type: str) -> float:

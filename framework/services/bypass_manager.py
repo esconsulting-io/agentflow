@@ -50,10 +50,7 @@ class BypassManager:
         # Rule 1: Explicit environment variable (highest priority)
         self.add_rule(
             name="env_bypass",
-            condition=lambda ctx, req: os.getenv(
-                "AGENTFLOW_BYPASS_APPROVAL", ""
-            ).lower()
-            == "true",
+            condition=lambda ctx, req: os.getenv("AGENTFLOW_BYPASS_APPROVAL", "").lower() == "true",
             reason="Bypassed via AGENTFLOW_BYPASS_APPROVAL environment variable",
             priority=1,
         )
@@ -61,8 +58,7 @@ class BypassManager:
         # Rule 2: Test mode bypass
         self.add_rule(
             name="test_mode",
-            condition=lambda ctx, req: ctx.test_mode
-            or ctx.environment == EnvironmentType.TEST,
+            condition=lambda ctx, req: ctx.test_mode or ctx.environment == EnvironmentType.TEST,
             reason="Bypassed in test mode",
             priority=2,
         )
@@ -107,9 +103,7 @@ class BypassManager:
             priority=20,
         )
 
-    def add_rule(
-        self, name: str, condition: callable, reason: str, priority: int = 100
-    ):
+    def add_rule(self, name: str, condition: callable, reason: str, priority: int = 100):
         """
         Add a custom bypass rule.
 
@@ -119,9 +113,7 @@ class BypassManager:
             reason: Human-readable reason for bypass
             priority: Rule priority (lower = higher priority)
         """
-        rule = BypassRule(
-            name=name, condition=condition, reason=reason, priority=priority
-        )
+        rule = BypassRule(name=name, condition=condition, reason=reason, priority=priority)
         self._rules.append(rule)
         # Keep rules sorted by priority
         self._rules.sort(key=lambda r: r.priority)
@@ -148,9 +140,7 @@ class BypassManager:
         """Clear the context cache to force re-detection."""
         self._context_cache = None
 
-    def should_bypass_approval(
-        self, request: ApprovalRequest
-    ) -> tuple[bool, str | None]:
+    def should_bypass_approval(self, request: ApprovalRequest) -> tuple[bool, str | None]:
         """
         Determine if approval should be bypassed for a request.
 
@@ -173,9 +163,7 @@ class BypassManager:
         for rule in self._rules:
             try:
                 if rule.condition(context, request):
-                    logger.info(
-                        f"Approval bypass triggered by rule '{rule.name}': {rule.reason}"
-                    )
+                    logger.info(f"Approval bypass triggered by rule '{rule.name}': {rule.reason}")
                     return True, rule.reason
             except Exception as e:
                 logger.warning(f"Error evaluating bypass rule '{rule.name}': {e}")
@@ -209,9 +197,7 @@ class BypassManager:
         if self._is_jupyter_environment():
             context.environment = EnvironmentType.NOTEBOOK
             context.interactive_session = self._is_interactive_jupyter()
-            logger.debug(
-                f"Detected Jupyter environment (interactive: {context.interactive_session})"
-            )
+            logger.debug(f"Detected Jupyter environment (interactive: {context.interactive_session})")
 
         # Detect script vs API/UI
         elif self._is_script_environment():
@@ -243,10 +229,7 @@ class BypassManager:
 
         # Check for test-specific environment variables
         test_vars = ["CI", "TESTING", "PYTEST_CURRENT_TEST", "UNIT_TEST"]
-        if any(os.getenv(var) for var in test_vars):
-            return True
-
-        return False
+        return bool(any(os.getenv(var) for var in test_vars))
 
     def _is_jupyter_environment(self) -> bool:
         """Detect if running in Jupyter notebook/lab."""
@@ -309,10 +292,7 @@ class BypassManager:
 
             # Common server launchers should NOT be treated as scripts
             argv0 = (sys.argv[0] if sys.argv else "").lower()
-            if any(
-                x in argv0
-                for x in ("uvicorn", "gunicorn", "uvicorn.workers", "hypercorn")
-            ):
+            if any(x in argv0 for x in ("uvicorn", "gunicorn", "uvicorn.workers", "hypercorn")):
                 return False
         except Exception:
             pass
@@ -333,9 +313,7 @@ class BypassManager:
             "argv": sys.argv,
             "modules": list(sys.modules.keys())[:10],  # First 10 for brevity
             "environment_variables": {
-                k: v
-                for k, v in os.environ.items()
-                if k.startswith(("AGENTFLOW_", "JUPYTER_", "PYTEST_", "CI"))
+                k: v for k, v in os.environ.items() if k.startswith(("AGENTFLOW_", "JUPYTER_", "PYTEST_", "CI"))
             },
         }
 

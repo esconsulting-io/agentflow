@@ -15,9 +15,7 @@ class SentenceTransformerReranker(BaseReranker):
     A reranker that uses a FlashRank cross-encoder model to re-score documents.
     """
 
-    def __init__(
-        self, model_name: str = "ms-marco-TinyBERT-L-2-v2", max_length: int = 512
-    ):
+    def __init__(self, model_name: str = "ms-marco-TinyBERT-L-2-v2", max_length: int = 512):
         """Initialize the reranker with the specified model."""
         # Use existing cache directory structure
         cache_dir = os.path.join("uploads", ".cache", "flashrank")
@@ -29,9 +27,7 @@ class SentenceTransformerReranker(BaseReranker):
         # Initialize with cache directory to ensure models are downloaded properly
         # FlashRank expects valid model identifiers; fall back to a known working default if needed
         try:
-            self.ranker = Ranker(
-                model_name=model_name, max_length=max_length, cache_dir=cache_dir
-            )
+            self.ranker = Ranker(model_name=model_name, max_length=max_length, cache_dir=cache_dir)
         except Exception as e:
             logger.warning(
                 f"Failed to initialize reranker with '{model_name}': {e}. Falling back to 'ms-marco-TinyBERT-L-2-v2'"
@@ -63,9 +59,7 @@ class SentenceTransformerReranker(BaseReranker):
 
         # Rerank using the synchronous flashrank library in an executor
         # Use a lambda to avoid issues with RerankRequest object serialization
-        reranked_results = await self._run_in_executor(
-            lambda: self.ranker.rerank(rerank_request)
-        )
+        reranked_results = await self._run_in_executor(lambda: self.ranker.rerank(rerank_request))
 
         # Reconstruct the list of Document objects in the new, reranked order
         # reranked_results is a list of dictionaries with 'id' field

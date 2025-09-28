@@ -88,14 +88,10 @@ def test_critical_tool_modules_import():
             results.append(True)
         except ImportError as e:
             if "framework.tools.exceptions" in str(e):
-                print(
-                    f"❌ CRITICAL: {module_name} failed due to missing exceptions: {e}"
-                )
+                print(f"❌ CRITICAL: {module_name} failed due to missing exceptions: {e}")
                 results.append(False)
             else:
-                print(
-                    f"⚠️  {module_name} failed for other reasons (may be expected): {e}"
-                )
+                print(f"⚠️  {module_name} failed for other reasons (may be expected): {e}")
                 results.append(True)  # Don't fail for other reasons
 
     return all(results)
@@ -133,9 +129,7 @@ def run_smoke_tests():
         return True
     else:
         print("❌ SOME SMOKE TESTS FAILED - Router import issues detected!")
-        print(
-            "\nThis indicates a potential regression that could cause API endpoints to return 404."
-        )
+        print("\nThis indicates a potential regression that could cause API endpoints to return 404.")
         return False
 
 

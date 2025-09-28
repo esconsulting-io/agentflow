@@ -121,9 +121,7 @@ class ProgressTracker:
 
     def _start_background_updater(self):
         """Start background thread for progress updates."""
-        self.updater_thread = threading.Thread(
-            target=self._background_updater, daemon=True
-        )
+        self.updater_thread = threading.Thread(target=self._background_updater, daemon=True)
         self.updater_thread.start()
 
     def _background_updater(self):
@@ -157,9 +155,7 @@ class ProgressTracker:
         bar = "█" * filled + "░" * (bar_width - filled)
 
         # Current test duration
-        current_duration = (
-            time.time() - self.current_test_start if self.current_test_start else 0
-        )
+        current_duration = time.time() - self.current_test_start if self.current_test_start else 0
 
         print(
             f"\r[{bar}] {progress*100:.1f}% | {self.completed_tests}/{self.total_tests} | "
@@ -273,9 +269,7 @@ class TestExecutor:
             dot_indicator.start("   Progress: ")
 
         try:
-            result = subprocess.run(
-                command, shell=True, capture_output=True, text=True, timeout=timeout
-            )
+            result = subprocess.run(command, shell=True, capture_output=True, text=True, timeout=timeout)
 
             duration = time.time() - start_time
 
@@ -367,9 +361,7 @@ class TestSummaryFormatter:
         # Performance summary
         if show_performance and suite.results:
             print("\n⏱️  Performance Summary:")
-            sorted_results = sorted(
-                suite.results, key=lambda x: x.duration, reverse=True
-            )
+            sorted_results = sorted(suite.results, key=lambda x: x.duration, reverse=True)
             print("   Slowest Tests:")
             for result in sorted_results[:5]:
                 icon = "✅" if result.is_success else "❌"
@@ -397,9 +389,7 @@ class TestSummaryFormatter:
                                 print(f"         {line[:100]}")
 
                 if len(failed_results) > max_failures:
-                    print(
-                        f"\n   ... and {len(failed_results) - max_failures} more failures"
-                    )
+                    print(f"\n   ... and {len(failed_results) - max_failures} more failures")
 
         # Final status
         if suite.failed == 0 and suite.errors == 0 and suite.timeouts == 0:
@@ -417,15 +407,10 @@ class TestSummaryFormatter:
         failed = suite.failed + suite.errors + suite.timeouts
 
         status = "✅ PASSED" if failed == 0 else "❌ FAILED"
-        print(
-            f"{status} - {passed}/{total} tests passed ({suite.success_rate:.1f}%) "
-            f"in {suite.duration:.1f}s"
-        )
+        print(f"{status} - {passed}/{total} tests passed ({suite.success_rate:.1f}%) " f"in {suite.duration:.1f}s")
 
     @staticmethod
-    def get_rerun_commands(
-        suite: TestSuite, runner_script: str = "pytest"
-    ) -> list[str]:
+    def get_rerun_commands(suite: TestSuite, runner_script: str = "pytest") -> list[str]:
         """Generate rerun commands for failed tests."""
         failed_results = [r for r in suite.results if not r.is_success]
         if not failed_results:
@@ -439,9 +424,7 @@ class TestSummaryFormatter:
         return commands
 
 
-def remove_duplicates_from_list(
-    items: list[tuple[str, str, str]], key_index: int = 0
-) -> list[tuple[str, str, str]]:
+def remove_duplicates_from_list(items: list[tuple[str, str, str]], key_index: int = 0) -> list[tuple[str, str, str]]:
     """
     Remove duplicate entries from test file lists.
 

@@ -23,15 +23,15 @@ from functools import cached_property
 from typing import TYPE_CHECKING, Any, Optional
 
 if TYPE_CHECKING:
-    from ..services.conversation_store import ConversationStore
+    from framework.services.conversation_store import ConversationStore
 
 from pydantic import BaseModel, Field, create_model
 
-from ..logging.enhanced_logger import get_logger
-from ..models.enums import ExecutionType
-from ..models.executable import Event, ExecutionContext
-from ..utils.kwargs_utils import build_call_id
-from .agent import Agent
+from framework.agents.agent import Agent
+from framework.logging.enhanced_logger import get_logger
+from framework.models.enums import ExecutionType
+from framework.models.executable import Event, ExecutionContext
+from framework.utils.kwargs_utils import build_call_id
 
 logger = get_logger()
 
@@ -72,9 +72,7 @@ class SubAgent(Agent):
             **config_overrides: Additional configuration overrides
         """
         # Let Agent handle basic initialization
-        super().__init__(
-            name=name, description=description, icon=icon, **config_overrides
-        )
+        super().__init__(name=name, description=description, icon=icon, **config_overrides)
 
         # Generate unique ID for this sub-agent
         self._id = str(uuid.uuid4())
@@ -125,21 +123,19 @@ class SubAgent(Agent):
     def conversation_store(self) -> "ConversationStore | None":
         """Get conversation store with cached lookup and fallback creation."""
         try:
-            from ..services import ServiceRegistry
-            from ..services.conversation_store import ConversationStore
+            from framework.services import ServiceRegistry
+            from framework.services.conversation_store import ConversationStore
 
             return ServiceRegistry.get("conversation_store", ConversationStore)
         except Exception:
             # Lazy register an in-memory store to guarantee sub-agent memory works without full startup
             try:
-                from ..services import ServiceRegistry
-                from ..services.in_memory_conversation_store import (
+                from framework.services import ServiceRegistry
+                from framework.services.in_memory_conversation_store import (
                     InMemoryConversationStore,
                 )
 
-                ServiceRegistry.register(
-                    "conversation_store", InMemoryConversationStore()
-                )
+                ServiceRegistry.register("conversation_store", InMemoryConversationStore())
                 return ServiceRegistry.get("conversation_store", ConversationStore)
             except Exception:
                 logger.warning("Failed to initialize conversation store for sub-agent")
@@ -169,8 +165,7 @@ class SubAgent(Agent):
                     str,
                     Field(
                         ...,
-                        description="The specific task, request, or question to delegate "
-                        "to this specialized agent.",
+                        description="The specific task, request, or question to delegate " "to this specialized agent.",
                     ),
                 ),
                 "additional_context": (
@@ -240,16 +235,12 @@ class SubAgent(Agent):
             # Create the model directly - no mock functions needed
             schema_model = create_model(schema_model_name, **fields)
 
-            logger.debug(
-                f"Generated clean schema for sub-agent '{self.name}' using direct field definition"
-            )
+            logger.debug(f"Generated clean schema for sub-agent '{self.name}' using direct field definition")
 
             return schema_model
 
         except Exception as e:
-            logger.error(
-                f"Failed to create tool schema for sub-agent '{self.name}': {e}"
-            )
+            logger.error(f"Failed to create tool schema for sub-agent '{self.name}': {e}")
             # Return a minimal schema as fallback
             return create_model(
                 f"{self.name.replace(' ', '_')}ToolInputModel",
@@ -277,7 +268,7 @@ class SubAgent(Agent):
             required = schema_dict.get("required", [])
 
             # Remove Pydantic-specific fields
-            for prop_name, prop_def in properties.items():
+            for _prop_name, prop_def in properties.items():
                 prop_def.pop("title", None)
 
             parameters = {
@@ -295,9 +286,7 @@ class SubAgent(Agent):
                 },
             }
         except Exception as e:
-            logger.error(
-                f"Failed to generate tool definition for sub-agent '{self.name}': {e}"
-            )
+            logger.error(f"Failed to generate tool definition for sub-agent '{self.name}': {e}")
             return {
                 "type": "function",
                 "function": {
@@ -404,17 +393,13 @@ class SubAgent(Agent):
             "tool_definition": self.get_tool_definition(),
         }
 
-        logger.debug(
-            f"Registered sub-agent '{self.name}' with master agent '{master_agent_name}'"
-        )
+        logger.debug(f"Registered sub-agent '{self.name}' with master agent '{master_agent_name}'")
 
     def get_registration_metadata(self) -> dict[str, Any] | None:
         """Get the registration metadata for this sub-agent."""
         return self._registration_metadata
 
-    async def _do(
-        self, input: str, context: ExecutionContext, **kwargs
-    ) -> AsyncIterator[Event]:
+    async def _do(self, input: str, context: ExecutionContext, **kwargs) -> AsyncIterator[Event]:
         """
         Override Agent's _do method to handle JSON input arguments and conversation store management.
 
@@ -437,7 +422,7 @@ class SubAgent(Agent):
         reset_requested = kwargs.pop("reset_conversation_history", None)
 
         try:
-            from ..services.conversation_store import build_thread_key
+            from framework.services.conversation_store import build_thread_key
 
             thread_key = build_thread_key(context.conversation_id, self.identifier)
             if thread_key:
@@ -450,7 +435,7 @@ class SubAgent(Agent):
                     context.conversation_history = prior_messages
 
                     # Apply memory management BEFORE execution (like main agent's _do start)
-                    from .conversation_memory import (
+                    from framework.agents.conversation_memory import (
                         ConversationMemoryManager,
                         MemoryConfig,
                     )
@@ -461,10 +446,8 @@ class SubAgent(Agent):
                         preserve_recent_turns=self.config.preserve_recent_turns,
                     )
                     memory_manager = ConversationMemoryManager(memory_config)
-                    context.conversation_history = (
-                        memory_manager.manage_conversation_history(
-                            context.conversation_history
-                        )
+                    context.conversation_history = memory_manager.manage_conversation_history(
+                        context.conversation_history
                     )
         except Exception:
             # If store not available, proceed with original history
@@ -497,7 +480,7 @@ class SubAgent(Agent):
 
         # After execution completes, save the updated conversation history to store
         try:
-            from ..services.conversation_store import build_thread_key
+            from framework.services.conversation_store import build_thread_key
 
             thread_key = build_thread_key(context.conversation_id, self.identifier)
             if thread_key:

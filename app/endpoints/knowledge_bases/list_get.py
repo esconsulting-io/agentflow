@@ -18,18 +18,14 @@ async def list_knowledge_bases():
             try:
                 from main import agent_registry
 
-                for agent_id, agent in agent_registry.list_all():
-                    if hasattr(agent, "knowledge_bases") and getattr(
-                        agent, "knowledge_bases", None
-                    ):
+                for _agent_id, agent in agent_registry.list_all():
+                    if hasattr(agent, "knowledge_bases") and getattr(agent, "knowledge_bases", None):
                         kb_list = getattr(agent, "knowledge_bases", [])
                         if kb.name in kb_list:
                             agents_using.append(agent.name)
                             agent_access.append(agent.name)
             except Exception as e:
-                logger.warning(
-                    f"Could not determine agent usage for KB '{kb.name}': {e}"
-                )
+                logger.warning(f"Could not determine agent usage for KB '{kb.name}': {e}")
 
             kb_info.update(
                 {
@@ -38,11 +34,7 @@ async def list_knowledge_bases():
                     "chunk_count": kb_stats.get("total_chunks", 0),
                     "created_at": kb_stats.get("created_at", "2024-01-01T00:00:00Z"),
                     "updated_at": kb_stats.get("updated_at", "2024-01-01T00:00:00Z"),
-                    "search_type": (
-                        kb.search_type.value
-                        if hasattr(kb.search_type, "value")
-                        else kb.search_type
-                    ),
+                    "search_type": (kb.search_type.value if hasattr(kb.search_type, "value") else kb.search_type),
                     "top_k": kb.top_k,
                     "similarity_threshold": kb.similarity_threshold,
                     "agents_using": agents_using,
@@ -64,9 +56,7 @@ async def list_knowledge_bases():
         return kb_info_list
     except Exception as e:
         logger.error(f"Error listing knowledge bases: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=500, detail=f"Error listing knowledge bases: {str(e)}"
-        )
+        raise HTTPException(status_code=500, detail=f"Error listing knowledge bases: {str(e)}") from e
 
 
 @router.get("/{id}")
@@ -74,9 +64,7 @@ async def get_knowledge_base(id: str = Path(...)):
     try:
         kb = KnowledgeBase.get(id)
         if not kb:
-            raise HTTPException(
-                status_code=404, detail=f"Knowledge base '{id}' not found"
-            )
+            raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
 
         kb_info = kb.to_dict()
         kb_stats = kb.get_stats()
@@ -100,10 +88,8 @@ async def get_knowledge_base(id: str = Path(...)):
         try:
             from main import agent_registry
 
-            for agent_id, agent in agent_registry.list_all():
-                if hasattr(agent, "knowledge_bases") and getattr(
-                    agent, "knowledge_bases", None
-                ):
+            for _agent_id, agent in agent_registry.list_all():
+                if hasattr(agent, "knowledge_bases") and getattr(agent, "knowledge_bases", None):
                     kb_list = getattr(agent, "knowledge_bases", [])
                     if kb.name in kb_list:
                         agents_using.append(agent.name)
@@ -118,11 +104,7 @@ async def get_knowledge_base(id: str = Path(...)):
                 "chunk_count": total_chunks,
                 "created_at": kb_stats.get("created_at", "2024-01-01T00:00:00Z"),
                 "updated_at": kb_stats.get("updated_at", "2024-01-01T00:00:00Z"),
-                "search_type": (
-                    kb.search_type.value
-                    if hasattr(kb.search_type, "value")
-                    else kb.search_type
-                ),
+                "search_type": (kb.search_type.value if hasattr(kb.search_type, "value") else kb.search_type),
                 "top_k": kb.top_k,
                 "similarity_threshold": kb.similarity_threshold,
                 "agents_using": agents_using,
@@ -150,6 +132,4 @@ async def get_knowledge_base(id: str = Path(...)):
         raise
     except Exception as e:
         logger.error(f"Error getting knowledge base '{id}': {e}", exc_info=True)
-        raise HTTPException(
-            status_code=500, detail=f"Error getting knowledge base: {str(e)}"
-        )
+        raise HTTPException(status_code=500, detail=f"Error getting knowledge base: {str(e)}") from e

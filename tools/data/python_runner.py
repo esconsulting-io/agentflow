@@ -10,6 +10,7 @@ Notes:
 
 from __future__ import annotations
 
+import contextlib
 import shlex
 import subprocess
 import uuid
@@ -24,10 +25,7 @@ logger = get_logger()
 
 
 def _ensure_workspace_dir(workspace_dir: str | None) -> str:
-    if workspace_dir:
-        p = Path(workspace_dir)
-    else:
-        p = Path("uploads/workspaces") / uuid.uuid4().hex[:8]
+    p = Path(workspace_dir) if workspace_dir else Path("uploads/workspaces") / uuid.uuid4().hex[:8]
     p.mkdir(parents=True, exist_ok=True)
     return str(p)
 
@@ -93,10 +91,8 @@ def python_runner(
         _write_files(ws_dir, files)
 
         # Ensure a basic outputs directory exists for convenience
-        try:
+        with contextlib.suppress(Exception):
             Path(ws_dir, "outputs").mkdir(parents=True, exist_ok=True)
-        except Exception:
-            pass
 
         # Write the main code file
         script_path = Path(ws_dir) / (filename or "analysis.py")
@@ -111,8 +107,7 @@ def python_runner(
             proc = subprocess.run(
                 cmd,
                 cwd=ws_dir,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                capture_output=True,
                 text=True,
                 timeout=max(1, int(timeout)),
             )

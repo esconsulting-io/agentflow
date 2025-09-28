@@ -22,12 +22,11 @@ from config.settings import (
 from framework import tool
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import DeepResearchOutcome
-from framework.tools.exceptions import ToolError
 from framework.models.core_models import RetryConfig
 from framework.models.enums import RetryStrategy
 from framework.services import ServiceRegistry
-
-from .search_web import search_web
+from framework.tools.exceptions import ToolError
+from tools.research.search_web import search_web
 
 logger = get_logger()
 
@@ -40,9 +39,7 @@ MAX_RECENT_QUERIES = 5
 
 
 # Utility functions to reduce code duplication
-async def _parse_llm_json_response(
-    llm_service: Any, prompt: str, config: dict[str, Any]
-) -> dict[str, Any]:
+async def _parse_llm_json_response(llm_service: Any, prompt: str, config: dict[str, Any]) -> dict[str, Any]:
     """
     Common function to handle LLM JSON responses with consistent error handling.
 
@@ -171,9 +168,7 @@ async def deep_research(
     quality_threshold: float = DEFAULT_AGENT_LLM_CONFIG.get(
         "quality_threshold", 0.6
     ),  # Lowered from 0.8 for more iterations
-    sources_per_iteration: int = DEFAULT_AGENT_LLM_CONFIG.get(
-        "sources_per_iteration", 3
-    ),
+    sources_per_iteration: int = DEFAULT_AGENT_LLM_CONFIG.get("sources_per_iteration", 3),
     # Optional cognitive phases
     use_planning: bool = DEFAULT_ENABLE_PLANNING,  # Strategic research planning
     use_reasoning: bool = DEFAULT_ENABLE_REASONING,  # Gap analysis and reasoning
@@ -230,11 +225,9 @@ async def deep_research(
         Exception: For other research execution errors
     """
     # Extract framework-injected context from kwargs
-    conversation_id = kwargs.get("conversation_id")
+    kwargs.get("conversation_id")
 
-    logger.info(
-        f"Starting deep research: query='{query[:50]}...', max_iterations={max_iterations}"
-    )
+    logger.info(f"Starting deep research: query='{query[:50]}...', max_iterations={max_iterations}")
 
     # Validate parameters
     if not query or not query.strip():
@@ -269,9 +262,7 @@ async def deep_research(
             try:
                 state.research_plan = await _planning_phase(llm_service, query)
                 strategies_count = len(state.research_plan.get("search_strategies", []))
-                logger.info(
-                    f"Research strategy developed with {strategies_count} search approaches"
-                )
+                logger.info(f"Research strategy developed with {strategies_count} search approaches")
             except Exception as e:
                 logger.warning(f"Planning phase failed: {e}. Using fallback strategy.")
                 state.research_plan = None
@@ -281,19 +272,13 @@ async def deep_research(
         is_complete = False  # Initialize completion flag
         for iteration in range(max_iterations):
             state.iterations_completed = iteration + 1
-            logger.info(
-                f"Starting iteration {state.iterations_completed}/{max_iterations}"
-            )
+            logger.info(f"Starting iteration {state.iterations_completed}/{max_iterations}")
 
             # Generate intelligent search queries based on planning and previous findings
-            logger.info(
-                f"Generating search queries for iteration {state.iterations_completed}"
-            )
+            logger.info(f"Generating search queries for iteration {state.iterations_completed}")
             if state.research_plan and state.research_plan.get("search_strategies"):
                 # Use AI-generated search strategies from planning phase
-                search_queries = state.research_plan["search_strategies"][
-                    :sources_per_iteration
-                ]
+                search_queries = state.research_plan["search_strategies"][:sources_per_iteration]
             elif iteration == 0:
                 # First iteration: generate diverse initial queries
                 search_queries = await _generate_initial_queries(llm_service, query)
@@ -307,36 +292,26 @@ async def deep_research(
                     state.knowledge_gaps,
                 )
 
-            logger.info(
-                f"Generated {len(search_queries)} search queries: {search_queries}"
-            )
+            logger.info(f"Generated {len(search_queries)} search queries: {search_queries}")
 
             # Execute searches in parallel for this iteration
             # Prepare all search tasks
             search_tasks = []
             limited_queries = search_queries[:sources_per_iteration]
 
-            for i, search_query in enumerate(limited_queries):
+            for _i, search_query in enumerate(limited_queries):
                 logger.info(f"Preparing search task for: {search_query}")
                 task = search_web(
                     query=search_query,
-                    num_results=DEFAULT_AGENT_LLM_CONFIG.get(
-                        "sources_per_iteration", 3
-                    ),
+                    num_results=DEFAULT_AGENT_LLM_CONFIG.get("sources_per_iteration", 3),
                     include_metadata=True,
                 )
                 search_tasks.append((search_query, task))
 
             # Execute all searches in parallel
-            logger.info(
-                f"Starting {len(search_tasks)} parallel searches for iteration {state.iterations_completed}"
-            )
-            all_search_results = await asyncio.gather(
-                *[task for _, task in search_tasks], return_exceptions=True
-            )
-            logger.info(
-                f"Completed parallel searches for iteration {state.iterations_completed}"
-            )
+            logger.info(f"Starting {len(search_tasks)} parallel searches for iteration {state.iterations_completed}")
+            all_search_results = await asyncio.gather(*[task for _, task in search_tasks], return_exceptions=True)
+            logger.info(f"Completed parallel searches for iteration {state.iterations_completed}")
 
             # Track URLs across all results to avoid duplicates
             existing_urls = set()
@@ -350,7 +325,7 @@ async def deep_research(
             iteration_source_urls = []
             iteration_total_word_count = 0
 
-            for i, (search_query, search_results) in enumerate(
+            for _i, (search_query, search_results) in enumerate(
                 zip(
                     [query for query, _ in search_tasks],
                     all_search_results,
@@ -361,9 +336,7 @@ async def deep_research(
 
                 # Handle search exceptions
                 if isinstance(search_results, Exception):
-                    logger.warning(
-                        f"Search failed for query '{search_query}': {search_results}"
-                    )
+                    logger.warning(f"Search failed for query '{search_query}': {search_results}")
                     continue
 
                 query_results_count = 0
@@ -383,9 +356,7 @@ async def deep_research(
                             if "source_urls" in metadata:
                                 current_urls = metadata["source_urls"]
                                 query_source_urls.extend(current_urls)
-                            word_count = metadata.get(
-                                "word_count", len(content.split())
-                            )
+                            word_count = metadata.get("word_count", len(content.split()))
                             query_total_word_count += word_count
                         else:
                             content = str(result)
@@ -411,14 +382,8 @@ async def deep_research(
                             # Check content similarity for results without URLs
                             content_snippet = content[:100].lower()
                             for existing_finding in state.all_findings:
-                                existing_snippet = existing_finding.get("content", "")[
-                                    :100
-                                ].lower()
-                                if (
-                                    content_snippet
-                                    and existing_snippet
-                                    and content_snippet == existing_snippet
-                                ):
+                                existing_snippet = existing_finding.get("content", "")[:100].lower()
+                                if content_snippet and existing_snippet and content_snippet == existing_snippet:
                                     is_duplicate = True
                                     logger.debug("Skipping duplicate content")
                                     break
@@ -427,9 +392,7 @@ async def deep_research(
                             finding = {
                                 "content": content,
                                 "summary": (
-                                    content[:SUMMARY_LIMIT] + "..."
-                                    if len(content) > SUMMARY_LIMIT
-                                    else content
+                                    content[:SUMMARY_LIMIT] + "..." if len(content) > SUMMARY_LIMIT else content
                                 ),
                                 "search_query": search_query,
                                 "iteration": state.iterations_completed,
@@ -442,18 +405,14 @@ async def deep_research(
                             # Add URLs to existing set
                             existing_urls.update(current_urls)
                         else:
-                            logger.debug(
-                                f"Skipped duplicate result from query: {search_query}"
-                            )
+                            logger.debug(f"Skipped duplicate result from query: {search_query}")
 
                 # Accumulate iteration totals
                 iteration_results_count += query_results_count
                 iteration_source_urls.extend(query_source_urls)
                 iteration_total_word_count += query_total_word_count
 
-                logger.info(
-                    f"Query '{search_query}' returned {query_results_count} unique results"
-                )
+                logger.info(f"Query '{search_query}' returned {query_results_count} unique results")
 
             # Report overall iteration completion
             logger.info(
@@ -461,44 +420,32 @@ async def deep_research(
             )
 
             # Create rich completion message with overall iteration details
-            completion_message = f"Found {iteration_results_count} unique sources across {len(limited_queries)} parallel searches"
+            completion_message = (
+                f"Found {iteration_results_count} unique sources across {len(limited_queries)} parallel searches"
+            )
             if iteration_source_urls:
-                unique_urls = list(
-                    dict.fromkeys(iteration_source_urls)
-                )  # Remove duplicates while preserving order
+                unique_urls = list(dict.fromkeys(iteration_source_urls))  # Remove duplicates while preserving order
                 if len(unique_urls) <= 3:
                     completion_message += f" from: {', '.join(unique_urls)}"
                 else:
                     completion_message += f" from {len(unique_urls)} websites"
                     # Add top domains for preview
-                    domains = [
-                        url.split("/")[2] if "/" in url else url
-                        for url in unique_urls[:3]
-                    ]
+                    domains = [url.split("/")[2] if "/" in url else url for url in unique_urls[:3]]
                     completion_message += f" including {', '.join(domains)}"
 
             # Enhanced metadata for frontend display
-            progress_metadata = {
+            {
                 "results_count": iteration_results_count,
                 "parallel_queries": len(limited_queries),
-                "source_urls": iteration_source_urls[
-                    :8
-                ],  # Limit to first 8 URLs for display
+                "source_urls": iteration_source_urls[:8],  # Limit to first 8 URLs for display
                 "unique_domains": list(
-                    set(
-                        [
-                            url.split("/")[2] if "/" in url else url
-                            for url in iteration_source_urls[:15]
-                        ]
-                    )
+                    {url.split("/")[2] if "/" in url else url for url in iteration_source_urls[:15]}
                 ),
                 "total_word_count": iteration_total_word_count,
                 "search_iteration": state.iterations_completed,
                 "total_searches_in_iteration": len(limited_queries),
                 "quality_indicator": (
-                    "high"
-                    if iteration_results_count >= 4
-                    else "medium" if iteration_results_count >= 2 else "low"
+                    "high" if iteration_results_count >= 4 else "medium" if iteration_results_count >= 2 else "low"
                 ),
                 "ui_hint": "expandable_source_list",
                 "search_mode": "parallel",
@@ -512,33 +459,21 @@ async def deep_research(
 
                     # Update state with gap analysis results
                     state.knowledge_gaps = gap_analysis.get("knowledge_gaps", [])
-                    state.current_quality_score = gap_analysis.get(
-                        "quality_score", state.current_quality_score
-                    )
-                    logger.info(
-                        f"Gap analysis completed: {len(state.knowledge_gaps)} gaps identified"
-                    )
+                    state.current_quality_score = gap_analysis.get("quality_score", state.current_quality_score)
+                    logger.info(f"Gap analysis completed: {len(state.knowledge_gaps)} gaps identified")
                 except Exception as e:
                     logger.warning(f"Gap analysis failed: {e}")
                     # Fallback quality calculation - more conservative
                     # Base score on unique findings, iteration progress, and reasonable thresholds
-                    unique_findings_score = min(
-                        0.6, len(state.all_findings) / 10.0
-                    )  # Max 60% from quantity alone
+                    unique_findings_score = min(0.6, len(state.all_findings) / 10.0)  # Max 60% from quantity alone
                     iteration_progress = (
                         state.iterations_completed / state.max_iterations * 0.4
                     )  # Max 40% from progress
-                    state.current_quality_score = (
-                        unique_findings_score + iteration_progress
-                    )
+                    state.current_quality_score = unique_findings_score + iteration_progress
             else:
                 # Simple quality check fallback based on findings count - more conservative
-                unique_findings_score = min(
-                    0.6, len(state.all_findings) / 10.0
-                )  # Max 60% from quantity
-                iteration_progress = (
-                    state.iterations_completed / state.max_iterations * 0.4
-                )  # Max 40% from progress
+                unique_findings_score = min(0.6, len(state.all_findings) / 10.0)  # Max 60% from quantity
+                iteration_progress = state.iterations_completed / state.max_iterations * 0.4  # Max 40% from progress
                 state.current_quality_score = unique_findings_score + iteration_progress
 
             # Phase 4: Quality Assessment - Evaluate research completeness
@@ -576,15 +511,11 @@ async def deep_research(
                 break
 
         # Phase 5: Synthesis
-        logger.info(
-            f"Starting synthesis phase with {len(state.all_findings)} findings..."
-        )
+        logger.info(f"Starting synthesis phase with {len(state.all_findings)} findings...")
 
         try:
             # Create AI-enhanced research outcome
-            summary = await _synthesize_final_response(
-                llm_service, state, query, include_citations
-            )
+            summary = await _synthesize_final_response(llm_service, state, query, include_citations)
             logger.info(f"Synthesis completed: {len(summary.split())} words generated")
         except Exception as e:
             logger.warning(f"Synthesis failed: {e}")
@@ -624,17 +555,14 @@ async def deep_research(
             knowledge_gaps_identified=state.knowledge_gaps,
             research_metadata={
                 "total_findings": len(state.all_findings),
-                "completion_reason": (
-                    "quality_threshold_met" if is_complete else "max_iterations_reached"
-                ),
+                "completion_reason": ("quality_threshold_met" if is_complete else "max_iterations_reached"),
                 "cognitive_phases_used": {
                     "planning": use_planning and state.research_plan is not None,
                     "reasoning": use_reasoning,
                     "reflection": use_reflection,
                 },
                 "average_result_rank": (
-                    sum(f.get("result_rank", 0) for f in state.all_findings)
-                    / len(state.all_findings)
+                    sum(f.get("result_rank", 0) for f in state.all_findings) / len(state.all_findings)
                     if state.all_findings
                     else 0.0
                 ),
@@ -649,12 +577,12 @@ async def deep_research(
 
     except Exception as e:
         logger.error(f"Deep research failed: {str(e)}", exc_info=True)
-        
+
         # Don't mask research failures with partial results - this hides real API issues
         # Better to fail clearly so the user knows the research is incomplete
         raise ToolError(
             f"Deep research failed: {str(e)}",
-            tool_name="deep_research", 
+            tool_name="deep_research",
             error_type="RESEARCH_EXECUTION_ERROR",
             is_retryable=True,
         ) from e
@@ -694,9 +622,7 @@ Return your response as JSON with this structure:
             "model": DEFAULT_AGENT_LLM_CONFIG.get("model", "gpt-4o"),
             "temperature": 0.3,
         }
-        result = await _parse_llm_json_response(
-            llm_service, planning_prompt, planning_config
-        )
+        result = await _parse_llm_json_response(llm_service, planning_prompt, planning_config)
         logger.debug(f"Planning phase result: {result}")
         return result
     except Exception as e:
@@ -752,10 +678,7 @@ async def _generate_gap_targeted_queries(
 ) -> list[str]:
     """Generate queries targeted at filling identified knowledge gaps."""
     findings_summary = "\n".join(
-        [
-            f"- {f.get('summary', str(f)[:BRIEF_LIMIT])}"
-            for f in findings[-MAX_RECENT_QUERIES:]
-        ]
+        [f"- {f.get('summary', str(f)[:BRIEF_LIMIT])}" for f in findings[-MAX_RECENT_QUERIES:]]
     )
 
     prompt = f"""Based on current research findings, generate 3 targeted search queries to fill knowledge gaps.
@@ -789,15 +712,10 @@ Return JSON: {{"queries": ["query1", "query2", "query3"]}}"""
         ]
 
 
-async def _gap_analysis_phase(
-    llm_service: Any, state: ResearchState, query: str
-) -> dict[str, Any]:
+async def _gap_analysis_phase(llm_service: Any, state: ResearchState, query: str) -> dict[str, Any]:
     """AI-driven analysis to identify knowledge gaps and assess quality."""
     findings_summary = "\n".join(
-        [
-            f"- {f.get('summary', str(f)[:ANALYSIS_LIMIT])}"
-            for f in state.all_findings[-MAX_RECENT_FINDINGS:]
-        ]
+        [f"- {f.get('summary', str(f)[:ANALYSIS_LIMIT])}" for f in state.all_findings[-MAX_RECENT_FINDINGS:]]
     )
 
     prompt = f"""Analyze research completeness and identify knowledge gaps.
@@ -831,9 +749,7 @@ Return JSON:
         logger.warning(f"Gap analysis failed: {e}")
         return {
             "knowledge_gaps": ["Additional research needed"],
-            "quality_score": min(
-                0.7, len(state.all_findings) * 0.1
-            ),  # More conservative
+            "quality_score": min(0.7, len(state.all_findings) * 0.1),  # More conservative
             "assessment_notes": f"Analysis failed: {e}",
         }
 
@@ -842,9 +758,7 @@ async def _quality_assessment_phase(
     llm_service: Any, state: ResearchState, query: str, quality_threshold: float
 ) -> dict[str, Any]:
     """AI-driven evaluation of research completeness and quality."""
-    findings_summary = "\n".join(
-        [f"- {f.get('summary', str(f)[:ANALYSIS_LIMIT])}" for f in state.all_findings]
-    )
+    findings_summary = "\n".join([f"- {f.get('summary', str(f)[:ANALYSIS_LIMIT])}" for f in state.all_findings])
 
     prompt = f"""Evaluate research quality and completeness for final assessment.
 
@@ -887,9 +801,7 @@ Return JSON:
     except Exception as e:
         logger.warning(f"Quality assessment failed: {e}")
         # More conservative fallback scoring
-        fallback_score = min(
-            state.current_quality_score, 0.6
-        )  # Cap at 60% if assessment fails
+        fallback_score = min(state.current_quality_score, 0.6)  # Cap at 60% if assessment fails
         return {
             "quality_score": fallback_score,
             "coverage_score": fallback_score,
@@ -905,10 +817,7 @@ async def _synthesize_final_response(
 ) -> str:
     """AI-driven synthesis of all research findings into comprehensive response."""
     findings_summary = "\n".join(
-        [
-            f"Finding {i+1}: {f.get('summary', str(f)[:SUMMARY_LIMIT])}"
-            for i, f in enumerate(state.all_findings)
-        ]
+        [f"Finding {i+1}: {f.get('summary', str(f)[:SUMMARY_LIMIT])}" for i, f in enumerate(state.all_findings)]
     )
 
     prompt = f"""Synthesize comprehensive research findings into a well-structured response.
@@ -945,11 +854,7 @@ Write in a professional, analytical tone suitable for business/research use."""
             if isinstance(synthesis_config, dict)
             else DEFAULT_AGENT_LLM_CONFIG.get("model", "gpt-4o")
         )
-        temperature = (
-            synthesis_config.get("temperature")
-            if isinstance(synthesis_config, dict)
-            else 0.2
-        )
+        temperature = synthesis_config.get("temperature") if isinstance(synthesis_config, dict) else 0.2
 
         logger.debug(f"Using model: {model}, temperature: {temperature}")
 

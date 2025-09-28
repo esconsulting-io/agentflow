@@ -1,4 +1,4 @@
-from .base import (
+from framework.knowledge.base import (
     BaseEmbedder,
     BaseKnowledgeSource,
     BaseQueryRewriter,
@@ -8,11 +8,11 @@ from .base import (
 )
 
 # Export embedders
-from .embedders import OpenAIEmbedder, SentenceTransformerEmbedder
-from .knowledge_base import KnowledgeBase
+from framework.knowledge.embedders import OpenAIEmbedder, SentenceTransformerEmbedder
+from framework.knowledge.knowledge_base import KnowledgeBase
 
 # Export shared mixins and utilities
-from .mixins import (
+from framework.knowledge.mixins import (
     BM25Tokenizer,
     HybridSearchMixin,
     MetadataFilterMixin,
@@ -21,17 +21,17 @@ from .mixins import (
 )
 
 # Export contextual processors
-from .processors import ContextualConfig, ContxtProcessor
+from framework.knowledge.processors import ContextualConfig, ContxtProcessor
 
 # Export query processors
-from .query_processors import (
+from framework.knowledge.query_processors import (
     BaseQueryProcessor,
     MultiQueryProcessor,
     QueryPipeline,
     QueryProcessorConfig,
     QueryProcessorResult,
 )
-from .search_models import SearchType
+from framework.knowledge.search_models import SearchType
 
 __all__ = [
     # Core classes

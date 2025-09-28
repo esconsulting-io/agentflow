@@ -53,9 +53,7 @@ async def main():
         help="Maximum number of questions to evaluate (default: all)",
     )
 
-    parser.add_argument(
-        "--reasoning-types", nargs="+", help="Filter to specific reasoning types"
-    )
+    parser.add_argument("--reasoning-types", nargs="+", help="Filter to specific reasoning types")
 
     parser.add_argument("--config", help="JSON file with search configuration")
 
@@ -72,9 +70,7 @@ async def main():
         help="Number of parallel evaluation workers",
     )
 
-    parser.add_argument(
-        "--output-dir", default="evaluation_results", help="Directory to save results"
-    )
+    parser.add_argument("--output-dir", default="evaluation_results", help="Directory to save results")
 
     parser.add_argument(
         "--create-sample-kb",

@@ -39,9 +39,7 @@ class TestMetadataEnhancement:
             from framework.knowledge.knowledge_base import KnowledgeBase
 
             # Create test document with rich metadata structure
-            with tempfile.NamedTemporaryFile(
-                mode="w", suffix=".txt", delete=False
-            ) as f:
+            with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False) as f:
                 f.write(
                     """Metadata Enhancement Test Document
 
@@ -89,9 +87,7 @@ Created: 2025-09-24
             print("✅ KB initialized with metadata enhancement")
 
             # Get chunks and analyze metadata
-            search_results = await kb.search(
-                query="metadata enhancement", top_k=5, search_type="hybrid"
-            )
+            search_results = await kb.search(query="metadata enhancement", top_k=5, search_type="hybrid")
 
             print("📊 Metadata Enhancement Test Results:")
             print(f"   Search results: {len(search_results)}")
@@ -111,29 +107,15 @@ Created: 2025-09-24
                 has_custom_metadata = "domain" in metadata
                 has_per_file_metadata = "category" in metadata
 
-                print(
-                    f"   Document title: {has_document_title} - {metadata.get('document_title', 'N/A')}"
-                )
-                print(
-                    f"   Word count: {has_word_count} - {metadata.get('word_count', 'N/A')}"
-                )
+                print(f"   Document title: {has_document_title} - {metadata.get('document_title', 'N/A')}")
+                print(f"   Word count: {has_word_count} - {metadata.get('word_count', 'N/A')}")
                 print(f"   Headers extracted: {has_headers}")
                 print(f"   Keywords extracted: {has_keywords}")
-                print(
-                    f"   Chunk strategy: {has_chunk_strategy} - {metadata.get('chunk_strategy', 'N/A')}"
-                )
-                print(
-                    f"   Chunk index: {has_chunk_index} - {metadata.get('chunk_index', 'N/A')}"
-                )
-                print(
-                    f"   Total chunks: {has_total_chunks} - {metadata.get('total_chunks', 'N/A')}"
-                )
-                print(
-                    f"   Custom metadata: {has_custom_metadata} - {metadata.get('domain', 'N/A')}"
-                )
-                print(
-                    f"   Per-file metadata: {has_per_file_metadata} - {metadata.get('category', 'N/A')}"
-                )
+                print(f"   Chunk strategy: {has_chunk_strategy} - {metadata.get('chunk_strategy', 'N/A')}")
+                print(f"   Chunk index: {has_chunk_index} - {metadata.get('chunk_index', 'N/A')}")
+                print(f"   Total chunks: {has_total_chunks} - {metadata.get('total_chunks', 'N/A')}")
+                print(f"   Custom metadata: {has_custom_metadata} - {metadata.get('domain', 'N/A')}")
+                print(f"   Per-file metadata: {has_per_file_metadata} - {metadata.get('category', 'N/A')}")
 
                 # Verify core metadata fields are present
                 core_metadata_fields = [
@@ -152,12 +134,8 @@ Created: 2025-09-24
                 core_working = all(core_metadata_fields)
                 enhancement_working = any(enhanced_metadata_fields)
 
-                print(
-                    f"   Core chunking metadata: {'✅ Working' if core_working else '❌ Missing'}"
-                )
-                print(
-                    f"   Enhanced metadata: {'✅ Working' if enhancement_working else '❌ Missing'}"
-                )
+                print(f"   Core chunking metadata: {'✅ Working' if core_working else '❌ Missing'}")
+                print(f"   Enhanced metadata: {'✅ Working' if enhancement_working else '❌ Missing'}")
 
                 if core_working and enhancement_working:
                     print("   🎉 METADATA ENHANCEMENT FULLY WORKING!")
@@ -221,9 +199,7 @@ This section explains system architecture and implementation approaches.
             print("   ✅ KB initialized with contextual features")
 
             # Search and analyze contextual metadata
-            results = await kb.search(
-                query="customer success strategies", top_k=3, search_type="hybrid"
-            )
+            results = await kb.search(query="customer success strategies", top_k=3, search_type="hybrid")
 
             print("📊 Contextual Processor Test Results:")
             print(f"   Results: {len(results)}")
@@ -236,35 +212,21 @@ This section explains system architecture and implementation approaches.
                     metadata = result.metadata
 
                     # Check for contextual processing indicators
-                    contextual_keys = [
-                        k
-                        for k in metadata.keys()
-                        if "context" in k.lower() or "contextual" in k.lower()
-                    ]
-                    llm_keys = [
-                        k
-                        for k in metadata.keys()
-                        if "llm" in k.lower() or "summary" in k.lower()
-                    ]
+                    contextual_keys = [k for k in metadata if "context" in k.lower() or "contextual" in k.lower()]
+                    llm_keys = [k for k in metadata if "llm" in k.lower() or "summary" in k.lower()]
 
                     if contextual_keys:
                         contextual_metadata_found = True
-                        print(
-                            f"   Result {i+1}: Contextual keys found: {contextual_keys}"
-                        )
+                        print(f"   Result {i+1}: Contextual keys found: {contextual_keys}")
 
                     if llm_keys:
                         llm_enrichment_found = True
                         print(f"   Result {i+1}: LLM enrichment keys found: {llm_keys}")
 
                     # Check for enhanced content structure
-                    content_enhanced = (
-                        len(result.content) > 100
-                    )  # Should have substantial content
+                    content_enhanced = len(result.content) > 100  # Should have substantial content
 
-                    print(
-                        f"   Result {i+1}: Content enhanced: {content_enhanced} ({len(result.content)} chars)"
-                    )
+                    print(f"   Result {i+1}: Content enhanced: {content_enhanced} ({len(result.content)} chars)")
 
                 print(f"   Contextual metadata present: {contextual_metadata_found}")
                 print(f"   LLM enrichment present: {llm_enrichment_found}")
@@ -339,9 +301,7 @@ The ML processing should extract these elements and add appropriate metadata.
             print("   ✅ KB initialized with ML processing")
 
             # Analyze ML processing metadata
-            results = await kb.search(
-                query="table structure layout", top_k=3, search_type="hybrid"
-            )
+            results = await kb.search(query="table structure layout", top_k=3, search_type="hybrid")
 
             print("📊 ML Processing Test Results:")
             print(f"   Results: {len(results)}")
@@ -355,13 +315,9 @@ The ML processing should extract these elements and add appropriate metadata.
                     metadata = result.metadata
 
                     # Check for ML processing indicators
-                    ml_keys = [k for k in metadata.keys() if "ml_" in k.lower()]
-                    table_keys = [k for k in metadata.keys() if "table" in k.lower()]
-                    layout_keys = [
-                        k
-                        for k in metadata.keys()
-                        if "layout" in k.lower() or "element" in k.lower()
-                    ]
+                    ml_keys = [k for k in metadata if "ml_" in k.lower()]
+                    table_keys = [k for k in metadata if "table" in k.lower()]
+                    layout_keys = [k for k in metadata if "layout" in k.lower() or "element" in k.lower()]
 
                     if ml_keys:
                         ml_metadata_found = True
@@ -454,9 +410,7 @@ Keywords: vector database, semantic search, embeddings, similarity, algorithms, 
             print("   ✅ KB initialized")
 
             # Analyze header and keyword extraction
-            results = await kb.search(
-                query="vector database search", top_k=5, search_type="hybrid"
-            )
+            results = await kb.search(query="vector database search", top_k=5, search_type="hybrid")
 
             print("📊 Header/Keyword Extraction Test Results:")
             print(f"   Results: {len(results)}")
@@ -474,40 +428,22 @@ Keywords: vector database, semantic search, embeddings, similarity, algorithms, 
                     if headers and headers != "[]":
                         headers_found = True
                         try:
-                            parsed_headers = (
-                                json.loads(headers)
-                                if isinstance(headers, str)
-                                else headers
-                            )
-                            print(
-                                f"   Result {i+1}: Headers extracted: {len(parsed_headers)} headers"
-                            )
+                            parsed_headers = json.loads(headers) if isinstance(headers, str) else headers
+                            print(f"   Result {i+1}: Headers extracted: {len(parsed_headers)} headers")
                             if parsed_headers:
-                                print(
-                                    f"              First header: {parsed_headers[0]}"
-                                )
+                                print(f"              First header: {parsed_headers[0]}")
                         except:
-                            print(
-                                f"   Result {i+1}: Headers present but unparseable: {headers}"
-                            )
+                            print(f"   Result {i+1}: Headers present but unparseable: {headers}")
 
                     # Check for keyword extraction
                     keywords = metadata.get("keywords")
                     if keywords and keywords != "[]":
                         keywords_found = True
                         try:
-                            parsed_keywords = (
-                                json.loads(keywords)
-                                if isinstance(keywords, str)
-                                else keywords
-                            )
-                            print(
-                                f"   Result {i+1}: Keywords extracted: {parsed_keywords}"
-                            )
+                            parsed_keywords = json.loads(keywords) if isinstance(keywords, str) else keywords
+                            print(f"   Result {i+1}: Keywords extracted: {parsed_keywords}")
                         except:
-                            print(
-                                f"   Result {i+1}: Keywords present but unparseable: {keywords}"
-                            )
+                            print(f"   Result {i+1}: Keywords present but unparseable: {keywords}")
 
                     # Check for document structure metadata
                     doc_title = metadata.get("document_title")
@@ -547,9 +483,7 @@ Keywords: vector database, semantic search, embeddings, similarity, algorithms, 
             test_files = []
 
             for i in range(2):
-                with tempfile.NamedTemporaryFile(
-                    mode="w", suffix=f"_test_{i}.txt", delete=False
-                ) as f:
+                with tempfile.NamedTemporaryFile(mode="w", suffix=f"_test_{i}.txt", delete=False) as f:
                     f.write(
                         f"""Test Document {i+1}
 
@@ -601,9 +535,7 @@ The system should merge global defaults with per-file customizations.
             print("   ✅ KB initialized with custom metadata")
 
             # Test metadata merging
-            results = await kb.search(
-                query="test document metadata", top_k=4, search_type="hybrid"
-            )
+            results = await kb.search(query="test document metadata", top_k=4, search_type="hybrid")
 
             print("📊 Custom Metadata Merging Test Results:")
             print(f"   Results: {len(results)}")
@@ -622,9 +554,7 @@ The system should merge global defaults with per-file customizations.
                     has_priority = metadata.get("priority") == "high"
                     has_domain = metadata.get("domain") == "testing"
 
-                    default_fields_present = sum(
-                        [has_project, has_environment, has_priority, has_domain]
-                    )
+                    default_fields_present = sum([has_project, has_environment, has_priority, has_domain])
 
                     if default_fields_present >= 3:  # Most default fields present
                         default_metadata_working = True
@@ -634,9 +564,7 @@ The system should merge global defaults with per-file customizations.
                     has_test_category = "test_category" in metadata
                     has_sequence = "sequence" in metadata
 
-                    per_file_fields_present = sum(
-                        [has_file_type, has_test_category, has_sequence]
-                    )
+                    per_file_fields_present = sum([has_file_type, has_test_category, has_sequence])
 
                     if per_file_fields_present >= 2:  # Most per-file fields present
                         per_file_metadata_working = True
@@ -645,18 +573,10 @@ The system should merge global defaults with per-file customizations.
                     if default_fields_present >= 2 and per_file_fields_present >= 2:
                         metadata_merging_working = True
 
-                    print(
-                        f"   Result {i+1}: Default metadata fields: {default_fields_present}/4"
-                    )
-                    print(
-                        f"   Result {i+1}: Per-file metadata fields: {per_file_fields_present}/3"
-                    )
-                    print(
-                        f"   Result {i+1}: File type: {metadata.get('file_type', 'N/A')}"
-                    )
-                    print(
-                        f"   Result {i+1}: Test category: {metadata.get('test_category', 'N/A')}"
-                    )
+                    print(f"   Result {i+1}: Default metadata fields: {default_fields_present}/4")
+                    print(f"   Result {i+1}: Per-file metadata fields: {per_file_fields_present}/3")
+                    print(f"   Result {i+1}: File type: {metadata.get('file_type', 'N/A')}")
+                    print(f"   Result {i+1}: Test category: {metadata.get('test_category', 'N/A')}")
 
                 print(f"   Default metadata working: {default_metadata_working}")
                 print(f"   Per-file metadata working: {per_file_metadata_working}")
@@ -688,9 +608,7 @@ The system should merge global defaults with per-file customizations.
             from framework.knowledge.knowledge_base import KnowledgeBase
 
             # Create test content with metadata-rich structure
-            with tempfile.NamedTemporaryFile(
-                mode="w", suffix=".txt", delete=False
-            ) as f:
+            with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False) as f:
                 f.write(
                     """Searchable Metadata Test Document
 
@@ -740,14 +658,8 @@ Content about microservices, APIs, and integration patterns.
             print(f"   Filtered by document_type: {len(filtered_results)} results")
 
             if filtered_results:
-                compliant_results = sum(
-                    1
-                    for r in filtered_results
-                    if r.metadata.get("document_type") == "technical"
-                )
-                print(
-                    f"   Filter compliance: {compliant_results}/{len(filtered_results)} results"
-                )
+                compliant_results = sum(1 for r in filtered_results if r.metadata.get("document_type") == "technical")
+                print(f"   Filter compliance: {compliant_results}/{len(filtered_results)} results")
 
                 if compliant_results == len(filtered_results):
                     print("   ✅ Metadata filtering working perfectly")
@@ -770,8 +682,7 @@ Content about microservices, APIs, and integration patterns.
             # Test 3: Check if custom metadata is preserved in search results
             if classification_results:
                 metadata_preservation = all(
-                    r.metadata.get("classification") == "public"
-                    and r.metadata.get("department") == "engineering"
+                    r.metadata.get("classification") == "public" and r.metadata.get("department") == "engineering"
                     for r in classification_results
                 )
 

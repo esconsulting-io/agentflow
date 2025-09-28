@@ -1,8 +1,7 @@
 from fastapi import HTTPException, Path  # type: ignore
 
+from app.endpoints.knowledge_bases import logger, router
 from framework.knowledge.knowledge_base import KnowledgeBase
-
-from . import logger, router
 
 
 @router.get("/{id}/chunks/{chunk_id}")
@@ -10,9 +9,7 @@ async def get_chunk_details(id: str = Path(...), chunk_id: str = Path(...)):
     try:
         kb = KnowledgeBase.get(id)
         if not kb:
-            raise HTTPException(
-                status_code=404, detail=f"Knowledge base '{id}' not found"
-            )
+            raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
 
         try:
             search_results = await kb.search(chunk_id, top_k=1)
@@ -53,6 +50,4 @@ async def get_chunk_details(id: str = Path(...), chunk_id: str = Path(...)):
             f"Error getting chunk details for '{chunk_id}' in KB '{id}': {e}",
             exc_info=True,
         )
-        raise HTTPException(
-            status_code=500, detail=f"Error getting chunk details: {str(e)}"
-        )
+        raise HTTPException(status_code=500, detail=f"Error getting chunk details: {str(e)}") from e

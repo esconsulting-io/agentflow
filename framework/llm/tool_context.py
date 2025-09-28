@@ -29,11 +29,7 @@ def _detect_tool_type(tool_name: str, agent_instance: Any | None = None) -> str:
         if agent_instance and hasattr(agent_instance, "tool_manager"):
             tool_instance = agent_instance.tool_manager.get_tool(tool_name)
             if tool_instance:
-                return (
-                    "sub_agent"
-                    if tool_instance.role == ExecutionType.SUB_AGENT
-                    else "regular"
-                )
+                return "sub_agent" if tool_instance.role == ExecutionType.SUB_AGENT else "regular"
 
         # Fallback: check global agent registry for MasterAgent
         try:
@@ -43,11 +39,7 @@ def _detect_tool_type(tool_name: str, agent_instance: Any | None = None) -> str:
             if master_agent and hasattr(master_agent, "tool_manager"):
                 tool_instance = master_agent.tool_manager.get_tool(tool_name)
                 if tool_instance:
-                    return (
-                        "sub_agent"
-                        if tool_instance.role == ExecutionType.SUB_AGENT
-                        else "regular"
-                    )
+                    return "sub_agent" if tool_instance.role == ExecutionType.SUB_AGENT else "regular"
         except ImportError:
             # Registry not available (e.g., during testing)
             pass
@@ -110,16 +102,11 @@ def enrich_tool_calls(
         enriched.append({**tc, "_context": merged_context})
 
     # Log summary with tool type breakdown
-    regular_count = sum(
-        1 for tc in enriched if tc["_context"]["tool_type"] == "regular"
-    )
-    sub_agent_count = sum(
-        1 for tc in enriched if tc["_context"]["tool_type"] == "sub_agent"
-    )
+    regular_count = sum(1 for tc in enriched if tc["_context"]["tool_type"] == "regular")
+    sub_agent_count = sum(1 for tc in enriched if tc["_context"]["tool_type"] == "sub_agent")
 
     logger.debug(
-        f"Enriched {len(tool_calls)} tool calls: {regular_count} regular tools, "
-        f"{sub_agent_count} sub-agents"
+        f"Enriched {len(tool_calls)} tool calls: {regular_count} regular tools, " f"{sub_agent_count} sub-agents"
     )
 
     return enriched

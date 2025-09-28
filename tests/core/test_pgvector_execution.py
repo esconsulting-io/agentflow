@@ -47,9 +47,7 @@ async def test_pgvector_semantic_executes_without_placeholder_error(tmp_path):
             content="Quarterly revenue increased",
             metadata={"category": "finance"},
         ),
-        Document(
-            id="p2", content="Product launch roadmap", metadata={"category": "product"}
-        ),
+        Document(id="p2", content="Product launch roadmap", metadata={"category": "product"}),
     ]
     embs = await kb.embedder.embed_documents([d.content for d in docs])
     await kb.vector_db.add_documents(docs, embs)

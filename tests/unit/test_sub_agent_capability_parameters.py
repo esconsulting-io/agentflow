@@ -32,9 +32,9 @@ from framework.utils.kwargs_utils import build_call_id
     description="Test sub-agent for capability parameter testing",
     master_agents=["MasterAgent"],
     enable_reflection=False,  # Explicitly disable reflection for testing
-    enable_planning=False,    # Explicitly disable planning for testing
-    enable_reasoning=False,   # Explicitly disable reasoning for testing
-    enable_retrieval=False,   # Explicitly disable retrieval for testing
+    enable_planning=False,  # Explicitly disable planning for testing
+    enable_reasoning=False,  # Explicitly disable reasoning for testing
+    enable_retrieval=False,  # Explicitly disable retrieval for testing
 )
 class TestCapabilitySubAgent(SubAgent):
     """Test sub-agent that should accept capability parameters but ignore overrides."""
@@ -91,13 +91,13 @@ class TestSubAgentCapabilityParameters:
         """Test that sub-agent ignores capability overrides and uses its configured defaults."""
         # Create test sub-agent with all capabilities disabled
         sub_agent = TestCapabilitySubAgent()
-        
+
         # Verify initial configuration has all capabilities disabled
         assert sub_agent.config.enable_reflection is False
         assert sub_agent.config.enable_planning is False
         assert sub_agent.config.enable_reasoning is False
         assert sub_agent.config.enable_retrieval is False
-        
+
         # Create execution context
         context = ExecutionContext(
             call_id=build_call_id("test"),
@@ -109,19 +109,19 @@ class TestSubAgentCapabilityParameters:
             message_id=build_call_id("test"),
             conversation_history=[],
         )
-        
+
         # Call _do() with capability overrides that would enable all capabilities
         events = []
         async for event in sub_agent._do(
-            input="Test message", 
+            input="Test message",
             context=context,
-            enable_retrieval=True,      # Try to override
-            enable_planning=True,       # Try to override
-            enable_reasoning=True,      # Try to override
-            enable_reflection=True,     # Try to override
+            enable_retrieval=True,  # Try to override
+            enable_planning=True,  # Try to override
+            enable_reasoning=True,  # Try to override
+            enable_reflection=True,  # Try to override
         ):
             events.append(event)
-        
+
         # After the call, the sub-agent config should remain unchanged
         # (capability overrides should be ignored)
         assert sub_agent.config.enable_reflection is False, "Reflection should remain disabled"
@@ -152,9 +152,7 @@ class TestSubAgentCapabilityParameters:
 
         except TypeError as e:
             if "unexpected keyword argument" in str(e):
-                pytest.fail(
-                    f"Sub-agent run() method doesn't handle capability overrides: {e}"
-                )
+                pytest.fail(f"Sub-agent run() method doesn't handle capability overrides: {e}")
             else:
                 raise
 
@@ -234,7 +232,7 @@ class TestSubAgentCapabilityParameters:
         all_agents = agent_registry.list_all()
         sub_agents = []
 
-        for agent_id, agent in all_agents:
+        for _agent_id, agent in all_agents:
             if isinstance(agent, SubAgent):
                 sub_agents.append(agent)
             # Also check master agent's sub-agents
@@ -259,11 +257,11 @@ class TestSubAgentCapabilityParameters:
 
         signature_errors = []
 
-        for sub_agent in sub_agents:
+        for agent_instance in sub_agents:
             try:
                 # Test with a minimal event collection
                 event_count = 0
-                async for event in sub_agent._do(
+                async for _event in agent_instance._do(
                     input="Signature test",
                     context=context,
                     enable_retrieval=False,
@@ -277,10 +275,8 @@ class TestSubAgentCapabilityParameters:
 
             except TypeError as e:
                 if "unexpected keyword argument" in str(e) and "enable_" in str(e):
-                    signature_errors.append(f"{sub_agent.name}: {e}")
+                    signature_errors.append(f"{agent_instance.name}: {e}")
                 # Other errors are acceptable for this signature test
 
         if signature_errors:
-            pytest.fail(
-                "Sub-agents with signature issues:\n" + "\n".join(signature_errors)
-            )
+            pytest.fail("Sub-agents with signature issues:\n" + "\n".join(signature_errors))

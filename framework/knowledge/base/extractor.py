@@ -35,25 +35,17 @@ class ContentElement(BaseModel):
 
     # Content data
     text_content: str | None = Field(None, description="Extracted text content")
-    structured_data: dict[str, Any] | None = Field(
-        None, description="Structured representation"
-    )
+    structured_data: dict[str, Any] | None = Field(None, description="Structured representation")
     binary_data: bytes | None = Field(None, description="Binary data for images/files")
 
     # Quality and confidence
-    quality: ExtractionQuality = Field(
-        default=ExtractionQuality.LOW, description="Quality assessment of extraction"
-    )
-    confidence_score: float = Field(
-        ge=0.0, le=1.0, description="Confidence in extraction quality"
-    )
+    quality: ExtractionQuality = Field(default=ExtractionQuality.LOW, description="Quality assessment of extraction")
+    confidence_score: float = Field(ge=0.0, le=1.0, description="Confidence in extraction quality")
 
     # Metadata
     source_bbox: list[float] | None = Field(None, description="Source bounding box")
     page_number: int | None = Field(None, description="Source page number")
-    processing_notes: list[str] = Field(
-        default_factory=list, description="Processing notes and warnings"
-    )
+    processing_notes: list[str] = Field(default_factory=list, description="Processing notes and warnings")
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
@@ -71,18 +63,12 @@ class ExtractionResult(BaseModel):
     failed_extractions: int = Field(description="Number of failed extractions")
 
     # Quality metrics
-    avg_confidence: float = Field(
-        ge=0.0, le=1.0, description="Average confidence score"
-    )
-    quality_distribution: dict[str, int] = Field(
-        default_factory=dict, description="Count by quality level"
-    )
+    avg_confidence: float = Field(ge=0.0, le=1.0, description="Average confidence score")
+    quality_distribution: dict[str, int] = Field(default_factory=dict, description="Count by quality level")
 
     # Processing information
     processing_time_ms: float = Field(description="Time taken for extraction")
-    models_used: list[str] = Field(
-        default_factory=list, description="Models/methods used"
-    )
+    models_used: list[str] = Field(default_factory=list, description="Models/methods used")
 
     # Warnings and errors
     warnings: list[str] = Field(default_factory=list, description="Extraction warnings")
@@ -194,9 +180,7 @@ class BaseContentExtractor(ABC):
         min_level = quality_order[min_quality]
         return [elem for elem in elements if quality_order[elem.quality] >= min_level]
 
-    def calculate_quality_metrics(
-        self, elements: list[ContentElement]
-    ) -> dict[str, Any]:
+    def calculate_quality_metrics(self, elements: list[ContentElement]) -> dict[str, Any]:
         """
         Calculate quality metrics for extracted elements.
 
@@ -223,11 +207,7 @@ class BaseContentExtractor(ABC):
             quality_dist[quality.value] = count
 
         # Calculate success rate (medium quality and above)
-        successful = sum(
-            1
-            for elem in elements
-            if elem.quality in {ExtractionQuality.MEDIUM, ExtractionQuality.HIGH}
-        )
+        successful = sum(1 for elem in elements if elem.quality in {ExtractionQuality.MEDIUM, ExtractionQuality.HIGH})
         success_rate = successful / len(elements)
 
         return {
@@ -327,9 +307,7 @@ class CompositeExtractor(BaseContentExtractor):
     within a single extraction pipeline.
     """
 
-    def __init__(
-        self, extractors: list[BaseContentExtractor], name: str = "composite_extractor"
-    ):
+    def __init__(self, extractors: list[BaseContentExtractor], name: str = "composite_extractor"):
         # Get all supported types from component extractors
         all_types = set()
         for extractor in extractors:
@@ -369,13 +347,9 @@ class CompositeExtractor(BaseContentExtractor):
                 # Filter target types for this extractor
                 extractor_targets = None
                 if target_types:
-                    extractor_targets = [
-                        t for t in target_types if extractor.can_extract(t)
-                    ]
+                    extractor_targets = [t for t in target_types if extractor.can_extract(t)]
 
-                result = await extractor.extract(
-                    document=document, target_types=extractor_targets, **kwargs
-                )
+                result = await extractor.extract(document=document, target_types=extractor_targets, **kwargs)
 
                 all_elements.extend(result.elements)
                 all_warnings.extend(result.warnings)
@@ -396,12 +370,8 @@ class CompositeExtractor(BaseContentExtractor):
         return ExtractionResult(
             elements=all_elements,
             total_elements_found=len(all_elements),
-            successful_extractions=len(
-                [e for e in all_elements if e.quality != ExtractionQuality.FAILED]
-            ),
-            failed_extractions=len(
-                [e for e in all_elements if e.quality == ExtractionQuality.FAILED]
-            ),
+            successful_extractions=len([e for e in all_elements if e.quality != ExtractionQuality.FAILED]),
+            failed_extractions=len([e for e in all_elements if e.quality == ExtractionQuality.FAILED]),
             avg_confidence=quality_metrics["avg_confidence"],
             quality_distribution=quality_metrics["quality_distribution"],
             processing_time_ms=processing_time,

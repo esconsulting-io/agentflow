@@ -45,12 +45,8 @@ class InMemoryConversationStore(ConversationStore):
                     preserve_tool_call_context=True,
                     max_consecutive_tool_calls=5,
                 )
-                manager = ConversationMemoryManager(
-                    config=memory_config, llm_service=None
-                )
-                self._threads[thread_key] = manager.manage_conversation_history(
-                    messages
-                )
+                manager = ConversationMemoryManager(config=memory_config, llm_service=None)
+                self._threads[thread_key] = manager.manage_conversation_history(messages)
 
     def reset_thread(self, thread_key: str) -> None:
         with self._get_lock(thread_key):

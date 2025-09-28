@@ -1,3 +1,4 @@
+import contextlib
 import sys
 import types
 
@@ -15,9 +16,7 @@ pytestmark = [
 
 # Pre-stub heavy/optional modules before importing anything that may transitively load them
 sys.modules.setdefault("fitz", types.SimpleNamespace())  # PyMuPDF
-sys.modules.setdefault(
-    "sentence_transformers", types.SimpleNamespace(SentenceTransformer=object)
-)
+sys.modules.setdefault("sentence_transformers", types.SimpleNamespace(SentenceTransformer=object))
 sys.modules.setdefault(
     "framework.knowledge.chunking",
     types.SimpleNamespace(
@@ -25,9 +24,7 @@ sys.modules.setdefault(
         ChunkingStrategy=object,
     ),
 )
-sys.modules.setdefault(
-    "framework.knowledge.embedders.sentence_transformer", types.SimpleNamespace()
-)
+sys.modules.setdefault("framework.knowledge.embedders.sentence_transformer", types.SimpleNamespace())
 sys.modules.setdefault(
     "framework.knowledge.embedders",
     types.SimpleNamespace(
@@ -70,9 +67,7 @@ class FakeAgent:
                 self.preserve_recent_turns = 10
 
         self.config = Cfg(self._config_overrides)
-        self.tool_manager = type(
-            "TM", (), {"list_tools": lambda _self, format="openai": []}
-        )()
+        self.tool_manager = type("TM", (), {"list_tools": lambda _self, format="openai": []})()
         self.last_input = None
         self.last_conversation_history = None
 
@@ -116,10 +111,7 @@ async def test_text_only_attachments_injected(monkeypatch):
     monkeypatch.setattr(
         exec_mod,
         "build_execution_kwargs",
-        lambda request,
-        include_ids=False,
-        include_capabilities=False,
-        additional_overrides=None: {},
+        lambda request, include_ids=False, include_capabilities=False, additional_overrides=None: {},
     )
     monkeypatch.setattr(exec_mod, "build_capability_overrides", lambda request: {})
 
@@ -149,7 +141,7 @@ async def test_text_only_attachments_injected(monkeypatch):
 
     # Act
     req = exec_mod.BaseAgentRequest(
-        message="Please summarize @[%s]" % ("report.pdf"),
+        message="Please summarize @[{}]".format("report.pdf"),
         conversation_id="conv1",
         message_id="m1",
         stream=False,
@@ -178,10 +170,7 @@ async def test_text_only_docx_attachments_injected(monkeypatch):
     monkeypatch.setattr(
         exec_mod,
         "build_execution_kwargs",
-        lambda request,
-        include_ids=False,
-        include_capabilities=False,
-        additional_overrides=None: {},
+        lambda request, include_ids=False, include_capabilities=False, additional_overrides=None: {},
     )
     monkeypatch.setattr(exec_mod, "build_capability_overrides", lambda request: {})
 
@@ -209,7 +198,7 @@ async def test_text_only_docx_attachments_injected(monkeypatch):
     monkeypatch.setattr(exec_mod, "get_attachment_content", fake_get_attachment_content)
 
     req = exec_mod.BaseAgentRequest(
-        message="Please summarize @[%s]" % ("notes.docx"),
+        message="Please summarize @[{}]".format("notes.docx"),
         conversation_id="conv-docx",
         message_id="m-docx",
         stream=False,
@@ -235,10 +224,7 @@ async def test_processing_placeholder_injection(monkeypatch):
     monkeypatch.setattr(
         exec_mod,
         "build_execution_kwargs",
-        lambda request,
-        include_ids=False,
-        include_capabilities=False,
-        additional_overrides=None: {},
+        lambda request, include_ids=False, include_capabilities=False, additional_overrides=None: {},
     )
     monkeypatch.setattr(exec_mod, "build_capability_overrides", lambda request: {})
 
@@ -291,10 +277,7 @@ async def test_kb_only_context_injected(monkeypatch):
     monkeypatch.setattr(
         exec_mod,
         "build_execution_kwargs",
-        lambda request,
-        include_ids=False,
-        include_capabilities=False,
-        additional_overrides=None: {},
+        lambda request, include_ids=False, include_capabilities=False, additional_overrides=None: {},
     )
     monkeypatch.setattr(exec_mod, "build_capability_overrides", lambda request: {})
 
@@ -343,10 +326,8 @@ This paragraph repeats the keyword widgets multiple times so that keyword search
         assert "<knowledge_base_context" in fake_agent.last_input
         assert "KB fact about widgets" in fake_agent.last_input
     finally:
-        try:
+        with contextlib.suppress(Exception):
             KnowledgeBase.clear()
-        except Exception:
-            pass
         shutil.rmtree(temp_dir, ignore_errors=True)
 
 
@@ -366,10 +347,7 @@ async def test_combined_files_and_kb_injected(monkeypatch):
     monkeypatch.setattr(
         exec_mod,
         "build_execution_kwargs",
-        lambda request,
-        include_ids=False,
-        include_capabilities=False,
-        additional_overrides=None: {},
+        lambda request, include_ids=False, include_capabilities=False, additional_overrides=None: {},
     )
     monkeypatch.setattr(exec_mod, "build_capability_overrides", lambda request: {})
 
@@ -436,10 +414,8 @@ This ensures combined context formatting includes a knowledge_base_context block
         assert "data.csv" in fake_agent.last_input
         assert "KB content here" in fake_agent.last_input
     finally:
-        try:
+        with contextlib.suppress(Exception):
             KnowledgeBase.clear()
-        except Exception:
-            pass
         shutil.rmtree(temp_dir, ignore_errors=True)
 
 
@@ -453,10 +429,7 @@ async def test_image_attachment_uses_vision_parts(monkeypatch):
     monkeypatch.setattr(
         exec_mod,
         "build_execution_kwargs",
-        lambda request,
-        include_ids=False,
-        include_capabilities=False,
-        additional_overrides=None: {},
+        lambda request, include_ids=False, include_capabilities=False, additional_overrides=None: {},
     )
     monkeypatch.setattr(exec_mod, "build_capability_overrides", lambda request: {})
 
@@ -503,9 +476,7 @@ async def test_image_attachment_uses_vision_parts(monkeypatch):
     from framework.vision import message_formatter as _mf
 
     monkeypatch.setattr(_mf, "validate_image_file", lambda p: True, raising=False)
-    monkeypatch.setattr(
-        _mf, "encode_image_to_base64", lambda p: "base64", raising=False
-    )
+    monkeypatch.setattr(_mf, "encode_image_to_base64", lambda p: "base64", raising=False)
 
     req = exec_mod.BaseAgentRequest(
         message="What is in this image?",
@@ -625,8 +596,6 @@ Including multiple sentences and keywords like Tech info, API, guides, and examp
     assert "Uploaded Documents" in user_text and "doc.txt" in user_text
     assert "knowledge_base_context" in user_text
     # Cleanup KB
-    try:
+    with contextlib.suppress(Exception):
         KnowledgeBase.clear()
-    except Exception:
-        pass
     shutil.rmtree(temp_dir, ignore_errors=True)

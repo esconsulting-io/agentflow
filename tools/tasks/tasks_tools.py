@@ -233,9 +233,7 @@ async def create_task(
 
     if client is None:
         raise ToolError("GraphQL client not available", tool_name="create_task")
-    data = await client.execute(
-        "NewTask", NEW_TASK_MUTATION, {"input": input_payload}, profile="default"
-    )
+    data = await client.execute("NewTask", NEW_TASK_MUTATION, {"input": input_payload}, profile="default")
     return data
 
 
@@ -252,9 +250,7 @@ async def get_task(uuid: str) -> dict[str, Any]:
     client = await get_graphql_client()
     if client is None:
         raise ToolError("GraphQL client not available", tool_name="get_task")
-    data = await client.execute(
-        "Task", GET_TASK_QUERY, {"uuid": uuid}, profile="default"
-    )
+    data = await client.execute("Task", GET_TASK_QUERY, {"uuid": uuid}, profile="default")
     return data
 
 
@@ -328,9 +324,7 @@ async def delete_task(uuid: str) -> dict[str, Any]:
     client = await get_graphql_client()
     if client is None:
         raise ToolError("GraphQL client not available", tool_name="delete_task")
-    data = await client.execute(
-        "DeleteTask", DELETE_TASK_MUTATION, {"uuid": uuid}, profile="default"
-    )
+    data = await client.execute("DeleteTask", DELETE_TASK_MUTATION, {"uuid": uuid}, profile="default")
     return data
 
 
@@ -348,9 +342,7 @@ async def toggle_task(uuid: str) -> dict[str, Any]:
     if client is None:
         raise ToolError("GraphQL client not available", tool_name="toggle_task")
     variables: dict[str, Any] = {"input": {"uuid": uuid}}
-    data = await client.execute(
-        "ToggleTask", TOGGLE_TASK_MUTATION, variables, profile="default"
-    )
+    data = await client.execute("ToggleTask", TOGGLE_TASK_MUTATION, variables, profile="default")
     return data
 
 
@@ -365,8 +357,8 @@ async def toggle_task(uuid: str) -> dict[str, Any]:
 )
 async def list_tasks(
     query: dict[str, Any] | None = None,
-    limit: int | None = None,
-    offset: int | None = None,
+    _limit: int | None = None,
+    _offset: int | None = None,
 ) -> dict[str, Any]:
     client = await get_graphql_client()
     # Build QueryPayload, allowing backward-compatible limit/offset mapping
@@ -379,7 +371,5 @@ async def list_tasks(
 
     if client is None:
         raise ToolError("GraphQL client not available", tool_name="list_tasks")
-    data = await client.execute(
-        "TasksQuery", LIST_TASKS_QUERY, variables, profile="default"
-    )
+    data = await client.execute("TasksQuery", LIST_TASKS_QUERY, variables, profile="default")
     return data

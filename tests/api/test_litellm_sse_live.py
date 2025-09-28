@@ -17,9 +17,7 @@ pytestmark = [
 import requests
 
 
-def validate_llm_response_accuracy(
-    response_text: str, expected_prompt: str, model_name: str
-) -> dict[str, Any]:
+def validate_llm_response_accuracy(response_text: str, expected_prompt: str, model_name: str) -> dict[str, Any]:
     """
     Validate LLM response accuracy and quality.
 
@@ -59,10 +57,7 @@ def validate_llm_response_accuracy(
 
     if "hello" in prompt_lower and "sentence" in prompt_lower:
         # Expected: A greeting in one sentence
-        if not any(
-            greeting in response_lower
-            for greeting in ["hello", "hi", "hey", "greetings"]
-        ):
+        if not any(greeting in response_lower for greeting in ["hello", "hi", "hey", "greetings"]):
             issues.append("Missing greeting in response")
             relevance_score -= 0.5
         else:
@@ -123,9 +118,7 @@ def validate_llm_response_accuracy(
         "coherence_score": round(max(0, min(1, (coherence_score + 1) / 2)), 3),
         "overall_quality": overall_quality,
         "response_length": response_length,
-        "sentence_count": len(
-            [s for s in re.split(r"[.!?]+", response_text.strip()) if s.strip()]
-        ),
+        "sentence_count": len([s for s in re.split(r"[.!?]+", response_text.strip()) if s.strip()]),
     }
 
 
@@ -146,11 +139,7 @@ def test_live_sse_grok4_streaming():
     if resp.status_code != 200:
         pytest.skip(f"Server returned {resp.status_code} for /agents")
 
-    agents = (
-        resp.json()
-        if resp.headers.get("content-type", "").startswith("application/json")
-        else []
-    )
+    agents = resp.json() if resp.headers.get("content-type", "").startswith("application/json") else []
     master = next((a for a in agents if a.get("name") == "MasterAgent"), None)
     if not master or not master.get("id"):
         pytest.skip("MasterAgent not registered on server")
@@ -223,9 +212,7 @@ def test_live_sse_grok4_streaming():
     assert (
         accuracy_metrics["coherence_score"] >= 0.6
     ), f"Response coherence too low: {accuracy_metrics['coherence_score']:.3f}"
-    assert accuracy_metrics[
-        "valid"
-    ], f"Response quality issues: {accuracy_metrics['issues']}"
+    assert accuracy_metrics["valid"], f"Response quality issues: {accuracy_metrics['issues']}"
 
     # SUCCESS CRITERIA: Must pass all accuracy thresholds
     assert accuracy_metrics["overall_quality"] in [

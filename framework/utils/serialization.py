@@ -16,9 +16,7 @@ except ImportError:
     except ImportError:
         # Basic fallback if import fails during intermediate steps
         ToolResponse = dict
-        print(
-            "Warning: Could not import ToolResponse for serialization. Using dict fallback."
-        )
+        print("Warning: Could not import ToolResponse for serialization. Using dict fallback.")
 
 
 # Use standard logger or get enhanced logger if preferred
@@ -48,9 +46,7 @@ def json_serialize_fallback(obj):
         return f"<unserializable type: {type(obj).__name__}>"
 
 
-def safe_json_loads(
-    json_str: str | Any, fallback: Any = None, context: str | None = None
-) -> Any:
+def safe_json_loads(json_str: str | Any, fallback: Any = None, context: str | None = None) -> Any:
     """
     Safely parse JSON string with automatic cleanup and error handling.
 
@@ -80,17 +76,13 @@ def safe_json_loads(
     except json.JSONDecodeError as e:
         # Log the parsing error with context
         context_msg = f" (context: {context})" if context else ""
-        logger.debug(
-            f"JSON parsing failed{context_msg}: {e}. Returning fallback value."
-        )
+        logger.debug(f"JSON parsing failed{context_msg}: {e}. Returning fallback value.")
         return fallback
 
     except Exception as e:
         # Handle any other unexpected errors
         context_msg = f" (context: {context})" if context else ""
-        logger.warning(
-            f"Unexpected error during JSON parsing{context_msg}: {e}. Returning fallback value."
-        )
+        logger.warning(f"Unexpected error during JSON parsing{context_msg}: {e}. Returning fallback value.")
         return fallback
 
 
@@ -114,8 +106,7 @@ def serialize_tool_result(result: Any, tool_name: str | None = None) -> str:
             if result.error:
                 error_info = {
                     "error": str(result.error.message),  # Access message from ErrorInfo
-                    "error_type": result.error.type
-                    or "TOOL_ERROR",  # Access type from ErrorInfo
+                    "error_type": result.error.type or "TOOL_ERROR",  # Access type from ErrorInfo
                 }
             else:
                 # Serialize the actual result content from the ToolResponse
@@ -140,12 +131,8 @@ def serialize_tool_result(result: Any, tool_name: str | None = None) -> str:
                 # Handle cases where error info itself isn't directly serializable
                 return json.dumps(
                     {
-                        "error": str(
-                            error_info.get("error", "Unserializable error object")
-                        ),
-                        "error_type": error_info.get(
-                            "error_type", "SERIALIZATION_ERROR_IN_ERROR"
-                        ),
+                        "error": str(error_info.get("error", "Unserializable error object")),
+                        "error_type": error_info.get("error_type", "SERIALIZATION_ERROR_IN_ERROR"),
                     }
                 )
         else:
@@ -158,9 +145,7 @@ def serialize_tool_result(result: Any, tool_name: str | None = None) -> str:
                 logger.warning(
                     f"JSON serialization failed for tool '{tool_name or 'unknown'}': {te}. Falling back to string representation."
                 )
-                return json.dumps(
-                    str(content_to_serialize)
-                )  # Serialize the string representation
+                return json.dumps(str(content_to_serialize))  # Serialize the string representation
 
     except Exception as e:
         # Catch-all for unexpected serialization errors

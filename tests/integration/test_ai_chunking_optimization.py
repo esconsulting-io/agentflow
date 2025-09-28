@@ -42,14 +42,13 @@ class TestAIChunkingOptimization:
             Dict with recommendation accuracy metrics
         """
         issues = []
-        recommendation_accuracy = 0.0
         strategy_appropriateness = 0.0
         parameter_optimization = 0.0
 
         # Analyze content characteristics
-        word_count = content_analysis.get("word_count", 0)
+        content_analysis.get("word_count", 0)
         complexity_score = content_analysis.get("complexity_score", 5)
-        has_tables = content_analysis.get("has_tables", False)
+        content_analysis.get("has_tables", False)
         has_code = content_analysis.get("has_code", False)
         has_structure = content_analysis.get("has_structure", False)
 
@@ -102,16 +101,12 @@ class TestAIChunkingOptimization:
             strategy_appropriateness += 0.3
 
         # Calculate overall recommendation accuracy
-        base_accuracy = (
-            strategy_appropriateness + parameter_optimization + 1
-        ) / 2  # Normalize to 0-1
+        base_accuracy = (strategy_appropriateness + parameter_optimization + 1) / 2  # Normalize to 0-1
 
         # Additional validation: test chunking quality
         try:
             # Simulate chunking with recommended parameters
-            chunks = self._simulate_chunking(
-                document_content, chunk_size, chunk_overlap, strategy
-            )
+            chunks = self._simulate_chunking(document_content, chunk_size, chunk_overlap, strategy)
             chunk_quality = self._assess_chunk_quality(chunks, content_analysis)
 
             if chunk_quality["coherence_score"] < 0.6:
@@ -164,18 +159,12 @@ class TestAIChunkingOptimization:
         has_images = content_analysis.get("has_images", False)
         has_complex_layout = content_analysis.get("has_complex_layout", False)
         word_count = content_analysis.get("word_count", 0)
-        content_needs_ml = (
-            has_tables or has_images or has_complex_layout or word_count > 5000
-        )
+        content_needs_ml = has_tables or has_images or has_complex_layout or word_count > 5000
 
         # Get recommendations
         enable_ml = ml_recommendation.get("enable_ml_processing", False)
-        enable_table_extraction = ml_recommendation.get(
-            "enable_table_extraction", False
-        )
-        enable_layout_detection = ml_recommendation.get(
-            "enable_layout_detection", False
-        )
+        enable_table_extraction = ml_recommendation.get("enable_table_extraction", False)
+        enable_layout_detection = ml_recommendation.get("enable_layout_detection", False)
 
         # Validate recommendation logic
         if content_needs_ml and not enable_ml:
@@ -209,9 +198,7 @@ class TestAIChunkingOptimization:
 
         # Consistency checks
         if (enable_table_extraction or enable_layout_detection) and not enable_ml:
-            issues.append(
-                "Cannot enable specific ML features without enabling ML processing"
-            )
+            issues.append("Cannot enable specific ML features without enabling ML processing")
             recommendation_accuracy -= 0.5
 
         # Final assessment
@@ -236,9 +223,7 @@ class TestAIChunkingOptimization:
             "layout_detection_enabled": enable_layout_detection,
         }
 
-    def _simulate_chunking(
-        self, content: str, chunk_size: int, overlap: int, strategy: str
-    ) -> list[str]:
+    def _simulate_chunking(self, content: str, chunk_size: int, overlap: int, strategy: str) -> list[str]:
         """Simulate chunking with given parameters."""
         # Simple simulation - in real implementation this would use actual chunking logic
         words = content.split()
@@ -257,18 +242,14 @@ class TestAIChunkingOptimization:
 
         return chunks
 
-    def _assess_chunk_quality(
-        self, chunks: list[str], content_analysis: dict
-    ) -> dict[str, float]:
+    def _assess_chunk_quality(self, chunks: list[str], content_analysis: dict) -> dict[str, float]:
         """Assess the quality of generated chunks."""
         if not chunks:
             return {"coherence_score": 0.0, "completeness_score": 0.0}
 
         # Simple coherence assessment
         avg_chunk_length = sum(len(chunk.split()) for chunk in chunks) / len(chunks)
-        coherence_score = min(
-            1.0, avg_chunk_length / 100
-        )  # Prefer chunks around 100 words
+        coherence_score = min(1.0, avg_chunk_length / 100)  # Prefer chunks around 100 words
 
         # Completeness assessment (all content preserved)
         total_words = sum(len(chunk.split()) for chunk in chunks)
@@ -508,12 +489,8 @@ def format_currency(amount):
                 content = f.read()
 
             # Simulate AI analysis based on content
-            content_characteristics = self._analyze_document_content(
-                content, case["file"].suffix
-            )
-            ai_recommendation = self._recommend_chunking_for_content(
-                content_characteristics
-            )
+            content_characteristics = self._analyze_document_content(content, case["file"].suffix)
+            ai_recommendation = self._recommend_chunking_for_content(content_characteristics)
 
             # Validate strategy recommendation
             assert (
@@ -566,34 +543,25 @@ def format_currency(amount):
             with open(case["file"]) as f:
                 content = f.read()
 
-            content_analysis = self._analyze_document_content(
-                content, case["file"].suffix
-            )
+            content_analysis = self._analyze_document_content(content, case["file"].suffix)
             ml_recommendations = self._recommend_ml_processing(content_analysis)
 
             # Validate ML processing recommendations
             assert (
-                ml_recommendations["enable_ml_processing"]
-                == case["expected_ml_processing"]
+                ml_recommendations["enable_ml_processing"] == case["expected_ml_processing"]
             ), f"ML processing recommendation mismatch for {case['file'].name}"
 
             assert (
-                ml_recommendations["enable_layout_detection"]
-                == case["expected_layout_detection"]
+                ml_recommendations["enable_layout_detection"] == case["expected_layout_detection"]
             ), f"Layout detection recommendation mismatch for {case['file'].name}"
 
             assert (
-                ml_recommendations["enable_table_extraction"]
-                == case["expected_table_extraction"]
+                ml_recommendations["enable_table_extraction"] == case["expected_table_extraction"]
             ), f"Table extraction recommendation mismatch for {case['file'].name}"
 
             print(f"  ✅ ML processing: {ml_recommendations['enable_ml_processing']}")
-            print(
-                f"  ✅ Layout detection: {ml_recommendations['enable_layout_detection']}"
-            )
-            print(
-                f"  ✅ Table extraction: {ml_recommendations['enable_table_extraction']}"
-            )
+            print(f"  ✅ Layout detection: {ml_recommendations['enable_layout_detection']}")
+            print(f"  ✅ Table extraction: {ml_recommendations['enable_table_extraction']}")
             print(f"  📝 {case['reason']}")
 
     def _analyze_document_content(self, content: str, extension: str) -> dict[str, Any]:
@@ -627,30 +595,22 @@ def format_currency(amount):
             "}\n",
             ";",
         ]
-        analysis["has_code_patterns"] = (
-            sum(1 for indicator in code_indicators if indicator in content_lower) > 2
-        )
+        analysis["has_code_patterns"] = sum(1 for indicator in code_indicators if indicator in content_lower) > 2
 
         # Markdown patterns
         analysis["has_markdown_headers"] = content.count("#") > 2
 
         # HTML patterns
         analysis["has_html_tags"] = (
-            "<" in content
-            and ">" in content
-            and any(tag in content_lower for tag in ["<h1", "<h2", "<table", "<div"])
+            "<" in content and ">" in content and any(tag in content_lower for tag in ["<h1", "<h2", "<table", "<div"])
         )
 
         # JSON structure
-        analysis["has_json_structure"] = content.strip().startswith(
-            "{"
-        ) and content.strip().endswith("}")
+        analysis["has_json_structure"] = content.strip().startswith("{") and content.strip().endswith("}")
 
         # Table indicators
         table_indicators = ["<table", "|---|", ",", "\t"]
-        analysis["has_table_indicators"] = (
-            sum(1 for indicator in table_indicators if indicator in content_lower) > 1
-        )
+        analysis["has_table_indicators"] = sum(1 for indicator in table_indicators if indicator in content_lower) > 1
 
         # Complexity score (0-10)
         complexity = 0
@@ -668,9 +628,7 @@ def format_currency(amount):
 
         return analysis
 
-    def _recommend_chunking_for_content(
-        self, content_analysis: dict[str, Any]
-    ) -> dict[str, Any]:
+    def _recommend_chunking_for_content(self, content_analysis: dict[str, Any]) -> dict[str, Any]:
         """Recommend chunking strategy based on content analysis."""
 
         recommendation = {
@@ -681,17 +639,11 @@ def format_currency(amount):
         }
 
         # Strategy based on content type
-        if (
-            content_analysis["extension"] == ".md"
-            and content_analysis["has_markdown_headers"]
-        ):
+        if content_analysis["extension"] == ".md" and content_analysis["has_markdown_headers"]:
             recommendation["strategy"] = "markdown"
             recommendation["reasoning"].append("Markdown headers detected")
 
-        elif (
-            content_analysis["extension"] == ".html"
-            or content_analysis["has_html_tags"]
-        ):
+        elif content_analysis["extension"] == ".html" or content_analysis["has_html_tags"]:
             recommendation["strategy"] = "html"
             recommendation["reasoning"].append("HTML structure detected")
 
@@ -717,15 +669,11 @@ def format_currency(amount):
             recommendation["reasoning"].append("Short document needs smaller chunks")
 
         # Adjust overlap based on chunk size
-        recommendation["chunk_overlap"] = max(
-            50, int(recommendation["chunk_size"] * 0.15)
-        )
+        recommendation["chunk_overlap"] = max(50, int(recommendation["chunk_size"] * 0.15))
 
         return recommendation
 
-    def _recommend_ml_processing(
-        self, content_analysis: dict[str, Any]
-    ) -> dict[str, Any]:
+    def _recommend_ml_processing(self, content_analysis: dict[str, Any]) -> dict[str, Any]:
         """Recommend ML processing settings based on content analysis."""
 
         recommendation = {
@@ -743,19 +691,13 @@ def format_currency(amount):
         ]:
             recommendation["enable_ml_processing"] = True
             recommendation["enable_layout_detection"] = True
-            recommendation["reasoning"].append(
-                "HTML structure benefits from layout detection"
-            )
+            recommendation["reasoning"].append("HTML structure benefits from layout detection")
 
         # Enable table extraction for tabular content
-        if content_analysis["has_table_indicators"] or content_analysis[
-            "extension"
-        ] in [".csv", ".tsv"]:
+        if content_analysis["has_table_indicators"] or content_analysis["extension"] in [".csv", ".tsv"]:
             recommendation["enable_ml_processing"] = True
             recommendation["enable_table_extraction"] = True
-            recommendation["reasoning"].append(
-                "Tabular content benefits from table extraction"
-            )
+            recommendation["reasoning"].append("Tabular content benefits from table extraction")
 
         # Enable layout detection for structured documents
         if (
@@ -765,9 +707,7 @@ def format_currency(amount):
         ):
             recommendation["enable_ml_processing"] = True
             recommendation["enable_layout_detection"] = True
-            recommendation["reasoning"].append(
-                "Structured document benefits from layout detection"
-            )
+            recommendation["reasoning"].append("Structured document benefits from layout detection")
 
         # Disable for code files
         if content_analysis["has_code_patterns"] and content_analysis["extension"] in [
@@ -779,9 +719,7 @@ def format_currency(amount):
             recommendation["enable_ml_processing"] = False
             recommendation["enable_layout_detection"] = False
             recommendation["enable_table_extraction"] = False
-            recommendation["reasoning"].append(
-                "Code files don't need ML document processing"
-            )
+            recommendation["reasoning"].append("Code files don't need ML document processing")
 
         return recommendation
 
@@ -810,9 +748,7 @@ def format_currency(amount):
 
             # Step 4: Validate recommendations are coherent
             assert chunking_rec["chunk_size"] > 0, "Must recommend positive chunk size"
-            assert (
-                chunking_rec["chunk_overlap"] < chunking_rec["chunk_size"]
-            ), "Overlap must be less than chunk size"
+            assert chunking_rec["chunk_overlap"] < chunking_rec["chunk_size"], "Overlap must be less than chunk size"
             assert chunking_rec["strategy"] in [
                 "recursive",
                 "semantic",
@@ -824,19 +760,15 @@ def format_currency(amount):
 
             # ML settings should be consistent
             if ml_rec["enable_table_extraction"] and not ml_rec["enable_ml_processing"]:
-                assert False, "Can't enable table extraction without ML processing"
+                raise AssertionError("Can't enable table extraction without ML processing")
 
             if ml_rec["enable_layout_detection"] and not ml_rec["enable_ml_processing"]:
-                assert False, "Can't enable layout detection without ML processing"
+                raise AssertionError("Can't enable layout detection without ML processing")
 
             # COMPREHENSIVE ACCURACY VALIDATION
-            chunking_accuracy = self.validate_chunking_recommendation_accuracy(
-                content_analysis, chunking_rec, content
-            )
+            chunking_accuracy = self.validate_chunking_recommendation_accuracy(content_analysis, chunking_rec, content)
 
-            ml_accuracy = self.validate_ml_processing_recommendation_accuracy(
-                content_analysis, ml_rec
-            )
+            ml_accuracy = self.validate_ml_processing_recommendation_accuracy(content_analysis, ml_rec)
 
             print("  📊 Content analysis:")
             print(
@@ -847,23 +779,15 @@ def format_currency(amount):
                 f"     Strategy: {chunking_rec['strategy']}, Size: {chunking_rec['chunk_size']}, Overlap: {chunking_rec['chunk_overlap']}"
             )
             print("  🤖 Chunking Accuracy:")
-            print(
-                f"     Strategy Appropriateness: {chunking_accuracy['strategy_appropriateness']:.3f}"
-            )
-            print(
-                f"     Parameter Optimization: {chunking_accuracy['parameter_optimization']:.3f}"
-            )
-            print(
-                f"     Overall Quality: {chunking_accuracy['overall_quality'].upper()}"
-            )
+            print(f"     Strategy Appropriateness: {chunking_accuracy['strategy_appropriateness']:.3f}")
+            print(f"     Parameter Optimization: {chunking_accuracy['parameter_optimization']:.3f}")
+            print(f"     Overall Quality: {chunking_accuracy['overall_quality'].upper()}")
             print("  🧠 ML Processing Recommendations:")
             print(
                 f"     ML Enabled: {ml_rec['enable_ml_processing']}, Tables: {ml_rec['enable_table_extraction']}, Layout: {ml_rec['enable_layout_detection']}"
             )
             print("  🤖 ML Accuracy:")
-            print(
-                f"     Recommendation Accuracy: {ml_accuracy['recommendation_accuracy']:.3f}"
-            )
+            print(f"     Recommendation Accuracy: {ml_accuracy['recommendation_accuracy']:.3f}")
             print(f"     Overall Quality: {ml_accuracy['overall_quality'].upper()}")
 
             # STRICT ACCURACY REQUIREMENTS
@@ -890,9 +814,7 @@ def format_currency(amount):
                 f"     Words: {content_analysis['word_count']}, Complexity: {content_analysis['complexity_score']}/10"
             )
             print("  🔧 Chunking recommendations:")
-            print(
-                f"     Strategy: {chunking_rec['strategy']}, Size: {chunking_rec['chunk_size']}"
-            )
+            print(f"     Strategy: {chunking_rec['strategy']}, Size: {chunking_rec['chunk_size']}")
             print("  🤖 ML recommendations:")
             print(
                 f"     Processing: {ml_rec['enable_ml_processing']}, Layout: {ml_rec['enable_layout_detection']}, Tables: {ml_rec['enable_table_extraction']}"
@@ -951,14 +873,10 @@ def format_currency(amount):
                 "file_count": scenario["file_count"],
                 "total_size_gb": scenario["total_size_gb"],
                 "has_office_files": scenario["has_office_files"],
-                "processing_complexity": (
-                    "high" if scenario["has_office_files"] else "low"
-                ),
+                "processing_complexity": ("high" if scenario["has_office_files"] else "low"),
             }
 
-            ai_performance_rec = self._recommend_performance_settings(
-                performance_analysis
-            )
+            ai_performance_rec = self._recommend_performance_settings(performance_analysis)
 
             expected = scenario["expected_recommendations"]
 
@@ -977,24 +895,14 @@ def format_currency(amount):
             print(f"     Vector DB: {ai_performance_rec['vector_db_type']}")
             print(f"     LLM Enrichment: {ai_performance_rec['enable_llm_enrichment']}")
 
-    def _recommend_performance_settings(
-        self, analysis: dict[str, Any]
-    ) -> dict[str, Any]:
+    def _recommend_performance_settings(self, analysis: dict[str, Any]) -> dict[str, Any]:
         """Recommend performance-related settings."""
 
         recommendations = {
-            "enable_reranking": analysis["file_count"]
-            > 15,  # Worth it for larger collections
-            "enable_llm_enrichment": analysis["file_count"] > 8
-            and analysis["total_size_gb"] > 0.5,
-            "vector_db_type": (
-                "chroma"
-                if analysis["file_count"] > 50 or analysis["has_office_files"]
-                else "faiss"
-            ),
-            "ml_confidence_threshold": (
-                0.7 if analysis["processing_complexity"] == "high" else 0.5
-            ),
+            "enable_reranking": analysis["file_count"] > 15,  # Worth it for larger collections
+            "enable_llm_enrichment": analysis["file_count"] > 8 and analysis["total_size_gb"] > 0.5,
+            "vector_db_type": ("chroma" if analysis["file_count"] > 50 or analysis["has_office_files"] else "faiss"),
+            "ml_confidence_threshold": (0.7 if analysis["processing_complexity"] == "high" else 0.5),
         }
 
         return recommendations
@@ -1070,9 +978,8 @@ def format_currency(amount):
             "code",
             "json",
         ]
-        if "chunking_strategy" in corrected:
-            if corrected["chunking_strategy"] not in valid_strategies:
-                corrected["chunking_strategy"] = "recursive"
+        if "chunking_strategy" in corrected and corrected["chunking_strategy"] not in valid_strategies:
+            corrected["chunking_strategy"] = "recursive"
 
         # Confidence threshold validation
         if "ml_confidence_threshold" in corrected:
@@ -1084,9 +991,8 @@ def format_currency(amount):
 
         # Vector DB validation
         valid_dbs = ["faiss", "chroma", "pgvector"]
-        if "vector_db_type" in corrected:
-            if corrected["vector_db_type"] not in valid_dbs:
-                corrected["vector_db_type"] = "faiss"
+        if "vector_db_type" in corrected and corrected["vector_db_type"] not in valid_dbs:
+            corrected["vector_db_type"] = "faiss"
 
         return corrected
 

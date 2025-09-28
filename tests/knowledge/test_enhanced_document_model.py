@@ -118,9 +118,7 @@ class TestDocumentModel:
     def test_bbox_validation(self):
         """Test bounding box validation."""
         # Valid bbox
-        element = LayoutElement(
-            element_type=ContentType.TEXT, bbox=[0.0, 0.0, 100.0, 50.0], confidence=0.95
-        )
+        element = LayoutElement(element_type=ContentType.TEXT, bbox=[0.0, 0.0, 100.0, 50.0], confidence=0.95)
         assert element.bbox == [0.0, 0.0, 100.0, 50.0]
 
         # Invalid bbox (wrong number of coordinates)
@@ -149,9 +147,7 @@ class MockDocumentProcessor(BaseDocumentProcessor):
 
     async def process(self, source, **kwargs) -> ProcessingResult:
         if self.should_fail:
-            raise ProcessingError(
-                message="Mock processing error", stage=ProcessingStage.TEXT_EXTRACTION
-            )
+            raise ProcessingError(message="Mock processing error", stage=ProcessingStage.TEXT_EXTRACTION)
 
         # Create a simple processed document
         if isinstance(source, str):
@@ -240,9 +236,7 @@ class MockChunker(BaseChunker):
     """Mock chunker for testing."""
 
     def __init__(self):
-        super().__init__(
-            strategy=ChunkingStrategy.SEMANTIC, chunk_size=100, chunk_overlap=20
-        )
+        super().__init__(strategy=ChunkingStrategy.SEMANTIC, chunk_size=100, chunk_overlap=20)
 
     async def chunk_document(self, document: Document, **kwargs) -> ChunkingResult:
         # Simple chunking by splitting on sentences
@@ -331,9 +325,7 @@ class MockContentExtractor(BaseContentExtractor):
             min_confidence_threshold=0.7,
         )
 
-    async def extract(
-        self, document: Document, target_types=None, **kwargs
-    ) -> ExtractionResult:
+    async def extract(self, document: Document, target_types=None, **kwargs) -> ExtractionResult:
         import time
 
         start_time = time.perf_counter()
@@ -351,9 +343,7 @@ class MockContentExtractor(BaseContentExtractor):
             elements.append(text_element)
 
         # Mock table extraction (if document contains "table")
-        if (
-            not target_types or ContentType.TABLE in target_types
-        ) and "table" in document.content.lower():
+        if (not target_types or ContentType.TABLE in target_types) and "table" in document.content.lower():
             table_element = self._create_content_element(
                 element_type=ContentType.TABLE,
                 confidence=0.8,
@@ -374,12 +364,8 @@ class MockContentExtractor(BaseContentExtractor):
         return ExtractionResult(
             elements=elements,
             total_elements_found=len(elements),
-            successful_extractions=len(
-                [e for e in elements if e.quality != ExtractionQuality.FAILED]
-            ),
-            failed_extractions=len(
-                [e for e in elements if e.quality == ExtractionQuality.FAILED]
-            ),
+            successful_extractions=len([e for e in elements if e.quality != ExtractionQuality.FAILED]),
+            failed_extractions=len([e for e in elements if e.quality == ExtractionQuality.FAILED]),
             avg_confidence=quality_metrics["avg_confidence"],
             quality_distribution=quality_metrics["quality_distribution"],
             processing_time_ms=processing_time,
@@ -415,12 +401,8 @@ class TestContentExtractor:
         # Should extract both text and table
         assert len(result.elements) == 2
 
-        text_elements = [
-            e for e in result.elements if e.element_type == ContentType.TEXT
-        ]
-        table_elements = [
-            e for e in result.elements if e.element_type == ContentType.TABLE
-        ]
+        text_elements = [e for e in result.elements if e.element_type == ContentType.TEXT]
+        table_elements = [e for e in result.elements if e.element_type == ContentType.TABLE]
 
         assert len(text_elements) == 1
         assert len(table_elements) == 1
@@ -476,9 +458,7 @@ class TestContentExtractor:
         assert high_conf[0].element_id == "high"
 
         # Test quality filtering
-        medium_plus = extractor.filter_by_quality(
-            elements, min_quality=ExtractionQuality.MEDIUM
-        )
+        medium_plus = extractor.filter_by_quality(elements, min_quality=ExtractionQuality.MEDIUM)
         assert len(medium_plus) == 2
         assert all(e.element_id in ["high", "medium"] for e in medium_plus)
 

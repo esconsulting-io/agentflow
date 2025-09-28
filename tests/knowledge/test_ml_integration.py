@@ -91,17 +91,13 @@ class TestMLIntegration:
         # Should process supported formats
         supported_files = ["doc.pdf", "pres.pptx", "data.xlsx", "page.html", "text.txt"]
         for file_path in supported_files:
-            assert processor.should_process_file(
-                file_path
-            ), f"Should process {file_path}"
+            assert processor.should_process_file(file_path), f"Should process {file_path}"
 
         # Should not process unsupported formats
         unsupported_files = ["file.unknown", "binary.bin", "image.jpg"]
         for file_path in unsupported_files:
             if Path(file_path).suffix.lower() not in processor.get_supported_formats():
-                assert not processor.should_process_file(
-                    file_path
-                ), f"Should not process {file_path}"
+                assert not processor.should_process_file(file_path), f"Should not process {file_path}"
 
     @pytest.mark.asyncio
     async def test_ml_processor_with_sample_content(self):
@@ -117,9 +113,7 @@ class TestMLIntegration:
             # Create sample text file
             txt_file = Path(temp_dir) / "sample.txt"
             with open(txt_file, "w") as f:
-                f.write(
-                    "This is a test document with some content.\n\nIt has multiple paragraphs."
-                )
+                f.write("This is a test document with some content.\n\nIt has multiple paragraphs.")
             test_files.append(txt_file)
 
             # Create sample HTML file
@@ -225,9 +219,7 @@ class TestMLIntegration:
 
         for file_paths, expected_type in test_cases:
             result = determine_source_type(file_paths)
-            assert (
-                result == expected_type
-            ), f"For {file_paths}, expected {expected_type}, got {result}"
+            assert result == expected_type, f"For {file_paths}, expected {expected_type}, got {result}"
 
     @pytest.mark.asyncio
     async def test_knowledge_source_with_ml_disabled(self):
@@ -243,7 +235,7 @@ class TestMLIntegration:
         )
 
         # Should initialize successfully
-        assert source.enable_ml_processing == False
+        assert not source.enable_ml_processing
         assert source.ml_processor is None
 
     @pytest.mark.asyncio
@@ -263,9 +255,9 @@ class TestMLIntegration:
         )
 
         # Should have ML configuration
-        assert source.enable_ml_processing == True
-        assert source.enable_layout_detection == True
-        assert source.enable_table_extraction == True
+        assert source.enable_ml_processing
+        assert source.enable_layout_detection
+        assert source.enable_table_extraction
         assert source.ml_confidence_threshold == 0.7
 
         # ML processor availability depends on installed libraries

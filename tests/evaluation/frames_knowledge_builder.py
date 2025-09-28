@@ -77,11 +77,7 @@ class FramesKnowledgeBuilder:
             logger.info(f"Loaded {len(self.questions_df)} questions")
 
             # Extract all unique Wikipedia URLs
-            wiki_cols = [
-                col
-                for col in self.questions_df.columns
-                if col.startswith("wikipedia_link_")
-            ]
+            wiki_cols = [col for col in self.questions_df.columns if col.startswith("wikipedia_link_")]
             all_links = []
 
             for col in wiki_cols:
@@ -96,7 +92,7 @@ class FramesKnowledgeBuilder:
                     cleaned_link = unquote(link.strip())
                     unique_links.add(cleaned_link)
 
-            self.unique_articles = sorted(list(unique_links))
+            self.unique_articles = sorted(unique_links)
             logger.info(f"Found {len(self.unique_articles)} unique Wikipedia articles")
 
             # Save article list for reference
@@ -146,9 +142,7 @@ class FramesKnowledgeBuilder:
                 self.wikipedia_content_api,
                 params=params,
                 timeout=30,
-                headers={
-                    "User-Agent": "FRAMES-RAG-Evaluator/1.0 (Educational Research)"
-                },
+                headers={"User-Agent": "FRAMES-RAG-Evaluator/1.0 (Educational Research)"},
             )
             response.raise_for_status()
 
@@ -169,9 +163,7 @@ class FramesKnowledgeBuilder:
             # Extract content
             title = page_data.get("title", article_title)
             extract = page_data.get("extract", "")
-            url = page_data.get(
-                "fullurl", f"https://en.wikipedia.org/wiki/{article_title}"
-            )
+            url = page_data.get("fullurl", f"https://en.wikipedia.org/wiki/{article_title}")
 
             if not extract:
                 logger.warning(f"Empty content for article: {article_title}")
@@ -190,14 +182,10 @@ class FramesKnowledgeBuilder:
             return content
 
         except Exception as e:
-            logger.error(
-                f"Failed to fetch Wikipedia content for '{article_title}': {e}"
-            )
+            logger.error(f"Failed to fetch Wikipedia content for '{article_title}': {e}")
             return None
 
-    async def download_all_articles(
-        self, max_articles: int | None = None
-    ) -> dict[str, dict]:
+    async def download_all_articles(self, max_articles: int | None = None) -> dict[str, dict]:
         """
         Download all Wikipedia articles referenced in FRAMES benchmark
 
@@ -207,11 +195,7 @@ class FramesKnowledgeBuilder:
         Returns:
             Dictionary mapping article titles to content
         """
-        articles_to_download = (
-            self.unique_articles[:max_articles]
-            if max_articles
-            else self.unique_articles
-        )
+        articles_to_download = self.unique_articles[:max_articles] if max_articles else self.unique_articles
         downloaded_articles = {}
         failed_articles = []
 
@@ -241,14 +225,10 @@ class FramesKnowledgeBuilder:
                     if content:
                         break
                     else:
-                        logger.warning(
-                            f"Attempt {attempt + 1} failed for: {article_title}"
-                        )
+                        logger.warning(f"Attempt {attempt + 1} failed for: {article_title}")
 
                 except Exception as e:
-                    logger.warning(
-                        f"Attempt {attempt + 1} failed for '{article_title}': {e}"
-                    )
+                    logger.warning(f"Attempt {attempt + 1} failed for '{article_title}': {e}")
 
                 if attempt < self.max_retries - 1:
                     await asyncio.sleep(2**attempt)  # Exponential backoff
@@ -261,14 +241,10 @@ class FramesKnowledgeBuilder:
                 downloaded_articles[article_title] = content
                 downloaded_count += 1
 
-                logger.debug(
-                    f"Saved article: {article_title} ({content['word_count']} words)"
-                )
+                logger.debug(f"Saved article: {article_title} ({content['word_count']} words)")
             else:
                 failed_articles.append(article_title)
-                logger.error(
-                    f"Failed to download after {self.max_retries} attempts: {article_title}"
-                )
+                logger.error(f"Failed to download after {self.max_retries} attempts: {article_title}")
 
             # Be respectful to Wikipedia API
             if i < total_articles:
@@ -283,9 +259,7 @@ class FramesKnowledgeBuilder:
 
         # Final summary
         success_rate = (downloaded_count / total_articles) * 100
-        logger.info(
-            f"Download complete: {downloaded_count}/{total_articles} articles successful ({success_rate:.1f}%)"
-        )
+        logger.info(f"Download complete: {downloaded_count}/{total_articles} articles successful ({success_rate:.1f}%)")
 
         if failed_articles:
             logger.warning(f"Failed to download {len(failed_articles)} articles:")
@@ -334,11 +308,7 @@ class FramesKnowledgeBuilder:
 
         json_files = list(self.output_dir.glob("*.json"))
         # Exclude metadata files
-        json_files = [
-            f
-            for f in json_files
-            if f.name not in ["download_summary.json", "wikipedia_articles_list.json"]
-        ]
+        json_files = [f for f in json_files if f.name not in ["download_summary.json", "wikipedia_articles_list.json"]]
 
         logger.info(f"Converting {len(json_files)} articles to text format...")
 
@@ -425,27 +395,13 @@ async def main():
     """Main function to download FRAMES Wikipedia corpus and create knowledge base"""
     import argparse
 
-    parser = argparse.ArgumentParser(
-        description="Build FRAMES benchmark knowledge base"
-    )
-    parser.add_argument(
-        "--benchmark-file", default="frames_benchmark.tsv", help="FRAMES benchmark file"
-    )
-    parser.add_argument(
-        "--output-dir", default="frames_wikipedia_corpus", help="Output directory"
-    )
-    parser.add_argument(
-        "--max-articles", type=int, help="Maximum articles to download (for testing)"
-    )
-    parser.add_argument(
-        "--delay", type=float, default=1.0, help="Delay between API requests"
-    )
-    parser.add_argument(
-        "--create-kb", action="store_true", help="Create knowledge base after download"
-    )
-    parser.add_argument(
-        "--kb-name", default="frames_wikipedia_kb", help="Knowledge base name"
-    )
+    parser = argparse.ArgumentParser(description="Build FRAMES benchmark knowledge base")
+    parser.add_argument("--benchmark-file", default="frames_benchmark.tsv", help="FRAMES benchmark file")
+    parser.add_argument("--output-dir", default="frames_wikipedia_corpus", help="Output directory")
+    parser.add_argument("--max-articles", type=int, help="Maximum articles to download (for testing)")
+    parser.add_argument("--delay", type=float, default=1.0, help="Delay between API requests")
+    parser.add_argument("--create-kb", action="store_true", help="Create knowledge base after download")
+    parser.add_argument("--kb-name", default="frames_wikipedia_kb", help="Knowledge base name")
     parser.add_argument("--verbose", action="store_true", help="Enable verbose logging")
 
     args = parser.parse_args()
@@ -463,9 +419,7 @@ async def main():
 
         # Download articles
         logger.info("🚀 Starting FRAMES Wikipedia corpus download...")
-        downloaded_articles = await builder.download_all_articles(
-            max_articles=args.max_articles
-        )
+        downloaded_articles = await builder.download_all_articles(max_articles=args.max_articles)
 
         # Create text corpus
         logger.info("📝 Creating text corpus...")
@@ -482,13 +436,9 @@ async def main():
         logger.info(f"📁 Corpus location: {text_corpus_dir}")
 
         if args.create_kb:
-            logger.info(
-                "🎯 Ready to run FRAMES evaluation with official knowledge base!"
-            )
+            logger.info("🎯 Ready to run FRAMES evaluation with official knowledge base!")
         else:
-            logger.info(
-                "💡 Run with --create-kb to build the knowledge base for evaluation"
-            )
+            logger.info("💡 Run with --create-kb to build the knowledge base for evaluation")
 
     except Exception as e:
         logger.error(f"❌ Failed to build FRAMES corpus: {e}")

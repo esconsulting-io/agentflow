@@ -27,9 +27,9 @@ class HybridVisionProcessor:
 
         # Initialize ML components (may not be available)
         try:
-            from ...ml.layout_recognizer import MLLayoutDetector
-            from ...ml.model_manager import ModelManager
-            from ...ml.table_recognizer import MLTableExtractor
+            from framework.knowledge.ml.layout_recognizer import MLLayoutDetector
+            from framework.knowledge.ml.model_manager import ModelManager
+            from framework.knowledge.ml.table_recognizer import MLTableExtractor
 
             self.model_manager = ModelManager()
             self.ml_layout_detector = MLLayoutDetector(self.model_manager)
@@ -43,8 +43,7 @@ class HybridVisionProcessor:
         self.effective_mode = self._determine_mode()
 
         logger.info(
-            f"🔧 HybridVisionProcessor initialized: mode={self.effective_mode}, "
-            f"ML available={self.ml_available}"
+            f"🔧 HybridVisionProcessor initialized: mode={self.effective_mode}, " f"ML available={self.ml_available}"
         )
 
     def _determine_mode(self):
@@ -55,9 +54,7 @@ class HybridVisionProcessor:
             if self.ml_available:
                 return "ml"
             else:
-                logger.warning(
-                    "ML mode forced but not available - falling back to rules"
-                )
+                logger.warning("ML mode forced but not available - falling back to rules")
                 return "rules"
         else:  # auto mode
             return "ml" if self.ml_available else "rules"
@@ -81,9 +78,7 @@ class HybridVisionProcessor:
             # For now, just return success with basic metadata
             # In Phase 2, this will implement full ML processing
 
-            progress_callback(
-                1.0, f"Hybrid processing complete ({self.effective_mode} mode)"
-            )
+            progress_callback(1.0, f"Hybrid processing complete ({self.effective_mode} mode)")
 
             # Create a simple result structure
             result = {
@@ -118,9 +113,5 @@ class HybridVisionProcessor:
             "ml_available": self.ml_available,
             "force_mode": self.force_mode,
             "ml_confidence_threshold": self.ml_confidence_threshold,
-            "model_info": (
-                self.model_manager.get_model_info()
-                if hasattr(self, "model_manager")
-                else {}
-            ),
+            "model_info": (self.model_manager.get_model_info() if hasattr(self, "model_manager") else {}),
         }

@@ -162,9 +162,7 @@ class TestPromptConfigurationEndpoints:
     @patch("app.endpoints.prompts._saved_configurations", {})
     def test_save_config_success(self, sample_configuration_request):
         """Test _save_config with valid configuration."""
-        with patch(
-            "app.endpoints.prompts.validate_prompt_configuration"
-        ) as mock_validate:
+        with patch("app.endpoints.prompts.validate_prompt_configuration") as mock_validate:
             mock_validate.return_value = {"valid": True, "errors": [], "warnings": []}
 
             result = _save_config("agent123", "TestAgent", sample_configuration_request)
@@ -182,9 +180,7 @@ class TestPromptConfigurationEndpoints:
 
     def test_save_config_validation_failure(self, sample_configuration_request):
         """Test _save_config with invalid configuration."""
-        with patch(
-            "app.endpoints.prompts.validate_prompt_configuration"
-        ) as mock_validate:
+        with patch("app.endpoints.prompts.validate_prompt_configuration") as mock_validate:
             mock_validate.return_value = {
                 "valid": False,
                 "errors": ["Missing required block"],
@@ -250,9 +246,7 @@ class TestPromptConfigurationEndpoints:
             mock_get_config.assert_called_once_with("agent123", "TestAgent")
 
     @pytest.mark.asyncio
-    async def test_save_prompt_configuration_success(
-        self, mock_agent, sample_configuration_request
-    ):
+    async def test_save_prompt_configuration_success(self, mock_agent, sample_configuration_request):
         """Test save_prompt_configuration endpoint success."""
         with (
             patch("app.endpoints.prompts.get_agent_by_id") as mock_get_agent,
@@ -269,20 +263,14 @@ class TestPromptConfigurationEndpoints:
             )
             mock_save_config.return_value = mock_response
 
-            result = await save_prompt_configuration(
-                "agent123", sample_configuration_request
-            )
+            result = await save_prompt_configuration("agent123", sample_configuration_request)
 
             assert isinstance(result, PromptConfigurationResponse)
             assert result.agent_name == "TestAgent"
-            mock_save_config.assert_called_once_with(
-                "agent123", "TestAgent", sample_configuration_request
-            )
+            mock_save_config.assert_called_once_with("agent123", "TestAgent", sample_configuration_request)
 
     @pytest.mark.asyncio
-    async def test_get_prompt_preview_success(
-        self, mock_agent, sample_configuration_request
-    ):
+    async def test_get_prompt_preview_success(self, mock_agent, sample_configuration_request):
         """Test get_prompt_preview endpoint success."""
         with (
             patch("app.endpoints.prompts.get_agent_by_id") as mock_get_agent,
@@ -314,9 +302,7 @@ class TestPromptConfigurationEndpoints:
             )
 
     @pytest.mark.asyncio
-    async def test_subagent_prompt_blocks_success(
-        self, mock_agent, mock_sub_agent, sample_blocks_data
-    ):
+    async def test_subagent_prompt_blocks_success(self, mock_agent, mock_sub_agent, sample_blocks_data):
         """Test get_subagent_prompt_blocks endpoint success."""
         with (
             patch("app.endpoints.prompts.get_agent_by_id") as mock_get_agent,
@@ -339,9 +325,7 @@ class TestPromptConfigurationEndpoints:
 
             assert isinstance(result, PromptBlocksResponse)
             assert len(result.blocks) == 2
-            mock_agent.get_sub_agent_by_identifier.assert_called_once_with(
-                "subagent456"
-            )
+            mock_agent.get_sub_agent_by_identifier.assert_called_once_with("subagent456")
 
     @pytest.mark.asyncio
     async def test_subagent_not_found(self, mock_agent):
@@ -369,9 +353,7 @@ class TestPromptConfigurationEndpoints:
             assert "Test error" in str(exc_info.value.detail)
 
     @pytest.mark.asyncio
-    @patch(
-        "app.endpoints.prompts._saved_configurations", {"agent123": {"test": "data"}}
-    )
+    @patch("app.endpoints.prompts._saved_configurations", {"agent123": {"test": "data"}})
     async def test_reset_prompt_configuration(self, mock_agent):
         """Test reset_prompt_configuration endpoint."""
         with (

@@ -64,9 +64,7 @@ async def test_verbose_false_hides_events_but_updates_history():
 
     # With verbose=false, we should not see tool/sub-agent START/DELTA/END
     assert all(
-        e.type not in (EventType.START, EventType.DELTA, EventType.END)
-        or e.call_id == context.call_id
-        for e in events
+        e.type not in (EventType.START, EventType.DELTA, EventType.END) or e.call_id == context.call_id for e in events
     )
 
     # Conversation history should contain a TOOL message entry for the tool call

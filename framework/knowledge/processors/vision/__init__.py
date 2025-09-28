@@ -6,8 +6,8 @@ building on the existing VisionAnalyzer foundation with structured layout
 detection, table recognition, and OCR fallbacks.
 """
 
-from .document_vision_processor import DocumentVisionProcessor
-from .layout_detector import LayoutDetector
-from .table_extractor import TableExtractor
+from framework.knowledge.processors.vision.document_vision_processor import DocumentVisionProcessor
+from framework.knowledge.processors.vision.layout_detector import LayoutDetector
+from framework.knowledge.processors.vision.table_extractor import TableExtractor
 
 __all__ = ["DocumentVisionProcessor", "LayoutDetector", "TableExtractor"]

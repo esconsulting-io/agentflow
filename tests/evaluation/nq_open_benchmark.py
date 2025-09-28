@@ -6,6 +6,7 @@ Loads a JSONL file with fields: {"question": str, "answers": [str, ...]}
 """
 
 import asyncio
+import contextlib
 import json
 from dataclasses import asdict
 from datetime import datetime
@@ -16,8 +17,7 @@ import pandas as pd
 
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.logging.enhanced_logger import get_logger
-
-from .rag_evaluator import BenchmarkResults, EvaluationResult, RAGEvaluator
+from tests.evaluation.rag_evaluator import BenchmarkResults, EvaluationResult, RAGEvaluator
 
 logger = get_logger()
 
@@ -131,12 +131,8 @@ class NQOpenBenchmarkRunner:
                         async with lock:
                             processed_count += 1
                             current = processed_count
-                        try:
-                            await self._progress_callback(
-                                current, len(self.questions_df)
-                            )
-                        except Exception:
-                            pass
+                        with contextlib.suppress(Exception):
+                            await self._progress_callback(current, len(self.questions_df))
 
         tasks = [evaluate_row(i, row) for i, row in self.questions_df.iterrows()]
         evaluation_results = await asyncio.gather(*tasks, return_exceptions=True)
@@ -173,9 +169,7 @@ class NQOpenBenchmarkRunner:
             else:
                 valid_results.append(result)
 
-        logger.info(
-            f"Completed NQ-Open evaluation: {len(valid_results)} total, {failed_count} failed"
-        )
+        logger.info(f"Completed NQ-Open evaluation: {len(valid_results)} total, {failed_count} failed")
 
         evaluation_config = {
             "dataset_file": str(self.dataset_file),
@@ -186,9 +180,7 @@ class NQOpenBenchmarkRunner:
             "evaluation_time": start_time.isoformat(),
         }
 
-        benchmark_results = self.evaluator.aggregate_results(
-            valid_results, evaluation_config
-        )
+        benchmark_results = self.evaluator.aggregate_results(valid_results, evaluation_config)
 
         if save_results:
             await self.save_results(benchmark_results, Path(results_dir))
@@ -234,9 +226,6 @@ class NQOpenBenchmarkRunner:
             except (TypeError, ValueError):
                 return str(obj)
 
-        detailed_data = [
-            make_json_serializable(asdict(result))
-            for result in results.individual_results
-        ]
+        detailed_data = [make_json_serializable(asdict(result)) for result in results.individual_results]
         with open(detailed_file, "w") as f:
             json.dump(detailed_data, f, indent=2)

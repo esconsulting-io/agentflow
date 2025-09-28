@@ -68,9 +68,7 @@ class TestFileOperationsAcrossModelProviders:
 
         # Test 2: search_attachments should handle empty state gracefully
         result = await search_attachments()
-        assert (
-            "No file attachments" in result or "Found" in result
-        ), f"search_attachments failed for {model_provider}"
+        assert "No file attachments" in result or "Found" in result, f"search_attachments failed for {model_provider}"
 
         # Test 3: File I/O operations
         test_file = f"test_{model_provider}_file.txt"
@@ -79,9 +77,7 @@ class TestFileOperationsAcrossModelProviders:
         try:
             # Write file
             write_result = await write_file(test_file, "write", content=test_content)
-            assert (
-                "Successfully wrote" in write_result
-            ), f"write_file failed for {model_provider}"
+            assert "Successfully wrote" in write_result, f"write_file failed for {model_provider}"
 
             # Read file back
             read_result = await read_file(test_file)
@@ -113,16 +109,12 @@ class TestToolCallSequencesWithFiles:
             # Step 3: Write analysis to new file
             analysis_content = f"Analysis of README.md:\nLength: {len(read_result)} characters\nContains AgentFlow info: {'AgentFlow' in read_result}"
 
-            write_result = await write_file(
-                "readme_analysis.txt", "write", content=analysis_content
-            )
+            write_result = await write_file("readme_analysis.txt", "write", content=analysis_content)
             assert "Successfully wrote" in write_result, "Should write analysis file"
 
             # Step 4: Verify analysis file was created
             verify_result = await read_file("readme_analysis.txt")
-            assert (
-                analysis_content in verify_result
-            ), "Analysis file should contain our content"
+            assert analysis_content in verify_result, "Analysis file should contain our content"
 
             # Cleanup
             os.remove("readme_analysis.txt")
@@ -145,9 +137,7 @@ class TestToolCallSequencesWithFiles:
                 # Step 2: Read the attachment using UUID
                 read_result = await read_file(file_id)
                 assert len(read_result) > 0, f"Should read attachment {file_id}"
-                assert (
-                    "Uploaded File:" in read_result
-                ), "Should show attachment metadata"
+                assert "Uploaded File:" in read_result, "Should show attachment metadata"
 
 
 @pytest.mark.integration
@@ -216,22 +206,16 @@ class TestCrossSystemIntegration:
 
         # Test 1: Non-existent file
         result = await read_file("definitely_does_not_exist_12345.txt")
-        assert (
-            "Error" in result or "not found" in result
-        ), "Should handle missing files gracefully"
+        assert "Error" in result or "not found" in result, "Should handle missing files gracefully"
 
         # Test 2: Invalid UUID
         invalid_uuid = "invalid-uuid-format"
         result = await read_file(invalid_uuid)
-        assert (
-            "Error" in result or "not found" in result
-        ), "Should handle invalid UUIDs gracefully"
+        assert "Error" in result or "not found" in result, "Should handle invalid UUIDs gracefully"
 
         # Test 3: Permission denied (try to write to restricted location)
         result = await write_file("/root/test_permission.txt", "write", content="test")
-        assert (
-            "Error" in result or "Permission" in result
-        ), "Should handle permission errors gracefully"
+        assert "Error" in result or "Permission" in result, "Should handle permission errors gracefully"
 
 
 if __name__ == "__main__":

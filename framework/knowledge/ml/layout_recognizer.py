@@ -91,9 +91,7 @@ class MLLayoutDetector:
                         layout_elements.append(layout_element)
 
                 results.append(layout_elements)
-                logger.debug(
-                    f"Extracted {len(layout_elements)} layout elements from {file_path}"
-                )
+                logger.debug(f"Extracted {len(layout_elements)} layout elements from {file_path}")
 
             except Exception as e:
                 logger.error(f"Error processing layout for {file_path}: {e}")
@@ -161,9 +159,7 @@ class MLLayoutDetector:
                 "text": str(element),
                 "confidence": 0.9,  # unstructured doesn't provide confidence, use high default
                 "bbox": bbox,
-                "metadata": (
-                    element_metadata if hasattr(element_metadata, "__dict__") else {}
-                ),
+                "metadata": (element_metadata if hasattr(element_metadata, "__dict__") else {}),
             }
 
             # Add coordinates for compatibility

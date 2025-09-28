@@ -42,9 +42,7 @@ def test_create_kb_with_zip_archive(tmp_path):
         "chunk_overlap": "50",
     }
 
-    resp = requests.post(
-        f"{BASE_URL}/knowledge-bases", files=files, data=data, timeout=30
-    )
+    resp = requests.post(f"{BASE_URL}/knowledge-bases", files=files, data=data, timeout=30)
     assert resp.status_code in (
         200,
         201,

@@ -113,9 +113,7 @@ More content.""",
             "very_long": "Word " * 1000,  # 1000 words
         }
 
-    async def run_comprehensive_test(
-        self, strategies: list[str] = None
-    ) -> dict[str, Any]:
+    async def run_comprehensive_test(self, strategies: list[str] = None) -> dict[str, Any]:
         """Run comprehensive pipeline tests."""
         if strategies is None:
             strategies = ["recursive", "markdown"]
@@ -138,9 +136,7 @@ More content.""",
                 doc_start = time.time()
 
                 try:
-                    result = await self.test_document_pipeline(
-                        content, strategy, doc_name
-                    )
+                    result = await self.test_document_pipeline(content, strategy, doc_name)
                     result["duration"] = time.time() - doc_start
                     strategy_results[doc_name] = result
 
@@ -166,15 +162,11 @@ More content.""",
         self.print_comprehensive_report(results)
         return results
 
-    async def test_document_pipeline(
-        self, content: str, strategy: str, doc_name: str
-    ) -> dict[str, Any]:
+    async def test_document_pipeline(self, content: str, strategy: str, doc_name: str) -> dict[str, Any]:
         """Test complete pipeline for a single document."""
         try:
             # Stage 1: Metadata Extraction
-            metadata = await metadata_extractor.extract_metadata(
-                f"{doc_name}.md", content
-            )
+            metadata = await metadata_extractor.extract_metadata(f"{doc_name}.md", content)
 
             # Stage 2: Knowledge Base Setup
             kb = KnowledgeBase(
@@ -204,9 +196,7 @@ More content.""",
             search_results = await kb.search("content", top_k=5)
 
             # Stage 6: Validation
-            validation = self.validate_pipeline_results(
-                chunks, search_results, metadata
-            )
+            validation = self.validate_pipeline_results(chunks, search_results, metadata)
 
             return {
                 "success": validation["valid"],
@@ -220,9 +210,7 @@ More content.""",
         except Exception as e:
             return {"success": False, "error": str(e), "stage": "pipeline_setup"}
 
-    async def create_chunks_with_strategy(
-        self, content: str, strategy: str, metadata: Any
-    ) -> list:
+    async def create_chunks_with_strategy(self, content: str, strategy: str, metadata: Any) -> list:
         """Create chunks using specified strategy."""
         config = ChunkingConfig(chunk_size=200, chunk_overlap=50)
 
@@ -256,9 +244,7 @@ More content.""",
         else:
             raise Exception("Vector database not properly initialized")
 
-    def validate_pipeline_results(
-        self, chunks: list, search_results: list, metadata: Any
-    ) -> dict[str, Any]:
+    def validate_pipeline_results(self, chunks: list, search_results: list, metadata: Any) -> dict[str, Any]:
         """Validate that pipeline produced correct results."""
         issues = []
         valid = True
@@ -314,9 +300,7 @@ More content.""",
             "metadata_field_names": list(metadata_fields),
         }
 
-    async def run_strategy_comparison(
-        self, strategies: list[str] = None
-    ) -> dict[str, Any]:
+    async def run_strategy_comparison(self, strategies: list[str] = None) -> dict[str, Any]:
         """Compare different chunking strategies."""
         if strategies is None:
             strategies = ["recursive", "markdown"]
@@ -341,29 +325,21 @@ More content.""",
 
             for doc_name, content in self.test_documents.items():
                 try:
-                    result = await self.test_document_pipeline(
-                        content, strategy, doc_name
-                    )
+                    result = await self.test_document_pipeline(content, strategy, doc_name)
 
                     if result["success"]:
                         successful_tests += 1
                         strategy_stats["total_chunks"] += result["chunks_created"]
-                        strategy_stats["total_metadata_fields"] += result[
-                            "metadata_fields"
-                        ]
+                        strategy_stats["total_metadata_fields"] += result["metadata_fields"]
                     else:
                         strategy_stats["issues"].extend(result.get("issues", []))
 
                 except Exception as e:
                     strategy_stats["issues"].append(f"{doc_name}: {e}")
 
-            strategy_stats["success_rate"] = (
-                successful_tests / len(self.test_documents)
-            ) * 100
+            strategy_stats["success_rate"] = (successful_tests / len(self.test_documents)) * 100
             if successful_tests > 0:
-                strategy_stats["avg_chunk_size"] = (
-                    strategy_stats["total_chunks"] / successful_tests
-                )
+                strategy_stats["avg_chunk_size"] = strategy_stats["total_chunks"] / successful_tests
 
             comparison_data[strategy] = strategy_stats
 
@@ -398,9 +374,7 @@ More content.""",
                         summary["issues"].extend(issues)
 
         summary["success_rate"] = (
-            (summary["successful_tests"] / summary["total_tests"] * 100)
-            if summary["total_tests"] > 0
-            else 0
+            (summary["successful_tests"] / summary["total_tests"] * 100) if summary["total_tests"] > 0 else 0
         )
 
         return summary
@@ -432,31 +406,17 @@ More content.""",
             if strategy.startswith("_"):
                 continue
 
-            successful = sum(
-                1
-                for r in docs.values()
-                if isinstance(r, dict) and r.get("success", False)
-            )
-            total = len(
-                [
-                    r
-                    for r in docs.values()
-                    if isinstance(r, dict) and not r.get("doc_name", "").startswith("_")
-                ]
-            )
+            successful = sum(1 for r in docs.values() if isinstance(r, dict) and r.get("success", False))
+            total = len([r for r in docs.values() if isinstance(r, dict) and not r.get("doc_name", "").startswith("_")])
             success_rate = (successful / total * 100) if total > 0 else 0
 
-            print(
-                f"   {strategy.upper()}: {successful}/{total} tests passed ({success_rate:.1f}%)"
-            )
+            print(f"   {strategy.upper()}: {successful}/{total} tests passed ({success_rate:.1f}%)")
 
             # Show failures
             failures = [
                 (name, r)
                 for name, r in docs.items()
-                if isinstance(r, dict)
-                and not r.get("success", False)
-                and not name.startswith("_")
+                if isinstance(r, dict) and not r.get("success", False) and not name.startswith("_")
             ]
             if failures:
                 print("     ❌ Failures:")
@@ -474,9 +434,7 @@ More content.""",
             for issue in summary["issues"]:
                 issue_counts[issue] = issue_counts.get(issue, 0) + 1
 
-            for issue, count in sorted(
-                issue_counts.items(), key=lambda x: x[1], reverse=True
-            )[:5]:
+            for issue, count in sorted(issue_counts.items(), key=lambda x: x[1], reverse=True)[:5]:
                 print(f"   {count}x: {issue[:60]}...")
 
     def print_strategy_comparison(self, comparison_data: dict[str, Any]):
@@ -532,9 +490,7 @@ async def run_quick_test(strategy: str = "recursive", document: str = None):
 
 def main():
     parser = argparse.ArgumentParser(description="Test knowledge framework pipeline")
-    parser.add_argument(
-        "--all", action="store_true", help="Run comprehensive test on all strategies"
-    )
+    parser.add_argument("--all", action="store_true", help="Run comprehensive test on all strategies")
     parser.add_argument("--strategy", help="Test specific chunking strategy")
     parser.add_argument("--document", help="Path to document file to test")
     parser.add_argument("--compare", action="store_true", help="Compare all strategies")

@@ -33,6 +33,8 @@ except ImportError:
             super().__init__(detail)
 
 
+import contextlib
+
 from framework.logging.enhanced_logger import get_logger
 from framework.services import ServiceRegistry
 
@@ -88,9 +90,7 @@ async def get_file_metadata(file_path: str) -> dict[str, Any]:
                 "size_bytes": stat.st_size,
                 "size_mb": round(stat.st_size / (1024 * 1024), 2),
                 "file_type": path.suffix.lstrip(".") or "unknown",
-                "last_modified": datetime.fromtimestamp(
-                    stat.st_mtime, timezone.utc
-                ).isoformat(),
+                "last_modified": datetime.fromtimestamp(stat.st_mtime, timezone.utc).isoformat(),
                 "processing_status": "processed",
             }
             return result
@@ -141,9 +141,7 @@ async def validate_uploaded_files(files: list[UploadFile]) -> None:
             detail=f"Total file size ({size_mb:.1f}MB) exceeds limit ({limit_mb:.1f}MB)",
         )
 
-    logger.info(
-        f"Validated {len(files)} files, total size: {total_size / (1024 * 1024):.1f}MB"
-    )
+    logger.info(f"Validated {len(files)} files, total size: {total_size / (1024 * 1024):.1f}MB")
 
 
 async def validate_single_file(file: UploadFile) -> dict[str, Any]:
@@ -256,10 +254,8 @@ async def save_temp_file(content: bytes, suffix: str = "", prefix: str = "kb_") 
             f.write(content)
     except Exception:
         # Ensure descriptor closed on error
-        try:
+        with contextlib.suppress(Exception):
             os.close(fd)
-        except Exception:
-            pass
         raise
     return path
 

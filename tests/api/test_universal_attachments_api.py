@@ -37,16 +37,14 @@ def test_universal_endpoints_available():
         print(f"✅ Server is running (status: {response.status_code})")
     except requests.exceptions.RequestException as e:
         print(f"❌ Server not available: {e}")
-        assert False  # Test failed
+        raise AssertionError() from e  # Test failed
     try:
         response = requests.get(f"{BASE_URL}/attachments", timeout=TIMEOUT)
-        print(
-            f"✅ Universal attachments endpoint exists (status: {response.status_code})"
-        )
+        print(f"✅ Universal attachments endpoint exists (status: {response.status_code})")
         assert True  # Test passed
     except requests.exceptions.RequestException as e:
         print(f"❌ Universal attachments endpoint not available: {e}")
-        assert False  # Test failed
+        raise AssertionError() from e  # Test failed
 
 
 def test_universal_file_upload():
@@ -61,9 +59,7 @@ def test_universal_file_upload():
         files = {"file": (test_filename, io.StringIO(test_content), "text/plain")}
         data = {"conversation_id": "universal_test_conversation"}
 
-        response = requests.post(
-            f"{BASE_URL}/attachments", files=files, data=data, timeout=TIMEOUT
-        )
+        response = requests.post(f"{BASE_URL}/attachments", files=files, data=data, timeout=TIMEOUT)
 
         if response.status_code in [200, 201]:
             result = response.json()
@@ -108,17 +104,15 @@ def test_universal_file_listing():
                 )
                 if response.status_code == 200:
                     filtered_result = response.json()
-                    print(
-                        f"   Filtered by conversation: {len(filtered_result.get('attachments', []))} attachments"
-                    )
+                    print(f"   Filtered by conversation: {len(filtered_result.get('attachments', []))} attachments")
 
             return len(attachments) > 0
         else:
             print(f"❌ Universal file listing failed: {response.status_code}")
-            assert False  # Test failed
+            raise AssertionError()  # Test failed
     except Exception as e:
         print(f"❌ Error testing universal file listing: {e}")
-        assert False  # Test failed
+        raise AssertionError() from e  # Test failed
 
 
 def _test_universal_file_details(file_id: str):
@@ -141,10 +135,10 @@ def _test_universal_file_details(file_id: str):
             assert True  # Test passed
         else:
             print(f"❌ Universal file details failed: {response.status_code}")
-            assert False  # Test failed
+            raise AssertionError()  # Test failed
     except Exception as e:
         print(f"❌ Error testing universal file details: {e}")
-        assert False  # Test failed
+        raise AssertionError() from e  # Test failed
 
 
 def _test_universal_file_content(file_id: str):
@@ -152,9 +146,7 @@ def _test_universal_file_content(file_id: str):
     print(f"\n🧪 Testing universal file content for {file_id}...")
 
     try:
-        response = requests.get(
-            f"{BASE_URL}/attachments/{file_id}/content", timeout=TIMEOUT
-        )
+        response = requests.get(f"{BASE_URL}/attachments/{file_id}/content", timeout=TIMEOUT)
 
         if response.status_code == 200:
             result = response.json()
@@ -167,10 +159,10 @@ def _test_universal_file_content(file_id: str):
             assert True  # Test passed
         else:
             print(f"❌ Universal file content failed: {response.status_code}")
-            assert False  # Test failed
+            raise AssertionError()  # Test failed
     except Exception as e:
         print(f"❌ Error testing universal file content: {e}")
-        assert False  # Test failed
+        raise AssertionError() from e  # Test failed
 
 
 def _test_universal_file_download(file_id: str):
@@ -178,9 +170,7 @@ def _test_universal_file_download(file_id: str):
     print(f"\n🧪 Testing universal file download for {file_id}...")
 
     try:
-        response = requests.get(
-            f"{BASE_URL}/attachments/{file_id}/download", timeout=TIMEOUT
-        )
+        response = requests.get(f"{BASE_URL}/attachments/{file_id}/download", timeout=TIMEOUT)
 
         if response.status_code == 200:
             content = response.content
@@ -190,10 +180,10 @@ def _test_universal_file_download(file_id: str):
             assert True  # Test passed
         else:
             print(f"❌ Universal file download failed: {response.status_code}")
-            assert False  # Test failed
+            raise AssertionError()  # Test failed
     except Exception as e:
         print(f"❌ Error testing universal file download: {e}")
-        assert False  # Test failed
+        raise AssertionError() from e  # Test failed
 
 
 def test_universal_error_handling():
@@ -204,9 +194,7 @@ def test_universal_error_handling():
 
     # Test 1: Invalid file ID
     try:
-        response = requests.get(
-            f"{BASE_URL}/attachments/invalid-file-id", timeout=TIMEOUT
-        )
+        response = requests.get(f"{BASE_URL}/attachments/invalid-file-id", timeout=TIMEOUT)
         if response.status_code == 404:
             print("✅ Invalid file ID properly returns 404")
             errors_caught += 1
@@ -218,9 +206,7 @@ def test_universal_error_handling():
     # Test 2: Missing conversation_id in upload
     try:
         files = {"file": ("test.txt", io.StringIO("test"), "text/plain")}
-        response = requests.post(
-            f"{BASE_URL}/attachments", files=files, timeout=TIMEOUT
-        )
+        response = requests.post(f"{BASE_URL}/attachments", files=files, timeout=TIMEOUT)
         if response.status_code == 422:
             print("✅ Missing conversation_id properly returns 422")
             errors_caught += 1
@@ -233,9 +219,7 @@ def test_universal_error_handling():
     try:
         files = {"file": ("test.exe", io.StringIO("test"), "application/octet-stream")}
         data = {"conversation_id": "test"}
-        response = requests.post(
-            f"{BASE_URL}/attachments", files=files, data=data, timeout=TIMEOUT
-        )
+        response = requests.post(f"{BASE_URL}/attachments", files=files, data=data, timeout=TIMEOUT)
         if response.status_code == 400:
             print("✅ Unsupported file type properly returns 400")
             errors_caught += 1
@@ -257,13 +241,11 @@ def test_universal_chat_integration():
         files = {"file": ("chat_test.txt", io.StringIO(test_content), "text/plain")}
         data = {"conversation_id": "chat_integration_test"}
 
-        upload_response = requests.post(
-            f"{BASE_URL}/attachments", files=files, data=data, timeout=TIMEOUT
-        )
+        upload_response = requests.post(f"{BASE_URL}/attachments", files=files, data=data, timeout=TIMEOUT)
 
         if upload_response.status_code not in [200, 201]:
             print(f"❌ Failed to upload test file: {upload_response.status_code}")
-            assert False  # Test failed
+            raise AssertionError()  # Test failed
         file_id = upload_response.json().get("file_id")
         print(f"✅ Uploaded test file: {file_id}")
 
@@ -271,11 +253,11 @@ def test_universal_chat_integration():
         agents_response = requests.get(f"{BASE_URL}/agents", timeout=TIMEOUT)
         if agents_response.status_code != 200:
             print(f"❌ Failed to get agents: {agents_response.status_code}")
-            assert False  # Test failed
+            raise AssertionError()  # Test failed
         agents = agents_response.json()
         if not agents:
             print("❌ No agents available for chat integration test")
-            assert False  # Test failed
+            raise AssertionError()  # Test failed
         agent_id = agents[0]["id"]
 
         # Test chat with universal attachment
@@ -288,9 +270,7 @@ def test_universal_chat_integration():
             "verbose": False,
         }
 
-        chat_response = requests.post(
-            f"{BASE_URL}/agent/{agent_id}/chat", json=chat_data, timeout=TIMEOUT
-        )
+        chat_response = requests.post(f"{BASE_URL}/agent/{agent_id}/chat", json=chat_data, timeout=TIMEOUT)
 
         if chat_response.status_code == 200:
             print("✅ Universal attachment chat integration successful")
@@ -301,10 +281,10 @@ def test_universal_chat_integration():
         else:
             print(f"❌ Chat integration failed: {chat_response.status_code}")
             print(f"   Error: {chat_response.text}")
-            assert False  # Test failed
+            raise AssertionError()  # Test failed
     except Exception as e:
         print(f"❌ Error testing chat integration: {e}")
-        assert False  # Test failed
+        raise AssertionError() from e  # Test failed
 
 
 def test_universal_backward_compatibility():
@@ -316,13 +296,11 @@ def test_universal_backward_compatibility():
         agents_response = requests.get(f"{BASE_URL}/agents", timeout=TIMEOUT)
         if agents_response.status_code != 200 or not agents_response.json():
             print("❌ No agents available for compatibility test")
-            assert False  # Test failed
+            raise AssertionError()  # Test failed
         agent_id = agents_response.json()[0]["id"]
 
         # Test agent-specific listing still works
-        agent_attachments_response = requests.get(
-            f"{BASE_URL}/agents/{agent_id}/attachments", timeout=TIMEOUT
-        )
+        agent_attachments_response = requests.get(f"{BASE_URL}/agents/{agent_id}/attachments", timeout=TIMEOUT)
 
         if agent_attachments_response.status_code == 200:
             print("✅ Agent-specific attachment listing still works")
@@ -351,13 +329,11 @@ def test_universal_backward_compatibility():
                 print(f"⚠️  Agent-specific upload status: {upload_response.status_code}")
                 assert True  # Test passed
         else:
-            print(
-                f"❌ Agent-specific attachments failed: {agent_attachments_response.status_code}"
-            )
-            assert False  # Test failed
+            print(f"❌ Agent-specific attachments failed: {agent_attachments_response.status_code}")
+            raise AssertionError()  # Test failed
     except Exception as e:
         print(f"❌ Error testing backward compatibility: {e}")
-        assert False  # Test failed
+        raise AssertionError() from e  # Test failed
 
 
 def _test_universal_cleanup(file_id: str):
@@ -371,23 +347,19 @@ def _test_universal_cleanup(file_id: str):
             print("✅ Universal file deletion successful")
 
             # Verify file is deleted
-            verify_response = requests.get(
-                f"{BASE_URL}/attachments/{file_id}", timeout=TIMEOUT
-            )
+            verify_response = requests.get(f"{BASE_URL}/attachments/{file_id}", timeout=TIMEOUT)
             if verify_response.status_code == 404:
                 print("✅ File deletion verified - file no longer exists")
                 assert True  # Test passed
             else:
-                print(
-                    f"⚠️  File still exists after deletion: {verify_response.status_code}"
-                )
-                assert False  # Test failed
+                print(f"⚠️  File still exists after deletion: {verify_response.status_code}")
+                raise AssertionError()  # Test failed
         else:
             print(f"❌ Universal file deletion failed: {response.status_code}")
-            assert False  # Test failed
+            raise AssertionError()  # Test failed
     except Exception as e:
         print(f"❌ Error testing universal file cleanup: {e}")
-        assert False  # Test failed
+        raise AssertionError() from e  # Test failed
 
 
 def test_universal_attachments_api_suite():
@@ -459,11 +431,7 @@ def test_universal_attachments_api_suite():
     print("=" * 50)
     print(f"   ✅ Passed: {passed}")
     print(f"   ❌ Failed: {failed}")
-    print(
-        f"   📈 Success Rate: {passed/(passed+failed)*100:.1f}%"
-        if (passed + failed) > 0
-        else "0%"
-    )
+    print(f"   📈 Success Rate: {passed/(passed+failed)*100:.1f}%" if (passed + failed) > 0 else "0%")
 
     if failed == 0:
         print("   🎉 All universal attachment tests passed!")

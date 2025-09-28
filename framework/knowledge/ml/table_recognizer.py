@@ -47,9 +47,7 @@ class MLTableExtractor:
 
             self.pdfplumber_available = True
             self.pdfplumber = pdfplumber
-            logger.debug(
-                "✅ pdfplumber library available for enhanced table extraction"
-            )
+            logger.debug("✅ pdfplumber library available for enhanced table extraction")
         except ImportError as e:
             logger.debug(f"pdfplumber library not available: {e}")
 
@@ -62,9 +60,7 @@ class MLTableExtractor:
         """Check if table extraction is available."""
         return self.unstructured_available or self.pdfplumber_available
 
-    async def extract_tables_ml(
-        self, file_paths: list[str] | list[Path], threshold=0.5
-    ):
+    async def extract_tables_ml(self, file_paths: list[str] | list[Path], threshold=0.5):
         """
         Extract table structures using lightweight libraries.
 
@@ -93,9 +89,7 @@ class MLTableExtractor:
                     tables.extend(await self._extract_tables_from_pdf(file_path))
                 else:
                     # For other formats, use unstructured
-                    tables.extend(
-                        await self._extract_tables_with_unstructured(file_path)
-                    )
+                    tables.extend(await self._extract_tables_with_unstructured(file_path))
 
                 results.append(tables)
                 logger.debug(f"Extracted {len(tables)} tables from {file_path}")
@@ -122,9 +116,7 @@ class MLTableExtractor:
         # Method 2: Use unstructured as fallback/supplement
         if self.unstructured_available:
             try:
-                unstructured_tables = await self._extract_with_unstructured_pdf(
-                    file_path
-                )
+                unstructured_tables = await self._extract_with_unstructured_pdf(file_path)
                 # Only add if we didn't get good results from pdfplumber
                 if not tables or len(unstructured_tables) > len(tables):
                     tables.extend(unstructured_tables)
@@ -143,21 +135,15 @@ class MLTableExtractor:
                 page_tables = page.extract_tables()
 
                 for table_idx, table_data in enumerate(page_tables):
-                    if (
-                        table_data and len(table_data) > 1
-                    ):  # Skip empty or single-row tables
+                    if table_data and len(table_data) > 1:  # Skip empty or single-row tables
                         # Convert to structured format
-                        structured_table = self._structure_table_data(
-                            table_data, page_num, table_idx, "pdfplumber"
-                        )
+                        structured_table = self._structure_table_data(table_data, page_num, table_idx, "pdfplumber")
                         if structured_table:
                             tables.append(structured_table)
 
         return tables
 
-    async def _extract_with_unstructured_pdf(
-        self, file_path: Path
-    ) -> list[dict[str, Any]]:
+    async def _extract_with_unstructured_pdf(self, file_path: Path) -> list[dict[str, Any]]:
         """Extract tables using unstructured library."""
         tables = []
 
@@ -173,9 +159,7 @@ class MLTableExtractor:
             for idx, element in enumerate(elements):
                 if str(type(element).__name__) == "Table":
                     # Extract table data
-                    table_data = self._extract_table_from_unstructured_element(
-                        element, idx
-                    )
+                    table_data = self._extract_table_from_unstructured_element(element, idx)
                     if table_data:
                         tables.append(table_data)
 
@@ -184,9 +168,7 @@ class MLTableExtractor:
 
         return tables
 
-    async def _extract_tables_with_unstructured(
-        self, file_path: Path
-    ) -> list[dict[str, Any]]:
+    async def _extract_tables_with_unstructured(self, file_path: Path) -> list[dict[str, Any]]:
         """Extract tables from non-PDF files using unstructured."""
         tables = []
 
@@ -198,9 +180,7 @@ class MLTableExtractor:
 
             for idx, element in enumerate(elements):
                 if str(type(element).__name__) == "Table":
-                    table_data = self._extract_table_from_unstructured_element(
-                        element, idx
-                    )
+                    table_data = self._extract_table_from_unstructured_element(element, idx)
                     if table_data:
                         tables.append(table_data)
 
@@ -274,9 +254,7 @@ class MLTableExtractor:
             logger.warning(f"Error structuring table data: {e}")
             return None
 
-    def _extract_table_from_unstructured_element(
-        self, element, idx: int
-    ) -> dict[str, Any] | None:
+    def _extract_table_from_unstructured_element(self, element, idx: int) -> dict[str, Any] | None:
         """Extract table data from an unstructured Table element."""
         try:
             # Get table text
@@ -306,9 +284,7 @@ class MLTableExtractor:
                 # Get page number from metadata if available
                 page_num = getattr(element, "metadata", {}).get("page_number", 0)
 
-                return self._structure_table_data(
-                    table_data, page_num, idx, "unstructured"
-                )
+                return self._structure_table_data(table_data, page_num, idx, "unstructured")
 
         except Exception as e:
             logger.debug(f"Error extracting unstructured table element: {e}")

@@ -33,9 +33,7 @@ async def test_sse_chat_with_grok4_streaming(monkeypatch):
     from main import app
 
     transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(
-        transport=transport, base_url="http://test", timeout=60.0
-    ) as client:
+    async with httpx.AsyncClient(transport=transport, base_url="http://test", timeout=60.0) as client:
         # Get agents and find MasterAgent
         agents_resp = await client.get("/agents")
         assert agents_resp.status_code == 200
@@ -56,12 +54,8 @@ async def test_sse_chat_with_grok4_streaming(monkeypatch):
 
         data_lines = []
         # Stream the SSE response
-        async with client.stream(
-            "POST", f"/agent/{master['id']}/chat", json=payload
-        ) as resp:
-            assert (
-                resp.status_code == 200
-            ), f"Unexpected status: {resp.status_code} {await resp.aread()}"
+        async with client.stream("POST", f"/agent/{master['id']}/chat", json=payload) as resp:
+            assert resp.status_code == 200, f"Unexpected status: {resp.status_code} {await resp.aread()}"
             async for line in resp.aiter_lines():
                 if not line:
                     continue

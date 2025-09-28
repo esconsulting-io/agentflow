@@ -159,34 +159,14 @@ def create_sse_response(
                         "metadata": (
                             {
                                 "icon": event.metadata.icon if event.metadata else None,
-                                "display_name": (
-                                    event.metadata.display_name
-                                    if event.metadata
-                                    else None
-                                ),
-                                "description": (
-                                    event.metadata.description
-                                    if event.metadata
-                                    else None
-                                ),
+                                "display_name": (event.metadata.display_name if event.metadata else None),
+                                "description": (event.metadata.description if event.metadata else None),
                                 "content_type": _normalize_content_type(
-                                    (
-                                        event.metadata.content_type
-                                        if event.metadata
-                                        else None
-                                    ),
+                                    (event.metadata.content_type if event.metadata else None),
                                     event.content,
                                 ),
-                                "icon_color": (
-                                    event.metadata.icon_color
-                                    if event.metadata
-                                    else None
-                                ),
-                                "animation_type": (
-                                    event.metadata.animation_type
-                                    if event.metadata
-                                    else None
-                                ),
+                                "icon_color": (event.metadata.icon_color if event.metadata else None),
+                                "animation_type": (event.metadata.animation_type if event.metadata else None),
                                 # Context window usage information (extracted from content for END events)
                                 "context_window_size": (
                                     event.content.get("context_window_size")
@@ -200,37 +180,28 @@ def create_sse_response(
                                 ),
                                 # Primary per-request metrics for UI
                                 "primary_total_tokens": (
-                                    event.content.get("custom_metrics", {}).get(
-                                        "primary_total_tokens"
-                                    )
+                                    event.content.get("custom_metrics", {}).get("primary_total_tokens")
                                     if isinstance(event.content, dict)
                                     else None
                                 ),
                                 # Include additional data (e.g., reflection metadata)
                                 **(
                                     event.metadata.additional_data
-                                    if event.metadata
-                                    and hasattr(event.metadata, "additional_data")
+                                    if event.metadata and hasattr(event.metadata, "additional_data")
                                     else {}
                                 ),
                                 "primary_model": (
-                                    event.content.get("custom_metrics", {}).get(
-                                        "primary_model"
-                                    )
+                                    event.content.get("custom_metrics", {}).get("primary_model")
                                     if isinstance(event.content, dict)
                                     else None
                                 ),
                                 "primary_context_window_size": (
-                                    event.content.get("custom_metrics", {}).get(
-                                        "primary_context_window_size"
-                                    )
+                                    event.content.get("custom_metrics", {}).get("primary_context_window_size")
                                     if isinstance(event.content, dict)
                                     else None
                                 ),
                                 "primary_context_usage_percentage": (
-                                    event.content.get("custom_metrics", {}).get(
-                                        "primary_context_usage_percentage"
-                                    )
+                                    event.content.get("custom_metrics", {}).get("primary_context_usage_percentage")
                                     if isinstance(event.content, dict)
                                     else None
                                 ),

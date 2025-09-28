@@ -20,7 +20,7 @@ Usage:
         message = create_vision_message(text, file_contents, detail_level="auto")
 """
 
-from .image_utils import (
+from framework.vision.image_utils import (
     ImageProcessor,
     determine_detail_level,
     encode_image_to_base64,
@@ -28,19 +28,14 @@ from .image_utils import (
     get_image_size,
     is_image_url,
 )
-from .message_formatter import VisionMessageFormatter, create_vision_message
-from .models import (
+from framework.vision.message_formatter import VisionMessageFormatter, create_vision_message
+from framework.vision.models import (
     get_default_vision_model,
     get_vision_models,
     is_text_only_model,
     supports_vision_model,
 )
-from .types import (
-    MAX_IMAGE_SIZE,
-    SUPPORTED_IMAGE_FORMATS,
-    VisionConfig,
-    VisionDetailLevel,
-)
+from framework.vision.types import MAX_IMAGE_SIZE, SUPPORTED_IMAGE_FORMATS, VisionConfig, VisionDetailLevel
 
 __all__ = [
     # Model utilities

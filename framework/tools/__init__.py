@@ -1,5 +1,5 @@
-from .tool import Tool
-from .tool_manager import ToolManager
+from framework.tools.tool import Tool
+from framework.tools.tool_manager import ToolManager
 
 __all__ = [
     "Tool",
