@@ -12,10 +12,10 @@ Blocks are organized by category:
 - personas: Industry and role-specific persona blocks
 """
 
-from .capabilities import *
-from .context import *
-from .core import *
-from .execution import *
+from framework.prompts.blocks.capabilities import *
+from framework.prompts.blocks.context import *
+from framework.prompts.blocks.core import *
+from framework.prompts.blocks.execution import *
 
 __all__ = [
     # Core blocks

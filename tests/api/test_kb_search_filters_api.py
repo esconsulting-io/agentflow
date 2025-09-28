@@ -4,6 +4,9 @@ from typing import Any
 from agentflow.main import app
 from fastapi.testclient import TestClient  # type: ignore
 
+# Mark all tests in this module
+pytestmark = [pytest.mark.api, pytest.mark.slow]
+
 client = TestClient(app)
 
 
@@ -60,9 +63,7 @@ def validate_search_result_accuracy(
 
         # Check irrelevance
         if irrelevant_keywords:
-            has_irrelevant = any(
-                keyword.lower() in content for keyword in irrelevant_keywords
-            )
+            has_irrelevant = any(keyword.lower() in content for keyword in irrelevant_keywords)
             if has_irrelevant:
                 irrelevant_found.append(f"Result {i}: Contains irrelevant keyword")
 
@@ -73,22 +74,13 @@ def validate_search_result_accuracy(
     recall = min(relevant_count / expected_relevant, 1.0)
 
     # F1 Score
-    f1_score = (
-        2 * (precision * recall) / (precision + recall)
-        if (precision + recall) > 0
-        else 0.0
-    )
+    f1_score = 2 * (precision * recall) / (precision + recall) if (precision + recall) > 0 else 0.0
 
     # Overall assessment
     content_integrity_valid = len(content_issues) == 0
     irrelevance_valid = len(irrelevant_found) == 0
 
-    if (
-        precision >= 0.7
-        and recall >= 0.6
-        and content_integrity_valid
-        and irrelevance_valid
-    ):
+    if precision >= 0.7 and recall >= 0.6 and content_integrity_valid and irrelevance_valid:
         overall_accuracy = "excellent" if precision >= 0.9 else "good"
     elif precision >= 0.5 and recall >= 0.4:
         overall_accuracy = "acceptable"
@@ -167,15 +159,11 @@ def test_search_with_metadata_filters():
     print(f"   Precision: {accuracy_metrics['precision']:.3f}")
     print(f"   Recall: {accuracy_metrics['recall']:.3f}")
     print(f"   F1 Score: {accuracy_metrics['f1_score']:.3f}")
-    print(
-        f"   Content Integrity: {'✅ Valid' if accuracy_metrics['content_integrity']['valid'] else '❌ Issues'}"
-    )
+    print(f"   Content Integrity: {'✅ Valid' if accuracy_metrics['content_integrity']['valid'] else '❌ Issues'}")
     print(f"   Overall Accuracy: {accuracy_metrics['overall_accuracy'].upper()}")
 
     # STRICT ACCURACY REQUIREMENTS
-    assert (
-        accuracy_metrics["precision"] >= 0.8
-    ), f"Search precision too low: {accuracy_metrics['precision']:.3f}"
+    assert accuracy_metrics["precision"] >= 0.8, f"Search precision too low: {accuracy_metrics['precision']:.3f}"
     assert accuracy_metrics["content_integrity"][
         "valid"
     ], f"Content integrity issues: {accuracy_metrics['content_integrity']['issues']}"
@@ -221,15 +209,11 @@ def test_search_with_filters_sql():
     print(f"   Precision: {accuracy_metrics['precision']:.3f}")
     print(f"   Recall: {accuracy_metrics['recall']:.3f}")
     print(f"   F1 Score: {accuracy_metrics['f1_score']:.3f}")
-    print(
-        f"   Content Integrity: {'✅ Valid' if accuracy_metrics['content_integrity']['valid'] else '❌ Issues'}"
-    )
+    print(f"   Content Integrity: {'✅ Valid' if accuracy_metrics['content_integrity']['valid'] else '❌ Issues'}")
     print(f"   Overall Accuracy: {accuracy_metrics['overall_accuracy'].upper()}")
 
     # STRICT ACCURACY REQUIREMENTS
-    assert (
-        accuracy_metrics["precision"] >= 0.8
-    ), f"Search precision too low: {accuracy_metrics['precision']:.3f}"
+    assert accuracy_metrics["precision"] >= 0.8, f"Search precision too low: {accuracy_metrics['precision']:.3f}"
     assert accuracy_metrics["content_integrity"][
         "valid"
     ], f"Content integrity issues: {accuracy_metrics['content_integrity']['issues']}"

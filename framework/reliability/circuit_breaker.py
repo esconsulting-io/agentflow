@@ -110,9 +110,7 @@ class CircuitBreaker(Generic[T]):
 
             # Reject if circuit is OPEN
             if self.state == CircuitBreakerState.OPEN:
-                raise CircuitBreakerError(
-                    f"Circuit breaker '{self.name}' is OPEN - service unavailable"
-                )
+                raise CircuitBreakerError(f"Circuit breaker '{self.name}' is OPEN - service unavailable")
 
         # Execute function
         try:
@@ -151,17 +149,13 @@ class CircuitBreaker(Generic[T]):
 
             if self.state == CircuitBreakerState.HALF_OPEN:
                 self.success_count += 1
-                logger.debug(
-                    f"{self.name} success in HALF_OPEN state ({self.success_count}/{self.success_threshold})"
-                )
+                logger.debug(f"{self.name} success in HALF_OPEN state ({self.success_count}/{self.success_threshold})")
 
                 if self.success_count >= self.success_threshold:
                     self.state = CircuitBreakerState.CLOSED
                     self.success_count = 0
                     self.times_closed += 1
-                    logger.info(
-                        f"{self.name} circuit CLOSED after {self.success_threshold} successes"
-                    )
+                    logger.info(f"{self.name} circuit CLOSED after {self.success_threshold} successes")
 
             elif self.state == CircuitBreakerState.CLOSED:
                 logger.debug(f"{self.name} success in CLOSED state")
@@ -173,25 +167,19 @@ class CircuitBreaker(Generic[T]):
             self.failure_count += 1
             self.last_failure_time = time.time()
 
-            logger.debug(
-                f"{self.name} failure ({self.failure_count}/{self.failure_threshold}): {exception}"
-            )
+            logger.debug(f"{self.name} failure ({self.failure_count}/{self.failure_threshold}): {exception}")
 
             if self.state == CircuitBreakerState.CLOSED:
                 if self.failure_count >= self.failure_threshold:
                     self.state = CircuitBreakerState.OPEN
                     self.times_opened += 1
-                    logger.warning(
-                        f"{self.name} circuit OPENED after {self.failure_threshold} failures"
-                    )
+                    logger.warning(f"{self.name} circuit OPENED after {self.failure_threshold} failures")
 
             elif self.state == CircuitBreakerState.HALF_OPEN:
                 self.state = CircuitBreakerState.OPEN
                 self.success_count = 0
                 self.times_opened += 1
-                logger.warning(
-                    f"{self.name} circuit OPENED from HALF_OPEN after failure"
-                )
+                logger.warning(f"{self.name} circuit OPENED from HALF_OPEN after failure")
 
     async def get_stats(self) -> dict[str, Any]:
         """Get circuit breaker statistics."""
@@ -211,16 +199,8 @@ class CircuitBreaker(Generic[T]):
                 "times_closed": self.times_closed,
                 "last_failure_time": self.last_failure_time,
                 "last_success_time": self.last_success_time,
-                "failure_rate": (
-                    (self.total_failures / self.total_requests * 100)
-                    if self.total_requests > 0
-                    else 0.0
-                ),
-                "time_since_last_failure": (
-                    time.time() - self.last_failure_time
-                    if self.last_failure_time
-                    else None
-                ),
+                "failure_rate": ((self.total_failures / self.total_requests * 100) if self.total_requests > 0 else 0.0),
+                "time_since_last_failure": (time.time() - self.last_failure_time if self.last_failure_time else None),
             }
 
     async def reset_stats(self):

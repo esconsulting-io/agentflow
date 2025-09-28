@@ -140,9 +140,7 @@ async def demo_mini_frames_evaluation():
 
         # Run evaluation
         print("🚀 Running evaluation...")
-        results = await runner.run_evaluation(
-            parallel_workers=2, save_results=True, results_dir="demo_results"
-        )
+        results = await runner.run_evaluation(parallel_workers=2, save_results=True, results_dir="demo_results")
 
         # Generate and display report
         report = runner.generate_performance_report(results)

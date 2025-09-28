@@ -2,9 +2,8 @@ from typing import Any
 
 from fastapi import HTTPException, Path, Query  # type: ignore
 
+from app.endpoints.knowledge_bases import logger, router
 from framework.knowledge.knowledge_base import KnowledgeBase
-
-from . import logger, router
 
 
 @router.get("/{id}/content")
@@ -18,9 +17,7 @@ async def browse_kb_content(
     try:
         kb = KnowledgeBase.get(id)
         if not kb:
-            raise HTTPException(
-                status_code=404, detail=f"Knowledge base '{id}' not found"
-            )
+            raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
 
         if not kb._initialized:
             await kb.initialize()
@@ -30,9 +27,7 @@ async def browse_kb_content(
             total_count = 0
             vdb = kb.vector_db
 
-            if hasattr(vdb, "doc_map") and isinstance(
-                getattr(vdb, "doc_map", None), dict
-            ):
+            if hasattr(vdb, "doc_map") and isinstance(getattr(vdb, "doc_map", None), dict):
                 all_docs = list(vdb.doc_map.values())
                 if source_file:
                     all_docs = [
@@ -52,10 +47,7 @@ async def browse_kb_content(
                 end_idx = start_idx + page_size
                 documents = all_docs[start_idx:end_idx]
 
-            elif (
-                hasattr(vdb, "collection")
-                and getattr(vdb, "collection", None) is not None
-            ):
+            elif hasattr(vdb, "collection") and getattr(vdb, "collection", None) is not None:
                 try:
                     res = vdb.collection.get()
                     ids = res.get("ids", []) or []
@@ -101,9 +93,7 @@ async def browse_kb_content(
                         else:
                             where_sql = clause.replace("$${sf}$$", f"${len(params)+1}")
                         params.append(sf_value)
-                    count_sql = f"SELECT COUNT(*) FROM {vdb.table_name} " + (
-                        f"WHERE {where_sql}" if where_sql else ""
-                    )
+                    count_sql = f"SELECT COUNT(*) FROM {vdb.table_name} " + (f"WHERE {where_sql}" if where_sql else "")
                     offset = (page - 1) * page_size
                     page_sql = (
                         f"SELECT id, content, metadata FROM {vdb.table_name} "
@@ -117,9 +107,9 @@ async def browse_kb_content(
                         limit_pos = len(bind_params)
                         bind_params.append(offset)
                         offset_pos = len(bind_params)
-                        sql_final = page_sql.replace(
-                            "$${limit}$$", f"${limit_pos}"
-                        ).replace("$${offset}$$", f"${offset_pos}")
+                        sql_final = page_sql.replace("$${limit}$$", f"${limit_pos}").replace(
+                            "$${offset}$$", f"${offset_pos}"
+                        )
                         rows = await conn.fetch(sql_final, *bind_params)
                         from framework.knowledge.base import Document as KBDocument
 
@@ -136,9 +126,7 @@ async def browse_kb_content(
                     total_count = 0
 
             else:
-                docs = await kb.search(
-                    query="*", top_k=page_size, similarity_threshold=0.0
-                )
+                docs = await kb.search(query="*", top_k=page_size, similarity_threshold=0.0)
                 documents = docs
                 total_count = len(docs)
 
@@ -147,15 +135,11 @@ async def browse_kb_content(
                 for i, chunk in enumerate(documents):
                     md = chunk.metadata or {}
                     qm = md.get("chunk_quality") or {}
-                    token_count = (
-                        qm.get("token_count") if isinstance(qm, dict) else None
-                    )
+                    token_count = qm.get("token_count") if isinstance(qm, dict) else None
                     if token_count is None:
                         token_count = md.get("token_count")
                     description = (
-                        md.get("llm_summary")
-                        or md.get("description")
-                        or (chunk.content[:400] if chunk.content else "")
+                        md.get("llm_summary") or md.get("description") or (chunk.content[:400] if chunk.content else "")
                     )
                     rows.append(
                         {
@@ -234,4 +218,4 @@ async def browse_kb_content(
         raise
     except Exception as e:
         logger.error(f"Error browsing content for KB '{id}': {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error browsing content: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Error browsing content: {str(e)}") from e

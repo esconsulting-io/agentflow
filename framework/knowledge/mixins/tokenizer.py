@@ -37,13 +37,9 @@ class BM25Tokenizer(TokenizerStrategy):
         from framework.knowledge.search_config import _load_search_config
 
         config = _load_search_config()
-        self.min_token_length = min_token_length or config.tokenization.get(
-            "min_token_length", 2
-        )
+        self.min_token_length = min_token_length or config.tokenization.get("min_token_length", 2)
         self.to_lowercase = (
-            to_lowercase
-            if to_lowercase is not None
-            else config.tokenization.get("default_case_conversion", True)
+            to_lowercase if to_lowercase is not None else config.tokenization.get("default_case_conversion", True)
         )
 
     def tokenize(self, text: str) -> list[str]:

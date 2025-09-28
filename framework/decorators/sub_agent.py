@@ -22,8 +22,8 @@ from typing import Any, Optional
 
 from pydantic import BaseModel, Field, create_model
 
-from ..logging.enhanced_logger import get_logger
-from ..models.executable import ExecutionContext
+from framework.logging.enhanced_logger import get_logger
+from framework.models.executable import ExecutionContext
 
 logger = get_logger()
 
@@ -115,7 +115,7 @@ def sub_agent(
 
     def decorator(cls: type) -> type:
         # Import here to avoid circular imports
-        from ..agents.sub_agent import SubAgent
+        from framework.agents.sub_agent import SubAgent
 
         # Extract defaults from class if not provided
         agent_name = name or cls.__name__
@@ -132,9 +132,7 @@ def sub_agent(
 
         # Validate that the class inherits from SubAgent
         if not issubclass(cls, SubAgent):
-            raise InvalidAgentDefinitionError(
-                agent_name, f"Class '{cls.__name__}' must inherit from SubAgent"
-            )
+            raise InvalidAgentDefinitionError(agent_name, f"Class '{cls.__name__}' must inherit from SubAgent")
 
         # Normalize master_agents to list
         master_agents_list = []
@@ -144,14 +142,10 @@ def sub_agent(
             elif isinstance(master_agents, list):
                 master_agents_list = master_agents
             else:
-                raise InvalidAgentDefinitionError(
-                    agent_name, "master_agents must be a string or list of strings"
-                )
+                raise InvalidAgentDefinitionError(agent_name, "master_agents must be a string or list of strings")
 
         # Process approval configuration
-        approval_config = _process_sub_agent_approval_config(
-            require_approval, agent_name
-        )
+        approval_config = _process_sub_agent_approval_config(require_approval, agent_name)
 
         # Store configuration on the class
         config = {
@@ -202,7 +196,7 @@ def sub_agent(
             }
 
             # Register for auto-registration
-            from ..registry import register_sub_agent_for_auto_registration
+            from framework.registry import register_sub_agent_for_auto_registration
 
             register_sub_agent_for_auto_registration(cls, master_agents_list, config)
 
@@ -210,9 +204,7 @@ def sub_agent(
                 f"Auto-registration configured for sub-agent '{agent_name}' with master agents: {master_agents_list}"
             )
 
-        logger.debug(
-            f"Enhanced SubAgent class '{cls.__name__}' with name '{agent_name}'"
-        )
+        logger.debug(f"Enhanced SubAgent class '{cls.__name__}' with name '{agent_name}'")
 
         return cls
 
@@ -228,9 +220,7 @@ def sub_agent(
 # === Schema Generation ===
 
 
-def create_sub_agent_schema(
-    sub_agent_name: str, sub_agent_config: dict[str, Any]
-) -> type[BaseModel]:
+def create_sub_agent_schema(sub_agent_name: str, sub_agent_config: dict[str, Any]) -> type[BaseModel]:
     """
     Create a Pydantic schema for sub-agent tool parameters.
 
@@ -294,15 +284,11 @@ def create_sub_agent_schema(
         ),
         "enable_reasoning": (
             Optional[bool],
-            Field(
-                default=None, description="Enable a post-tool execution thinking phase."
-            ),
+            Field(default=None, description="Enable a post-tool execution thinking phase."),
         ),
         "enable_reflection": (
             Optional[bool],
-            Field(
-                default=None, description="Enable a post-response self-critique phase."
-            ),
+            Field(default=None, description="Enable a post-response self-critique phase."),
         ),
         "enable_retrieval": (
             Optional[bool],
@@ -358,13 +344,11 @@ def create_sub_agent_wrapper(sub_agent_class: type, master_agent_name: str) -> C
         This wrapper creates an instance of the sub-agent class and runs it
         with the provided parameters, yielding all response events.
         """
-        logger.info(
-            f"Invoking sub-agent '{sub_agent_name}' for master agent '{master_agent_name}'"
-        )
+        logger.info(f"Invoking sub-agent '{sub_agent_name}' for master agent '{master_agent_name}'")
 
         # Create execution context for this sub-agent call
         call_id = f"sub_agent_{uuid.uuid4().hex[:8]}"
-        execution_context = ExecutionContext(
+        ExecutionContext(
             call_id=call_id,
             parent_call_id=parent_call_id,
             root_call_id=kwargs.get("root_call_id", call_id),
@@ -436,7 +420,7 @@ def register_agent(master_agent: str) -> Callable:
 
     def decorator(cls: type) -> type:
         # Import here to avoid circular imports
-        from ..agents.sub_agent import SubAgent
+        from framework.agents.sub_agent import SubAgent
 
         # Type annotations to tell the type checker about dynamic attributes
         if hasattr(cls, "_agent_config"):
@@ -467,15 +451,11 @@ def register_agent(master_agent: str) -> Callable:
                 "is_sub_agent_class": True,
             }
 
-            logger.debug(
-                f"Manually registered SubAgent '{sub_agent_name}' for master agent '{master_agent}'"
-            )
+            logger.debug(f"Manually registered SubAgent '{sub_agent_name}' for master agent '{master_agent}'")
 
         except Exception as e:
             logger.error(f"Failed to register sub-agent '{sub_agent_name}': {e}")
-            raise InvalidAgentDefinitionError(
-                sub_agent_name, f"Registration failed: {str(e)}"
-            ) from e
+            raise InvalidAgentDefinitionError(sub_agent_name, f"Registration failed: {str(e)}") from e
 
         return cls
 
@@ -492,10 +472,7 @@ def get_sub_agent_config(cls: type) -> dict[str, Any] | None:
 
 def is_sub_agent_class(cls: type) -> bool:
     """Check if a class is decorated with @sub_agent."""
-    return (
-        hasattr(cls, "_agent_config")
-        and getattr(cls, "_agent_config", {}).get("agent_type") == "sub_agent"
-    )
+    return hasattr(cls, "_agent_config") and getattr(cls, "_agent_config", {}).get("agent_type") == "sub_agent"
 
 
 def get_sub_agent_name(cls: type) -> str | None:
@@ -519,9 +496,7 @@ def get_sub_agent_wrapper(cls: type) -> Callable | None:
     return getattr(cls, "_sub_agent_tool_wrapper", None)
 
 
-def _process_sub_agent_approval_config(
-    require_approval: bool, agent_name: str
-) -> Optional["ApprovalConfig"]:
+def _process_sub_agent_approval_config(require_approval: bool, agent_name: str) -> Optional["ApprovalConfig"]:
     """
     Process approval configuration for sub-agent decorator.
 
@@ -536,7 +511,7 @@ def _process_sub_agent_approval_config(
         return None
 
     # Import here to avoid circular imports
-    from ..models.approval_models import ApprovalConfig
+    from framework.models.approval_models import ApprovalConfig
 
     # Simple boolean configuration for sub-agents
     return ApprovalConfig(enabled=True, timeout=300)  # 5 minutes default

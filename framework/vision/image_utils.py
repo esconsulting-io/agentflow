@@ -9,8 +9,8 @@ import os
 from pathlib import Path
 from urllib.parse import urlparse
 
-from ..logging.enhanced_logger import get_logger
-from .types import (
+from framework.logging.enhanced_logger import get_logger
+from framework.vision.types import (
     AUTO_HIGH_DETAIL_FILE_SIZE_THRESHOLD,
     AUTO_HIGH_DETAIL_SIZE_THRESHOLD,
     IMAGE_MIME_TYPES,

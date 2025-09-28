@@ -126,9 +126,7 @@ class ToolError(FrameworkError):
                 message_parts.append(f"  - Execution ID: {self.execution_id}")
             if self.inputs:
                 message_parts.append(f"  - Inputs provided: {list(self.inputs.keys())}")
-                message_parts.append(
-                    f"  - Input values: {json.dumps(self.inputs, indent=2, default=str)}"
-                )
+                message_parts.append(f"  - Input values: {json.dumps(self.inputs, indent=2, default=str)}")
             message_parts.append("")
 
         # Add expected format if available (for validation errors)
@@ -165,9 +163,7 @@ class ToolError(FrameworkError):
         if self.recovery_strategy:
             strategy_guidance = self._get_strategy_guidance()
             if strategy_guidance:
-                message_parts.extend(
-                    ["🎯 Recommended Action:", f"  {strategy_guidance}", ""]
-                )
+                message_parts.extend(["🎯 Recommended Action:", f"  {strategy_guidance}", ""])
 
         return "\n".join(message_parts)
 
@@ -178,18 +174,14 @@ class ToolError(FrameworkError):
 
         if self.recovery_strategy == ErrorRecoveryStrategy.RETRY_WITH_SAME_PARAMS:
             return "Try calling the same tool again with identical parameters (transient error)"
-        elif (
-            self.recovery_strategy == ErrorRecoveryStrategy.RETRY_WITH_DIFFERENT_PARAMS
-        ):
+        elif self.recovery_strategy == ErrorRecoveryStrategy.RETRY_WITH_DIFFERENT_PARAMS:
             return "Modify the parameters based on the error message and try again"
         elif self.recovery_strategy == ErrorRecoveryStrategy.USE_DIFFERENT_TOOL:
             return "Consider using one of the alternative tools listed above"
         elif self.recovery_strategy == ErrorRecoveryStrategy.REQUEST_USER_INPUT:
             return "Ask the user for clarification or additional information"
         elif self.recovery_strategy == ErrorRecoveryStrategy.ABORT_TASK:
-            return (
-                "This error cannot be recovered from - inform the user of the failure"
-            )
+            return "This error cannot be recovered from - inform the user of the failure"
         else:
             return "Analyze the error and determine the best course of action"
 
@@ -239,9 +231,7 @@ class ToolExecutionError(ToolError):
     ):
         # Determine recovery strategy based on retryability
         recovery_strategy = (
-            ErrorRecoveryStrategy.RETRY_WITH_SAME_PARAMS
-            if is_retryable
-            else ErrorRecoveryStrategy.USE_DIFFERENT_TOOL
+            ErrorRecoveryStrategy.RETRY_WITH_SAME_PARAMS if is_retryable else ErrorRecoveryStrategy.USE_DIFFERENT_TOOL
         )
 
         super().__init__(
@@ -291,12 +281,8 @@ class ToolRetryFailedError(ToolExecutionError):
 
         # Inherit documentation_content from last_exception if not provided
         final_documentation_content = documentation_content
-        if final_documentation_content is None and hasattr(
-            last_exception, "documentation_content"
-        ):
-            final_documentation_content = getattr(
-                last_exception, "documentation_content", None
-            )
+        if final_documentation_content is None and hasattr(last_exception, "documentation_content"):
+            final_documentation_content = getattr(last_exception, "documentation_content", None)
 
         super().__init__(
             message=final_message,
@@ -409,12 +395,8 @@ class ErrorRecoveryManager:
             enhanced_error.__cause__ = error
 
         # Add recovery suggestions and similar tools
-        enhanced_error.recovery_suggestions = self._generate_recovery_suggestions(
-            enhanced_error, tool_name, inputs
-        )
-        enhanced_error.similar_tools = self._find_similar_tools(
-            tool_name, available_tools
-        )
+        enhanced_error.recovery_suggestions = self._generate_recovery_suggestions(enhanced_error, tool_name, inputs)
+        enhanced_error.similar_tools = self._find_similar_tools(tool_name, available_tools)
 
         # Set expected format for validation errors
         if isinstance(enhanced_error, ToolValidationError):
@@ -429,15 +411,10 @@ class ErrorRecoveryManager:
         """Determine if an error is retryable."""
         error_str = str(error).lower()
         return (
-            "network" in error_str
-            or "timeout" in error_str
-            or "connection" in error_str
-            or "rate limit" in error_str
+            "network" in error_str or "timeout" in error_str or "connection" in error_str or "rate limit" in error_str
         )
 
-    def _generate_recovery_suggestions(
-        self, error: Exception, tool_name: str, inputs: dict[str, Any]
-    ) -> list[str]:
+    def _generate_recovery_suggestions(self, error: Exception, tool_name: str, inputs: dict[str, Any]) -> list[str]:
         """Generate specific recovery suggestions based on the error."""
         suggestions = []
 
@@ -454,24 +431,16 @@ class ErrorRecoveryManager:
                     elif error_type == "extra_forbidden":
                         suggestions.append(f"Remove the unexpected parameter '{field}'")
                     elif error_type == "type_error":
-                        suggestions.append(
-                            f"Fix the type of parameter '{field}' - {val_error.get('message', '')}"
-                        )
+                        suggestions.append(f"Fix the type of parameter '{field}' - {val_error.get('message', '')}")
                     else:
-                        suggestions.append(
-                            f"Fix parameter '{field}': {val_error.get('message', '')}"
-                        )
+                        suggestions.append(f"Fix parameter '{field}': {val_error.get('message', '')}")
             else:
-                suggestions.append(
-                    "Check parameter names and types against the tool schema"
-                )
+                suggestions.append("Check parameter names and types against the tool schema")
 
         elif isinstance(error, ToolExecutionError):
             error_str = str(error).lower()
             if "permission" in error_str:
-                suggestions.append(
-                    "Check if you have the necessary permissions for this operation"
-                )
+                suggestions.append("Check if you have the necessary permissions for this operation")
             elif "file not found" in error_str:
                 suggestions.append("Verify the file path exists and is accessible")
             elif "connection" in error_str:
@@ -483,15 +452,11 @@ class ErrorRecoveryManager:
             suggestions.append("Review the error details and modify your approach")
 
         # Add general suggestions
-        suggestions.append(
-            f"Consult the {tool_name} tool documentation for usage examples"
-        )
+        suggestions.append(f"Consult the {tool_name} tool documentation for usage examples")
 
         return suggestions
 
-    def _find_similar_tools(
-        self, tool_name: str, available_tools: list[str]
-    ) -> list[str]:
+    def _find_similar_tools(self, tool_name: str, available_tools: list[str]) -> list[str]:
         """Find tools with similar names or functionality."""
         similar = []
 
@@ -513,21 +478,20 @@ class ErrorRecoveryManager:
 
     def _get_expected_format(self, error: Exception) -> dict[str, Any] | None:
         """Extract expected format from validation errors."""
-        if isinstance(error, ToolValidationError):
-            if hasattr(error, "details") and error.details:
-                required_fields = error.details.get("required_fields", [])
-                optional_fields = error.details.get("optional_fields", [])
+        if isinstance(error, ToolValidationError) and hasattr(error, "details") and error.details:
+            required_fields = error.details.get("required_fields", [])
+            optional_fields = error.details.get("optional_fields", [])
 
-                if required_fields or optional_fields:
-                    format_dict = {}
+            if required_fields or optional_fields:
+                format_dict = {}
 
-                    for field in required_fields:
-                        format_dict[field] = "<required>"
+                for field in required_fields:
+                    format_dict[field] = "<required>"
 
-                    for field in optional_fields:
-                        format_dict[field] = "<optional>"
+                for field in optional_fields:
+                    format_dict[field] = "<optional>"
 
-                    return format_dict
+                return format_dict
 
         return None
 
@@ -564,9 +528,7 @@ def create_llm_friendly_error_message(
         available_tools=available_tools,
     )
 
-    if hasattr(enhanced_error, "to_llm_message") and callable(
-        getattr(enhanced_error, "to_llm_message", None)
-    ):
+    if hasattr(enhanced_error, "to_llm_message") and callable(getattr(enhanced_error, "to_llm_message", None)):
         return enhanced_error.to_llm_message()  # type: ignore
     else:
         return str(enhanced_error)

@@ -15,9 +15,7 @@ class ConversationTitleService:
         # In-memory storage for conversation titles
         self._conversation_titles: dict[str, str] = {}
 
-    async def generate_title(
-        self, message: str, conversation_id: str, max_length: int = 50
-    ) -> str | None:
+    async def generate_title(self, message: str, conversation_id: str, max_length: int = 50) -> str | None:
         """Generate a concise title for a conversation based on the first user message.
 
         Args:
@@ -36,23 +34,16 @@ class ConversationTitleService:
             return self._conversation_titles[conversation_id]
 
         # Truncate very long messages to avoid excessive token usage
-        if len(message) > 1000:
-            truncated_message = message[:1000] + "...(truncated)"
-        else:
-            truncated_message = message
+        truncated_message = message[:1000] + "...(truncated)" if len(message) > 1000 else message
 
         try:
             # Get LLM service if not provided
             if not self.llm_service:
                 try:
                     self.llm_service = ServiceRegistry.get("llm_service", LLMService)
-                    logger.debug(
-                        "Retrieved LLM service from registry for title generation"
-                    )
+                    logger.debug("Retrieved LLM service from registry for title generation")
                 except ValueError as registry_error:
-                    logger.warning(
-                        f"LLM service not found in ServiceRegistry: {registry_error}"
-                    )
+                    logger.warning(f"LLM service not found in ServiceRegistry: {registry_error}")
                     # Try to auto-initialize like Agent does
                     self.llm_service = self._auto_initialize_llm_service()
 
@@ -118,9 +109,7 @@ class ConversationTitleService:
             # Generate fallback title
             fallback_title = self.get_fallback_title(message, max_length)
             self._conversation_titles[conversation_id] = fallback_title
-            logger.info(
-                f"Using fallback title for conversation {conversation_id}: {fallback_title}"
-            )
+            logger.info(f"Using fallback title for conversation {conversation_id}: {fallback_title}")
             return fallback_title
 
     def _auto_initialize_llm_service(self) -> LLMService:

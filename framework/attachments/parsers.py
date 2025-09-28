@@ -32,11 +32,11 @@ class BasicPDFParser:
 
 # Try to import enhanced PDF parser, fall back to basic parser if dependencies missing
 try:
-    from .enhanced_pdf_parser import enhanced_pdf_parser
+    from framework.attachments.enhanced_pdf_parser import enhanced_pdf_parser
 except ImportError as e:
     logger.warning(f"Enhanced PDF parser not available ({e}), using basic PDF parser")
     enhanced_pdf_parser = BasicPDFParser()
-from ..vision.analyzer import VisionAnalyzer
+from framework.vision.analyzer import VisionAnalyzer
 
 logger = get_logger()
 
@@ -132,9 +132,7 @@ class JSONParser:
 
             formatted_json = json.dumps(data, indent=2, ensure_ascii=False)
             if len(formatted_json) > MAX_TEXT_LENGTH:
-                formatted_json = (
-                    formatted_json[:MAX_TEXT_LENGTH] + "\n[... content truncated ...]"
-                )
+                formatted_json = formatted_json[:MAX_TEXT_LENGTH] + "\n[... content truncated ...]"
 
             text = f"JSON File: {os.path.basename(file_path)}\n\n{formatted_json}"
 
@@ -191,9 +189,7 @@ class ExcelParser:
                 text_parts.append(df.head(MAX_PREVIEW_ROWS).to_string())
 
             if len(excel_file.sheet_names) > 3:
-                text_parts.append(
-                    f"\n[... {len(excel_file.sheet_names) - 3} more sheets ...]"
-                )
+                text_parts.append(f"\n[... {len(excel_file.sheet_names) - 3} more sheets ...]")
 
             text = "\n".join(text_parts)
 
@@ -224,9 +220,7 @@ class ImageParser:
         # Only attempt vision analysis if VisionAnalyzer is properly configured
         try:
             analysis_prompt = "Analyze this image and provide a detailed description, including any text, objects, or scenes you can identify."
-            vision_summary = await self.vision_analyzer.analyze_image_from_path(
-                file_path, prompt=analysis_prompt
-            )
+            vision_summary = await self.vision_analyzer.analyze_image_from_path(file_path, prompt=analysis_prompt)
 
             if (
                 vision_summary

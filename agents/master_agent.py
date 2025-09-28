@@ -33,7 +33,7 @@ class MasterAgent(Agent):
     def __init__(self, **kwargs):
         """
         Initialize the MasterAgent.
-        
+
         Args:
             **kwargs: Configuration arguments passed to parent Agent class
         """

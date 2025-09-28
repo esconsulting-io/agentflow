@@ -1,9 +1,9 @@
 """Context blocks for dynamic content injection."""
 
-from .custom import get_custom_context
-from .datetime import get_datetime_context
-from .examples import get_examples_context
-from .salesforce import (
+from framework.prompts.blocks.context.custom import get_custom_context
+from framework.prompts.blocks.context.datetime import get_datetime_context
+from framework.prompts.blocks.context.examples import get_examples_context
+from framework.prompts.blocks.context.salesforce import (
     get_salesforce_fiscal_quarters_context,
     get_salesforce_mappings_context,
     get_salesforce_rep_hierarchy_context,

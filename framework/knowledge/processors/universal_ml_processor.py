@@ -28,9 +28,9 @@ class UniversalMLProcessor:
 
         # Initialize ML components
         try:
-            from ..ml.layout_recognizer import MLLayoutDetector
-            from ..ml.model_manager import ModelManager
-            from ..ml.table_recognizer import MLTableExtractor
+            from framework.knowledge.ml.layout_recognizer import MLLayoutDetector
+            from framework.knowledge.ml.model_manager import ModelManager
+            from framework.knowledge.ml.table_recognizer import MLTableExtractor
 
             self.model_manager = ModelManager()
             self.layout_detector = MLLayoutDetector(self.model_manager)
@@ -108,9 +108,7 @@ class UniversalMLProcessor:
         file_path = Path(file_path)
 
         if not self.should_process_file(file_path):
-            logger.debug(
-                f"File type {file_path.suffix} not supported for ML processing"
-            )
+            logger.debug(f"File type {file_path.suffix} not supported for ML processing")
             return {"layout_elements": [], "tables": [], "metadata": {}}
 
         logger.info(f"Processing {file_path} with ML inference")
@@ -143,9 +141,7 @@ class UniversalMLProcessor:
                     layout_result = task_results[0]
                     if not isinstance(layout_result, Exception) and layout_result:
                         results["layout_elements"] = layout_result
-                        results["metadata"]["layout_elements_count"] = len(
-                            layout_result
-                        )
+                        results["metadata"]["layout_elements_count"] = len(layout_result)
 
                 # Process table results
                 if enable_table_extraction:
@@ -168,28 +164,20 @@ class UniversalMLProcessor:
 
         return results
 
-    async def _process_layout(
-        self, file_path: Path, threshold: float
-    ) -> list[dict[str, Any]]:
+    async def _process_layout(self, file_path: Path, threshold: float) -> list[dict[str, Any]]:
         """Process layout elements for a document."""
         try:
-            layout_results = await self.layout_detector.detect_layout_ml(
-                [file_path], threshold
-            )
+            layout_results = await self.layout_detector.detect_layout_ml([file_path], threshold)
             if layout_results and len(layout_results) > 0:
                 return layout_results[0]  # First file's results
         except Exception as e:
             logger.debug(f"Layout detection failed for {file_path}: {e}")
         return []
 
-    async def _process_tables(
-        self, file_path: Path, threshold: float
-    ) -> list[dict[str, Any]]:
+    async def _process_tables(self, file_path: Path, threshold: float) -> list[dict[str, Any]]:
         """Process tables for a document."""
         try:
-            table_results = await self.table_extractor.extract_tables_ml(
-                [file_path], threshold
-            )
+            table_results = await self.table_extractor.extract_tables_ml([file_path], threshold)
             if table_results and len(table_results) > 0:
                 return table_results[0]  # First file's results
         except Exception as e:
@@ -235,9 +223,7 @@ class UniversalMLProcessor:
             ".eml": {"layout": True, "tables": False, "images": False},
         }
 
-        return capabilities.get(
-            extension, {"layout": False, "tables": False, "images": False}
-        )
+        return capabilities.get(extension, {"layout": False, "tables": False, "images": False})
 
     async def enhance_document_content(
         self, content: str, file_path: str | Path, ml_results: dict[str, Any]
@@ -263,12 +249,12 @@ class UniversalMLProcessor:
             for i, table in enumerate(tables):
                 summary = f"\n[TABLE {i+1}] {table['shape'][0]} rows x {table['shape'][1]} columns"
                 if "headers" in table:
-                    summary += f" | Headers: {', '.join(table['headers'][:3])}{'...' if len(table['headers']) > 3 else ''}"
+                    summary += (
+                        f" | Headers: {', '.join(table['headers'][:3])}{'...' if len(table['headers']) > 3 else ''}"
+                    )
                 table_summaries.append(summary)
 
-            enhanced_content = (
-                content + "\n\n=== EXTRACTED TABLES ===" + "".join(table_summaries)
-            )
+            enhanced_content = content + "\n\n=== EXTRACTED TABLES ===" + "".join(table_summaries)
             enhanced_metadata["extracted_tables_count"] = len(tables)
         else:
             enhanced_content = content

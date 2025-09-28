@@ -3,27 +3,67 @@ alwaysApply: true
 ---
 # API Endpoints & Streaming Rules
 
-## Routing
-- FastAPI app in [main.py](mdc:main.py) mounts routers from [app/endpoints](mdc:app/endpoints/__init__.py) and KB routes from [app/endpoints/knowledge_bases](mdc:app/endpoints/knowledge_bases/__init__.py).
-- Follow conventions from [docs/API_ENDPOINTS.md](mdc:docs/API_ENDPOINTS.md):
-  - Agents: `/agent/{agent_id}/*` (management), `/agents` (list/create)
-  - Tools: `/agent/{agent_id}/tools/{tool_name}/*`
-  - Sub-agents: `/agent/{agent_id}/subagents/{subagent_id}/*`
-  - Knowledge bases: `/knowledge-bases/*` and `/agent/{agent_id}/kb/*`
-  - Cancellation: `/cancel/*`
+## Routing Structure
+- **FastAPI app**: [main.py](mdc:main.py) mounts comprehensive router suite from [app/endpoints/__init__.py](mdc:app/endpoints/__init__.py)
+- **Router organization**: Specialized routers for different functional areas
+
+## Router Categories
+
+### Core Agent Management
+- **Management router**: [app/endpoints/management.py](mdc:app/endpoints/management.py) - Agent lifecycle and configuration
+- **Execution router**: [app/endpoints/execution.py](mdc:app/endpoints/execution.py) - Agent execution and chat
+- **Capabilities router**: [app/endpoints/capabilities.py](mdc:app/endpoints/capabilities.py) - Capability overrides and configuration
+
+### Agent Ecosystem
+- **KB router**: [app/endpoints/kb.py](mdc:app/endpoints/kb.py) - Agent-scoped knowledge base operations
+- **Cancellation router**: [app/endpoints/cancellation.py](mdc:app/endpoints/cancellation.py) - Request cancellation support
+
+### Specialized Services
+- **LLM router**: [app/endpoints/llm.py](mdc:app/endpoints/llm.py) - Direct LLM service access
+- **Prompts router**: [app/endpoints/prompts.py](mdc:app/endpoints/prompts.py) - Prompt configuration and management
+- **RAG Analytics router**: [app/endpoints/rag_analytics.py](mdc:app/endpoints/rag_analytics.py) - RAG evaluation and analytics
+- **RAG Evaluation Dev router**: [app/endpoints/rag_evaluation_dev.py](mdc:app/endpoints/rag_evaluation_dev.py) - Development evaluation tools
+
+### Content & Attachments
+- **Attachments router**: [app/endpoints/attachments.py](mdc:app/endpoints/attachments.py) - File attachment handling
+- **Universal Attachments router**: [app/endpoints/attachments.py](mdc:app/endpoints/attachments.py) - Universal attachment support
+- **Approval router**: [app/endpoints/approval.py](mdc:app/endpoints/approval.py) - Tool approval workflows
+
+### Infrastructure
+- **S3 Management router**: [app/endpoints/s3_management.py](mdc:app/endpoints/s3_management.py) - S3 storage operations
+- **Tracked Data Points router**: [app/endpoints/tracked_data_points.py](mdc:app/endpoints/tracked_data_points.py) - Data tracking and analytics
+
+### Legacy Knowledge Base Routes
+- **Knowledge Bases router**: [app/endpoints/knowledge_bases/](mdc:app/endpoints/knowledge_bases/) - Comprehensive KB management with 13 specialized endpoints
+
+## URL Patterns
+Following established conventions:
+- **Agents**: `/agent/{agent_id}/*` (management), `/agents` (list/create)
+- **Tools**: `/agent/{agent_id}/tools/{tool_name}/*`
+- **Sub-agents**: `/agent/{agent_id}/subagents/{subagent_id}/*`
+- **Knowledge bases**: `/knowledge-bases/*` and `/agent/{agent_id}/kb/*`
+- **Cancellation**: `/cancel/*`
+- **LLM service**: `/models/*` and direct model access endpoints
+- **Prompts**: `/prompts/*` for prompt management
+- **Attachments**: `/attachments/*` for file handling
 
 ## Models & Validation
-- Use Pydantic models for request/response.
-- Keep consistent parameter names: `agent_id`, `tool_name`, `subagent_id`, `kb_id`.
+- **Pydantic models**: Comprehensive request/response validation across all endpoints
+- **Consistent parameters**: `agent_id`, `tool_name`, `subagent_id`, `kb_id`, `call_id`
+- **Streaming support**: Built-in SSE streaming with proper event normalization
 
 ## SSE Streaming
-- Use centralized SSE via [framework/utils/sse.py](mdc:framework/utils/sse.py): `create_sse_response(async_gen)`.
-- Event generator should yield normalized events with `type`, `content`, and optional metadata.
-- Preview endpoints may also support SSE (e.g., KB preview with `stream=true`).
-- Include `X-Accel-Buffering: no` and correct `text/event-stream` media type (provided by helper).
+- **Centralized SSE**: Via [framework/utils/sse.py](mdc:framework/utils/sse.py): `create_sse_response(async_gen)`
+- **Event normalization**: All generators yield events with `type`, `content`, and optional `metadata`
+- **Preview streaming**: KB preview supports `stream=true` with events: `header`, `file`, `suggestions`, `done`
+- **Headers**: Automatic `X-Accel-Buffering: no` and correct `text/event-stream` media type
 
 ## Cancellation
-- Support cooperative cancellation; surface call IDs and wire to cancellation endpoints.
+- **Cooperative cancellation**: Full support with call ID propagation and endpoint wiring
+- **Request tracking**: All long-running operations support cancellation via `/cancel/*` endpoints
+- **Graceful shutdown**: Proper cleanup on cancellation with `asyncio.CancelledError` handling
 
-## Docs
-- Auto docs available at `/docs` and `/redoc`. Enhanced docs are added from [docs/api_docs.py](mdc:docs/api_docs.py) when available.
+## Documentation
+- **Auto-generated docs**: Available at `/docs` (Swagger) and `/redoc`
+- **Enhanced documentation**: Extended via [docs/api_docs.py](mdc:docs/api_docs.py) when available
+- **OpenAPI compliance**: Full OpenAPI 3.0 specification with comprehensive tagging and examples

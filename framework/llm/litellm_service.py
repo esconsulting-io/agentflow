@@ -4,7 +4,7 @@ LiteLLM Service Implementation with Advanced Caching
 Drop-in replacement for OpenAICompletionService that supports 100+ LLM providers
 while maintaining the exact same interface and features. Includes:
 - Prompt caching for system prompts and tool definitions
-- Response caching for frequently repeated queries  
+- Response caching for frequently repeated queries
 - Performance monitoring with overhead tracking
 """
 
@@ -16,8 +16,7 @@ import os
 import threading
 import time
 from dataclasses import dataclass
-from types import SimpleNamespace
-from typing import Any, Dict, Optional
+from typing import Any
 
 import litellm
 
@@ -35,114 +34,134 @@ logger = get_logger()
 # CACHING INFRASTRUCTURE
 # ============================================================================
 
+
 class ResponseCache:
     """Thread-safe in-memory cache for LLM responses with TTL support."""
-    
+
     def __init__(self, max_size: int = 1000, default_ttl: int = 3600):
         """
         Initialize response cache.
-        
+
         Args:
             max_size: Maximum number of cached responses
             default_ttl: Default time-to-live in seconds (1 hour default)
         """
         self.max_size = max_size
         self.default_ttl = default_ttl
-        self._cache: Dict[str, Dict[str, Any]] = {}
-        self._access_times: Dict[str, float] = {}
+        self._cache: dict[str, dict[str, Any]] = {}
+        self._access_times: dict[str, float] = {}
         self._lock = threading.RLock()  # Reentrant lock for thread safety
-    
-    def _generate_cache_key(self, messages: list, model: str, temperature: float, 
-                          tools: list | None = None, **kwargs) -> str:
+
+    def _generate_cache_key(
+        self,
+        messages: list,
+        model: str,
+        temperature: float,
+        tools: list | None = None,
+        **kwargs,
+    ) -> str:
         """Generate a deterministic cache key for the request."""
         # Create a stable representation of the request
         cache_data = {
             "messages": messages,
-            "model": model, 
+            "model": model,
             "temperature": temperature,
             "tools": tools,
             # Include other relevant parameters that affect the response
             "reasoning_effort": kwargs.get("reasoning_effort"),
             "max_tokens": kwargs.get("max_tokens"),
         }
-        
+
         # Convert to JSON string and hash
-        cache_str = json.dumps(cache_data, sort_keys=True, separators=(',', ':'))
+        cache_str = json.dumps(cache_data, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(cache_str.encode()).hexdigest()[:16]  # 16 char hash
-    
-    def get(self, messages: list, model: str, temperature: float, 
-            tools: list | None = None, **kwargs) -> Optional[Any]:
+
+    def get(
+        self,
+        messages: list,
+        model: str,
+        temperature: float,
+        tools: list | None = None,
+        **kwargs,
+    ) -> Any | None:
         """Get cached response if available and not expired."""
         cache_key = self._generate_cache_key(messages, model, temperature, tools, **kwargs)
-        
+
         with self._lock:
             if cache_key not in self._cache:
                 return None
-                
+
             cached_entry = self._cache[cache_key]
             current_time = time.time()
-            
+
             # Check if expired
             if current_time > cached_entry["expires_at"]:
                 del self._cache[cache_key]
                 self._access_times.pop(cache_key, None)
                 return None
-            
+
             # Update access time
             self._access_times[cache_key] = current_time
             logger.debug(f"Cache HIT for key {cache_key}")
             return cached_entry["response"]
-    
-    def set(self, messages: list, model: str, temperature: float, response: Any,
-            tools: list | None = None, ttl: Optional[int] = None, **kwargs):
+
+    def set(
+        self,
+        messages: list,
+        model: str,
+        temperature: float,
+        response: Any,
+        tools: list | None = None,
+        ttl: int | None = None,
+        **kwargs,
+    ):
         """Cache a response with TTL."""
         cache_key = self._generate_cache_key(messages, model, temperature, tools, **kwargs)
         current_time = time.time()
         ttl = ttl or self.default_ttl
-        
+
         with self._lock:
             # Evict old entries if at max size
             if len(self._cache) >= self.max_size:
                 self._evict_oldest()
-            
+
             self._cache[cache_key] = {
                 "response": response,
                 "expires_at": current_time + ttl,
-                "created_at": current_time
+                "created_at": current_time,
             }
             self._access_times[cache_key] = current_time
             logger.debug(f"Cache SET for key {cache_key} (TTL: {ttl}s)")
-    
+
     def _evict_oldest(self):
         """Evict the least recently accessed entry."""
         if not self._access_times:
             return
-        
+
         oldest_key = min(self._access_times.keys(), key=lambda k: self._access_times[k])
         self._cache.pop(oldest_key, None)
         self._access_times.pop(oldest_key, None)
         logger.debug(f"Evicted oldest cache entry: {oldest_key}")
-    
+
     def clear(self):
         """Clear all cached responses."""
         with self._lock:
             self._cache.clear()
             self._access_times.clear()
             logger.info("Response cache cleared")
-    
-    def stats(self) -> Dict[str, Any]:
+
+    def stats(self) -> dict[str, Any]:
         """Get cache statistics."""
         with self._lock:
             current_time = time.time()
-            expired_count = sum(1 for entry in self._cache.values() 
-                              if current_time > entry["expires_at"])
-            
+            expired_count = sum(1 for entry in self._cache.values() if current_time > entry["expires_at"])
+
             return {
                 "total_entries": len(self._cache),
-                "expired_entries": expired_count, 
+                "expired_entries": expired_count,
                 "active_entries": len(self._cache) - expired_count,
                 "max_size": self.max_size,
-                "default_ttl": self.default_ttl
+                "default_ttl": self.default_ttl,
             }
 
 
@@ -153,24 +172,23 @@ def _mark_cacheable_messages(messages: list[dict]) -> list[dict]:
     """
     if not messages:
         return messages
-    
+
     enhanced_messages = []
     for i, message in enumerate(messages):
         enhanced_msg = message.copy()
-        
+
         # Mark system messages as cacheable (they rarely change)
         if message.get("role") == "system":
             enhanced_msg["cache_control"] = {"type": "ephemeral"}
             logger.debug("Marked system message as cacheable for prompt caching")
-            
+
         # Mark tool definitions as cacheable (they're stable per agent)
-        elif (message.get("role") == "user" and i == 0 and 
-              "tools" in str(message.get("content", "")).lower()):
+        elif message.get("role") == "user" and i == 0 and "tools" in str(message.get("content", "")).lower():
             enhanced_msg["cache_control"] = {"type": "ephemeral"}
             logger.debug("Marked tool definition message as cacheable")
-        
+
         enhanced_messages.append(enhanced_msg)
-    
+
     return enhanced_messages
 
 
@@ -274,16 +292,12 @@ def normalize_llm_parameters(model_name: str, **params) -> dict[str, Any]:
         # If model requires temperature=1.0 and not bypassing override, enforce it
         if config.requires_temperature_1 and not bypass_override:
             if temp != 1.0:
-                logger.info(
-                    f"Model {model_name} requires temperature=1.0, overriding from {temp}"
-                )
+                logger.info(f"Model {model_name} requires temperature=1.0, overriding from {temp}")
                 normalized["temperature"] = 1.0
         else:
             # Clamp temperature to valid range (unless bypassing)
             if not bypass_override:
-                normalized["temperature"] = max(
-                    config.min_temperature, min(config.max_temperature, temp)
-                )
+                normalized["temperature"] = max(config.min_temperature, min(config.max_temperature, temp))
             # If bypassing, keep the original temperature
     else:
         # Set default temperature if not specified
@@ -348,7 +362,9 @@ class LiteLLMService:
         # Configure LiteLLM settings
         litellm.num_retries = retry_attempts
         litellm.request_timeout = request_timeout
-        litellm.set_verbose = True  # Enable verbose logging for debugging timing issues
+        # Only enable verbose logging if explicitly requested
+        if os.getenv("LITELLM_DEBUG", "0") == "1":
+            litellm.set_verbose = True
 
         # Token counting and cost tracking (same as OpenAI service)
         self.enable_token_counting = enable_token_counting
@@ -375,9 +391,9 @@ class LiteLLMService:
             logger.info("   └─ Caches entire LLM responses for identical non-streaming requests")
         else:
             self.response_cache = None
-            logger.info("❌ Response-level caching DISABLED")
-        
-        # Configure LiteLLM's native prompt caching (for system prompts/tools)
+            logger.info("Response caching DISABLED")
+
+        # Configure LiteLLM for prompt caching
         if enable_prompt_caching:
             litellm.cache = litellm.Cache()  # Uses LiteLLM's built-in caching
             logger.info("✅ Prompt-level caching ENABLED via LiteLLM native caching")
@@ -408,17 +424,14 @@ class LiteLLMService:
             response_format=response_format,
         )
 
-    def _calculate_usage_metrics_from_response(
-        self, response, messages: list, model: str
-    ) -> dict[str, Any]:
+    def _calculate_usage_metrics_from_response(self, response, messages: list, model: str) -> dict[str, Any]:
         """Calculate usage metrics using LiteLLM's built-in functions."""
-        
+
         # Use LiteLLM's accurate token counting and cost calculation
-        if hasattr(response, 'usage') and response.usage:
+        if hasattr(response, "usage") and response.usage:
             input_tokens = response.usage.prompt_tokens or 0
             output_tokens = response.usage.completion_tokens or 0
-            total_tokens = (response.usage.total_tokens or 
-                          (input_tokens + output_tokens))
+            total_tokens = response.usage.total_tokens or (input_tokens + output_tokens)
         else:
             # Fallback to LiteLLM's token counter only if response lacks usage
             input_tokens = litellm.token_counter(model=model, messages=messages) if messages else 0
@@ -429,9 +442,9 @@ class LiteLLMService:
         cost = 0.0
         if self.enable_cost_tracking and response:
             # Ensure response has model field for cost calculation
-            if not hasattr(response, 'model') or not response.model:
+            if not hasattr(response, "model") or not response.model:
                 response.model = model
-            
+
             try:
                 cost = litellm.completion_cost(completion_response=response)
             except Exception as e:
@@ -460,16 +473,8 @@ class LiteLLMService:
             "total_requests": self.total_requests,
             "total_tokens": self.total_tokens,
             "total_cost": self.total_cost,
-            "avg_tokens_per_request": (
-                self.total_tokens / self.total_requests
-                if self.total_requests > 0
-                else 0
-            ),
-            "avg_cost_per_request": (
-                self.total_cost / self.total_requests
-                if self.total_requests > 0
-                else 0.0
-            ),
+            "avg_tokens_per_request": (self.total_tokens / self.total_requests if self.total_requests > 0 else 0),
+            "avg_cost_per_request": (self.total_cost / self.total_requests if self.total_requests > 0 else 0.0),
             "token_counting_enabled": self.enable_token_counting,
             "cost_tracking_enabled": self.enable_cost_tracking,
             "default_model": self.default_model,
@@ -483,9 +488,16 @@ class LiteLLMService:
         logger.info("LiteLLM usage statistics reset")
 
     async def _wrap_stream_with_metrics(
-        self, stream_generator, messages, model, context, litellm_params, request_start=None
+        self,
+        stream_generator,
+        messages,
+        model,
+        context,
+        litellm_params,
+        request_start=None,
     ):
         import time
+
         first_token_time = None
         stream_start = request_start or time.perf_counter()
         """Wrap streaming response to calculate metrics and provide midstream fallback."""
@@ -495,13 +507,12 @@ class LiteLLMService:
         # Use LiteLLM's token counter for input tokens - much faster than our custom counting
         if self.enable_token_counting and messages:
             input_tokens = litellm.token_counter(model=model, messages=messages)
-            
+
             # Still need our logic for context window calculation
             from .model_registry import get_model_context_window
+
             context_window = get_model_context_window(model)
-            base_usage_percentage = (
-                (input_tokens / context_window * 100.0) if context_window else None
-            )
+            base_usage_percentage = (input_tokens / context_window * 100.0) if context_window else None
         else:
             input_tokens = 0
             context_window = None
@@ -511,11 +522,11 @@ class LiteLLMService:
         try:
             async for chunk in stream_generator:
                 # Track first token timing
-                if first_token_time is None and chunk and hasattr(chunk, 'choices') and chunk.choices:
+                if first_token_time is None and chunk and hasattr(chunk, "choices") and chunk.choices:
                     first_token_time = time.perf_counter()
                     ttft = first_token_time - stream_start
                     logger.info(f"⚡ First token received in {ttft:.3f}s (TTFT: {ttft:.3f}s)")
-                
+
                 # Always yield the raw chunk through
                 yield chunk
 
@@ -535,14 +546,22 @@ class LiteLLMService:
                         # Use LiteLLM's cost calculation for input tokens
                         try:
                             # Create a temporary response object for input cost calculation
-                            temp_response = type('obj', (object,), {
-                                'usage': type('usage', (object,), {
-                                    'prompt_tokens': input_tokens,
-                                    'completion_tokens': 0,
-                                    'total_tokens': input_tokens
-                                })(),
-                                'model': model
-                            })()
+                            temp_response = type(
+                                "obj",
+                                (object,),
+                                {
+                                    "usage": type(
+                                        "usage",
+                                        (object,),
+                                        {
+                                            "prompt_tokens": input_tokens,
+                                            "completion_tokens": 0,
+                                            "total_tokens": input_tokens,
+                                        },
+                                    )(),
+                                    "model": model,
+                                },
+                            )()
                             input_cost = litellm.completion_cost(completion_response=temp_response)
                         except Exception:
                             # Fallback to our cost calculator if LiteLLM fails
@@ -591,35 +610,35 @@ class LiteLLMService:
                             # Quick cost estimation for streaming chunks
                             # This avoids expensive per-chunk cost lookups
                             incremental_cost = token_count * 0.000002  # Rough estimate ~$2/1M output tokens
-                            context.add_llm_metrics(
-                                0, token_count, incremental_cost, model, None, None
-                            )
+                            context.add_llm_metrics(0, token_count, incremental_cost, model, None, None)
                         else:
-                            context.add_llm_metrics(
-                                0, token_count, 0.0, model, None, None
-                            )
+                            context.add_llm_metrics(0, token_count, 0.0, model, None, None)
         except Exception as stream_error:
             # Streaming failed - don't mask the issue with complex fallback chains
             logger.error(f"Streaming failed for model '{model}': {stream_error}")
-            
+
             # Re-raise the error to surface the real issue instead of masking it
             # This helps identify actual problems like network issues, API failures, etc.
             raise RuntimeError(f"Streaming failed for model '{model}': {stream_error}") from stream_error
-        
+
         # After streaming completes, finalize context window usage and add primary metrics
         # This ensures END events have complete metrics for frontend consumption
-        if (self.enable_token_counting and context_window is not None and 
-            context is not None and hasattr(context, "add_custom_metric")):
+        if (
+            self.enable_token_counting
+            and context_window is not None
+            and context is not None
+            and hasattr(context, "add_custom_metric")
+        ):
             try:
                 total_tokens_used = input_tokens + output_tokens
                 final_usage_percentage = (total_tokens_used / context_window) * 100.0
-                
+
                 # Update final context window metrics
                 context.add_llm_metrics(0, 0, 0.0, model, context_window, final_usage_percentage)
-                
+
                 # Add primary metrics for frontend consumption (same as OpenAI service)
                 context.add_custom_metric("primary_input_tokens", input_tokens)
-                context.add_custom_metric("primary_output_tokens", output_tokens)  
+                context.add_custom_metric("primary_output_tokens", output_tokens)
                 context.add_custom_metric("primary_total_tokens", total_tokens_used)
                 context.add_custom_metric("primary_model", model)
                 context.add_custom_metric("primary_context_window_size", context_window)
@@ -652,15 +671,15 @@ class LiteLLMService:
         Create chat completions using LiteLLM with advanced caching (supports 100+ providers).
 
         Features:
-        - Response caching for frequently repeated queries  
+        - Response caching for frequently repeated queries
         - Prompt caching for system prompts and tool definitions
         - Performance monitoring with overhead tracking
-        
+
         Maintains exact same interface as OpenAICompletionService for drop-in replacement.
         """
         # Use provided model or fall back to default
         target_model = model or self.default_model
-        
+
         # 🚀 NEW: Check response cache for non-streaming requests (streaming responses are harder to cache)
         cache_kwargs = {
             "tools": tools,
@@ -669,16 +688,15 @@ class LiteLLMService:
             "max_tokens": max_tokens,
             "response_format": response_format,
         }
-        
-        if (not stream and self.enable_response_caching and 
-            self.response_cache and temperature <= 0.1):  # Only cache deterministic requests
-            cached_response = self.response_cache.get(
-                messages, target_model, temperature, **cache_kwargs
-            )
+
+        if (
+            not stream and self.enable_response_caching and self.response_cache and temperature <= 0.1
+        ):  # Only cache deterministic requests
+            cached_response = self.response_cache.get(messages, target_model, temperature, **cache_kwargs)
             if cached_response is not None:
                 logger.info(f"🎯 Cache HIT for model '{target_model}' (skipping LLM call)")
                 return cached_response
-        
+
         # 🚀 NEW: Apply prompt caching to messages (mark system prompts as cacheable)
         if self.enable_prompt_caching:
             messages = _mark_cacheable_messages(messages)
@@ -695,35 +713,33 @@ class LiteLLMService:
         )
 
         # Provider detection
-        is_xai = isinstance(target_model, str) and (
-            target_model.startswith("xai/") or ("grok" in target_model.lower())
-        )
+        is_xai = isinstance(target_model, str) and (target_model.startswith("xai/") or ("grok" in target_model.lower()))
 
         # Normalize messages for provider compatibility (ensure roles are strings, drop unsupported fields)
         normalized_messages: list[dict[str, Any]] = []
         for i, msg in enumerate(messages):
             if not isinstance(msg, dict):
                 raise ValueError(f"Message {i} must be a dictionary, got {type(msg)}: {msg}")
-            
+
             role = msg.get("role")
             if not role:
                 raise ValueError(f"Message {i} missing required 'role' field: {msg}")
-            
+
             # Convert Enum roles to plain strings
             if hasattr(role, "value"):
                 role = role.value  # type: ignore
-            
+
             if not isinstance(role, str):
                 raise ValueError(f"Message {i} role must be string, got {type(role)}: {role}")
-            
-            # Shallow copy & set normalized role  
+
+            # Shallow copy & set normalized role
             nm = dict(msg)
             nm["role"] = role
-            
+
             # Universally avoid 'name' on non-user roles for provider compatibility
             if role != "user" and "name" in nm:
                 nm.pop("name", None)
-                
+
             normalized_messages.append(nm)
 
         # Convert to LiteLLM parameters
@@ -769,7 +785,7 @@ class LiteLLMService:
 
         # Handle GPT-5 specific requirements
         if isinstance(target_model, str):
-            model_base = target_model.split("/")[-1] 
+            model_base = target_model.split("/")[-1]
             if model_base.startswith("gpt-5"):
                 # GPT-5 requires specific parameter handling
                 mt = litellm_params.pop("max_tokens", None)
@@ -786,40 +802,46 @@ class LiteLLMService:
         else:
             # Import default here to avoid circular imports
             from config.settings import DEFAULT_CHAT_REASONING_EFFORT
+
             effective_reasoning_effort = DEFAULT_CHAT_REASONING_EFFORT
-            
+
         if effective_reasoning_effort is not None:
             # Map reasoning effort for LiteLLM compatibility
             provider_prefix = target_model.split("/")[0] if "/" in target_model else "unknown"
-            
+
             if provider_prefix == "openai":
                 # OpenAI supports minimal, low, medium, high directly
                 litellm_params["reasoning_effort"] = effective_reasoning_effort
             else:
                 # Other providers via LiteLLM only support: low, medium, high
                 effort_mapping = {
-                    "minimal": "low",     # Map minimal to low for non-OpenAI model providers
-                    "low": "low", 
+                    "minimal": "low",  # Map minimal to low for non-OpenAI model providers
+                    "low": "low",
                     "medium": "medium",
                     "high": "high",
                 }
                 mapped_effort = effort_mapping.get(effective_reasoning_effort, "medium")
                 litellm_params["reasoning_effort"] = mapped_effort
-                
-                logger.debug(f"Mapped reasoning_effort '{effective_reasoning_effort}' → '{mapped_effort}' for provider '{provider_prefix}'")
-            
+
+                logger.debug(
+                    f"Mapped reasoning_effort '{effective_reasoning_effort}' → '{mapped_effort}' for provider '{provider_prefix}'"
+                )
+
         if include_reasoning is not None:
             litellm_params["include_reasoning"] = include_reasoning
-            
+
         # Configure LiteLLM to drop unsupported parameters instead of failing
         litellm_params["drop_params"] = True
 
         operation_type = "stream" if stream else "completion"
         import time
+
         request_start = time.perf_counter()
-        
+
         # Enhanced timing log with reasoning effort for performance debugging
-        reasoning_info = f", reasoning_effort={effective_reasoning_effort or 'default'}" if effective_reasoning_effort else ""
+        reasoning_info = (
+            f", reasoning_effort={effective_reasoning_effort or 'default'}" if effective_reasoning_effort else ""
+        )
         logger.info(
             f"🚀 Starting {operation_type} request to LiteLLM model '{target_model}' at {request_start:.3f}s with temperature {litellm_params.get('temperature', 'default')}{reasoning_info}"
         )
@@ -835,43 +857,47 @@ class LiteLLMService:
 
             request_end = time.time()
             request_duration = request_end - request_start
-            logger.info(f"✅ Successfully created {operation_type} with LiteLLM in {request_duration:.3f}s (TTFT: {request_duration:.3f}s)")
+            logger.info(
+                f"✅ Successfully created {operation_type} with LiteLLM in {request_duration:.3f}s (TTFT: {request_duration:.3f}s)"
+            )
 
             # Add metrics to context if available (same as OpenAI service)
             if stream:
                 # Always wrap streaming to support metrics and midstream fallback
                 return self._wrap_stream_with_metrics(
-                    result, messages, target_model, context, litellm_params, request_start
+                    result,
+                    messages,
+                    target_model,
+                    context,
+                    litellm_params,
+                    request_start,
                 )
             else:
                 if context and hasattr(context, "add_llm_metrics"):
                     # Use LiteLLM's built-in metrics calculation
-                    metrics = self._calculate_usage_metrics_from_response(
-                        result, messages, target_model
-                    )
-                    
+                    metrics = self._calculate_usage_metrics_from_response(result, messages, target_model)
+
                     # Calculate context window usage (still need our logic for this)
                     context_window_size = None
                     context_usage_percentage = None
                     if self.enable_token_counting and metrics["input_tokens"] > 0:
                         from .model_registry import get_model_context_window
+
                         context_window = get_model_context_window(target_model)
                         if context_window is not None:
                             total_tokens_used = metrics["total_tokens"]
                             context_window_size = context_window
-                            context_usage_percentage = (
-                                total_tokens_used / context_window
-                            ) * 100.0
+                            context_usage_percentage = (total_tokens_used / context_window) * 100.0
 
                     context.add_llm_metrics(
                         metrics["input_tokens"],
-                        metrics["output_tokens"], 
+                        metrics["output_tokens"],
                         metrics["cost"],
                         target_model,
                         context_window_size,
                         context_usage_percentage,
                     )
-                    
+
                     # Add primary metrics for frontend consumption (same as OpenAI service)
                     try:
                         context.add_custom_metric("primary_input_tokens", metrics["input_tokens"])
@@ -881,21 +907,23 @@ class LiteLLMService:
                         if context_window_size is not None:
                             context.add_custom_metric("primary_context_window_size", context_window_size)
                         if context_usage_percentage is not None:
-                            context.add_custom_metric("primary_context_usage_percentage", context_usage_percentage)
+                            context.add_custom_metric(
+                                "primary_context_usage_percentage",
+                                context_usage_percentage,
+                            )
                     except Exception:
                         pass
-            
+
             # 🚀 NEW: Monitor LiteLLM overhead from headers (conditionally)
             if self.enable_overhead_monitoring:
                 self._monitor_overhead_header(result)
-            
-            # 🚀 NEW: Cache successful non-streaming responses  
-            if (not stream and self.enable_response_caching and 
-                self.response_cache and temperature <= 0.1):  # Only cache deterministic requests
+
+            # 🚀 NEW: Cache successful non-streaming responses
+            if (
+                not stream and self.enable_response_caching and self.response_cache and temperature <= 0.1
+            ):  # Only cache deterministic requests
                 try:
-                    self.response_cache.set(
-                        messages, target_model, temperature, result, **cache_kwargs
-                    )
+                    self.response_cache.set(messages, target_model, temperature, result, **cache_kwargs)
                     logger.debug(f"🎯 Cached response for model '{target_model}'")
                 except Exception as cache_error:
                     # Don't fail the request if caching fails
@@ -904,61 +932,59 @@ class LiteLLMService:
             return result
 
         except Exception as e:
-            logger.error(
-                f"LiteLLM {operation_type} failed with model '{target_model}': {e}"
-            )
-            
+            logger.error(f"LiteLLM {operation_type} failed with model '{target_model}': {e}")
+
             # Don't mask the failure with fallback models - surface the real issue
             # If a model fails, we need to know why and fix it, not hide behind fallbacks
             raise RuntimeError(f"LLM request failed for model '{target_model}': {e}") from e
-    
+
     def _monitor_overhead_header(self, result: Any):
         """
         Monitor and log LiteLLM overhead duration from response headers.
-        
+
         Args:
             result: LiteLLM response object with potential headers
         """
         try:
             # LiteLLM may attach headers to the response object
             overhead_ms = None
-            
+
             # Try different ways to access the overhead header
-            if hasattr(result, '_response'):
+            if hasattr(result, "_response"):
                 # Access underlying HTTP response headers
                 response_obj = result._response
-                if hasattr(response_obj, 'headers'):
-                    overhead_ms = response_obj.headers.get('x-litellm-overhead-duration-ms')
-            elif hasattr(result, 'headers'):
+                if hasattr(response_obj, "headers"):
+                    overhead_ms = response_obj.headers.get("x-litellm-overhead-duration-ms")
+            elif hasattr(result, "headers"):
                 # Direct headers access
-                overhead_ms = result.headers.get('x-litellm-overhead-duration-ms')
-            elif hasattr(result, 'response_metadata') and isinstance(result.response_metadata, dict):
+                overhead_ms = result.headers.get("x-litellm-overhead-duration-ms")
+            elif hasattr(result, "response_metadata") and isinstance(result.response_metadata, dict):
                 # Metadata-based header access
-                headers = result.response_metadata.get('headers', {})
-                overhead_ms = headers.get('x-litellm-overhead-duration-ms')
-                
+                headers = result.response_metadata.get("headers", {})
+                overhead_ms = headers.get("x-litellm-overhead-duration-ms")
+
             # Log overhead if found
             if overhead_ms is not None:
                 try:
                     overhead_float = float(overhead_ms)
                     logger.info(f"📊 LiteLLM overhead: {overhead_float:.1f}ms")
-                    
+
                     # Add to statistics if we track overhead
-                    if not hasattr(self, 'total_overhead_ms'):
+                    if not hasattr(self, "total_overhead_ms"):
                         self.total_overhead_ms = 0.0
                         self.overhead_measurements = 0
-                    
+
                     self.total_overhead_ms += overhead_float
                     self.overhead_measurements += 1
-                    
+
                     avg_overhead = self.total_overhead_ms / self.overhead_measurements
                     logger.debug(f"📊 Average LiteLLM overhead: {avg_overhead:.1f}ms (n={self.overhead_measurements})")
-                    
+
                 except (ValueError, TypeError) as parse_error:
                     logger.warning(f"Failed to parse overhead header '{overhead_ms}': {parse_error}")
-                    
+
         except Exception as monitor_error:
-            # Don't fail the request if monitoring fails  
+            # Don't fail the request if monitoring fails
             logger.debug(f"Failed to monitor overhead header: {monitor_error}")
     
     def get_cache_stats(self) -> Dict[str, Any]:
@@ -985,13 +1011,13 @@ class LiteLLMService:
         
         # Overhead monitoring statistics
         overhead_stats = {}
-        if hasattr(self, 'total_overhead_ms') and hasattr(self, 'overhead_measurements'):
+        if hasattr(self, "total_overhead_ms") and hasattr(self, "overhead_measurements"):
             overhead_stats = {
                 "total_overhead_ms": self.total_overhead_ms,
                 "overhead_measurements": self.overhead_measurements,
-                "average_overhead_ms": self.total_overhead_ms / max(self.overhead_measurements, 1)
+                "average_overhead_ms": self.total_overhead_ms / max(self.overhead_measurements, 1),
             }
-        
+
         return {
             "response_level_caching": response_cache_stats,
             "prompt_level_caching": prompt_cache_stats,

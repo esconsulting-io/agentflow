@@ -4,27 +4,21 @@ from pathlib import Path as PathLib
 
 from fastapi import File, HTTPException, Query, UploadFile  # type: ignore
 
-from . import doc_router, logger
+from app.endpoints.knowledge_bases import doc_router, logger
 
 
 @doc_router.get("/document")
-async def get_document_content(
-    file_path: str = Query(..., description="Path to the document file")
-):
+async def get_document_content(file_path: str = Query(..., description="Path to the document file")):
     try:
         if not file_path:
-            raise HTTPException(
-                status_code=400, detail="file_path parameter is required"
-            )
+            raise HTTPException(status_code=400, detail="file_path parameter is required")
 
         file_path = os.path.normpath(file_path)
         if ".." in file_path or file_path.startswith("/"):
             raise HTTPException(status_code=400, detail="Invalid file path")
 
         if not os.path.exists(file_path):
-            raise HTTPException(
-                status_code=404, detail=f"Document not found: {file_path}"
-            )
+            raise HTTPException(status_code=404, detail=f"Document not found: {file_path}")
 
         file_stat = os.stat(file_path)
         file_size = file_stat.st_size
@@ -72,7 +66,7 @@ async def get_document_content(
         raise
     except Exception as e:
         logger.error(f"Error fetching document '{file_path}': {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error reading document: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Error reading document: {str(e)}") from e
 
 
 @doc_router.post("/document/preview")
@@ -120,23 +114,17 @@ async def preview_document_from_upload(file: UploadFile = File(...)):
         elif ext == ".docx":
             try:
                 import docx  # type: ignore
-            except Exception:
-                raise HTTPException(
-                    status_code=500, detail="DOCX support not available on server"
-                )
+            except Exception as e:
+                raise HTTPException(status_code=500, detail="DOCX support not available on server") from e
             try:
                 await file.seek(0)
                 doc = docx.Document(file.file)  # type: ignore
-                paragraphs = [
-                    p.text.strip() for p in doc.paragraphs if p.text and p.text.strip()
-                ]
+                paragraphs = [p.text.strip() for p in doc.paragraphs if p.text and p.text.strip()]
                 content = "\n\n".join(paragraphs)
                 encoding = "utf-8"
             except Exception as e:
                 logger.warning(f"Failed to parse DOCX preview '{filename}': {e}")
-                raise HTTPException(
-                    status_code=500, detail="Failed to parse DOCX content for preview"
-                )
+                raise HTTPException(status_code=500, detail="Failed to parse DOCX content for preview")
         elif ext == ".pdf":
             # Prefer enhanced parser if available; fallback to PyMuPDF text
             try:
@@ -167,9 +155,7 @@ async def preview_document_from_upload(file: UploadFile = File(...)):
                         pass
             except Exception as e:
                 logger.warning(f"PDF preview extraction failed for '{filename}': {e}")
-                raise HTTPException(
-                    status_code=500, detail="Failed to extract PDF text for preview"
-                )
+                raise HTTPException(status_code=500, detail="Failed to extract PDF text for preview")
         elif ext == ".rtf":
             # Naive RTF to text stripping for preview
             data = await file.read()
@@ -185,9 +171,7 @@ async def preview_document_from_upload(file: UploadFile = File(...)):
                 encoding = "latin-1"
             except Exception as e:
                 logger.warning(f"RTF preview extraction failed for '{filename}': {e}")
-                raise HTTPException(
-                    status_code=500, detail="Failed to extract RTF text for preview"
-                )
+                raise HTTPException(status_code=500, detail="Failed to extract RTF text for preview")
         elif ext in (".xlsx", ".xls"):
             # Try to extract as CSV-like text
             try:
@@ -224,11 +208,7 @@ async def preview_document_from_upload(file: UploadFile = File(...)):
                     rows = []
                     for r in range(sheet.nrows):
                         vals = [
-                            (
-                                str(sheet.cell_value(r, c))
-                                if sheet.cell_value(r, c) is not None
-                                else ""
-                            )
+                            (str(sheet.cell_value(r, c)) if sheet.cell_value(r, c) is not None else "")
                             for c in range(sheet.ncols)
                         ]
                         rows.append(",".join(vals))
@@ -237,9 +217,7 @@ async def preview_document_from_upload(file: UploadFile = File(...)):
             except HTTPException:
                 raise
             except Exception as e:
-                logger.warning(
-                    f"Spreadsheet preview extraction failed for '{filename}': {e}"
-                )
+                logger.warning(f"Spreadsheet preview extraction failed for '{filename}': {e}")
                 raise HTTPException(
                     status_code=500,
                     detail="Failed to extract spreadsheet text for preview",
@@ -272,9 +250,7 @@ async def preview_document_from_upload(file: UploadFile = File(...)):
                 raise
             except Exception as e:
                 logger.warning(f"Image OCR preview failed for '{filename}': {e}")
-                raise HTTPException(
-                    status_code=500, detail="Failed to OCR image for preview"
-                )
+                raise HTTPException(status_code=500, detail="Failed to OCR image for preview")
 
         size_bytes = len(content.encode(encoding, errors="ignore")) if content else 0
 
@@ -291,6 +267,4 @@ async def preview_document_from_upload(file: UploadFile = File(...)):
         raise
     except Exception as e:
         logger.error(f"Error generating document preview: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=500, detail=f"Error generating document preview: {str(e)}"
-        )
+        raise HTTPException(status_code=500, detail=f"Error generating document preview: {str(e)}")

@@ -9,8 +9,7 @@ provides standardized mocking patterns.
 from typing import Any
 
 from framework.services import ServiceRegistry
-
-from .mock_services import MockLLMService, NoOpStreamHandler
+from tests.utils.mock_services import MockLLMService, NoOpStreamHandler
 
 
 class MockCallTracker:
@@ -241,9 +240,7 @@ class TestDataBuilders:
         }
 
     @staticmethod
-    def build_mock_response(
-        text: str = "Test response", model: str = "gpt-4", tokens: int = 100
-    ) -> dict[str, Any]:
+    def build_mock_response(text: str = "Test response", model: str = "gpt-4", tokens: int = 100) -> dict[str, Any]:
         """Build a mock LLM response for testing."""
         return {
             "choices": [{"message": {"content": text}, "finish_reason": "stop"}],
@@ -266,18 +263,14 @@ class TestAssertions:
     @staticmethod
     def assert_service_registered(service_name: str):
         """Assert that a service is properly registered."""
-        assert ServiceRegistry.has(
-            service_name
-        ), f"Service '{service_name}' should be registered"
+        assert ServiceRegistry.has(service_name), f"Service '{service_name}' should be registered"
         service = ServiceRegistry.get(service_name)
         assert service is not None, f"Service '{service_name}' should not be None"
 
     @staticmethod
     def assert_service_not_registered(service_name: str):
         """Assert that a service is not registered."""
-        assert not ServiceRegistry.has(
-            service_name
-        ), f"Service '{service_name}' should not be registered"
+        assert not ServiceRegistry.has(service_name), f"Service '{service_name}' should not be registered"
 
     @staticmethod
     def assert_mock_llm_called(mock_llm: MockLLMService, expected_calls: int = None):
@@ -296,9 +289,7 @@ class TestAssertions:
         assert "content" in event, "Event should have 'content' field"
 
         if expected_type:
-            assert (
-                event["type"] == expected_type
-            ), f"Expected event type '{expected_type}', got '{event['type']}'"
+            assert event["type"] == expected_type, f"Expected event type '{expected_type}', got '{event['type']}'"
 
 
 # Export main classes for easy importing

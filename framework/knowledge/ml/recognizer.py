@@ -28,7 +28,7 @@ class BaseRecognizer:
             model_name: Name of the ONNX model file (without .onnx extension)
             model_manager: ModelManager instance, creates default if None
         """
-        from .model_manager import ModelManager
+        from framework.knowledge.ml.model_manager import ModelManager
 
         self.label_list = label_list
         self.model_name = model_name

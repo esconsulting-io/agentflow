@@ -8,7 +8,7 @@ from typing import Any, Union
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from ..models.enums import VisionDetailLevel
+from framework.models.enums import VisionDetailLevel
 
 # Supported image formats for vision processing
 SUPPORTED_IMAGE_FORMATS = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
@@ -35,9 +35,7 @@ class VisionConfig(BaseModel):
     auto_high_detail_size: int = AUTO_HIGH_DETAIL_SIZE_THRESHOLD
     auto_high_detail_file_size: int = AUTO_HIGH_DETAIL_FILE_SIZE_THRESHOLD
     max_image_size: int = MAX_IMAGE_SIZE
-    supported_formats: set = Field(
-        default_factory=lambda: SUPPORTED_IMAGE_FORMATS.copy()
-    )
+    supported_formats: set = Field(default_factory=lambda: SUPPORTED_IMAGE_FORMATS.copy())
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 

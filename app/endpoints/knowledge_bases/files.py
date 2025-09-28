@@ -1,10 +1,9 @@
 from fastapi import HTTPException, Path  # type: ignore
 
+from app.endpoints.knowledge_bases import logger, router
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.services import ServiceRegistry
 from framework.utils.file_utils import get_file_metadata
-
-from . import logger, router
 
 
 class FileInfoModel:  # lightweight schema mirroring FileInfo for response shape
@@ -25,9 +24,7 @@ async def list_kb_files(id: str = Path(...)):
     try:
         kb = KnowledgeBase.get(id)
         if not kb:
-            raise HTTPException(
-                status_code=404, detail=f"Knowledge base '{id}' not found"
-            )
+            raise HTTPException(status_code=404, detail=f"Knowledge base '{id}' not found")
 
         files_data: list[dict] = []
         for file_path in kb.source_paths:
@@ -60,9 +57,7 @@ async def list_kb_files(id: str = Path(...)):
                         "file_type": file_info["file_type"],
                         "chunk_count": file_info.get("chunk_count"),
                         "last_modified": file_info["last_modified"],
-                        "processing_status": file_info.get(
-                            "processing_status", "unknown"
-                        ),
+                        "processing_status": file_info.get("processing_status", "unknown"),
                         "s3_status": s3_status,
                         "s3_key": s3_key,
                     }
@@ -76,4 +71,4 @@ async def list_kb_files(id: str = Path(...)):
         raise
     except Exception as e:
         logger.error(f"Error listing files for KB '{id}': {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error listing files: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Error listing files: {str(e)}") from e

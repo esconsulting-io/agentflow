@@ -74,9 +74,7 @@ class EnhancedMockLLMService:
             "analyze": "I'll analyze this data for you. Let me use the appropriate tools to get insights.",
         }
 
-    def _create_imperfect_calculator_call(
-        self, tools: list[dict]
-    ) -> list[SimpleNamespace] | None:
+    def _create_imperfect_calculator_call(self, tools: list[dict]) -> list[SimpleNamespace] | None:
         """Create a calculator tool call with potential errors."""
         if not tools:
             return None
@@ -107,9 +105,8 @@ class EnhancedMockLLMService:
                     args.pop("b", None)  # Remove required parameter
 
             # Wrong parameter type error
-            if random.random() < self.behavior_config.wrong_parameter_type_rate:
-                if "a" in args:
-                    args["a"] = "not_a_number"  # Wrong type
+            if random.random() < self.behavior_config.wrong_parameter_type_rate and "a" in args:
+                args["a"] = "not_a_number"  # Wrong type
 
             # Extra parameter error
             if random.random() < self.behavior_config.extra_parameter_rate:
@@ -122,9 +119,7 @@ class EnhancedMockLLMService:
 
         return [tool_call]
 
-    def _create_imperfect_analyzer_call(
-        self, tools: list[dict]
-    ) -> list[SimpleNamespace] | None:
+    def _create_imperfect_analyzer_call(self, tools: list[dict]) -> list[SimpleNamespace] | None:
         """Create an analyzer tool call with potential errors."""
         if not tools:
             return None
@@ -164,9 +159,7 @@ class EnhancedMockLLMService:
 
         return [tool_call]
 
-    def _create_imperfect_research_call(
-        self, tools: list[dict]
-    ) -> list[SimpleNamespace] | None:
+    def _create_imperfect_research_call(self, tools: list[dict]) -> list[SimpleNamespace] | None:
         """Create a research tool call with potential errors."""
         if not tools:
             return None
@@ -175,9 +168,7 @@ class EnhancedMockLLMService:
         research_tool = None
         for tool in tools:
             tool_name = tool.get("function", {}).get("name", "").lower()
-            if any(
-                keyword in tool_name for keyword in ["research", "search", "lookup"]
-            ):
+            if any(keyword in tool_name for keyword in ["research", "search", "lookup"]):
                 research_tool = tool
                 break
 
@@ -206,9 +197,7 @@ class EnhancedMockLLMService:
 
         return [tool_call]
 
-    def _create_imperfect_processor_call(
-        self, tools: list[dict]
-    ) -> list[SimpleNamespace] | None:
+    def _create_imperfect_processor_call(self, tools: list[dict]) -> list[SimpleNamespace] | None:
         """Create a processor tool call with potential errors."""
         if not tools:
             return None
@@ -351,9 +340,8 @@ class EnhancedMockLLMService:
                 raise ConnectionError("Simulated network error")
 
         # Simulate rate limiting
-        if self.behavior_config.simulate_rate_limits:
-            if random.random() < self.behavior_config.rate_limit_rate:
-                raise Exception("Rate limit exceeded")
+        if self.behavior_config.simulate_rate_limits and random.random() < self.behavior_config.rate_limit_rate:
+            raise Exception("Rate limit exceeded")
 
         # If streaming is requested, delegate to stream method
         if stream:
@@ -384,9 +372,7 @@ class EnhancedMockLLMService:
             tool_calls = None
 
             # Check if we should return tool calls
-            if self.tool_calls_responses and self.call_count < len(
-                self.tool_calls_responses
-            ):
+            if self.tool_calls_responses and self.call_count < len(self.tool_calls_responses):
                 tool_calls = self.tool_calls_responses[self.call_count]
 
         self.call_count += 1
@@ -440,9 +426,7 @@ class EnhancedMockLLMService:
             content = self.responses[response_index]
             tool_calls = None
 
-            if self.tool_calls_responses and self.call_count < len(
-                self.tool_calls_responses
-            ):
+            if self.tool_calls_responses and self.call_count < len(self.tool_calls_responses):
                 tool_calls = self.tool_calls_responses[self.call_count]
 
         self.call_count += 1
@@ -502,9 +486,7 @@ class EnhancedMockLLMService:
         actual_messages = last_call["messages"]
 
         if actual_messages != expected_messages:
-            raise AssertionError(
-                f"Expected messages {expected_messages}, got {actual_messages}"
-            )
+            raise AssertionError(f"Expected messages {expected_messages}, got {actual_messages}")
 
     def assert_call_count(self, expected_count: int):
         """Assert that the service was called a specific number of times."""

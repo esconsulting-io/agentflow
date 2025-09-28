@@ -21,8 +21,8 @@ from enum import Enum
 from typing import Any
 
 # Import cancellation utilities - we'll handle missing module later if needed
-from ..cancellation import OperationCancelled, deregister_call, register_call
-from .enums import ExecutionType
+from framework.cancellation import OperationCancelled, deregister_call, register_call
+from framework.models.enums import ExecutionType
 
 # Constants
 DEFAULT_TIMEOUT_SECONDS = 300  # 5 minutes default timeout
@@ -130,9 +130,7 @@ class ExecutionContext:
         if context_window_size is not None:
             self.metrics_collector["context_window_size"] = context_window_size
         if context_usage_percentage is not None:
-            self.metrics_collector["context_usage_percentage"] = (
-                context_usage_percentage
-            )
+            self.metrics_collector["context_usage_percentage"] = context_usage_percentage
 
     def get_llm_metrics(self) -> dict[str, Any]:
         """Get aggregated LLM metrics from the execution context."""
@@ -144,9 +142,7 @@ class ExecutionContext:
             "llm_calls": self.metrics_collector["llm_calls"],
             "models_used": list(self.metrics_collector["models_used"]),
             "context_window_size": self.metrics_collector["context_window_size"],
-            "context_usage_percentage": self.metrics_collector[
-                "context_usage_percentage"
-            ],
+            "context_usage_percentage": self.metrics_collector["context_usage_percentage"],
         }
 
     def add_custom_metric(self, key: str, value: Any):
@@ -420,9 +416,7 @@ class Executable(ABC):
             **kwargs: Additional arguments (for backward compatibility)
         """
         self.name = name or getattr(self, "name", self.__class__.__name__)
-        self.description = description or getattr(
-            self, "description", f"Executable: {self.name}"
-        )
+        self.description = description or getattr(self, "description", f"Executable: {self.name}")
 
         # Icon precedence: constructor param > class default > None
         self.icon = icon or getattr(self.__class__, "_default_icon", None)
@@ -450,9 +444,7 @@ class Executable(ABC):
             return class_role
 
         # If no role is defined, this is an implementation error
-        raise NotImplementedError(
-            f"{self.__class__.__name__} must define a 'role' property or '_role' class attribute"
-        )
+        raise NotImplementedError(f"{self.__class__.__name__} must define a 'role' property or '_role' class attribute")
 
     async def run(
         self,
@@ -507,10 +499,7 @@ class Executable(ABC):
             root_call_id=root_call_id or call_id,
             stream=stream,
             verbose=verbose,
-            metadata=metadata
-            or EventMetadata(
-                icon=self.icon, display_name=self.name, description=self.description
-            ),
+            metadata=metadata or EventMetadata(icon=self.icon, display_name=self.name, description=self.description),
             conversation_id=conversation_id,
             message_id=message_id,
             conversation_history=conversation_history,
@@ -520,9 +509,7 @@ class Executable(ABC):
         # Set a sensible default content type for inputs if not provided
         try:
             if getattr(context.metadata, "content_type", None) is None:
-                context.metadata.content_type = (
-                    "json" if isinstance(input, (dict, list)) else "text"
-                )
+                context.metadata.content_type = "json" if isinstance(input, (dict, list)) else "text"
         except Exception:
             # Never let metadata issues break execution
             pass
@@ -541,9 +528,7 @@ class Executable(ABC):
 
         start_time = time.time()
         success = True
-        final_result = (
-            None  # Initialize final_result before try block to avoid UnboundLocalError
-        )
+        final_result = None  # Initialize final_result before try block to avoid UnboundLocalError
 
         try:
             # Execute business logic and collect all content
@@ -572,11 +557,7 @@ class Executable(ABC):
                     yield event
 
                 # Collect delta content from this execution (not nested calls)
-                if (
-                    event.type == EventType.DELTA
-                    and event.content is not None
-                    and event.call_id == call_id
-                ):
+                if event.type == EventType.DELTA and event.content is not None and event.call_id == call_id:
                     full_result.append(event.content)
 
             # Process final result and standardize for consistent END event format
@@ -590,15 +571,13 @@ class Executable(ABC):
                     # Double-check by filtering out any None values as additional safety
                     filtered_result = [content for content in full_result if content is not None]
                     concatenated = "".join(filtered_result)
-                    from ..utils.serialization import safe_json_loads
+                    from framework.utils.serialization import safe_json_loads
 
                     raw_result = safe_json_loads(concatenated) or concatenated
                 else:
                     # Mixed types or multiple non-strings - use last non-string or concatenate strings
                     # This handles streaming tools that yield strings + final dict
-                    non_string_items = [
-                        item for item in full_result if not isinstance(item, str)
-                    ]
+                    non_string_items = [item for item in full_result if not isinstance(item, str)]
                     if non_string_items:
                         # Use the last non-string item (typically the final parsed result)
                         raw_result = non_string_items[-1]
@@ -685,9 +664,7 @@ class Executable(ABC):
                         models_used=llm_metrics["models_used"],
                         # Include context window metrics
                         context_window_size=llm_metrics["context_window_size"],
-                        context_usage_percentage=llm_metrics[
-                            "context_usage_percentage"
-                        ],
+                        context_usage_percentage=llm_metrics["context_usage_percentage"],
                         # Include any per-request custom metrics (e.g., primary_* fields)
                         custom_metrics=context.get_custom_metrics(),
                     )
@@ -707,12 +684,8 @@ class Executable(ABC):
 
     def get_performance_stats(self) -> dict[str, Any]:
         """Get basic performance statistics."""
-        avg_duration = (
-            self.total_duration / self.request_count if self.request_count > 0 else 0.0
-        )
-        success_rate = (
-            self.success_count / self.request_count if self.request_count > 0 else 0.0
-        )
+        avg_duration = self.total_duration / self.request_count if self.request_count > 0 else 0.0
+        success_rate = self.success_count / self.request_count if self.request_count > 0 else 0.0
 
         return {
             "name": self.name,
@@ -747,9 +720,7 @@ class Executable(ABC):
         }
 
     @abstractmethod
-    async def _do(
-        self, input: str, context: ExecutionContext, **kwargs
-    ) -> AsyncIterator[Event]:
+    async def _do(self, input: str, context: ExecutionContext, **kwargs) -> AsyncIterator[Event]:
         """
         Execute the core business logic.
 

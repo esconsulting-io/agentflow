@@ -42,9 +42,7 @@ class GraphQLClient:
         base_url = os.getenv("GRAPHQL_DEFAULT_URL") or os.getenv("TASKS_GRAPHQL_URL")
         token = os.getenv("GRAPHQL_DEFAULT_BEARER_TOKEN") or os.getenv("BEARER_TOKEN")
         if base_url and token:
-            self._profiles["default"] = GraphQLProfile(
-                base_url=base_url, bearer_token=token
-            )
+            self._profiles["default"] = GraphQLProfile(base_url=base_url, bearer_token=token)
 
     def _load_named_profiles(self) -> None:
         # Scan env for GRAPHQL_<NAME>_URL and GRAPHQL_<NAME>_BEARER_TOKEN pairs
@@ -115,15 +113,11 @@ class GraphQLClient:
         if extra_headers:
             headers.update(extra_headers)
 
-        logger.info(
-            f"GraphQL request: {operation_name} (profile={profile or 'default'})"
-        )
+        logger.info(f"GraphQL request: {operation_name} (profile={profile or 'default'})")
 
         try:
             async with httpx.AsyncClient(timeout=timeout) as client_http:
-                response = await client_http.post(
-                    prof.base_url, json=payload, headers=headers
-                )
+                response = await client_http.post(prof.base_url, json=payload, headers=headers)
         except httpx.HTTPError as e:
             logger.error(f"HTTP error during GraphQL request: {e}")
             raise ToolError(
@@ -145,12 +139,8 @@ class GraphQLClient:
 
             if response.status_code == 401:
                 error_message += " - UNAUTHORIZED: Check your GraphQL credentials (token may be expired)"
-                logger.error(
-                    "🚨 GRAPHQL AUTHENTICATION FAILED - Token likely expired or invalid"
-                )
-                logger.error(
-                    "   To fix: Update GRAPHQL_DEFAULT_BEARER_TOKEN in your .env file"
-                )
+                logger.error("🚨 GRAPHQL AUTHENTICATION FAILED - Token likely expired or invalid")
+                logger.error("   To fix: Update GRAPHQL_DEFAULT_BEARER_TOKEN in your .env file")
             elif response.status_code == 500 and isinstance(error_body, dict):
                 # Check for common authentication error patterns
                 error_text = str(error_body).lower()
@@ -165,12 +155,8 @@ class GraphQLClient:
                 ):
                     logger.error("🚨 GRAPHQL TOKEN EXPIRED - Authentication failed")
                     logger.error("   Error details:", error_body)
-                    logger.error(
-                        "   To fix: Generate a new JWT token and update GRAPHQL_DEFAULT_BEARER_TOKEN in .env"
-                    )
-                    error_message += (
-                        " - TOKEN EXPIRED: Generate new JWT token and update .env"
-                    )
+                    logger.error("   To fix: Generate a new JWT token and update GRAPHQL_DEFAULT_BEARER_TOKEN in .env")
+                    error_message += " - TOKEN EXPIRED: Generate new JWT token and update .env"
 
             logger.error(f"{error_message} - {error_body}")
             raise ToolError(
@@ -205,13 +191,9 @@ class GraphQLClient:
                     "unauthorized",
                 ]
             ):
-                logger.error(
-                    "🚨 GRAPHQL AUTHENTICATION ERROR - Token expired or invalid"
-                )
+                logger.error("🚨 GRAPHQL AUTHENTICATION ERROR - Token expired or invalid")
                 logger.error("   GraphQL Errors:", errors)
-                logger.error(
-                    "   To fix: Update GRAPHQL_DEFAULT_BEARER_TOKEN in your .env file with a fresh JWT token"
-                )
+                logger.error("   To fix: Update GRAPHQL_DEFAULT_BEARER_TOKEN in your .env file with a fresh JWT token")
                 raise ToolError(
                     message="GraphQL authentication failed - token may be expired",
                     tool_name="graphql_client",

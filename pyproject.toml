@@ -1,9 +1,9 @@
 [tool.black]
-line-length = 88
+line-length = 120
 target-version = ['py310']
 
 [tool.ruff]
-line-length = 88
+line-length = 120
 target-version = "py310"
 exclude = [
     ".bzr",
@@ -62,9 +62,34 @@ testpaths = ["tests"]
 python_files = ["test_*.py", "*_test.py"]
 addopts = "-v --tb=short"
 markers = [
-    "integration: marks tests as integration (select with -m integration)",
-    "slow: marks tests as slow (select with -m slow)",
-    "smoke: marks tests as smoke (quick checks)",
-    "sub_agents: marks sub-agent streaming tests",
-    "streaming: marks streaming-related tests",
+    # Test Categories - Primary classification by scope and complexity
+    "unit: marks tests as unit tests (fast, isolated, single component)",
+    "core: marks tests as core framework functionality tests",
+    "integration: marks tests as integration tests (multiple components)",
+    "api: marks tests as API endpoint tests (require HTTP server)",
+    "knowledge: marks tests as knowledge base and retrieval tests",
+    "evaluation: marks tests as evaluation and benchmark tests",
+    "real_api: marks tests that require real API keys and external services",
+
+    # Speed Categories - Execution time classification
+    "fast: marks tests as fast (< 10 seconds, parallel-safe)",
+    "medium: marks tests as medium speed (10-60 seconds)",
+    "slow: marks tests as slow (60-300 seconds)",
+    "very_slow: marks tests as very slow (> 300 seconds)",
+
+    # Functional Categories - Feature-specific classification
+    "streaming: marks streaming-related tests (events, SSE, real-time)",
+    "sub_agents: marks sub-agent delegation and coordination tests",
+    "smoke: marks smoke tests for quick validation",
+    "critical: marks tests that must pass for deployment",
+
+    # Test Environment - Dependency requirements
+    "mock_only: marks tests that only use mocks/stubs (no external deps)",
+    "flaky: marks tests that are known to be flaky or timing-sensitive",
+
+    # Special Categories - Testing methodology
+    "security: marks security-focused tests (auth, permissions, vulnerabilities)",
+    "performance: marks performance and benchmark tests",
+    "regression: marks regression tests for specific bug fixes",
+    "experimental: marks experimental or research tests",
 ]

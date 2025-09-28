@@ -48,9 +48,7 @@ def extract_documentation_link(docstring: str) -> str | None:
         return None
 
     if len(all_links) > 1:
-        raise ValueError(
-            "Multiple documentation links found in docstring. Please provide only one link."
-        )
+        raise ValueError("Multiple documentation links found in docstring. Please provide only one link.")
 
     return all_links[0]
 
@@ -128,13 +126,12 @@ async def get_url_content(url: str) -> str | None:
         Optional[str]: The scraped content if successful, None otherwise
     """
     try:
-        async with aiohttp.ClientSession() as session:
-            async with session.get(url) as response:
-                if response.status == 200:
-                    return await response.text()
-                else:
-                    logger.error(f"Failed to retrieve documentation from URL: {url}")
-                    return None
+        async with aiohttp.ClientSession() as session, session.get(url) as response:
+            if response.status == 200:
+                return await response.text()
+            else:
+                logger.error(f"Failed to retrieve documentation from URL: {url}")
+                return None
     except Exception as e:
         logger.error(f"Error retrieving documentation from URL {url}: {e}")
         return None

@@ -40,9 +40,7 @@ class S3Service:
 
         # Check if we have explicit credentials, otherwise use default AWS credential chain
         if not self.bucket_name:
-            raise ValueError(
-                "Missing S3 bucket configuration. Please set BUCKET environment variable."
-            )
+            raise ValueError("Missing S3 bucket configuration. Please set BUCKET environment variable.")
 
         # If credentials are provided explicitly, use them
         if self.aws_access_key_id and self.aws_secret_access_key:
@@ -79,13 +77,13 @@ class S3Service:
         except ClientError as e:
             error_code = e.response["Error"]["Code"]
             if error_code == "404":
-                raise ValueError(f"S3 bucket '{self.bucket_name}' not found")
+                raise ValueError(f"S3 bucket '{self.bucket_name}' not found") from e
             elif error_code == "403":
-                raise ValueError(f"Access denied to S3 bucket '{self.bucket_name}'")
+                raise ValueError(f"Access denied to S3 bucket '{self.bucket_name}'") from e
             else:
-                raise ValueError(f"Error connecting to S3: {e}")
-        except NoCredentialsError:
-            raise ValueError("Invalid AWS credentials")
+                raise ValueError(f"Error connecting to S3: {e}") from e
+        except NoCredentialsError as e:
+            raise ValueError("Invalid AWS credentials") from e
 
     def _get_s3_key(self, file_type: str, *path_parts: str) -> str:
         """
@@ -101,9 +99,7 @@ class S3Service:
         # Ensure file_type is valid
         valid_types = ["attachments", "knowledge_bases", "query_results", "temp"]
         if file_type not in valid_types:
-            raise ValueError(
-                f"Invalid file_type '{file_type}'. Must be one of: {valid_types}"
-            )
+            raise ValueError(f"Invalid file_type '{file_type}'. Must be one of: {valid_types}")
 
         # Build path with proper separators
         key_parts = [file_type] + list(path_parts)
@@ -169,11 +165,7 @@ class S3Service:
             except Exception:
                 import unicodedata
 
-                return (
-                    unicodedata.normalize("NFKD", value)
-                    .encode("ascii", "ignore")
-                    .decode("ascii")
-                )
+                return unicodedata.normalize("NFKD", value).encode("ascii", "ignore").decode("ascii")
 
         sanitized_metadata: dict[str, str] = {}
         for k, v in upload_metadata.items():
@@ -229,9 +221,7 @@ class S3Service:
             if return_content:
 
                 def get_object_sync():
-                    response = self.s3_client.get_object(
-                        Bucket=self.bucket_name, Key=s3_key
-                    )
+                    response = self.s3_client.get_object(Bucket=self.bucket_name, Key=s3_key)
                     return response["Body"].read()
 
                 content = await asyncio.to_thread(get_object_sync)
@@ -261,7 +251,7 @@ class S3Service:
 
         except ClientError as e:
             if e.response["Error"]["Code"] == "NoSuchKey":
-                raise FileNotFoundError(f"File not found in S3: {s3_key}")
+                raise FileNotFoundError(f"File not found in S3: {s3_key}") from e
             else:
                 logger.error(f"Error downloading file from S3: {e}")
                 raise
@@ -300,9 +290,7 @@ class S3Service:
             logger.error(f"Error deleting file from S3: {e}")
             raise
 
-    async def list_files(
-        self, prefix: str = "", max_keys: int = 1000
-    ) -> list[dict[str, Any]]:
+    async def list_files(self, prefix: str = "", max_keys: int = 1000) -> list[dict[str, Any]]:
         """
         List files in S3 with optional prefix filter.
 
@@ -316,9 +304,7 @@ class S3Service:
         try:
 
             def list_sync():
-                response = self.s3_client.list_objects_v2(
-                    Bucket=self.bucket_name, Prefix=prefix, MaxKeys=max_keys
-                )
+                response = self.s3_client.list_objects_v2(Bucket=self.bucket_name, Prefix=prefix, MaxKeys=max_keys)
                 return response.get("Contents", [])
 
             objects = await asyncio.to_thread(list_sync)
@@ -369,9 +355,7 @@ class S3Service:
             logger.error(f"Error checking file existence: {e}")
             raise
 
-    def generate_presigned_url(
-        self, s3_key: str, expiration: int = 3600, http_method: str = "GET"
-    ) -> str:
+    def generate_presigned_url(self, s3_key: str, expiration: int = 3600, http_method: str = "GET") -> str:
         """
         Generate a presigned URL for S3 file access.
 
@@ -425,7 +409,7 @@ class S3Service:
 
         except ClientError as e:
             if e.response["Error"]["Code"] == "NoSuchKey":
-                raise FileNotFoundError(f"File not found in S3: {s3_key}")
+                raise FileNotFoundError(f"File not found in S3: {s3_key}") from e
             else:
                 logger.error(f"Error getting file metadata: {e}")
                 raise

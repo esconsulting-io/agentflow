@@ -14,8 +14,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from framework.models.executable import Event
-
-from .test_error_detection import DetectedError, Validator
+from tests.utils.test_error_detection import DetectedError, Validator
 
 
 @dataclass
@@ -47,9 +46,7 @@ class ImprovedTestFramework:
         self.validator = Validator()
         self.results: list[TestResult] = []
 
-    async def run_test(
-        self, test_name: str, test_func: Callable, *args, **kwargs
-    ) -> TestResult:
+    async def run_test(self, test_name: str, test_func: Callable, *args, **kwargs) -> TestResult:
         """
         Run a single test with comprehensive error detection.
         """
@@ -158,9 +155,7 @@ class ImprovedTestFramework:
             "total_tests": len(self.results),
             "passed_tests": len(passed_tests),
             "failed_tests": len(failed_tests),
-            "pass_rate": (
-                len(passed_tests) / len(self.results) * 100 if self.results else 0
-            ),
+            "pass_rate": (len(passed_tests) / len(self.results) * 100 if self.results else 0),
             "total_execution_time": total_execution_time,
             "total_critical_errors": total_critical_errors,
             "total_regular_errors": total_regular_errors,
@@ -230,9 +225,7 @@ class TestEventCollector:
                     print(f"   ⚠️  Error event detected in {test_name}: {event.content}")
 
         except Exception as e:
-            print(
-                f"   ❌ Exception during event collection for {test_name}: {type(e).__name__}: {str(e)}"
-            )
+            print(f"   ❌ Exception during event collection for {test_name}: {type(e).__name__}: {str(e)}")
             raise
 
         # Validate collected events
@@ -259,18 +252,14 @@ def create_test_function_wrapper(original_func: Callable) -> Callable:
 
             # If result is an async iterator, collect events
             if hasattr(result, "__aiter__"):
-                events = await collector.collect_events_with_validation(
-                    result, test_name=original_func.__name__
-                )
+                events = await collector.collect_events_with_validation(result, test_name=original_func.__name__)
                 return events
 
             return result
 
         except Exception as e:
             # Enhanced error reporting
-            print(
-                f"   ❌ Test function {original_func.__name__} failed: {type(e).__name__}: {str(e)}"
-            )
+            print(f"   ❌ Test function {original_func.__name__} failed: {type(e).__name__}: {str(e)}")
             traceback.print_exc()
             raise
 
@@ -301,17 +290,13 @@ async def run_agent_test_with_validation(
 
         # Additional validations
         if expected_events and len(events) < expected_events:
-            raise AssertionError(
-                f"Expected at least {expected_events} events, got {len(events)}"
-            )
+            raise AssertionError(f"Expected at least {expected_events} events, got {len(events)}")
 
         if expected_tools:
             event_content = " ".join(str(e.content) for e in events)
             for tool in expected_tools:
                 if tool.lower() not in event_content.lower():
-                    raise AssertionError(
-                        f"Expected tool '{tool}' to be called, but not found in events"
-                    )
+                    raise AssertionError(f"Expected tool '{tool}' to be called, but not found in events")
 
         return events
 

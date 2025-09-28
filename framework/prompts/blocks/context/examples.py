@@ -27,9 +27,7 @@ def get_examples_context(examples: list[dict[str, Any]]) -> str:
         if "input" in example:
             input_params = example["input"]
             if isinstance(input_params, dict):
-                examples_text += ", ".join(
-                    [f"{k}={v}" for k, v in input_params.items()]
-                )
+                examples_text += ", ".join([f"{k}={v}" for k, v in input_params.items()])
             else:
                 examples_text += str(input_params)
         elif "query" in example:

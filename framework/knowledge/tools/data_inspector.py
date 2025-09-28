@@ -73,16 +73,12 @@ class DataInspector:
                 import os
                 import tempfile
 
-                with tempfile.NamedTemporaryFile(
-                    mode="w", suffix=".md", delete=False
-                ) as f:
+                with tempfile.NamedTemporaryFile(mode="w", suffix=".md", delete=False) as f:
                     f.write(content)
                     temp_file_path = f.name
 
                 try:
-                    metadata = await metadata_extractor.extract_metadata(
-                        temp_file_path, content
-                    )
+                    metadata = await metadata_extractor.extract_metadata(temp_file_path, content)
                 finally:
                     # Clean up temp file
                     os.unlink(temp_file_path)
@@ -101,9 +97,7 @@ class DataInspector:
 
         return asyncio.run(run_extraction())
 
-    def inspect_chunker(
-        self, strategy: str = "recursive", input_text: str = None, **kwargs
-    ):
+    def inspect_chunker(self, strategy: str = "recursive", input_text: str = None, **kwargs):
         """Inspect chunker output."""
         if not input_text:
             input_text = "# Test Document\n\nThis is test content.\n\n## Section\n\nMore content."
@@ -162,9 +156,7 @@ class DataInspector:
 
         # Step 1: Metadata extraction
         print("\n1️⃣ Metadata Extraction:")
-        metadata = self.inspect_metadata_extractor(
-            input_file=input_file, content=content
-        )
+        metadata = self.inspect_metadata_extractor(input_file=input_file, content=content)
         if not metadata:
             return
 
@@ -174,9 +166,7 @@ class DataInspector:
 
         for strategy in strategies:
             print(f"\n--- {strategy.upper()} Strategy ---")
-            chunks = self.inspect_chunker(
-                strategy=strategy, input_text=content or "Default test content"
-            )
+            chunks = self.inspect_chunker(strategy=strategy, input_text=content or "Default test content")
 
             if chunks:
                 # Analyze chunk metadata consistency
@@ -250,11 +240,7 @@ class DataInspector:
 
         else:
             # Object-style metadata
-            attrs = [
-                attr
-                for attr in dir(metadata)
-                if not attr.startswith("_") and hasattr(metadata, attr)
-            ]
+            attrs = [attr for attr in dir(metadata) if not attr.startswith("_") and hasattr(metadata, attr)]
             print(f"   Object with {len(attrs)} attributes: {attrs[:10]}...")
 
             # Check for provenance attributes
@@ -332,9 +318,7 @@ class DataInspector:
 
 
 def main():
-    parser = argparse.ArgumentParser(
-        description="Inspect data structures in knowledge framework"
-    )
+    parser = argparse.ArgumentParser(description="Inspect data structures in knowledge framework")
     parser.add_argument(
         "--component",
         required=True,

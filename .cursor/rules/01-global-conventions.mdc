@@ -3,26 +3,67 @@ alwaysApply: true
 ---
 # Global Conventions
 
-- Prefer absolute imports from project root.
-  - Good: `from framework.agents.agent import Agent`
-  - Avoid: relative imports (e.g., `from ..agent import Agent`)
-- Python: 3.11+, Black + Ruff enforced; type hints for public APIs.
-- Keep files single-responsibility; avoid deep nesting; composition over inheritance.
-- Use Pydantic models for request/response validation; dataclasses for simple structs.
-- Agent/tool names are UX: consistent, predictable; treat API as product.
-- Persist agent UUIDs; do not change agent names casually (affects registry).
-- Environment variables via `.env`; never commit real credentials.
+## Import Strategy
+**Strict absolute import policy**:
+- **Always use absolute imports**: `from framework.agents.agent import Agent`
+- **Never use relative imports**: Avoid `from ..agent import Agent` or `from .agent import Agent`
+- **Project root as reference**: All imports reference from the project root directory
+- **Import ordering**: Standard library → third-party → local modules → relative within module
 
-## Execution & Streaming
-- All executables follow a unified `run(input, *, stream=True, ...) -> AsyncGenerator[Event]` interface.
-- Prefer async generators for streaming; allow sync fallback.
-- Always handle cancellation (`asyncio.CancelledError`) in long operations.
+## Code Quality Standards
+- **Python version**: 3.11+ with full type hint support
+- **Formatting**: Black with 88-character line length (`black . --line-length 88`)
+- **Linting**: Ruff for comprehensive code quality (`ruff check . --fix`)
+- **Type checking**: MyPy for static type analysis (when configured)
+- **Single responsibility**: Each file/module has one clear purpose
+- **Composition over inheritance**: Prefer composition and dependency injection
+- **Shallow nesting**: Avoid deeply nested directory structures
 
-## Repo Paths
-- API endpoints under [app/endpoints](mdc:app/endpoints).
-- Core framework under [framework/](mdc:framework/__init__.py).
-- Knowledge base artifacts under [uploads/knowledge_bases](mdc:uploads/).
+## Data Architecture
+**Consistent data modeling patterns**:
+- **Pydantic models**: Request/response validation and API contracts
+- **Dataclasses**: Simple configuration structures and internal data models
+- **Enums**: Type-safe constants and configuration options
+- **Type hints**: Comprehensive type annotations for all public APIs
+- **Validation**: Input validation at boundaries with clear error messages
 
-## Testing
-- Tests live in [tests/](mdc:tests/README.md); use runners in `tests/run_*.py`.
-- Add integration tests for features that touch multiple components.
+## Agent & Tool Naming
+**UX-first naming conventions**:
+- **Descriptive names**: Agent and tool names should clearly indicate their purpose
+- **Consistent naming**: Use predictable, domain-specific naming patterns
+- **API product mindset**: Treat agent/tool names as user-facing product features
+- **UUID persistence**: Agent UUIDs are stable and persisted to `.agent_uuids.json`
+- **Name stability**: Avoid changing agent names (affects registry mappings)
+
+## Environment & Configuration
+**Secure configuration management**:
+- **Environment variables**: All configuration via `.env` file with sensible defaults
+- **Secret management**: Never commit real credentials or API keys
+- **Configuration hierarchy**: Settings → environment variables → defaults
+- **Validation**: Environment variable validation with helpful error messages
+
+## Execution Framework
+**Unified execution protocol**:
+- **Standard interface**: All executables follow `async def run(input, *, stream=True, ...) -> AsyncGenerator[Event]`
+- **Streaming by default**: Prefer async generators for responsive user experience
+- **Sync fallbacks**: Allow synchronous execution when streaming isn't needed
+- **Cancellation handling**: Always handle `asyncio.CancelledError` in long operations
+- **Context propagation**: Proper call ID and execution context threading
+
+## Repository Structure
+**Organized codebase layout**:
+- **API layer**: [app/endpoints/](mdc:app/endpoints/) - REST API endpoint implementations
+- **Core framework**: [framework/](mdc:framework/__init__.py/) - Reusable AI agent framework
+- **Application agents**: [agents/](mdc:agents/) - Production agent implementations
+- **Configuration**: [config/](mdc:config/) - Centralized configuration management
+- **Knowledge artifacts**: [uploads/knowledge_bases/](mdc:uploads/) - Runtime KB storage
+- **Documentation**: [docs/](mdc:docs/) - API documentation and guides
+- **Testing**: [tests/](mdc:tests/README.md/) - Comprehensive test suite
+
+## Testing Standards
+**Comprehensive testing requirements**:
+- **Test organization**: Tests in [tests/](mdc:tests/README.md/) with categorized structure
+- **Integration testing**: Required for any feature spanning multiple components
+- **Contract verification**: Use provided tools to verify data contracts
+- **API stability**: Keep contracts stable; update docs and tests when changing endpoints
+- **Test runners**: Use unified test runner with multiple profiles and parallel execution

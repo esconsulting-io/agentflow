@@ -34,9 +34,7 @@ class ApprovalResponseRequest(BaseModel):
 
     status: ApprovalStatus = Field(..., description="Approval decision")
     reason: str | None = Field(None, description="Reason for the decision")
-    modified_arguments: dict[str, Any] | None = Field(
-        None, description="Modified tool arguments"
-    )
+    modified_arguments: dict[str, Any] | None = Field(None, description="Modified tool arguments")
 
 
 class BulkApprovalRequest(BaseModel):
@@ -153,16 +151,12 @@ async def get_pending_approvals(
         # Apply filters
         if tool_name:
             pending_approvals = [
-                approval
-                for approval in pending_approvals
-                if approval.tool_name.lower() == tool_name.lower()
+                approval for approval in pending_approvals if approval.tool_name.lower() == tool_name.lower()
             ]
 
         if risk_level:
             pending_approvals = [
-                approval
-                for approval in pending_approvals
-                if approval.risk_level.value.lower() == risk_level.lower()
+                approval for approval in pending_approvals if approval.risk_level.value.lower() == risk_level.lower()
             ]
 
         # Count expired requests
@@ -217,9 +211,7 @@ async def get_approval_request(
 
         # Check if user can view this approval
         if approval.allowed_approvers and user_id not in approval.allowed_approvers:
-            raise HTTPException(
-                status_code=403, detail="Not authorized to view this approval"
-            )
+            raise HTTPException(status_code=403, detail="Not authorized to view this approval")
 
         return approval
 
@@ -277,13 +269,9 @@ async def respond_to_approval(
         }
 
     except ApprovalNotFoundError:
-        raise HTTPException(
-            status_code=404, detail="Approval request not found"
-        ) from None
+        raise HTTPException(status_code=404, detail="Approval request not found") from None
     except ApprovalPermissionError:
-        raise HTTPException(
-            status_code=403, detail="Not authorized to approve this request"
-        ) from None
+        raise HTTPException(status_code=403, detail="Not authorized to approve this request") from None
     except HTTPException:
         raise
     except Exception as e:
@@ -312,9 +300,7 @@ async def cancel_approval(
         approval_manager = get_approval_manager()
 
         # Cancel the approval
-        success = await approval_manager.cancel_approval(
-            request_id=approval_id, reason=reason, canceller_id=user_id
-        )
+        success = await approval_manager.cancel_approval(request_id=approval_id, reason=reason, canceller_id=user_id)
 
         if not success:
             raise HTTPException(status_code=404, detail="Approval request not found")
@@ -354,9 +340,7 @@ async def get_tool_approval_stats(
         stats = await approval_manager.get_approval_statistics(tool_id)
 
         if not stats:
-            raise HTTPException(
-                status_code=404, detail="No approval statistics found for this tool"
-            )
+            raise HTTPException(status_code=404, detail="No approval statistics found for this tool")
 
         return ApprovalStatsResponse(
             tool_id=stats.tool_id,
@@ -398,18 +382,10 @@ async def get_approval_dashboard_summary(user_id: str = Depends(get_current_user
 
         # Calculate summary stats
         total_pending = len([a for a in pending_approvals if not a.is_expired()])
-        high_priority = len(
-            [a for a in pending_approvals if a.risk_level.value == "high"]
-        )
+        high_priority = len([a for a in pending_approvals if a.risk_level.value == "high"])
 
         # Count expiring soon (within 10 minutes)
-        expiring_soon = len(
-            [
-                a
-                for a in pending_approvals
-                if a.time_remaining() < 600 and not a.is_expired()
-            ]
-        )
+        expiring_soon = len([a for a in pending_approvals if a.time_remaining() < 600 and not a.is_expired()])
 
         # Get all statistics for aggregation
         all_stats = await approval_manager.get_all_statistics()
@@ -424,21 +400,12 @@ async def get_approval_dashboard_summary(user_id: str = Depends(get_current_user
         # Overall approval rate
         if all_stats:
             total_requests = sum(stats.total_requests for stats in all_stats.values())
-            total_approved = sum(
-                stats.approved_count + stats.auto_approved_count
-                for stats in all_stats.values()
-            )
-            approval_rate = (
-                (total_approved / total_requests) if total_requests > 0 else 0.0
-            )
+            total_approved = sum(stats.approved_count + stats.auto_approved_count for stats in all_stats.values())
+            approval_rate = (total_approved / total_requests) if total_requests > 0 else 0.0
 
             # Average response time
             avg_response_time = (
-                sum(
-                    stats.avg_response_time * stats.total_requests
-                    for stats in all_stats.values()
-                )
-                / total_requests
+                sum(stats.avg_response_time * stats.total_requests for stats in all_stats.values()) / total_requests
                 if total_requests > 0
                 else 0.0
             )
@@ -461,9 +428,7 @@ async def get_approval_dashboard_summary(user_id: str = Depends(get_current_user
 
 
 @router.post("/bulk-respond")
-async def bulk_respond_to_approvals(
-    bulk_request: BulkApprovalRequest, user_id: str = Depends(get_current_user)
-):
+async def bulk_respond_to_approvals(bulk_request: BulkApprovalRequest, user_id: str = Depends(get_current_user)):
     """
     Respond to multiple approval requests in bulk.
 
@@ -496,9 +461,7 @@ async def bulk_respond_to_approvals(
                 )
 
             except Exception as e:
-                results.append(
-                    {"approval_id": approval_id, "success": False, "error": str(e)}
-                )
+                results.append({"approval_id": approval_id, "success": False, "error": str(e)})
 
         successful = len([r for r in results if r.get("success", False)])
         failed = len(results) - successful
@@ -539,9 +502,7 @@ async def cleanup_expired_approvals(user_id: str = Depends(get_current_user)):
         await approval_manager.cleanup_expired_requests()
 
         # Count remaining
-        pending_after = await approval_manager.get_pending_approvals(
-            include_expired=True
-        )
+        pending_after = await approval_manager.get_pending_approvals(include_expired=True)
         expired_after = len([a for a in pending_after if a.is_expired()])
 
         cleaned_up = expired_before - expired_after

@@ -3,22 +3,60 @@ alwaysApply: true
 ---
 # AgentFlow Project Structure
 
-- Main entrypoint: [main.py](mdc:main.py)
-- FastAPI routers mounted from [app/endpoints/__init__.py](mdc:app/endpoints/__init__.py) and KB routers from [app/endpoints/knowledge_bases](mdc:app/endpoints/knowledge_bases/__init__.py)
-- Core framework in [framework/](mdc:framework/__init__.py)
-  - Agents in [framework/agents/agent.py](mdc:framework/agents/agent.py)
-  - Executable base in [framework/models/executable.py](mdc:framework/models/executable.py)
-  - Tools system in [framework/tools](mdc:framework/tools)
-  - Knowledge base in [framework/knowledge](mdc:framework/knowledge)
-- Application endpoints in [app/endpoints/](mdc:app/endpoints)
-- Configuration in [config/](mdc:config/settings.py)
-- Tests in [tests/](mdc:tests/README.md)
-- Claude context in [CLAUDE.md](mdc:CLAUDE.md)
+## Main Entrypoint
+- **Main entrypoint**: [main.py](mdc:main.py) - FastAPI application with comprehensive agent management, knowledge base integration, and streaming support
 
-## Run & API Docs
-- Start server: `uvicorn main:app --reload --port 8000`
-- Swagger at `/docs`, ReDoc at `/redoc`
+## Application Structure
+- **FastAPI routers**: Mounted from [app/endpoints/__init__.py](mdc:app/endpoints/__init__.py) with specialized routers for:
+  - Agent management, execution, and capabilities
+  - Knowledge base operations and search
+  - Tool and sub-agent management
+  - LLM service integration
+  - RAG analytics and evaluation
+  - Attachment and approval workflows
+  - S3 management and prompt configuration
 
-## Notes
-- UUID-stable agent registry persists to `.agent_uuids.json`
-- Global KBs optionally initialized from `config.settings.GLOBAL_KNOWLEDGE_BASES`
+- **Core framework**: [framework/](mdc:framework/__init__.py) - Comprehensive AI agent framework with:
+  - **Agents**: [framework/agents/agent.py](mdc:framework/agents/agent.py) - Base agent implementation with orchestration
+  - **Executable base**: [framework/models/executable.py](mdc:framework/models/executable.py) - Unified execution protocol
+  - **Tools system**: [framework/tools](mdc:framework/tools) - Tool registration and management
+  - **Knowledge base**: [framework/knowledge](mdc:framework/knowledge) - Advanced RAG with multiple vector DBs
+  - **LLM services**: [framework/llm](mdc:framework/llm) - Multi-provider LLM integration via LiteLLM
+  - **Vision**: [framework/vision](mdc:framework/vision) - Image analysis and processing
+  - **Attachments**: [framework/attachments](mdc:framework/attachments) - Enhanced document parsing
+  - **Monitoring**: [framework/monitoring](mdc:framework/monitoring) - Metrics collection and health monitoring
+  - **Reliability**: [framework/reliability](mdc:framework/reliability) - Circuit breakers and rate limiting
+
+## Application Layer
+- **Endpoints**: [app/endpoints/](mdc:app/endpoints) - REST API endpoints organized by functionality
+- **Configuration**: [config/](mdc:config/settings.py) - Centralized configuration with environment variable support
+- **Core startup**: [core/startup.py](mdc:core/startup.py) - Service initialization and agent registration
+- **Agent implementations**: [agents/](mdc:agents/) - Production agent implementations (Master, Meetings, Salesforce, etc.)
+
+## Development & Testing
+- **Tests**: [tests/](mdc:tests/README.md) - Comprehensive test suite with multiple categories:
+  - Unit tests for individual components
+  - Component tests for framework integration
+  - Integration tests for end-to-end workflows
+  - API tests for endpoint validation
+  - E2E tests for complete user journeys
+  - Performance and evaluation tests
+
+## Documentation & Operations
+- **Claude context**: [CLAUDE.md](mdc:CLAUDE.md) - AI assistant configuration and context
+- **Development operations**: [Makefile](mdc:Makefile) - Docker-based development workflow
+- **Project documentation**: [README.md](mdc:README.md) - Project overview and setup instructions
+
+## Run & API Documentation
+- **Start server**: `uvicorn main:app --reload --port 8000`
+- **Docker development**: `make dev` - Full development environment with hot reload
+- **Docker production**: `make start` - Production environment with database and proxy
+- **API Documentation**: Swagger at `/docs`, ReDoc at `/redoc`
+
+## Key Features
+- **UUID-stable agent registry**: Persists to `.agent_uuids.json` with stable agent identification
+- **Global knowledge bases**: Auto-initialized from `config.settings.GLOBAL_KNOWLEDGE_BASES`
+- **Multi-provider LLM support**: OpenAI, Anthropic, xAI, Google, and others via LiteLLM
+- **Advanced RAG**: Hybrid search with FAISS, Chroma, and PGVector support
+- **Streaming support**: Real-time SSE streaming for interactive experiences
+- **Production monitoring**: Health checks, metrics collection, and circuit breakers

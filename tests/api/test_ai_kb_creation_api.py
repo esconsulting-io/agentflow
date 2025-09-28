@@ -7,6 +7,9 @@ backend properly handles enhanced AI parameters and ML processing settings.
 
 import pytest
 
+# Mark all tests in this module
+pytestmark = [pytest.mark.api, pytest.mark.slow]
+
 # Test framework imports
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.utils.file_utils import SUPPORTED_FILE_TYPES
@@ -101,11 +104,11 @@ class TestAIKBCreationAPI:
             assert kb.chunk_size == 750
             assert kb.chunk_overlap == 113
             assert kb.chunking_strategy == "recursive"
-            assert kb.enable_ml_processing == True
-            assert kb.enable_layout_detection == True
-            assert kb.enable_table_extraction == True
+            assert kb.enable_ml_processing
+            assert kb.enable_layout_detection
+            assert kb.enable_table_extraction
             assert kb.ml_confidence_threshold == 0.65
-            assert kb.enable_reranking == True
+            assert kb.enable_reranking
             assert kb.vector_db_type == "chroma"
 
             print("✅ KnowledgeBase stores all AI configuration correctly")
@@ -161,18 +164,10 @@ class TestAIKBCreationAPI:
                 "file_count": case["file_count"],
                 "total_size_mb": case["total_size_mb"],
                 "file_types": case["file_types"],
-                "has_office_files": any(
-                    ext in ["pdf", "docx", "pptx", "xlsx"] for ext in case["file_types"]
-                ),
-                "has_structured_data": any(
-                    ext in ["csv", "xlsx", "json"] for ext in case["file_types"]
-                ),
-                "has_code_files": any(
-                    ext in ["py", "js", "ts", "java"] for ext in case["file_types"]
-                ),
-                "has_web_content": any(
-                    ext in ["html", "htm", "xml"] for ext in case["file_types"]
-                ),
+                "has_office_files": any(ext in ["pdf", "docx", "pptx", "xlsx"] for ext in case["file_types"]),
+                "has_structured_data": any(ext in ["csv", "xlsx", "json"] for ext in case["file_types"]),
+                "has_code_files": any(ext in ["py", "js", "ts", "java"] for ext in case["file_types"]),
+                "has_web_content": any(ext in ["html", "htm", "xml"] for ext in case["file_types"]),
             }
 
             # Get AI recommendations
@@ -231,15 +226,9 @@ class TestAIKBCreationAPI:
 
         test_instance = TestAIKnowledgeBaseCreation()
 
-        recommendations_1 = test_instance._simulate_ai_recommendations(
-            consistent_analysis
-        )
-        recommendations_2 = test_instance._simulate_ai_recommendations(
-            consistent_analysis
-        )
-        recommendations_3 = test_instance._simulate_ai_recommendations(
-            consistent_analysis
-        )
+        recommendations_1 = test_instance._simulate_ai_recommendations(consistent_analysis)
+        recommendations_2 = test_instance._simulate_ai_recommendations(consistent_analysis)
+        recommendations_3 = test_instance._simulate_ai_recommendations(consistent_analysis)
 
         # Key settings should be consistent
         key_settings = [
@@ -255,9 +244,7 @@ class TestAIKBCreationAPI:
                 recommendations_2.get(setting),
                 recommendations_3.get(setting),
             ]
-            assert (
-                len(set(values)) == 1
-            ), f"Inconsistent recommendations for {setting}: {values}"
+            assert len(set(values)) == 1, f"Inconsistent recommendations for {setting}: {values}"
 
         print("✅ AI recommendations are consistent")
 
@@ -276,7 +263,7 @@ class TestAIKBCreationAPI:
 
         # Verify all supported formats are categorized
         all_categorized = set()
-        for category, extensions in file_type_categories.items():
+        for _category, extensions in file_type_categories.items():
             all_categorized.update(extensions)
 
         # Check against actual supported types
@@ -288,9 +275,7 @@ class TestAIKBCreationAPI:
                 ".webp",
             ]:  # Skip image files
                 if supported_type not in all_categorized:
-                    print(
-                        f"⚠️ File type {supported_type} not categorized for AI processing"
-                    )
+                    print(f"⚠️ File type {supported_type} not categorized for AI processing")
 
         print("✅ File type AI categorization validated")
 

@@ -23,6 +23,9 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from framework.logging.enhanced_logger import get_logger
 
+# Mark all tests in this module
+pytestmark = [pytest.mark.critical, pytest.mark.evaluation, pytest.mark.very_slow]
+
 logger = get_logger()
 
 
@@ -49,9 +52,7 @@ async def test_complete_analytics_system():
             metadata = data.get("evaluation_metadata", {})
             print(f"📅 Latest evaluation: {metadata.get('timestamp', 'N/A')}")
             print(f"⚙️ Configurations tested: {metadata.get('total_configurations', 0)}")
-            print(
-                f"📝 Questions per config: {metadata.get('max_questions_per_config', 0)}"
-            )
+            print(f"📝 Questions per config: {metadata.get('max_questions_per_config', 0)}")
             print(f"📚 Corpus size: {metadata.get('corpus_size', 0)} articles")
         else:
             print("❌ No analytics files found")
@@ -84,15 +85,9 @@ async def test_complete_analytics_system():
                 api_test_results[endpoint] = {
                     "status": "✅ Success",
                     "data_size": len(json.dumps(data)),
-                    "keys": (
-                        list(data.keys())
-                        if isinstance(data, dict)
-                        else "Non-dict response"
-                    ),
+                    "keys": (list(data.keys()) if isinstance(data, dict) else "Non-dict response"),
                 }
-                print(
-                    f"✅ {endpoint}: {response.status_code} ({len(json.dumps(data))} bytes)"
-                )
+                print(f"✅ {endpoint}: {response.status_code} ({len(json.dumps(data))} bytes)")
             else:
                 api_test_results[endpoint] = {
                     "status": f"❌ HTTP {response.status_code}",
@@ -113,9 +108,7 @@ async def test_complete_analytics_system():
     print("\n📈 Step 3: API Response Quality Analysis")
     print("-" * 40)
 
-    successful_endpoints = [
-        k for k, v in api_test_results.items() if "✅" in v["status"]
-    ]
+    successful_endpoints = [k for k, v in api_test_results.items() if "✅" in v["status"]]
     print(f"📊 Successful endpoints: {len(successful_endpoints)}/{len(endpoints)}")
 
     if "/api/rag-analytics/overview" in api_test_results:
@@ -123,26 +116,20 @@ async def test_complete_analytics_system():
         if "✅" in overview_result["status"]:
             print("✅ Overview endpoint working - contains evaluation metadata")
         else:
-            print(
-                f"❌ Overview endpoint failed: {overview_result.get('error', 'Unknown error')}"
-            )
+            print(f"❌ Overview endpoint failed: {overview_result.get('error', 'Unknown error')}")
 
     if "/api/rag-analytics/configurations" in api_test_results:
         config_result = api_test_results["/api/rag-analytics/configurations"]
         if "✅" in config_result["status"]:
             print("✅ Configurations endpoint working - contains performance data")
         else:
-            print(
-                f"❌ Configurations endpoint failed: {config_result.get('error', 'Unknown error')}"
-            )
+            print(f"❌ Configurations endpoint failed: {config_result.get('error', 'Unknown error')}")
 
     # Step 4: Dashboard Integration Test
     print("\n🌐 Step 4: Dashboard Integration Test")
     print("-" * 40)
 
-    dashboard_ready = (
-        len(successful_endpoints) >= 3
-    )  # Need at least 3 working endpoints
+    dashboard_ready = len(successful_endpoints) >= 3  # Need at least 3 working endpoints
 
     if dashboard_ready:
         print("✅ Dashboard ready - sufficient API endpoints working")
@@ -189,16 +176,12 @@ async def test_complete_analytics_system():
                 chunk_impact = config_insights.get("chunk_size_impact", {})
                 if chunk_impact:
                     best_chunk = max(chunk_impact.items(), key=lambda x: x[1])
-                    print(
-                        f"📏 Optimal Chunk Size: {best_chunk[0]} ({best_chunk[1]:.1%} accuracy)"
-                    )
+                    print(f"📏 Optimal Chunk Size: {best_chunk[0]} ({best_chunk[1]:.1%} accuracy)")
 
                 search_impact = config_insights.get("search_type_impact", {})
                 if search_impact:
                     best_search = max(search_impact.items(), key=lambda x: x[1])
-                    print(
-                        f"🔍 Optimal Search Type: {best_search[0]} ({best_search[1]:.1%} accuracy)"
-                    )
+                    print(f"🔍 Optimal Search Type: {best_search[0]} ({best_search[1]:.1%} accuracy)")
 
         except Exception as e:
             print(f"❌ Failed to analyze performance data: {e}")
@@ -211,9 +194,7 @@ async def test_complete_analytics_system():
         "evaluation_data": len(analytics_files) > 0,
         "api_endpoints": len(successful_endpoints) >= 3,
         "dashboard_ready": dashboard_ready,
-        "performance_data": (
-            "comparative_analysis" in data if analytics_files else False
-        ),
+        "performance_data": ("comparative_analysis" in data if analytics_files else False),
     }
 
     all_healthy = all(system_health.values())
@@ -231,9 +212,7 @@ async def test_complete_analytics_system():
         print("⚠️ SYSTEM PARTIALLY OPERATIONAL")
         for component, status in system_health.items():
             symbol = "✅" if status else "❌"
-            print(
-                f"{symbol} {component.replace('_', ' ').title()}: {'Ready' if status else 'Needs attention'}"
-            )
+            print(f"{symbol} {component.replace('_', ' ').title()}: {'Ready' if status else 'Needs attention'}")
 
     return all_healthy
 

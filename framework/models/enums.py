@@ -150,16 +150,12 @@ class SupportedModel(str, Enum):
     @classmethod
     def get_vision_models(cls) -> list[str]:
         """Get list of models that support vision."""
-        return [
-            model for model in cls.get_supported_models() if cls.supports_vision(model)
-        ]
+        return [model for model in cls.get_supported_models() if cls.supports_vision(model)]
 
     @classmethod
     def get_text_only_models(cls) -> list[str]:
         """Get list of models that only support text."""
-        return [
-            model for model in cls.get_supported_models() if cls.is_text_only(model)
-        ]
+        return [model for model in cls.get_supported_models() if cls.is_text_only(model)]
 
     @classmethod
     def get_default_vision_model(cls) -> str:

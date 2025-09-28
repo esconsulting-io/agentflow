@@ -11,7 +11,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from .enums import ExecutionType, MessageRole, RetryStrategy
+from framework.models.enums import ExecutionType, MessageRole, RetryStrategy
 
 
 # === CORE MESSAGE MODELS ===
@@ -70,19 +70,11 @@ class ErrorInfo(BaseModel):
     """Standardized error information for all error types."""
 
     message: str = Field(description="Detailed error message")
-    type: str = Field(
-        description="Type of error (e.g., 'ToolValidationError', 'ToolExecutionError', etc.)"
-    )
-    details: Any | None = Field(
-        None, description="Additional context/details about the error"
-    )
+    type: str = Field(description="Type of error (e.g., 'ToolValidationError', 'ToolExecutionError', etc.)")
+    details: Any | None = Field(None, description="Additional context/details about the error")
     retryable: bool = Field(False, description="Whether the error can be retried")
-    tool_name: str | None = Field(
-        None, description="Name of the tool that failed (if applicable)"
-    )
-    inputs: dict[str, Any] | None = Field(
-        None, description="Inputs that caused the error (if applicable)"
-    )
+    tool_name: str | None = Field(None, description="Name of the tool that failed (if applicable)")
+    inputs: dict[str, Any] | None = Field(None, description="Inputs that caused the error (if applicable)")
 
 
 class ToolResponse(BaseModel):
@@ -102,30 +94,18 @@ class LLMParams(BaseModel):
     """Configuration for direct LLM service requests."""
 
     model: str = Field(description="The model identifier to use")
-    temperature: float = Field(
-        default=0.7, ge=0.0, le=2.0, description="Sampling temperature between 0 and 2"
-    )
-    messages: list[dict] = Field(
-        description="List of message objects for the conversation"
-    )
+    temperature: float = Field(default=0.7, ge=0.0, le=2.0, description="Sampling temperature between 0 and 2")
+    messages: list[dict] = Field(description="List of message objects for the conversation")
     stream: bool = Field(default=False, description="Whether to stream the response")
-    tools: list[dict] | None = Field(
-        default=None, description="List of tool definitions available to the model"
-    )
-    tool_choice: str = Field(
-        default="auto", description="How the model should handle tool calls"
-    )
-    response_format: dict[str, str] | None = Field(
-        default=None, description="Format specification for the response"
-    )
+    tools: list[dict] | None = Field(default=None, description="List of tool definitions available to the model")
+    tool_choice: str = Field(default="auto", description="How the model should handle tool calls")
+    response_format: dict[str, str] | None = Field(default=None, description="Format specification for the response")
 
     # Pydantic v2 config (replaces class Config)
     model_config = ConfigDict(extra="allow")
 
     @classmethod
-    def from_config(
-        cls, config: dict, messages: list[dict], stream: bool = False
-    ) -> "LLMParams":
+    def from_config(cls, config: dict, messages: list[dict], stream: bool = False) -> "LLMParams":
         """Create LLMParams from config dict and messages.
 
         Args:
@@ -155,12 +135,8 @@ class RetryConfig(BaseModel):
         default=RetryStrategy.NONE,
         description="Strategy for retrying failed operations",
     )
-    max_retries: int = Field(
-        default=3, description="Maximum number of retry attempts (original + retries)"
-    )
-    delay: float = Field(
-        default=1.0, description="Initial delay in seconds between retries"
-    )
+    max_retries: int = Field(default=3, description="Maximum number of retry attempts (original + retries)")
+    delay: float = Field(default=1.0, description="Initial delay in seconds between retries")
     backoff_factor: float = Field(
         default=2.0,
         description="Multiplier for delay between retries (for exponential backoff)",
@@ -168,9 +144,7 @@ class RetryConfig(BaseModel):
     retry_on_exceptions: list[type[Exception]] | None = Field(
         default=None, description="Specific exceptions that should trigger a retry"
     )
-    max_retry_time: float | None = Field(
-        default=None, description="Maximum total time in seconds to spend retrying"
-    )
+    max_retry_time: float | None = Field(default=None, description="Maximum total time in seconds to spend retrying")
 
 
 class BaseToolInput(BaseModel):

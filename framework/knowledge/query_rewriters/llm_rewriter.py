@@ -30,17 +30,13 @@ class LLMQueryRewriter(BaseQueryRewriter):
             formatted.append(f"{role}: {content}")
         return "\n".join(formatted)
 
-    async def rewrite(
-        self, query: str, history: list[dict[str, Any]] | None = None
-    ) -> str:
+    async def rewrite(self, query: str, history: list[dict[str, Any]] | None = None) -> str:
         """
         Rewrites the query using the conversation history.
         """
         formatted_history = self._format_history(history or [])
 
-        prompt = DEFAULT_QUERY_REWRITE_PROMPT.format(
-            history=formatted_history, query=query
-        )
+        prompt = DEFAULT_QUERY_REWRITE_PROMPT.format(history=formatted_history, query=query)
 
         try:
             # Use default model from settings

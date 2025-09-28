@@ -21,9 +21,7 @@ def load_tools_from_modules():
     agentflow_tools = loader.load_agentflow_tools()
 
     total_loaded = len(global_tools) + len(agentflow_tools)
-    logger.info(
-        f"Total tools loaded: {total_loaded} (global: {len(global_tools)}, agentflow: {len(agentflow_tools)})"
-    )
+    logger.info(f"Total tools loaded: {total_loaded} (global: {len(global_tools)}, agentflow: {len(agentflow_tools)})")
 
     return global_tools + agentflow_tools
 
@@ -69,9 +67,7 @@ class ToolLoader:
 
         try:
             # Import the agentflow tools package
-            agentflow_tools_path = os.path.join(
-                os.path.dirname(__file__), "..", "..", "tools"
-            )
+            agentflow_tools_path = os.path.join(os.path.dirname(__file__), "..", "..", "tools")
             agentflow_tools_path = os.path.abspath(agentflow_tools_path)
 
             if os.path.exists(agentflow_tools_path):
@@ -88,17 +84,11 @@ class ToolLoader:
                                     module_name = f"tools.{item}.{file[:-3]}"
                                     importlib.import_module(module_name)
                                     loaded_tools.append(f"{item}.{file[:-3]}")
-                                    logger.debug(
-                                        f"Loaded agentflow tool module: {module_name}"
-                                    )
+                                    logger.debug(f"Loaded agentflow tool module: {module_name}")
                         except Exception as e:
-                            logger.error(
-                                f"Failed to load agentflow tool module {item}: {e}"
-                            )
+                            logger.error(f"Failed to load agentflow tool module {item}: {e}")
             else:
-                logger.warning(
-                    f"Agentflow tools path not found: {agentflow_tools_path}"
-                )
+                logger.warning(f"Agentflow tools path not found: {agentflow_tools_path}")
 
         except Exception as e:
             logger.error(f"Failed to load agentflow tools: {e}")

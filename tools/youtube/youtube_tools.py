@@ -5,8 +5,7 @@ from typing import Any
 from config.settings import MASTER_AGENT_NAME
 from framework.base_client import depends_on_client
 from framework.decorators.tool import tool
-
-from .client_singleton import get_youtube_client
+from tools.youtube.client_singleton import get_youtube_client
 
 
 @tool(

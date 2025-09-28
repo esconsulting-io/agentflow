@@ -55,9 +55,7 @@ async def _fetch_and_parse(client: httpx.AsyncClient, url: str) -> str:
         return filtered_text[:MAX_CONTENT_LENGTH]
 
     except httpx.HTTPStatusError as e:
-        error_message = (
-            f"HTTP error {e.response.status_code} for {url}: {e.response.reason_phrase}"
-        )
+        error_message = f"HTTP error {e.response.status_code} for {url}: {e.response.reason_phrase}"
         return f"Error: {error_message}"
     except httpx.RequestError as e:
         error_message = f"Failed to retrieve content from {url}: {str(e)}"
@@ -88,13 +86,9 @@ async def get_url_context(urls: list[str]) -> dict[str, str]:
         {'https://en.wikipedia.org/wiki/OpenAI': 'OpenAI is an American artificial intelligence (AI) research organization...'}
     """
     if not urls:
-        raise ToolError(
-            tool_name="get_url_context", message="The 'urls' parameter cannot be empty."
-        )
+        raise ToolError(tool_name="get_url_context", message="The 'urls' parameter cannot be empty.")
 
-    async with httpx.AsyncClient(
-        headers={"User-Agent": "Mozilla/5.0 (compatible; Agent/1.0)"}
-    ) as client:
+    async with httpx.AsyncClient(headers={"User-Agent": "Mozilla/5.0 (compatible; Agent/1.0)"}) as client:
         tasks: list[Coroutine[Any, Any, tuple[str, str]]] = []
 
         async def task_wrapper(url: str) -> tuple[str, str]:
@@ -115,9 +109,7 @@ async def get_url_context(urls: list[str]) -> dict[str, str]:
                 # We don't know which URL failed here, this is a limitation of this error handling approach.
                 # A more complex setup would be needed to associate exceptions back to URLs.
                 # For now, we'll log it and skip.
-                print(
-                    f"Unexpected exception in asyncio.gather for get_url_context: {error_str}"
-                )
+                print(f"Unexpected exception in asyncio.gather for get_url_context: {error_str}")
             else:
                 url, content = res
                 final_results[url] = content

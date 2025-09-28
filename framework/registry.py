@@ -10,9 +10,9 @@ import uuid
 from collections import defaultdict
 from typing import Any
 
-from .agents.sub_agent import SubAgent
-from .logging.enhanced_logger import get_logger
-from .tools.tool import Tool
+from framework.agents.sub_agent import SubAgent
+from framework.logging.enhanced_logger import get_logger
+from framework.tools.tool import Tool
 
 logger = get_logger()
 
@@ -34,9 +34,7 @@ class GlobalToolRegistry:
     def __init__(self):
         self._tools_by_name: dict[str, Tool] = {}
         self._tools_by_id: dict[str, Tool] = {}
-        self._tool_target_agents: dict[str, set[str]] = defaultdict(
-            set
-        )  # tool_name -> agent_names
+        self._tool_target_agents: dict[str, set[str]] = defaultdict(set)  # tool_name -> agent_names
         self._capability_tools: set[str] = {
             "retrieval",
             "planning",
@@ -85,9 +83,7 @@ class GlobalToolRegistry:
             if target_agents:
                 self._tool_target_agents[tool_name].update(target_agents)
 
-            logger.debug(
-                f"Registered new tool '{tool_name}' (ID: {tool.id}) for agents: {target_agents or 'all'}"
-            )
+            logger.debug(f"Registered new tool '{tool_name}' (ID: {tool.id}) for agents: {target_agents or 'all'}")
             return tool
 
     def get_tool(self, name_or_id: str) -> Tool | None:
@@ -156,16 +152,8 @@ class GlobalToolRegistry:
         with self._lock:
             return {
                 "total_tools": len(self._tools_by_name),
-                "capability_tools": len(
-                    self._capability_tools & set(self._tools_by_name.keys())
-                ),
-                "tools_with_targets": len(
-                    [
-                        name
-                        for name, targets in self._tool_target_agents.items()
-                        if targets
-                    ]
-                ),
+                "capability_tools": len(self._capability_tools & set(self._tools_by_name.keys())),
+                "tools_with_targets": len([name for name, targets in self._tool_target_agents.items() if targets]),
                 "tool_names": list(self._tools_by_name.keys()),
             }
 
@@ -210,9 +198,7 @@ class SubAgentRegistrationManager:
                 f"Queued sub-agent '{config.get('name', sub_agent_class.__name__)}' for auto-registration with: {master_agent_names}"
             )
 
-    def process_pending_registrations(
-        self, agent_registry, cleanup_processed: bool = False
-    ) -> None:
+    def process_pending_registrations(self, agent_registry, cleanup_processed: bool = False) -> None:
         """
         Process all pending sub-agent registrations.
 
@@ -228,7 +214,7 @@ class SubAgentRegistrationManager:
                 try:
                     sub_agent_class = registration_info["sub_agent_class"]
                     master_agent_names = registration_info["master_agent_names"]
-                    config = registration_info["config"]
+                    registration_info["config"]
 
                     # Create sub-agent instance
                     sub_agent_instance = sub_agent_class()
@@ -258,25 +244,17 @@ class SubAgentRegistrationManager:
                     processed.append(registration_info)
 
                 except Exception as e:
-                    logger.error(
-                        f"Failed to process sub-agent registration: {e}", exc_info=True
-                    )
+                    logger.error(f"Failed to process sub-agent registration: {e}", exc_info=True)
 
             # Optional cleanup: remove processed registrations to prevent memory leaks
             # Only do this if explicitly requested (disabled by default for test compatibility)
             if cleanup_processed and processed:
                 # Safe cleanup: only remove items that were successfully processed
                 original_count = len(self._pending_registrations)
-                self._pending_registrations = [
-                    item
-                    for item in self._pending_registrations
-                    if item not in processed
-                ]
+                self._pending_registrations = [item for item in self._pending_registrations if item not in processed]
                 removed_count = original_count - len(self._pending_registrations)
                 if removed_count > 0:
-                    logger.debug(
-                        f"Cleaned up {removed_count} processed registrations from memory"
-                    )
+                    logger.debug(f"Cleaned up {removed_count} processed registrations from memory")
 
             logger.info(f"Processed {len(processed)} sub-agent auto-registrations")
 
@@ -313,9 +291,7 @@ def register_sub_agent_for_auto_registration(
     config: dict[str, Any],
 ) -> None:
     """Register a sub-agent for automatic registration."""
-    sub_agent_registration_manager.register_for_auto_registration(
-        sub_agent_class, master_agent_names, config
-    )
+    sub_agent_registration_manager.register_for_auto_registration(sub_agent_class, master_agent_names, config)
 
 
 def process_pending_sub_agent_registrations(agent_registry) -> None:

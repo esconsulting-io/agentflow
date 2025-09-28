@@ -4,7 +4,7 @@ Vision Model Utilities
 Provides utilities for detecting and managing vision-capable OpenAI models.
 """
 
-from ..models.enums import SupportedModel
+from framework.models.enums import SupportedModel
 
 
 def supports_vision_model(model: str) -> bool:

@@ -113,11 +113,7 @@ class FaissVectorDB(BaseVectorDB, HybridSearchMixin):
         embedding_dim = len(embeddings[0])
 
         def _faiss_available():
-            return (
-                faiss is not None
-                and hasattr(faiss, "IndexIDMap")
-                and hasattr(faiss, "IndexFlatL2")
-            )
+            return faiss is not None and hasattr(faiss, "IndexIDMap") and hasattr(faiss, "IndexFlatL2")
 
         if self.index is None:
             if _faiss_available():
@@ -148,9 +144,7 @@ class FaissVectorDB(BaseVectorDB, HybridSearchMixin):
 
                         q = query_arr[0]
                         # Use negative dot-product as distance surrogate
-                        scores = [
-                            (-float(_np.dot(q, v)), i) for i, v in self._vecs.items()
-                        ]
+                        scores = [(-float(_np.dot(q, v)), i) for i, v in self._vecs.items()]
                         scores.sort()
                         top = scores[:k]
                         dists = _np.array([[s for s, _ in top]], dtype=_np.float32)
@@ -173,9 +167,7 @@ class FaissVectorDB(BaseVectorDB, HybridSearchMixin):
         if title_embeddings is not None:
             if not hasattr(self, "title_index") or self.title_index is None:
                 if _faiss_available():
-                    self.title_index = faiss.IndexIDMap(
-                        faiss.IndexFlatL2(len(title_embeddings[0]))
-                    )
+                    self.title_index = faiss.IndexIDMap(faiss.IndexFlatL2(len(title_embeddings[0])))
                 else:
                     self.title_index = None
             title_array = np.array(title_embeddings, dtype=np.float32)
@@ -189,14 +181,9 @@ class FaissVectorDB(BaseVectorDB, HybridSearchMixin):
             for field_name, field_embs in additional_field_embeddings.items():
                 if not field_embs:
                     continue
-                if (
-                    field_name not in self.field_indices
-                    or self.field_indices[field_name] is None
-                ):
+                if field_name not in self.field_indices or self.field_indices[field_name] is None:
                     if _faiss_available():
-                        self.field_indices[field_name] = faiss.IndexIDMap(
-                            faiss.IndexFlatL2(len(field_embs[0]))
-                        )
+                        self.field_indices[field_name] = faiss.IndexIDMap(faiss.IndexFlatL2(len(field_embs[0])))
                     else:
                         self.field_indices[field_name] = None
                 field_array = np.array(field_embs, dtype=np.float32)
@@ -218,9 +205,7 @@ class FaissVectorDB(BaseVectorDB, HybridSearchMixin):
 
         # Sort source documents by chunk number for context expansion
         for source_file in self.source_doc_map:
-            self.source_doc_map[source_file].sort(
-                key=lambda d: d.metadata.get("chunk_number", 0)
-            )
+            self.source_doc_map[source_file].sort(key=lambda d: d.metadata.get("chunk_number", 0))
 
         # Add documents to BM25 index using the mixin
         self.add_documents_to_bm25(documents)
@@ -301,7 +286,7 @@ class FaissVectorDB(BaseVectorDB, HybridSearchMixin):
             Document object
         """
         # Find the document by its ID across all stored documents
-        for faiss_id, doc in self.doc_map.items():
+        for _faiss_id, doc in self.doc_map.items():
             if doc.id == doc_id:
                 return doc
 
@@ -339,9 +324,7 @@ class FaissVectorDB(BaseVectorDB, HybridSearchMixin):
         Returns:
             List of (document, score) tuples
         """
-        logger.debug(
-            f"FaissVectorDB.search called with search_type='{search_type}', top_k={top_k}"
-        )
+        logger.debug(f"FaissVectorDB.search called with search_type='{search_type}', top_k={top_k}")
         if metadata_filters:
             logger.debug(f"Metadata filters: {metadata_filters}")
 
@@ -383,11 +366,7 @@ class FaissVectorDB(BaseVectorDB, HybridSearchMixin):
         os.makedirs(os.path.dirname(index_path), exist_ok=True)
 
         # Save FAISS index (skip when FAISS unavailable and using fallback index)
-        if (
-            faiss is not None
-            and hasattr(faiss, "write_index")
-            and hasattr(self.index, "add_with_ids")
-        ):
+        if faiss is not None and hasattr(faiss, "write_index") and hasattr(self.index, "add_with_ids"):
             faiss.write_index(self.index, index_path)
 
         # Save document mappings
@@ -503,7 +482,7 @@ class FaissVectorDB(BaseVectorDB, HybridSearchMixin):
         self.doc_content_map = {}
         self.corpus_to_doc_map = []
 
-        for faiss_id, doc in self.doc_map.items():
+        for _faiss_id, doc in self.doc_map.items():
             self.doc_content_map[doc.id] = doc.content
             self.corpus_to_doc_map.append(doc.id)
 

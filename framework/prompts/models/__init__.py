@@ -1,9 +1,9 @@
 """Pydantic models for prompt building and context injection."""
 
-from .builder_models import *
-from .meetings_models import *
-from .prompt_models import *
-from .salesforce_models import *
+from framework.prompts.models.builder_models import *
+from framework.prompts.models.meetings_models import *
+from framework.prompts.models.prompt_models import *
+from framework.prompts.models.salesforce_models import *
 
 __all__ = [
     # Context models

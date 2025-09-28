@@ -14,14 +14,14 @@ This is a minimal test suite to validate the API endpoints work correctly.
 import io
 
 import pytest
+
+# Mark all tests in this module
+pytestmark = [pytest.mark.api, pytest.mark.slow]
 import requests
 
 # Test configuration
 BASE_URL = "http://localhost:8000"
 TIMEOUT = 30
-
-# Requires a live server; classify as integration
-pytestmark = pytest.mark.integration
 
 
 def test_attachment_endpoints_available():
@@ -35,7 +35,7 @@ def test_attachment_endpoints_available():
         assert response.status_code == 200, "Server should be running and return 200"
     except requests.exceptions.RequestException as e:
         print(f"❌ Server not available: {e}")
-        assert False, f"Server not available: {e}"
+        raise AssertionError(f"Server not available: {e}") from e
 
 
 def test_file_upload_endpoint():
@@ -53,13 +53,13 @@ def test_file_upload_endpoint():
                 print(f"✅ Using existing agent: {agent_id}")
             else:
                 print("❌ No agents available for testing")
-                assert False  # Test failed
+                raise AssertionError()  # Test failed
         else:
             print(f"❌ Failed to get agents: {response.status_code}")
-            assert False  # Test failed
+            raise AssertionError()  # Test failed
     except Exception as e:
         print(f"❌ Error getting agents: {e}")
-        assert False  # Test failed
+        raise AssertionError() from e  # Test failed
     try:
         # Create a simple test file
         test_content = "This is a test file for attachment upload."
@@ -85,14 +85,12 @@ def test_file_upload_endpoint():
             print("⚠️  File upload endpoint exists but has validation issues")
             assert True  # Test passed
         else:
-            print(
-                f"⚠️  File upload endpoint responded with status: {response.status_code}"
-            )
+            print(f"⚠️  File upload endpoint responded with status: {response.status_code}")
             assert True  # Test passed
 
     except Exception as e:
         print(f"❌ Error testing file upload: {e}")
-        assert False  # Test failed
+        raise AssertionError() from e  # Test failed
 
 
 def test_file_list_endpoint():
@@ -106,9 +104,7 @@ def test_file_list_endpoint():
             agent_id = response.json()[0]["id"]
 
             # Test file listing
-            response = requests.get(
-                f"{BASE_URL}/agents/{agent_id}/attachments", timeout=TIMEOUT
-            )
+            response = requests.get(f"{BASE_URL}/agents/{agent_id}/attachments", timeout=TIMEOUT)
 
             if response.status_code in [200, 404]:
                 print("✅ File list endpoint responds appropriately")
@@ -118,10 +114,10 @@ def test_file_list_endpoint():
                 assert True  # Test passed
         else:
             print("❌ No agents available for testing")
-            assert False  # Test failed
+            raise AssertionError()  # Test failed
     except Exception as e:
         print(f"❌ Error testing file list: {e}")
-        assert False  # Test failed
+        raise AssertionError() from e  # Test failed
 
 
 def test_file_attachment_api_suite():

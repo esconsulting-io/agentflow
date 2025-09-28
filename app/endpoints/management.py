@@ -53,9 +53,7 @@ async def get_agent_info(agent_id: str = Path(..., description="The agent ID")):
 
         # Get counts
         tool_count = len(agent.list_tools()) if hasattr(agent, "list_tools") else 0
-        sub_agent_count = (
-            len(agent.list_sub_agents()) if hasattr(agent, "list_sub_agents") else 0
-        )
+        sub_agent_count = len(agent.list_sub_agents()) if hasattr(agent, "list_sub_agents") else 0
 
         # Get capabilities from agent config
         capabilities = {
@@ -79,7 +77,7 @@ async def get_agent_info(agent_id: str = Path(..., description="The agent ID")):
         raise
     except Exception as e:
         logger.error(f"Error getting agent info: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.get("/", response_model=list[AgentInfo])
@@ -90,9 +88,7 @@ async def list_agents():
         agents_info = []
         for agent_id, agent in registry.list_all():
             tool_count = len(agent.list_tools()) if hasattr(agent, "list_tools") else 0
-            sub_agent_count = (
-                len(agent.list_sub_agents()) if hasattr(agent, "list_sub_agents") else 0
-            )
+            sub_agent_count = len(agent.list_sub_agents()) if hasattr(agent, "list_sub_agents") else 0
             capabilities = {
                 "retrieval": getattr(agent.config, "enable_retrieval", False),
                 "planning": getattr(agent.config, "enable_planning", False),
@@ -113,21 +109,19 @@ async def list_agents():
         return agents_info
     except Exception as e:
         logger.error(f"Error listing agents: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.delete("/{agent_id}")
 async def remove_agent(agent_id: str = Path(..., description="The agent ID")):
     """Remove an agent from the registry."""
     try:
-        from .shared import get_agent_registry
+        from app.endpoints.shared import get_agent_registry
 
         registry = get_agent_registry()
 
         if not registry.get_by_id(agent_id):
-            raise HTTPException(
-                status_code=404, detail=f"Agent with ID '{agent_id}' not found"
-            )
+            raise HTTPException(status_code=404, detail=f"Agent with ID '{agent_id}' not found")
 
         registry.remove(agent_id)
         return {"message": f"Agent '{agent_id}' removed successfully"}
@@ -135,7 +129,7 @@ async def remove_agent(agent_id: str = Path(..., description="The agent ID")):
         raise
     except Exception as e:
         logger.error(f"Error removing agent: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.get("/{agent_id}/config", response_model=AgentConfigResponse)
@@ -148,9 +142,7 @@ async def get_agent_config(agent_id: str) -> AgentConfigResponse:
         if isinstance(config_obj, dict):
             return config_obj
         elif hasattr(config_obj, "__dict__"):
-            return {
-                k: v for k, v in config_obj.__dict__.items() if not k.startswith("_")
-            }
+            return {k: v for k, v in config_obj.__dict__.items() if not k.startswith("_")}
         else:
             return {}
 
@@ -175,9 +167,7 @@ async def get_agent_config(agent_id: str) -> AgentConfigResponse:
         retrieval_config=config_to_dict(getattr(agent, "retrieval_config", {})),
         knowledge_bases=getattr(agent, "knowledge_bases", None),
         tool_count=len(agent.get_tools()) if hasattr(agent, "get_tools") else 0,
-        sub_agent_count=(
-            len(agent.get_sub_agents()) if hasattr(agent, "get_sub_agents") else 0
-        ),
+        sub_agent_count=(len(agent.get_sub_agents()) if hasattr(agent, "get_sub_agents") else 0),
     )
 
 
@@ -194,9 +184,7 @@ async def update_agent_config(
         if isinstance(config_obj, dict):
             return config_obj
         elif hasattr(config_obj, "__dict__"):
-            return {
-                k: v for k, v in config_obj.__dict__.items() if not k.startswith("_")
-            }
+            return {k: v for k, v in config_obj.__dict__.items() if not k.startswith("_")}
         else:
             return {}
 
@@ -209,9 +197,7 @@ async def update_agent_config(
                 existing_llm_config = config_to_dict(agent.config.llm_config)
                 existing_llm_config.update(config_update.llm_config)
                 agent.config.llm_config = existing_llm_config
-                logger.info(
-                    f"Updated LLM config for agent '{agent.name}': {config_update.llm_config}"
-                )
+                logger.info(f"Updated LLM config for agent '{agent.name}': {config_update.llm_config}")
 
         # Update other config fields if provided
         if config_update.system_prompt is not None:
@@ -263,9 +249,7 @@ async def update_agent_config(
 
     except Exception as e:
         logger.error(f"Failed to update agent configuration: {e}")
-        raise HTTPException(
-            status_code=500, detail=f"Failed to update agent configuration: {str(e)}"
-        )
+        raise HTTPException(status_code=500, detail=f"Failed to update agent configuration: {str(e)}") from e
 
     # Return updated configuration
     return AgentConfigResponse(
@@ -289,9 +273,7 @@ async def update_agent_config(
         retrieval_config=config_to_dict(getattr(agent, "retrieval_config", {})),
         knowledge_bases=getattr(agent, "knowledge_bases", None),
         tool_count=len(agent.get_tools()) if hasattr(agent, "get_tools") else 0,
-        sub_agent_count=(
-            len(agent.get_sub_agents()) if hasattr(agent, "get_sub_agents") else 0
-        ),
+        sub_agent_count=(len(agent.get_sub_agents()) if hasattr(agent, "get_sub_agents") else 0),
     )
 
 
@@ -337,7 +319,7 @@ async def list_tools(agent_id: str = Path(..., description="The agent ID")):
         raise
     except Exception as e:
         logger.error(f"Error listing tools for agent {agent_id}: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.get("/{agent_id}/tools/{tool_identifier}")
@@ -353,9 +335,7 @@ async def get_tool_info(
         tool = agent.tool_manager.get_tool_by_identifier(tool_identifier)
 
         if not tool:
-            raise HTTPException(
-                status_code=404, detail=f"Tool '{tool_identifier}' not found"
-            )
+            raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
 
         # Get the tool definition which contains the parameters
         tool_definition = tool.get_tool_definition()
@@ -369,18 +349,14 @@ async def get_tool_info(
             group=getattr(tool, "group", None),
             tags=getattr(tool, "tags", []),
             examples=tool.get_examples(),
-            requires_approval=(
-                bool(tool.requires_approval())
-                if hasattr(tool, "requires_approval")
-                else None
-            ),
+            requires_approval=(bool(tool.requires_approval()) if hasattr(tool, "requires_approval") else None),
         )
     except HTTPException:
         # Re-raise HTTPExceptions (like 404) without wrapping
         raise
     except Exception as e:
         logger.error(f"Error getting tool info: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 class ToolApprovalUpdate(BaseModel):
@@ -389,33 +365,25 @@ class ToolApprovalUpdate(BaseModel):
 
 
 @router.put("/{agent_id}/tools/{tool_identifier}/approval")
-async def update_tool_approval(
-    agent_id: str, tool_identifier: str, update: ToolApprovalUpdate
-):
+async def update_tool_approval(agent_id: str, tool_identifier: str, update: ToolApprovalUpdate):
     try:
         agent = get_agent_by_id(agent_id)
         tool = agent.tool_manager.get_tool_by_identifier(tool_identifier)
         if not tool:
-            raise HTTPException(
-                status_code=404, detail=f"Tool '{tool_identifier}' not found"
-            )
+            raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
         if update.enabled:
-            tool.approval_config = ApprovalConfig(
-                enabled=True, timeout=update.timeout or 300
-            )
+            tool.approval_config = ApprovalConfig(enabled=True, timeout=update.timeout or 300)
         else:
             tool.approval_config = None
         return {
             "success": True,
-            "requires_approval": bool(
-                tool.requires_approval and tool.requires_approval()
-            ),
+            "requires_approval": bool(tool.requires_approval and tool.requires_approval()),
         }
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Failed to update tool approval: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 # =============================================================================
@@ -437,17 +405,13 @@ async def list_sub_agents(agent_id: str = Path(..., description="The agent ID"))
             if hasattr(sub_agent, "get_tool_definition"):
                 try:
                     tool_definition = sub_agent.get_tool_definition()
-                    tool_schema = tool_definition.get("function", {}).get(
-                        "parameters", {}
-                    )
+                    tool_schema = tool_definition.get("function", {}).get("parameters", {})
                 except Exception:
                     tool_schema = {}
 
             sub_agents.append(
                 SubAgentInfo(
-                    id=getattr(
-                        sub_agent, "id", sub_agent.name
-                    ),  # Fallback to name for backward compatibility
+                    id=getattr(sub_agent, "id", sub_agent.name),  # Fallback to name for backward compatibility
                     name=sub_agent.name,
                     description=getattr(sub_agent, "description", None),
                     icon=getattr(sub_agent, "icon", None),
@@ -461,7 +425,7 @@ async def list_sub_agents(agent_id: str = Path(..., description="The agent ID"))
         raise
     except Exception as e:
         logger.error(f"Error listing sub-agents: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.get("/{agent_id}/subagents/{subagent_id}")
@@ -477,9 +441,7 @@ async def get_sub_agent_info(
         sub_agent = agent.get_sub_agent_by_identifier(subagent_id)
 
         if not sub_agent:
-            raise HTTPException(
-                status_code=404, detail=f"Sub-agent '{subagent_id}' not found"
-            )
+            raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
 
         # Get tool schema from sub-agent if available
         tool_schema = {}
@@ -491,9 +453,7 @@ async def get_sub_agent_info(
                 tool_schema = {}
 
         return SubAgentInfoResponse(
-            id=getattr(
-                sub_agent, "id", sub_agent.name
-            ),  # Fallback to name for backward compatibility
+            id=getattr(sub_agent, "id", sub_agent.name),  # Fallback to name for backward compatibility
             name=sub_agent.name,
             description=getattr(sub_agent, "description", None),
             icon=getattr(sub_agent, "icon", None),
@@ -503,7 +463,7 @@ async def get_sub_agent_info(
         raise
     except Exception as e:
         logger.error(f"Error getting sub-agent info: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 # =============================================================================
@@ -525,9 +485,7 @@ async def register_tool(
         from framework.tools.tool import Tool
 
         # Create tool instance
-        approval_cfg = (
-            ApprovalConfig(enabled=True) if request.require_approval else None
-        )
+        approval_cfg = ApprovalConfig(enabled=True) if request.require_approval else None
         tool_kwargs = {}
         if request.args_schema is not None:
             tool_kwargs["args_schema"] = request.args_schema
@@ -572,12 +530,10 @@ async def register_tool(
             if sub_agent:
                 sub_agent.register_tool(tool)
 
-        return {
-            "message": f"Tool '{request.name}' registered successfully with agent '{agent_id}'"
-        }
+        return {"message": f"Tool '{request.name}' registered successfully with agent '{agent_id}'"}
     except Exception as e:
         logger.error(f"Error registering tool: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 # -----------------------------------------------------------------------------
@@ -600,21 +556,11 @@ async def generate_tool_code(
         # Build prompt using specification and optional inputs/output
         spec = request.specification.strip()
         name_hint = f"\nDesired name: {request.name}" if request.name else ""
-        desc_hint = (
-            f"\nDesired description: {request.description}"
-            if request.description
-            else ""
-        )
-        approval_hint = (
-            "\nThis tool requires human approval before execution."
-            if request.require_approval
-            else ""
-        )
+        desc_hint = f"\nDesired description: {request.description}" if request.description else ""
+        approval_hint = "\nThis tool requires human approval before execution." if request.require_approval else ""
         inputs_hint = f"\nInputs (JSON): {request.inputs}" if request.inputs else ""
         output_hint = (
-            f"\nOutput structure (JSON Schema): {request.output_structure}"
-            if request.output_structure
-            else ""
+            f"\nOutput structure (JSON Schema): {request.output_structure}" if request.output_structure else ""
         )
         style_requirements = (
             "\nRequirements: single Python function, robust docstring, explicit type hints, "
@@ -627,11 +573,7 @@ async def generate_tool_code(
         )
 
         model = request.model_override or None
-        temperature = (
-            request.temperature_override
-            if request.temperature_override is not None
-            else 0.3
-        )
+        temperature = request.temperature_override if request.temperature_override is not None else 0.3
 
         messages = []
         if request.system_prompt:
@@ -686,9 +628,7 @@ async def generate_tool_code(
                     continue
                 if "\n" in seg:
                     first_line, rest = seg.split("\n", 1)
-                    if first_line.lower().startswith(
-                        "python"
-                    ) or first_line.lower() in {"py", "python3"}:
+                    if first_line.lower().startswith("python") or first_line.lower() in {"py", "python3"}:
                         extracted = rest
                     else:
                         extracted = seg
@@ -776,7 +716,7 @@ async def generate_tool_code(
         raise
     except Exception as e:
         logger.error(f"Error generating tool code: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 # -----------------------------------------------------------------------------
@@ -785,17 +725,13 @@ async def generate_tool_code(
 
 
 @router.post("/{agent_id}/tools/dry-run")
-async def dry_run_tool(
-    request: ToolDryRunRequest, agent_id: str = Path(..., description="The agent ID")
-):
+async def dry_run_tool(request: ToolDryRunRequest, agent_id: str = Path(..., description="The agent ID")):
     """Execute provided tool code in a sandbox with arguments and return results (no registration)."""
     try:
         # Build a temporary Tool instance with secure execution enabled
         from framework.tools.tool import Tool
 
-        exec_timeout = (
-            request.execution_timeout if request.execution_timeout is not None else 10.0
-        )
+        exec_timeout = request.execution_timeout if request.execution_timeout is not None else 10.0
         tool = Tool(
             name="_dry_run_tool",
             description="Temporary tool for dry-run",
@@ -817,7 +753,7 @@ async def dry_run_tool(
         raise
     except Exception as e:
         logger.error(f"Error during tool dry-run: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 # -----------------------------------------------------------------------------
@@ -837,9 +773,7 @@ async def persist_tool(
         base_dir = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
         tools_user_dir = os.path.join(base_dir, "tools", "user")
         os.makedirs(tools_user_dir, exist_ok=True)
-        filename = (
-            request.module_name or request.name.lower().replace(" ", "_")
-        ) + ".py"
+        filename = (request.module_name or request.name.lower().replace(" ", "_")) + ".py"
         path = os.path.join(tools_user_dir, filename)
 
         decorator_lines = [
@@ -856,7 +790,7 @@ async def persist_tool(
         raise
     except Exception as e:
         logger.error(f"Error persisting tool: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.delete("/{agent_id}/tools/{tool_identifier}")
@@ -871,26 +805,20 @@ async def unregister_tool(
         # Get the tool first to find its name for removal
         tool = agent.tool_manager.get_tool_by_identifier(tool_identifier)
         if not tool:
-            raise HTTPException(
-                status_code=404, detail=f"Tool '{tool_identifier}' not found"
-            )
+            raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
 
         # Remove tool from agent using its name (internal storage key)
         success = agent.tool_manager.remove_tool(tool.name)
 
         if success:
-            return {
-                "message": f"Tool '{tool.name}' unregistered successfully from agent '{agent_id}'"
-            }
+            return {"message": f"Tool '{tool.name}' unregistered successfully from agent '{agent_id}'"}
         else:
-            raise HTTPException(
-                status_code=404, detail=f"Tool '{tool_identifier}' not found"
-            )
+            raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Error unregistering tool: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 # =============================================================================
@@ -948,9 +876,7 @@ async def register_sub_agent(
         if request.llm_config:
             # Dynamic creation mode - create sub-agent from frontend config
             sub_agent = create_dynamic_sub_agent(request)
-            logger.info(
-                f"Created dynamic sub-agent '{request.name}' with config: {request.llm_config}"
-            )
+            logger.info(f"Created dynamic sub-agent '{request.name}' with config: {request.llm_config}")
         else:
             # Registry lookup mode - existing behavior
             registry = get_agent_registry()
@@ -965,14 +891,12 @@ async def register_sub_agent(
         # Common registration path (unchanged)
         agent.register_sub_agent(sub_agent)
 
-        return {
-            "message": f"Sub-agent '{request.name}' registered successfully with agent '{agent_id}'"
-        }
+        return {"message": f"Sub-agent '{request.name}' registered successfully with agent '{agent_id}'"}
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Error registering sub-agent: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.delete("/{agent_id}/subagents/{subagent_id}")
@@ -987,25 +911,19 @@ async def unregister_sub_agent(
         # Find the sub-agent first
         sub_agent = agent.get_sub_agent_by_identifier(subagent_id)
         if not sub_agent:
-            raise HTTPException(
-                status_code=404, detail=f"Sub-agent '{subagent_id}' not found"
-            )
+            raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
 
         # Remove sub-agent from agent using its name (internal storage key)
         if sub_agent.name in agent._sub_agents:
             del agent._sub_agents[sub_agent.name]
-            return {
-                "message": f"Sub-agent '{sub_agent.name}' unregistered successfully from agent '{agent_id}'"
-            }
+            return {"message": f"Sub-agent '{sub_agent.name}' unregistered successfully from agent '{agent_id}'"}
         else:
-            raise HTTPException(
-                status_code=404, detail=f"Sub-agent '{subagent_id}' not found"
-            )
+            raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Error unregistering sub-agent: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.get("/{agent_id}/subagents/{subagent_id}/tools", response_model=list[ToolInfo])
@@ -1019,9 +937,7 @@ async def get_subagent_tools(agent_id: str, subagent_id: str) -> list[ToolInfo]:
         agent = get_agent_by_id(agent_id)
         sub_agent = agent.get_sub_agent_by_identifier(subagent_id)
         if not sub_agent:
-            raise HTTPException(
-                status_code=404, detail=f"Sub-agent '{subagent_id}' not found"
-            )
+            raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
 
         tool_dicts = []
         if hasattr(sub_agent, "tool_manager") and sub_agent.tool_manager:
@@ -1030,10 +946,8 @@ async def get_subagent_tools(agent_id: str, subagent_id: str) -> list[ToolInfo]:
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(
-            f"Error getting tools for sub-agent {subagent_id}: {e}", exc_info=True
-        )
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.error(f"Error getting tools for sub-agent {subagent_id}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 # Note: The sub-agent tools endpoint returns only the sub-agent's registered tools.
@@ -1057,9 +971,7 @@ async def register_subagent_tool(
         sub_agent = agent.get_sub_agent_by_identifier(subagent_id)
 
         if not sub_agent:
-            raise HTTPException(
-                status_code=404, detail=f"Sub-agent '{subagent_id}' not found"
-            )
+            raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
 
         # Look up the existing tool from the master agent
         tool = agent.tool_manager.get_tool_by_identifier(request.tool_identifier)
@@ -1080,14 +992,12 @@ async def register_subagent_tool(
         # Register the existing tool instance with sub-agent
         sub_agent.register_tool(tool)
 
-        return {
-            "message": f"Tool '{tool.name}' registered successfully with sub-agent '{subagent_id}'"
-        }
+        return {"message": f"Tool '{tool.name}' registered successfully with sub-agent '{subagent_id}'"}
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Error registering tool to sub-agent: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.post("/{agent_id}/subagents/{subagent_id}/tools/create")
@@ -1108,9 +1018,7 @@ async def create_subagent_tool(
         sub_agent = agent.get_sub_agent_by_identifier(subagent_id)
 
         if not sub_agent:
-            raise HTTPException(
-                status_code=404, detail=f"Sub-agent '{subagent_id}' not found"
-            )
+            raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
 
         # Import Tool class
         from framework.tools.tool import Tool
@@ -1127,14 +1035,12 @@ async def create_subagent_tool(
         # Register with sub-agent (SubAgent inherits register_tool from Agent)
         sub_agent.register_tool(tool)
 
-        return {
-            "message": f"Tool '{request.name}' created and registered successfully with sub-agent '{subagent_id}'"
-        }
+        return {"message": f"Tool '{request.name}' created and registered successfully with sub-agent '{subagent_id}'"}
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Error creating tool for sub-agent: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.delete("/{agent_id}/subagents/{subagent_id}/tools/{tool_identifier}")
@@ -1151,9 +1057,7 @@ async def unregister_subagent_tool(
         sub_agent = agent.get_sub_agent_by_identifier(subagent_id)
 
         if not sub_agent:
-            raise HTTPException(
-                status_code=404, detail=f"Sub-agent '{subagent_id}' not found"
-            )
+            raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
 
         # Get the tool first to find its name for removal
         tool = sub_agent.tool_manager.get_tool_by_identifier(tool_identifier)
@@ -1167,9 +1071,7 @@ async def unregister_subagent_tool(
         success = sub_agent.tool_manager.remove_tool(tool.name)
 
         if success:
-            return {
-                "message": f"Tool '{tool.name}' unregistered successfully from sub-agent '{subagent_id}'"
-            }
+            return {"message": f"Tool '{tool.name}' unregistered successfully from sub-agent '{subagent_id}'"}
         else:
             raise HTTPException(
                 status_code=404,
@@ -1179,15 +1081,11 @@ async def unregister_subagent_tool(
         raise
     except Exception as e:
         logger.error(f"Error unregistering tool from sub-agent: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
-@router.get(
-    "/{agent_id}/subagents/{subagent_id}/config", response_model=SubAgentConfigResponse
-)
-async def get_subagent_config(
-    agent_id: str, subagent_id: str
-) -> SubAgentConfigResponse:
+@router.get("/{agent_id}/subagents/{subagent_id}/config", response_model=SubAgentConfigResponse)
+async def get_subagent_config(agent_id: str, subagent_id: str) -> SubAgentConfigResponse:
     """Get complete sub-agent configuration."""
     agent = get_agent_by_id(agent_id)
 
@@ -1196,9 +1094,7 @@ async def get_subagent_config(
         if isinstance(config_obj, dict):
             return config_obj
         elif hasattr(config_obj, "__dict__"):
-            return {
-                k: v for k, v in config_obj.__dict__.items() if not k.startswith("_")
-            }
+            return {k: v for k, v in config_obj.__dict__.items() if not k.startswith("_")}
         else:
             return {}
 
@@ -1206,9 +1102,7 @@ async def get_subagent_config(
     sub_agent = agent.get_sub_agent_by_identifier(subagent_id)
 
     if not sub_agent:
-        raise HTTPException(
-            status_code=404, detail=f"Sub-agent '{subagent_id}' not found"
-        )
+        raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
 
     return SubAgentConfigResponse(
         name=sub_agent.name,
@@ -1230,18 +1124,12 @@ async def get_subagent_config(
         reflection_config=config_to_dict(getattr(sub_agent, "reflection_config", {})),
         retrieval_config=config_to_dict(getattr(sub_agent, "retrieval_config", {})),
         knowledge_bases=getattr(sub_agent, "knowledge_bases", None),
-        tool_count=(
-            len(sub_agent.tool_manager.list_tools())
-            if hasattr(sub_agent, "tool_manager")
-            else 0
-        ),
+        tool_count=(len(sub_agent.tool_manager.list_tools()) if hasattr(sub_agent, "tool_manager") else 0),
         sub_agent_count=0,  # Sub-agents don't have nested sub-agents
     )
 
 
-@router.put(
-    "/{agent_id}/subagents/{subagent_id}/config", response_model=SubAgentConfigResponse
-)
+@router.put("/{agent_id}/subagents/{subagent_id}/config", response_model=SubAgentConfigResponse)
 async def update_subagent_config(
     config_update: SubAgentConfigUpdate,
     agent_id: str = Path(..., description="The parent agent ID"),
@@ -1255,18 +1143,14 @@ async def update_subagent_config(
         if isinstance(config_obj, dict):
             return config_obj
         elif hasattr(config_obj, "__dict__"):
-            return {
-                k: v for k, v in config_obj.__dict__.items() if not k.startswith("_")
-            }
+            return {k: v for k, v in config_obj.__dict__.items() if not k.startswith("_")}
         else:
             return {}
 
     # Find the sub-agent
     sub_agent = agent.get_sub_agent_by_identifier(subagent_id)
     if not sub_agent:
-        raise HTTPException(
-            status_code=404, detail=f"Sub-agent '{subagent_id}' not found"
-        )
+        raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
 
     # Update sub-agent configuration dynamically
     try:
@@ -1277,9 +1161,7 @@ async def update_subagent_config(
                 existing_llm_config = config_to_dict(sub_agent.config.llm_config)
                 existing_llm_config.update(config_update.llm_config)
                 sub_agent.config.llm_config = existing_llm_config
-                logger.info(
-                    f"Updated LLM config for sub-agent '{sub_agent.name}': {config_update.llm_config}"
-                )
+                logger.info(f"Updated LLM config for sub-agent '{sub_agent.name}': {config_update.llm_config}")
 
         # Update other config fields if provided
         if config_update.system_prompt is not None:
@@ -1310,9 +1192,7 @@ async def update_subagent_config(
             sub_agent.config.enable_retrieval = config_update.enable_retrieval
 
         if config_update.max_reflection_attempts is not None:
-            sub_agent.config.max_reflection_attempts = (
-                config_update.max_reflection_attempts
-            )
+            sub_agent.config.max_reflection_attempts = config_update.max_reflection_attempts
 
         if config_update.planning_config is not None:
             sub_agent.config.planning_config = config_update.planning_config
@@ -1329,9 +1209,7 @@ async def update_subagent_config(
         if config_update.knowledge_bases is not None:
             sub_agent.config.knowledge_bases = config_update.knowledge_bases
 
-        logger.info(
-            f"Successfully updated configuration for sub-agent '{sub_agent.name}'"
-        )
+        logger.info(f"Successfully updated configuration for sub-agent '{sub_agent.name}'")
 
     except Exception as e:
         logger.error(f"Failed to update sub-agent configuration: {e}")
@@ -1361,11 +1239,7 @@ async def update_subagent_config(
         reflection_config=config_to_dict(getattr(sub_agent, "reflection_config", {})),
         retrieval_config=config_to_dict(getattr(sub_agent, "retrieval_config", {})),
         knowledge_bases=getattr(sub_agent, "knowledge_bases", None),
-        tool_count=(
-            len(sub_agent.tool_manager.list_tools())
-            if hasattr(sub_agent, "tool_manager")
-            else 0
-        ),
+        tool_count=(len(sub_agent.tool_manager.list_tools()) if hasattr(sub_agent, "tool_manager") else 0),
         sub_agent_count=0,  # Sub-agents don't have nested sub-agents
     )
 
@@ -1387,9 +1261,7 @@ class MCPExportOptions(BaseModel):
 
 
 @router.post("/{agent_id}/subagents/{subagent_id}/export/mcp")
-async def export_subagent_as_mcp(
-    agent_id: str, subagent_id: str, options: MCPExportOptions
-):
+async def export_subagent_as_mcp(agent_id: str, subagent_id: str, options: MCPExportOptions):
     """Export a sub-agent as a downloadable MCP server bundle (zip)."""
     try:
         import io
@@ -1400,14 +1272,10 @@ async def export_subagent_as_mcp(
         agent = get_agent_by_id(agent_id)
         sub_agent = agent.get_sub_agent_by_identifier(subagent_id)
         if not sub_agent:
-            raise HTTPException(
-                status_code=404, detail=f"Sub-agent '{subagent_id}' not found"
-            )
+            raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
 
         # Fetch sub-agent config snapshot
-        sub_cfg = await get_subagent_config(
-            agent_id, subagent_id
-        )  # reuse existing function
+        sub_cfg = await get_subagent_config(agent_id, subagent_id)  # reuse existing function
 
         # Collect tools (filter if selected)
         tools_for_export = []
@@ -1432,9 +1300,7 @@ async def export_subagent_as_mcp(
 
                 # If no selection provided, include ALL registered KBs by default
                 kb_ids = (
-                    options.selected_kb_ids
-                    if options.selected_kb_ids
-                    else [kb.id for kb in KnowledgeBase.get_all()]
+                    options.selected_kb_ids if options.selected_kb_ids else [kb.id for kb in KnowledgeBase.get_all()]
                 )
                 for kb_id in kb_ids:
                     kb = KnowledgeBase.get_by_id(kb_id)
@@ -1475,8 +1341,7 @@ async def export_subagent_as_mcp(
                             "id": kb.id,
                             "name": kb.name,
                             "description": kb.description,
-                            "backend": options.kb_backend
-                            or getattr(kb, "vector_db_type", "unknown"),
+                            "backend": options.kb_backend or getattr(kb, "vector_db_type", "unknown"),
                             "stats": stats,
                             "embedding_model": embedding_model,
                             "embedding_dimension": embedding_dimension,
@@ -1485,10 +1350,7 @@ async def export_subagent_as_mcp(
 
                     # For FAISS, bundle cached artifacts alongside
                     try:
-                        if (
-                            options.kb_backend
-                            or getattr(kb, "vector_db_type", "").lower()
-                        ) == "faiss":
+                        if (options.kb_backend or getattr(kb, "vector_db_type", "").lower()) == "faiss":
                             base_path = getattr(kb, "cache_path", None)
                             if base_path:
                                 import json as _json_local
@@ -1501,19 +1363,13 @@ async def export_subagent_as_mcp(
                                 kb_dir = f"kb_data/{kb.name}"
                                 if _os.path.exists(faiss_path):
                                     with open(faiss_path, "rb") as f:
-                                        kb_artifacts.append(
-                                            (f"{kb_dir}/index.faiss", f.read())
-                                        )
+                                        kb_artifacts.append((f"{kb_dir}/index.faiss", f.read()))
                                 # Convert doc_map.pkl to doc_map.json for standalone use
                                 if _os.path.exists(pkl_path):
                                     try:
                                         with open(pkl_path, "rb") as f:
                                             data = _pickle.load(f)
-                                        doc_map = (
-                                            data.get("doc_map", {})
-                                            if isinstance(data, dict)
-                                            else {}
-                                        )
+                                        doc_map = data.get("doc_map", {}) if isinstance(data, dict) else {}
                                         # Create a plain JSON serializable mapping: faiss_id -> {id, content, metadata}
                                         plain_doc_map = {}
                                         # Build reverse mapping faiss_id -> document from stored order if available
@@ -1523,30 +1379,21 @@ async def export_subagent_as_mcp(
                                             try:
                                                 plain_doc_map[int(faiss_id)] = {
                                                     "id": getattr(doc, "id", None),
-                                                    "content": getattr(
-                                                        doc, "content", None
-                                                    ),
-                                                    "metadata": getattr(
-                                                        doc, "metadata", {}
-                                                    ),
+                                                    "content": getattr(doc, "content", None),
+                                                    "metadata": getattr(doc, "metadata", {}),
                                                 }
                                             except Exception:
                                                 continue
                                         kb_artifacts.append(
                                             (
                                                 f"{kb_dir}/doc_map.json",
-                                                _json_local.dumps(plain_doc_map).encode(
-                                                    "utf-8"
-                                                ),
+                                                _json_local.dumps(plain_doc_map).encode("utf-8"),
                                             )
                                         )
                                     except Exception:
                                         pass
                         # For PGVector, attempt to dump documents+embeddings to JSON
-                        elif (
-                            options.kb_backend
-                            or getattr(kb, "vector_db_type", "").lower()
-                        ) == "pgvector":
+                        elif (options.kb_backend or getattr(kb, "vector_db_type", "").lower()) == "pgvector":
                             try:
                                 from framework.knowledge.vectordb.pgvector_db import (
                                     PGVectorDB as _PGV,
@@ -1575,11 +1422,7 @@ async def export_subagent_as_mcp(
                                     except Exception:
                                         try:
                                             emb_str = emb_text.strip().strip("[]")
-                                            embedding = [
-                                                float(x.strip())
-                                                for x in emb_str.split(",")
-                                                if x.strip()
-                                            ]
+                                            embedding = [float(x.strip()) for x in emb_str.split(",") if x.strip()]
                                         except Exception:
                                             embedding = []
                                     docs.append(
@@ -1592,12 +1435,8 @@ async def export_subagent_as_mcp(
                                         }
                                     )
                                 # Write one file per KB
-                                kb_json = _json.dumps(docs, ensure_ascii=False).encode(
-                                    "utf-8"
-                                )
-                                kb_artifacts.append(
-                                    (f"data/pgvector/{kb.name}.json", kb_json)
-                                )
+                                kb_json = _json.dumps(docs, ensure_ascii=False).encode("utf-8")
+                                kb_artifacts.append((f"data/pgvector/{kb.name}.json", kb_json))
                             except Exception:
                                 # Non-fatal if DB not reachable; skip dump
                                 pass
@@ -1644,9 +1483,7 @@ async def export_subagent_as_mcp(
             # Add vendor-specific deps if selected
             if options.include_services:
                 # Example: Salesforce client deps placeholder
-                if any(
-                    s.lower().startswith("salesforce") for s in options.include_services
-                ):
+                if any(s.lower().startswith("salesforce") for s in options.include_services):
                     reqs += "\nsimple-salesforce>=1.12.6\n"
             # Vector backends
             if options.kb_backend == "faiss":
@@ -1671,9 +1508,7 @@ async def export_subagent_as_mcp(
                     "PG_DATABASE=agent_kb",
                 ]
             # Service-specific keys
-            if any(
-                s.lower().startswith("salesforce") for s in options.include_services
-            ):
+            if any(s.lower().startswith("salesforce") for s in options.include_services):
                 sample_env_lines += [
                     "SALESFORCE_USERNAME=",
                     "SALESFORCE_PASSWORD=",
@@ -1789,9 +1624,7 @@ async def export_subagent_as_mcp(
                 zf.writestr("scripts/import_pgvector.py", import_loader)
 
             # Sub-agent manifest
-            zf.writestr(
-                "config/sub_agent.json", _json.dumps(sub_cfg.model_dump(), indent=2)
-            )
+            zf.writestr("config/sub_agent.json", _json.dumps(sub_cfg.model_dump(), indent=2))
 
             # KB manifest
             if kb_manifest:
@@ -1806,11 +1639,7 @@ async def export_subagent_as_mcp(
                 tool_modules_written = set()
                 for t in tools_for_export:
                     # Include basic schema if available on ToolInfo
-                    params = (
-                        getattr(t, "parameters", None)
-                        if hasattr(t, "parameters")
-                        else None
-                    )
+                    params = getattr(t, "parameters", None) if hasattr(t, "parameters") else None
                     try:
                         # Some ToolInfo may expose as dict
                         if not params and isinstance(t, dict):
@@ -1820,27 +1649,11 @@ async def export_subagent_as_mcp(
                     t_name = t.name if not isinstance(t, dict) else t.get("name")
                     tools_serialized.append(
                         {
-                            "id": (
-                                getattr(t, "id", None)
-                                if not isinstance(t, dict)
-                                else t.get("id")
-                            ),
+                            "id": (getattr(t, "id", None) if not isinstance(t, dict) else t.get("id")),
                             "name": t_name,
-                            "description": (
-                                t.description
-                                if not isinstance(t, dict)
-                                else t.get("description")
-                            ),
-                            "group": (
-                                getattr(t, "group", None)
-                                if not isinstance(t, dict)
-                                else t.get("group")
-                            ),
-                            "tags": (
-                                getattr(t, "tags", None)
-                                if not isinstance(t, dict)
-                                else t.get("tags")
-                            ),
+                            "description": (t.description if not isinstance(t, dict) else t.get("description")),
+                            "group": (getattr(t, "group", None) if not isinstance(t, dict) else t.get("group")),
+                            "tags": (getattr(t, "tags", None) if not isinstance(t, dict) else t.get("tags")),
                             "parameters": params,
                         }
                     )
@@ -1852,35 +1665,20 @@ async def export_subagent_as_mcp(
                             tool_obj = sub_agent.tool_manager.get_tool(t_name)
                             if not tool_obj:
                                 tool_obj = agent.tool_manager.get_tool(t_name)
-                        function_code = (
-                            getattr(tool_obj, "function_code", None)
-                            if tool_obj
-                            else None
-                        )
+                        function_code = getattr(tool_obj, "function_code", None) if tool_obj else None
                         if function_code and t_name:
                             # Sanitize module name
-                            safe_name = "".join(
-                                [
-                                    c if (c.isalnum() or c == "_") else "_"
-                                    for c in t_name
-                                ]
-                            )
+                            safe_name = "".join([c if (c.isalnum() or c == "_") else "_" for c in t_name])
                             if safe_name not in tool_modules_written:
                                 zf.writestr(
                                     f"handlers/tools/{safe_name}.py",
-                                    (
-                                        function_code
-                                        if function_code.endswith("\n")
-                                        else function_code + "\n"
-                                    ),
+                                    (function_code if function_code.endswith("\n") else function_code + "\n"),
                                 )
                                 tool_modules_written.add(safe_name)
                     except Exception:
                         # Non-fatal; skip code export
                         pass
-                zf.writestr(
-                    "config/tools.json", _json.dumps(tools_serialized, indent=2)
-                )
+                zf.writestr("config/tools.json", _json.dumps(tools_serialized, indent=2))
 
             # Minimal MCP server entrypoint (placeholder, to be expanded)
             server_py = textwrap.dedent(
@@ -2139,14 +1937,14 @@ async def export_subagent_as_mcp(
                                     else:
                                         result = {"result": f"No callable found in handlers/tools/{safe_name}.py. Define function '{safe_name}(**kwargs)' or 'main(**kwargs)'."}
                                 except Exception as e:
-                                    result = {"result": f"Error calling tool '{tool_name}': {e}"}
+        result = {"result": f"Error calling tool '{tool_name}': {e}"}
                         else:
                             result = {"error": f"Unknown method: {method}"}
                         resp = {"jsonrpc": "2.0", "id": req.get('id'), "result": result}
                         sys.stdout.write(json.dumps(resp) + "\n")
                         sys.stdout.flush()
                     except Exception as e:
-                        err = {"jsonrpc": "2.0", "id": None, "error": {"code": -32603, "message": str(e)}}
+        err = {"jsonrpc": "2.0", "id": None, "error": {"code": -32603, "message": str(e)}}
                         sys.stdout.write(json.dumps(err) + "\n")
                         sys.stdout.flush()
 
@@ -2162,9 +1960,7 @@ async def export_subagent_as_mcp(
                 zf.writestr("services/__init__.py", services_init)
 
                 # Salesforce adapter
-                if any(
-                    s.lower().startswith("salesforce") for s in options.include_services
-                ):
+                if any(s.lower().startswith("salesforce") for s in options.include_services):
                     salesforce_py = textwrap.dedent(
                         """
                     import os
@@ -2196,4 +1992,4 @@ async def export_subagent_as_mcp(
         raise
     except Exception as e:
         logger.error(f"Error exporting MCP bundle: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e

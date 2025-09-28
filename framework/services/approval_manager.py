@@ -123,14 +123,11 @@ class ApprovalManager:
         self.response_futures[request.id] = future
 
         # Set up timeout handling
-        timeout_task = asyncio.create_task(
-            self._handle_request_timeout(request.id, request.timeout_seconds)
-        )
+        timeout_task = asyncio.create_task(self._handle_request_timeout(request.id, request.timeout_seconds))
         self.timeout_tasks[request.id] = timeout_task
 
         logger.info(
-            f"Approval requested for {request.tool_name} "
-            f"(ID: {request.id}, timeout: {request.timeout_seconds}s)"
+            f"Approval requested for {request.tool_name} " f"(ID: {request.id}, timeout: {request.timeout_seconds}s)"
         )
 
         try:
@@ -146,9 +143,7 @@ class ApprovalManager:
 
             # Handle specific response types
             if response.status == ApprovalStatus.DENIED:
-                raise ApprovalDeniedError(
-                    request.id, response.approver, response.reason
-                )
+                raise ApprovalDeniedError(request.id, response.approver, response.reason)
             elif response.status == ApprovalStatus.TIMEOUT:
                 raise ApprovalTimeoutError(request.id, request.timeout_seconds)
 
@@ -244,9 +239,8 @@ class ApprovalManager:
                 continue
 
             # Filter by approver if specified
-            if approver_id and request.allowed_approvers:
-                if approver_id not in request.allowed_approvers:
-                    continue
+            if approver_id and request.allowed_approvers and approver_id not in request.allowed_approvers:
+                continue
 
             pending.append(request)
 
@@ -298,9 +292,7 @@ class ApprovalManager:
 
     async def cleanup_expired_requests(self):
         """Clean up expired approval requests."""
-        expired_ids = [
-            req_id for req_id, req in self.pending_requests.items() if req.is_expired()
-        ]
+        expired_ids = [req_id for req_id, req in self.pending_requests.items() if req.is_expired()]
 
         for request_id in expired_ids:
             await self.cancel_approval(request_id, "Request expired")
@@ -308,9 +300,7 @@ class ApprovalManager:
         if expired_ids:
             logger.info(f"Cleaned up {len(expired_ids)} expired approval requests")
 
-    async def _should_auto_approve(
-        self, request: ApprovalRequest, config: ApprovalConfig
-    ) -> bool:
+    async def _should_auto_approve(self, request: ApprovalRequest, config: ApprovalConfig) -> bool:
         """Check if a request should be auto-approved based on history."""
         if config.auto_approve_after_success <= 0:
             return False
@@ -327,9 +317,7 @@ class ApprovalManager:
             return False
 
         # Auto-approve if tool meets success criteria
-        if stats.should_auto_approve(
-            min_requests=config.auto_approve_after_success, min_success_rate=0.95
-        ):
+        if stats.should_auto_approve(min_requests=config.auto_approve_after_success, min_success_rate=0.95):
             self.auto_approval_cache.add(tool_id)
             logger.info(f"Tool {request.tool_name} added to auto-approval cache")
             return True
@@ -361,9 +349,7 @@ class ApprovalManager:
                     )
                     future.set_result(response)
 
-                    logger.warning(
-                        f"Approval {request_id} timed out after {timeout_seconds}s"
-                    )
+                    logger.warning(f"Approval {request_id} timed out after {timeout_seconds}s")
 
         except asyncio.CancelledError:
             # Timeout was cancelled (request was processed)
@@ -384,9 +370,7 @@ class ApprovalManager:
         except Exception as e:
             logger.warning(f"Failed to store approval request in Redis: {e}")
 
-    async def _update_statistics(
-        self, request: ApprovalRequest, response: ApprovalResponse, response_time: float
-    ):
+    async def _update_statistics(self, request: ApprovalRequest, response: ApprovalResponse, response_time: float):
         """Update approval statistics for a tool."""
         tool_id = request.tool_id
 
@@ -419,9 +403,7 @@ class ApprovalManager:
 
         # Update average response time
         if response_time > 0:
-            total_time = (
-                stats.avg_response_time * (stats.total_requests - 1) + response_time
-            )
+            total_time = stats.avg_response_time * (stats.total_requests - 1) + response_time
             stats.avg_response_time = total_time / stats.total_requests
 
         # Update success rate

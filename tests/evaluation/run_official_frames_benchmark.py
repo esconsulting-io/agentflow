@@ -78,9 +78,7 @@ class OfficialFramesBenchmark:
             existing_kbs = KnowledgeBase.get_all()
             for kb in existing_kbs:
                 if kb.name == self.frames_kb_name:
-                    logger.info(
-                        f"✅ Found existing FRAMES knowledge base: {self.frames_kb_name}"
-                    )
+                    logger.info(f"✅ Found existing FRAMES knowledge base: {self.frames_kb_name}")
                     self.frames_kb = kb
                     return kb
         except Exception as e:
@@ -92,12 +90,8 @@ class OfficialFramesBenchmark:
         if not text_corpus_dir.exists():
             logger.error(f"❌ FRAMES Wikipedia corpus not found at: {text_corpus_dir}")
             logger.info("💡 Please download the corpus first:")
-            logger.info(
-                "   python tests/evaluation/frames_knowledge_builder.py --create-kb"
-            )
-            raise FileNotFoundError(
-                "FRAMES corpus not found. Run the knowledge builder first."
-            )
+            logger.info("   python tests/evaluation/frames_knowledge_builder.py --create-kb")
+            raise FileNotFoundError("FRAMES corpus not found. Run the knowledge builder first.")
 
         # Count available articles
         text_files = list(text_corpus_dir.glob("*.txt"))
@@ -105,9 +99,7 @@ class OfficialFramesBenchmark:
             logger.error(f"❌ No Wikipedia articles found in: {text_corpus_dir}")
             raise FileNotFoundError("FRAMES Wikipedia articles not found")
 
-        logger.info(
-            f"📚 Creating FRAMES knowledge base from {len(text_files)} Wikipedia articles..."
-        )
+        logger.info(f"📚 Creating FRAMES knowledge base from {len(text_files)} Wikipedia articles...")
 
         # Create the knowledge base with individual file paths
         file_paths = [str(f) for f in text_files]
@@ -129,9 +121,7 @@ class OfficialFramesBenchmark:
         # Initialize the KB
         await self.frames_kb.initialize()
 
-        logger.info(
-            f"✅ FRAMES knowledge base '{self.frames_kb_name}' created and ready!"
-        )
+        logger.info(f"✅ FRAMES knowledge base '{self.frames_kb_name}' created and ready!")
         return self.frames_kb
 
     async def run_official_evaluation(
@@ -160,7 +150,7 @@ class OfficialFramesBenchmark:
         logger.info("🚀 Starting Official FRAMES Benchmark Evaluation")
 
         # Ensure knowledge base exists
-        frames_kb = await self.ensure_knowledge_base_exists()
+        await self.ensure_knowledge_base_exists()
 
         # Create optimized search configuration for FRAMES
         default_search_config = {
@@ -293,9 +283,7 @@ class OfficialFramesBenchmark:
 
 async def main():
     """Main function for official FRAMES benchmark evaluation"""
-    parser = argparse.ArgumentParser(
-        description="Run official FRAMES benchmark evaluation"
-    )
+    parser = argparse.ArgumentParser(description="Run official FRAMES benchmark evaluation")
 
     parser.add_argument(
         "--max-questions",
@@ -303,9 +291,7 @@ async def main():
         help="Maximum number of questions to evaluate (default: all 824)",
     )
 
-    parser.add_argument(
-        "--reasoning-types", nargs="+", help="Filter to specific reasoning types"
-    )
+    parser.add_argument("--reasoning-types", nargs="+", help="Filter to specific reasoning types")
 
     parser.add_argument("--config", help="JSON file with custom search configuration")
 
@@ -351,9 +337,7 @@ async def main():
 
     try:
         # Initialize official benchmark
-        official_benchmark = OfficialFramesBenchmark(
-            frames_kb_name=args.kb_name, corpus_dir=args.corpus_dir
-        )
+        official_benchmark = OfficialFramesBenchmark(frames_kb_name=args.kb_name, corpus_dir=args.corpus_dir)
 
         # Run official evaluation
         results = await official_benchmark.run_official_evaluation(
@@ -385,9 +369,7 @@ async def main():
     except FileNotFoundError as e:
         logger.error(f"❌ Setup required: {e}")
         logger.info("🔧 Please run the knowledge base builder first:")
-        logger.info(
-            "   python tests/evaluation/frames_knowledge_builder.py --create-kb"
-        )
+        logger.info("   python tests/evaluation/frames_knowledge_builder.py --create-kb")
         return 2
 
     except Exception as e:

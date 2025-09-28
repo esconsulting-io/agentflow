@@ -32,9 +32,7 @@ class QueryProcessor:
     def __init__(self, kb: "KnowledgeBase"):
         self.kb = kb
 
-    async def process_query(
-        self, request: SearchRequest
-    ) -> tuple[ProcessedQuery, list[str]]:
+    async def process_query(self, request: SearchRequest) -> tuple[ProcessedQuery, list[str]]:
         """
         Process the query through various enhancement steps.
 
@@ -47,33 +45,23 @@ class QueryProcessor:
         Raises:
             SearchError: If query processing fails critically
         """
-        processed = ProcessedQuery(
-            original_query=request.query, processed_query=request.query
-        )
+        processed = ProcessedQuery(original_query=request.query, processed_query=request.query)
 
         try:
             # Step 1: Query rewriting
             if await self._should_use_query_rewrite(request):
-                processed.processed_query = await self._apply_query_rewrite(
-                    processed.processed_query, processed
-                )
+                processed.processed_query = await self._apply_query_rewrite(processed.processed_query, processed)
 
             # Step 2: Query expansion
             if request.enable_query_expansion:
-                processed.processed_query = await self._apply_query_expansion(
-                    processed.processed_query, processed
-                )
+                processed.processed_query = await self._apply_query_expansion(processed.processed_query, processed)
 
             # Step 3: HyDE processing
             if request.enable_hyde:
-                processed.processed_query = await self._apply_hyde(
-                    request.query, processed.processed_query, processed
-                )
+                processed.processed_query = await self._apply_hyde(request.query, processed.processed_query, processed)
 
             # Step 4: Modular query processing
-            queries = await self._apply_modular_processing(
-                processed.processed_query, request, processed
-            )
+            queries = await self._apply_modular_processing(processed.processed_query, request, processed)
 
             return processed, queries
 
@@ -85,9 +73,7 @@ class QueryProcessor:
                 level="warning",
             )
 
-            processed.add_processing_step(
-                "fallback", {"reason": "processing_failed", "error": str(e)}
-            )
+            processed.add_processing_step("fallback", {"reason": "processing_failed", "error": str(e)})
 
             return processed, [processed.processed_query]
 
@@ -104,9 +90,7 @@ class QueryProcessor:
 
         try:
             rewritten = await self.kb.query_rewriter.rewrite(query, None)
-            processed.add_processing_step(
-                "query_rewrite", {"original": query, "rewritten": rewritten}
-            )
+            processed.add_processing_step("query_rewrite", {"original": query, "rewritten": rewritten})
             logger.debug(f"Query rewritten: {len(query)} -> {len(rewritten)} chars")
             return rewritten
         except Exception as e:
@@ -114,15 +98,11 @@ class QueryProcessor:
             processed.add_processing_step("query_rewrite_failed", {"error": str(e)})
             return query
 
-    async def _apply_query_expansion(
-        self, query: str, processed: ProcessedQuery
-    ) -> str:
+    async def _apply_query_expansion(self, query: str, processed: ProcessedQuery) -> str:
         """Apply query expansion using LLM."""
         try:
             expanded = await self.kb._expand_query(query)
-            processed.add_processing_step(
-                "query_expansion", {"original": query, "expanded": expanded}
-            )
+            processed.add_processing_step("query_expansion", {"original": query, "expanded": expanded})
             logger.debug(f"Query expanded: {len(query)} -> {len(expanded)} chars")
             return expanded
         except Exception as e:
@@ -130,15 +110,11 @@ class QueryProcessor:
             processed.add_processing_step("query_expansion_failed", {"error": str(e)})
             return query
 
-    async def _apply_hyde(
-        self, original: str, current: str, processed: ProcessedQuery
-    ) -> str:
+    async def _apply_hyde(self, original: str, current: str, processed: ProcessedQuery) -> str:
         """Apply HyDE (Hypothetical Document Embeddings) processing."""
         try:
             hyde_query = await self.kb._apply_hyde(original, current)
-            processed.add_processing_step(
-                "hyde", {"original": original, "current": current, "hyde": hyde_query}
-            )
+            processed.add_processing_step("hyde", {"original": original, "current": current, "hyde": hyde_query})
             logger.debug(f"HyDE applied: {len(current)} -> {len(hyde_query)} chars")
             return hyde_query
         except Exception as e:
@@ -185,9 +161,7 @@ class QueryProcessor:
 
         except Exception as e:
             logger.warning(f"Modular query processing failed: {e}")
-            processed.add_processing_step(
-                "modular_processing_failed", {"error": str(e)}
-            )
+            processed.add_processing_step("modular_processing_failed", {"error": str(e)})
             return [query]
 
 
@@ -197,9 +171,7 @@ class SearchExecutor:
     def __init__(self, kb: "KnowledgeBase"):
         self.kb = kb
 
-    async def execute_searches(
-        self, queries: list[str], request: SearchRequest
-    ) -> list[SearchResult]:
+    async def execute_searches(self, queries: list[str], request: SearchRequest) -> list[SearchResult]:
         """
         Execute searches for all queries and collect results.
 
@@ -300,9 +272,7 @@ class SearchExecutor:
         """Execute a single search operation."""
 
         # Determine threshold based on search type
-        threshold = (
-            request.similarity_threshold if search_type.value != "keyword" else 0.0
-        )
+        threshold = request.similarity_threshold if search_type.value != "keyword" else 0.0
 
         # Get enhanced filters
         enhanced_filters = request.get_enhanced_filters()
@@ -310,11 +280,7 @@ class SearchExecutor:
         # Execute search
         # For vector DBs without native server-side filtering (FAISS), optional DuckDB prefilter using filters_sql
         filters_sql = request.additional_params.get("filters_sql")
-        if (
-            filters_sql
-            and not hasattr(self.kb.vector_db, "collection")
-            and not hasattr(self.kb.vector_db, "_pool")
-        ):
+        if filters_sql and not hasattr(self.kb.vector_db, "collection") and not hasattr(self.kb.vector_db, "_pool"):
             try:
                 import duckdb  # Already in requirements
 
@@ -323,14 +289,9 @@ class SearchExecutor:
                 candidates = None
                 vdb = self.kb.vector_db
                 if hasattr(vdb, "doc_map") and vdb.doc_map:
-                    rows = [
-                        (doc.id, doc.content, doc.metadata or {})
-                        for doc in vdb.doc_map.values()
-                    ]
+                    rows = [(doc.id, doc.content, doc.metadata or {}) for doc in vdb.doc_map.values()]
                     con = duckdb.connect(database=":memory:")
-                    con.execute(
-                        "CREATE TABLE docs(id VARCHAR, content VARCHAR, metadata JSON);"
-                    )
+                    con.execute("CREATE TABLE docs(id VARCHAR, content VARCHAR, metadata JSON);")
                     con.register("rows_view", rows)
                     con.execute("INSERT INTO docs SELECT * FROM rows_view;")
                     # Restrict filters_sql to SELECT id FROM docs WHERE ...
@@ -338,7 +299,7 @@ class SearchExecutor:
                     if not safe_sql.lower().startswith("select"):
                         safe_sql = f"SELECT id FROM docs WHERE {safe_sql}"
                     result = con.execute(safe_sql).fetchall()
-                    candidates = set(r[0] for r in result)
+                    candidates = {r[0] for r in result}
                     con.close()
                 if candidates:
                     # Run search and post-filter by candidate ids
@@ -348,22 +309,12 @@ class SearchExecutor:
                         threshold=threshold,
                         query=query,
                         search_type=search_type.value,
-                        context_window=(
-                            request.neighboring_chunks_count
-                            if request.enable_surrounding_chunks
-                            else 0
-                        ),
+                        context_window=(request.neighboring_chunks_count if request.enable_surrounding_chunks else 0),
                         metadata_filters=enhanced_filters,
                     )
-                    return [
-                        (doc, score)
-                        for doc, score in results
-                        if getattr(doc, "id", None) in candidates
-                    ]
+                    return [(doc, score) for doc, score in results if getattr(doc, "id", None) in candidates]
             except Exception as e:
-                logger.warning(
-                    f"DuckDB prefilter failed; falling back to standard path: {e}"
-                )
+                logger.warning(f"DuckDB prefilter failed; falling back to standard path: {e}")
 
         # Apply hybrid presets and multi-vector defaults when explicit params are absent
         add = dict(request.additional_params or {})
@@ -374,10 +325,7 @@ class SearchExecutor:
             if "rrf_k" not in add:
                 add["rrf_k"] = request.fusion_rrf_k
         # Multi-vector weights defaults from KB when not provided
-        if (
-            "title_alpha" not in add
-            and getattr(self.kb, "default_title_alpha", None) is not None
-        ):
+        if "title_alpha" not in add and getattr(self.kb, "default_title_alpha", None) is not None:
             add["title_alpha"] = self.kb.default_title_alpha
         if "field_alphas" not in add and getattr(self.kb, "default_field_alphas", None):
             add["field_alphas"] = self.kb.default_field_alphas
@@ -391,11 +339,7 @@ class SearchExecutor:
                 threshold=threshold,
                 query=query,
                 search_type=search_type.value,
-                context_window=(
-                    request.neighboring_chunks_count
-                    if request.enable_surrounding_chunks
-                    else 0
-                ),
+                context_window=(request.neighboring_chunks_count if request.enable_surrounding_chunks else 0),
                 metadata_filters=enhanced_filters,
                 filters_sql=filters_sql,
                 alpha=add.get("alpha"),
@@ -460,17 +404,10 @@ class ResultProcessor:
                             SentenceTransformerReranker,
                         )
 
-                        model_name = (
-                            request.additional_params.get("reranker_model")
-                            or self.kb.reranker_model
-                        )
-                        self.kb._reranker = SentenceTransformerReranker(
-                            model_name=model_name
-                        )
+                        model_name = request.additional_params.get("reranker_model") or self.kb.reranker_model
+                        self.kb._reranker = SentenceTransformerReranker(model_name=model_name)
                     except Exception as e:
-                        logger.warning(
-                            f"Failed to initialize reranker dynamically: {e}"
-                        )
+                        logger.warning(f"Failed to initialize reranker dynamically: {e}")
                 # Apply reranking with timeout guard
                 try:
                     # Properly await async reranking with asyncio timeout
@@ -479,9 +416,7 @@ class ResultProcessor:
                     from framework.utils.timeout_utils import get_timeout
 
                     documents = await _asyncio.wait_for(
-                        self._apply_reranking(
-                            documents, processed_query.processed_query
-                        ),
+                        self._apply_reranking(documents, processed_query.processed_query),
                         timeout=get_timeout("knowledge_reranking"),
                     )
                 except Exception:
@@ -494,11 +429,9 @@ class ResultProcessor:
         # Step 5: Final trimming
         return documents[: request.top_k]
 
-    async def _apply_result_fusion(
-        self, results: list[SearchResult]
-    ) -> list[SearchResult]:
+    async def _apply_result_fusion(self, results: list[SearchResult]) -> list[SearchResult]:
         """Apply result fusion for multiple query results."""
-        if len(set(r.source_query for r in results)) <= 1:
+        if len({r.source_query for r in results}) <= 1:
             # Single query, no fusion needed
             return results
 
@@ -511,43 +444,30 @@ class ResultProcessor:
 
         # Simple RRF fusion
         fused = self.kb._apply_reciprocal_rank_fusion(
-            [
-                (doc, score, query)
-                for query, query_results in query_groups.items()
-                for doc, score in query_results
-            ]
+            [(doc, score, query) for query, query_results in query_groups.items() for doc, score in query_results]
         )
 
         # Convert back to SearchResult objects
         return [
-            SearchResult(
-                document=doc, score=score, source_query="fused", source_type="fused"
-            )
-            for doc, score in fused
+            SearchResult(document=doc, score=score, source_query="fused", source_type="fused") for doc, score in fused
         ]
 
-    def _rank_and_limit_results(
-        self, results: list[SearchResult], request: SearchRequest
-    ) -> list[SearchResult]:
+    def _rank_and_limit_results(self, results: list[SearchResult], request: SearchRequest) -> list[SearchResult]:
         """Sort results by score and apply initial limiting."""
         # Sort by score (descending)
         results.sort(key=lambda x: x.score, reverse=True)
 
         # Keep extra results for potential reranking
-        expansion_factor = (
-            3 if self.kb.reranker else 1
-        )  # From YAML: reranking expansion
+        expansion_factor = 3 if self.kb.reranker else 1  # From YAML: reranking expansion
         limit = request.top_k * expansion_factor
 
         return results[:limit]
 
-    def _convert_to_documents(
-        self, results: list[SearchResult], request: SearchRequest
-    ) -> list[Document]:
+    def _convert_to_documents(self, results: list[SearchResult], request: SearchRequest) -> list[Document]:
         """Convert SearchResult objects to final Document format."""
         documents = []
 
-        for i, result in enumerate(results):
+        for _i, result in enumerate(results):
             doc = result.to_document(
                 kb_name=self.kb.name,
                 enable_surrounding_chunks=request.enable_surrounding_chunks,
@@ -556,9 +476,7 @@ class ResultProcessor:
 
         return documents
 
-    async def _apply_reranking(
-        self, documents: list[Document], query: str
-    ) -> list[Document]:
+    async def _apply_reranking(self, documents: list[Document], query: str) -> list[Document]:
         """Apply reranking if reranker is available."""
         try:
             reranked = await self.kb.reranker.rerank(query, documents)
@@ -604,19 +522,13 @@ class SearchOrchestrator:
             await self._ensure_initialized()
 
             # Step 1: Process query
-            processed_query, search_queries = await self.query_processor.process_query(
-                request
-            )
+            processed_query, search_queries = await self.query_processor.process_query(request)
 
             # Step 2: Execute searches
-            search_results = await self.search_executor.execute_searches(
-                search_queries, request
-            )
+            search_results = await self.search_executor.execute_searches(search_queries, request)
 
             # Step 3: Process results
-            final_documents = await self.result_processor.process_results(
-                search_results, request, processed_query
-            )
+            final_documents = await self.result_processor.process_results(search_results, request, processed_query)
 
             # Step 4: Create response
             search_time = (time.time() - start_time) * 1000  # Convert to milliseconds
@@ -634,9 +546,7 @@ class SearchOrchestrator:
             response.add_debug_info("raw_results_count", len(search_results))
             response.add_debug_info("kb_name", self.kb.name)
 
-            logger.info(
-                f"Search completed: {len(final_documents)} results in {search_time:.1f}ms"
-            )
+            logger.info(f"Search completed: {len(final_documents)} results in {search_time:.1f}ms")
             return response
 
         except SearchError:

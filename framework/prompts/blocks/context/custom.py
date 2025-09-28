@@ -36,14 +36,12 @@ def _format_value_for_context(value: Any, indent_level: int = 0) -> str:
     if isinstance(value, dict):
         # For dictionaries, format each key-value pair on a new line, indented
         return "\n" + "".join(
-            f"{indent}  {k}: {_format_value_for_context(v, indent_level + 1).lstrip()}"
-            for k, v in value.items()
+            f"{indent}  {k}: {_format_value_for_context(v, indent_level + 1).lstrip()}" for k, v in value.items()
         )
     elif isinstance(value, list):
         # For lists, format each item on a new line with a bullet, indented
         return "\n" + "".join(
-            f"{indent}  - {_format_value_for_context(item, indent_level + 1).lstrip()}"
-            for item in value
+            f"{indent}  - {_format_value_for_context(item, indent_level + 1).lstrip()}" for item in value
         )
     else:
         # For simple types, just return the string representation

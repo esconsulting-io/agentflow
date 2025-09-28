@@ -7,6 +7,7 @@ functionality for function wrapping, schema generation, OpenAI integration, and 
 
 import ast
 import asyncio
+import contextlib
 import inspect
 import json
 import os
@@ -20,17 +21,11 @@ from typing import (
     get_type_hints,
 )
 
-from ..llm.retry_manager import RetryManager
-from ..logging.enhanced_logger import get_logger
-from ..models.approval_models import ApprovalConfig  # for type hints only
-from ..models.enums import ExecutionType, RetryStrategy
-from ..models.executable import (
-    Event,
-    EventMetadata,
-    EventType,
-    Executable,
-    ExecutionContext,
-)
+from framework.llm.retry_manager import RetryManager
+from framework.logging.enhanced_logger import get_logger
+from framework.models.approval_models import ApprovalConfig  # for type hints only
+from framework.models.enums import ExecutionType, RetryStrategy
+from framework.models.executable import Event, EventMetadata, EventType, Executable, ExecutionContext
 
 logger = get_logger()
 
@@ -64,9 +59,7 @@ class SecureExecutor:
                 "true",
                 "yes",
             ):
-                logger.debug(
-                    "WASM executor disabled via AGENTFLOW_DISABLE_WASM; using RestrictedPython"
-                )
+                logger.debug("WASM executor disabled via AGENTFLOW_DISABLE_WASM; using RestrictedPython")
                 return
         except Exception:
             # If anything goes wrong reading env, proceed to try WASM
@@ -84,9 +77,7 @@ class SecureExecutor:
         except Exception as e:
             logger.debug(f"WASM executor failed: {e}, using RestrictedPython")
 
-    def execute_securely(
-        self, code: str, function_name: str, args: tuple, kwargs: dict
-    ) -> SecureExecutionResult:
+    def execute_securely(self, code: str, function_name: str, args: tuple, kwargs: dict) -> SecureExecutionResult:
         """Execute function call securely in sandbox."""
         if not self._use_wasm and not self._has_restricted_python():
             # No sandboxing available - execute directly (fallback)
@@ -96,9 +87,7 @@ class SecureExecutor:
 
         try:
             # Prepare secure execution code
-            execution_code = self._prepare_execution_code(
-                code, function_name, args, kwargs
-            )
+            execution_code = self._prepare_execution_code(code, function_name, args, kwargs)
 
             if self._use_wasm and self._executor:
                 # Execute in WASM sandbox
@@ -132,9 +121,7 @@ class SecureExecutor:
         except ImportError:
             return False
 
-    def _prepare_execution_code(
-        self, code: str, function_name: str, args: tuple, kwargs: dict
-    ) -> str:
+    def _prepare_execution_code(self, code: str, function_name: str, args: tuple, kwargs: dict) -> str:
         """Prepare code for secure execution."""
         import json
 
@@ -156,9 +143,7 @@ class SecureExecutor:
         execution_code += f"args = json.loads('{args_json}')\n"
         execution_code += f"kwargs = json.loads('{kwargs_json}')\n"
         execution_code += f"result = {function_name}(*args, **kwargs)\n"
-        execution_code += (
-            "print(json.dumps(result) if result is not None else 'null')\n"
-        )
+        execution_code += "print(json.dumps(result) if result is not None else 'null')\n"
 
         return execution_code
 
@@ -179,9 +164,7 @@ class SecureExecutor:
         except json.JSONDecodeError:
             return result_str.strip() if result_str else None
 
-    def _execute_with_restricted_python(
-        self, code: str, start_time: float
-    ) -> SecureExecutionResult:
+    def _execute_with_restricted_python(self, code: str, start_time: float) -> SecureExecutionResult:
         """Execute code using RestrictedPython."""
         import io
         import sys
@@ -227,9 +210,7 @@ class SecureExecutor:
         safe_builtins_with_import["float"] = float
         safe_builtins_with_import["str"] = str
         safe_builtins_with_import["bool"] = bool
-        safe_builtins_with_import["_apply_"] = lambda f, *args, **kwargs: f(
-            *args, **kwargs
-        )
+        safe_builtins_with_import["_apply_"] = lambda f, *args, **kwargs: f(*args, **kwargs)
 
         restricted_globals = {
             "__builtins__": safe_builtins_with_import,
@@ -264,10 +245,7 @@ class SecureExecutor:
             exec(compiled_code, restricted_globals)
             # Collect output from PrintCollector
             try:
-                output = (
-                    captured_output.getvalue()
-                    or restricted_globals.get("_print", lambda: "")()
-                )
+                output = captured_output.getvalue() or restricted_globals.get("_print", lambda: "")()
             except Exception:
                 output = captured_output.getvalue()
             execution_time = time.time() - start_time
@@ -275,19 +253,15 @@ class SecureExecutor:
             # Try to get the result from the execution context
             result = restricted_globals.get("result")
             if result is None and "execute_analysis" in restricted_globals:
-                try:
+                with contextlib.suppress(Exception):
                     result = restricted_globals["execute_analysis"]()
-                except Exception:
-                    pass
 
             # Ensure output ends with a JSON of result so upstream can parse
             try:
                 import json as _json
 
                 json_tail = _json.dumps(result) if result is not None else "null"
-                output = (
-                    output + ("\n" if output and not output.endswith("\n") else "")
-                ) + json_tail
+                output = (output + ("\n" if output and not output.endswith("\n") else "")) + json_tail
             except Exception:
                 pass
 
@@ -308,9 +282,7 @@ class SecureExecutor:
         finally:
             sys.stdout = old_stdout
 
-    def _execute_direct(
-        self, code: str, function_name: str, args: tuple, kwargs: dict
-    ) -> SecureExecutionResult:
+    def _execute_direct(self, code: str, function_name: str, args: tuple, kwargs: dict) -> SecureExecutionResult:
         """Direct execution fallback when no sandboxing is available."""
         start_time = time.time()
 
@@ -332,9 +304,7 @@ class SecureExecutor:
             result = func(*args, **kwargs)
             execution_time = time.time() - start_time
 
-            return SecureExecutionResult(
-                success=True, result=result, execution_time=execution_time
-            )
+            return SecureExecutionResult(success=True, result=result, execution_time=execution_time)
 
         except Exception as e:
             execution_time = time.time() - start_time
@@ -481,7 +451,7 @@ class Tool(Executable):
             return None
 
         try:
-            from .clean_validation import create_model_from_signature
+            from framework.tools.clean_validation import create_model_from_signature
 
             return create_model_from_signature(
                 func=self.func,
@@ -500,7 +470,7 @@ class Tool(Executable):
         if not self.func:
             return None
         try:
-            from .clean_validation import create_model_from_signature
+            from framework.tools.clean_validation import create_model_from_signature
 
             return create_model_from_signature(
                 func=self.func,
@@ -508,17 +478,13 @@ class Tool(Executable):
                 param_descriptions=self.param_descriptions,
             )
         except Exception as e:
-            logger.error(
-                f"Failed to generate schema via clean_validation for tool '{self.name}': {e}"
-            )
+            logger.error(f"Failed to generate schema via clean_validation for tool '{self.name}': {e}")
             return None
 
     def _setup_retry_config(self) -> dict[str, Any]:
         """Setup retry configuration using RetryManager."""
         # Handle None case for retry_on_exceptions
-        retry_exceptions = (
-            self.retry_on_exceptions if self.retry_on_exceptions is not None else []
-        )
+        retry_exceptions = self.retry_on_exceptions if self.retry_on_exceptions is not None else []
 
         return RetryManager.configure_retry(
             strategy=self.retry_strategy,
@@ -578,11 +544,9 @@ class Tool(Executable):
             return args
 
         try:
-            from .clean_validation import validate_parameters_clean
+            from framework.tools.clean_validation import validate_parameters_clean
 
-            return validate_parameters_clean(
-                args=args, param_model=self.args_schema, tool_name=self.name
-            )
+            return validate_parameters_clean(args=args, param_model=self.args_schema, tool_name=self.name)
 
         except Exception as validation_error:
             # Enhance error with context for LLM recovery
@@ -632,9 +596,7 @@ class Tool(Executable):
         param_info = {}
         for name, field in self.args_schema.model_fields.items():
             param_info[name] = {
-                "type": (
-                    str(field.annotation) if hasattr(field, "annotation") else "unknown"
-                ),
+                "type": (str(field.annotation) if hasattr(field, "annotation") else "unknown"),
                 "required": field.is_required(),
                 "default": field.default if not field.is_required() else None,
                 "description": field.description or "",
@@ -645,13 +607,9 @@ class Tool(Executable):
             "function_name": self.func.__name__ if self.func else "unknown",
             "parameters": param_info,
             "total_params": len(param_info),
-            "required_params": sum(
-                1 for info in param_info.values() if info["required"]
-            ),
+            "required_params": sum(1 for info in param_info.values() if info["required"]),
             "retry_config": {
-                "strategy": (
-                    self.retry_strategy.value if self.retry_strategy else "none"
-                ),
+                "strategy": (self.retry_strategy.value if self.retry_strategy else "none"),
                 "max_retries": self.max_retries,
                 "retry_enabled": self._retry_config["retry_enabled"],
             },
@@ -674,7 +632,7 @@ class Tool(Executable):
         """
         try:
             if self.args_schema:
-                from .clean_validation import get_parameter_schema_clean
+                from framework.tools.clean_validation import get_parameter_schema_clean
 
                 parameters = get_parameter_schema_clean(self.args_schema)
             else:
@@ -689,9 +647,7 @@ class Tool(Executable):
                 },
             }
         except Exception as e:
-            logger.warning(
-                f"Failed to generate tool definition for tool '{self.name}': {e}"
-            )
+            logger.warning(f"Failed to generate tool definition for tool '{self.name}': {e}")
             return {
                 "type": "function",
                 "function": {
@@ -777,9 +733,7 @@ class Tool(Executable):
         """Tools have TOOL role."""
         return ExecutionType.TOOL
 
-    async def _execute_with_retry(
-        self, validated_args: dict[str, Any], context: ExecutionContext
-    ) -> Any:
+    async def _execute_with_retry(self, validated_args: dict[str, Any], context: ExecutionContext) -> Any:
         """Execute the function with retry logic and security."""
 
         async def execute_function():
@@ -794,9 +748,7 @@ class Tool(Executable):
         # Execute with retry if enabled
         if self._retry_config["retry_enabled"]:
             try:
-                return await RetryManager.execute_with_retry(
-                    execute_function, self._retry_config
-                )
+                return await RetryManager.execute_with_retry(execute_function, self._retry_config)
             except Exception as e:
                 # Enhance error with context for LLM recovery
                 from config.error_handling import (
@@ -833,9 +785,7 @@ class Tool(Executable):
                         "tool_name": self.name,
                         "function_name": self.func.__name__ if self.func else "unknown",
                         "retry_attempts": self._retry_config.get("max_attempts", 1) - 1,
-                        "retry_strategy": (
-                            self.retry_strategy.value if self.retry_strategy else "none"
-                        ),
+                        "retry_strategy": (self.retry_strategy.value if self.retry_strategy else "none"),
                         "error_type": type(e).__name__,
                         "error_message": str(e),
                         "secure_execution": self.secure_execution,
@@ -846,9 +796,7 @@ class Tool(Executable):
         else:
             return await execute_function()
 
-    async def _execute_securely(
-        self, validated_args: dict[str, Any], context: ExecutionContext
-    ) -> Any:
+    async def _execute_securely(self, validated_args: dict[str, Any], context: ExecutionContext) -> Any:
         """Execute function code securely in sandbox."""
         if not self.function_code:
             raise ValueError("No function code available for secure execution")
@@ -860,7 +808,7 @@ class Tool(Executable):
         function_name = self._extract_function_name(self.function_code)
 
         # Convert args to tuple and kwargs
-        args = tuple()
+        args = ()
         kwargs = validated_args
 
         # Execute in thread pool to avoid blocking
@@ -870,41 +818,30 @@ class Tool(Executable):
             # Type assertion - we've already checked these are not None above
             assert self._secure_executor is not None
             assert self.function_code is not None
-            return self._secure_executor.execute_securely(
-                self.function_code, function_name, args, kwargs
-            )
+            return self._secure_executor.execute_securely(self.function_code, function_name, args, kwargs)
 
         # Execute in thread pool with proper cleanup
         executor_task = None
         try:
             executor_task = loop.run_in_executor(None, execute_sync)
-            result = await asyncio.wait_for(
-                executor_task, timeout=self.execution_timeout
-            )
+            result = await asyncio.wait_for(executor_task, timeout=self.execution_timeout)
 
             if not result.success:
                 raise RuntimeError(f"Secure execution failed: {result.error}")
 
-            logger.debug(
-                f"Tool '{self.name}' executed securely in {result.execution_time:.3f}s"
-            )
+            logger.debug(f"Tool '{self.name}' executed securely in {result.execution_time:.3f}s")
             return result.result
 
-        except asyncio.TimeoutError:
-            # Cancel the executor task to prevent thread leaks
+        except asyncio.TimeoutError as e:  # Cancel the executor task to prevent thread leaks
             if executor_task and not executor_task.done():
                 executor_task.cancel()
-            raise RuntimeError(
-                f"Tool execution timed out after {self.execution_timeout} seconds"
-            )
+            raise RuntimeError(f"Tool execution timed out after {self.execution_timeout} seconds") from e
         finally:
             # Ensure task is cleaned up
             if executor_task and not executor_task.done():
                 executor_task.cancel()
 
-    async def _execute_function_directly(
-        self, validated_args: dict[str, Any], context: ExecutionContext
-    ) -> Any:
+    async def _execute_function_directly(self, validated_args: dict[str, Any], context: ExecutionContext) -> Any:
         """Execute function directly (non-secure)."""
         if not self.func:
             raise ValueError("No function available for direct execution")
@@ -936,9 +873,7 @@ class Tool(Executable):
         except Exception as e:
             raise ValueError(f"Failed to extract function name: {e}")
 
-    async def _handle_approval_requirement(
-        self, validated_args: dict[str, Any], context: ExecutionContext
-    ) -> None:
+    async def _handle_approval_requirement(self, validated_args: dict[str, Any], context: ExecutionContext) -> None:
         """
         Handle human approval requirement for tool execution using enhanced approval system.
 
@@ -954,12 +889,8 @@ class Tool(Executable):
             ApprovalDeniedError: If approval is denied
             ApprovalError: For other approval-related errors
         """
-        from ..models.approval_models import (
-            ApprovalDeniedError,
-            ApprovalRequest,
-            ApprovalTimeoutError,
-        )
-        from ..services.approval_manager import get_approval_manager
+        from framework.models.approval_models import ApprovalDeniedError, ApprovalRequest, ApprovalTimeoutError
+        from framework.services.approval_manager import get_approval_manager
 
         # Create enhanced approval request
         approval_request = ApprovalRequest(
@@ -981,22 +912,16 @@ class Tool(Executable):
         # Get approval manager and request approval
         approval_manager = get_approval_manager()
 
-        logger.info(
-            f"Requesting approval for tool {self.name} with arguments: {validated_args}"
-        )
+        logger.info(f"Requesting approval for tool {self.name} with arguments: {validated_args}")
 
         try:
-            response = await approval_manager.request_approval(
-                approval_request, self.approval_config
-            )
+            response = await approval_manager.request_approval(approval_request, self.approval_config)
 
             # Handle successful approval or bypass
             if response.auto_approved:
                 logger.info(f"Tool {self.name} auto-approved based on success history")
             else:
-                logger.info(
-                    f"Tool {self.name} execution approved by {response.approver}"
-                )
+                logger.info(f"Tool {self.name} execution approved by {response.approver}")
 
         except (ApprovalTimeoutError, ApprovalDeniedError) as e:
             # Re-raise specific approval errors as-is (they have better error messages)
@@ -1016,7 +941,7 @@ class Tool(Executable):
         Returns:
             Risk level as RiskLevel enum
         """
-        from ..models.approval_models import RiskLevel
+        from framework.models.approval_models import RiskLevel
 
         # Enhanced risk assessment
         high_risk_keywords = [
@@ -1053,9 +978,7 @@ class Tool(Executable):
         ]
 
         # Check tool name, description, and arguments for risk keywords
-        tool_text = (
-            f"{self.name} {self.description or ''} {json.dumps(validated_args)}".lower()
-        )
+        tool_text = f"{self.name} {self.description or ''} {json.dumps(validated_args)}".lower()
 
         for keyword in high_risk_keywords:
             if keyword in tool_text:
@@ -1071,9 +994,7 @@ class Tool(Executable):
         """Check if this tool requires approval."""
         return self.approval_config is not None and self.approval_config.enabled
 
-    async def _do(
-        self, input: str, context: ExecutionContext, **kwargs
-    ) -> AsyncIterator[Event]:
+    async def _do(self, input: str, context: ExecutionContext, **kwargs) -> AsyncIterator[Event]:
         """
         Execute the wrapped function using Executable protocol.
 
@@ -1090,25 +1011,19 @@ class Tool(Executable):
             try:
                 args = json.loads(input)
             except json.JSONDecodeError as e:
-                logger.debug(
-                    f"Tool '{self.name}' received non-JSON string input, treating as plain text: {e}"
-                )
+                logger.debug(f"Tool '{self.name}' received non-JSON string input, treating as plain text: {e}")
                 args = {"input": input}
         elif isinstance(input, dict):
             args = input
         else:
-            logger.debug(
-                f"Tool '{self.name}' received non-dict input, wrapping in input field"
-            )
+            logger.debug(f"Tool '{self.name}' received non-dict input, wrapping in input field")
             args = {"input": input}
 
         # Check if we have function or function code
         has_params = False
         if self.func:
             sig = inspect.signature(self.func)
-            params = [
-                p for p in sig.parameters.values() if p.name not in ("self", "cls")
-            ]
+            params = [p for p in sig.parameters.values() if p.name not in ("self", "cls")]
             has_params = len(params) > 0
 
         # Validate parameters against schema if available
@@ -1117,9 +1032,7 @@ class Tool(Executable):
                 validated_args = self.validate_parameters(args)
                 logger.debug(f"Tool '{self.name}' parameters validated successfully")
             except ValueError as validation_error:
-                logger.error(
-                    f"Tool '{self.name}' parameter validation failed: {validation_error}"
-                )
+                logger.error(f"Tool '{self.name}' parameter validation failed: {validation_error}")
                 raise validation_error
         else:
             # No parameters expected or no schema available
@@ -1127,11 +1040,10 @@ class Tool(Executable):
 
         # Handle approval requirement if configured
         if self.approval_config and self.approval_config.enabled:
-            request_id = None
             import asyncio as _asyncio
 
-            from ..models.approval_models import ApprovalRequest, ApprovalStatus
-            from ..services.approval_manager import get_approval_manager
+            from framework.models.approval_models import ApprovalRequest, ApprovalStatus
+            from framework.services.approval_manager import get_approval_manager
 
             mgr = get_approval_manager()
             timeout = int(getattr(self.approval_config, "timeout_seconds", 300))
@@ -1149,12 +1061,8 @@ class Tool(Executable):
                 call_id=context.call_id,
                 session_id=getattr(context, "session_id", None),
                 timeout_seconds=timeout,
-                allowed_approvers=getattr(
-                    self.approval_config, "allowed_approvers", None
-                ),
-                require_reason=getattr(
-                    self.approval_config, "require_reason_on_denial", True
-                ),
+                allowed_approvers=getattr(self.approval_config, "allowed_approvers", None),
+                require_reason=getattr(self.approval_config, "require_reason_on_denial", True),
             )
 
             mgr.pending_requests[approval_request.id] = approval_request
@@ -1163,7 +1071,6 @@ class Tool(Executable):
             mgr.timeout_tasks[approval_request.id] = _asyncio.create_task(
                 mgr._handle_request_timeout(approval_request.id, timeout)
             )
-            request_id = approval_request.id
 
             # Emit approval_required with the actual request id
             yield Event(
@@ -1191,7 +1098,7 @@ class Tool(Executable):
             # Await decision
             response = await future
             if response.status == ApprovalStatus.DENIED:
-                try:
+                with contextlib.suppress(Exception):
                     yield Event(
                         type=EventType.APPROVAL_DENIED,
                         call_id=context.call_id,
@@ -1210,16 +1117,12 @@ class Tool(Executable):
                             content_type="approval",
                         ),
                     )
-                except Exception:
-                    pass
-                raise RuntimeError(
-                    f"Tool {self.name} execution denied by {getattr(response, 'approver', 'Unknown')}"
-                )
+                raise RuntimeError(f"Tool {self.name} execution denied by {getattr(response, 'approver', 'Unknown')}")
             elif response.status == ApprovalStatus.TIMEOUT:
                 raise RuntimeError("Approval request timed out")
             else:
                 # Approved / bypassed
-                try:
+                with contextlib.suppress(Exception):
                     yield Event(
                         type=EventType.APPROVAL_APPROVED,
                         call_id=context.call_id,
@@ -1238,8 +1141,6 @@ class Tool(Executable):
                             content_type="approval",
                         ),
                     )
-                except Exception:
-                    pass
 
         # Execute function with retry logic and security
         try:
@@ -1345,9 +1246,7 @@ BaseTool = Tool
 
 
 # Utility functions for secure tool registration
-def create_secure_tool_from_code(
-    name: str, description: str, function_code: str, **kwargs
-) -> Tool:
+def create_secure_tool_from_code(name: str, description: str, function_code: str, **kwargs) -> Tool:
     """
     Create a secure tool from function code.
 
@@ -1409,15 +1308,11 @@ def extract_function_securely(code: str, function_name: str | None = None) -> Ca
             """Wrapper function - actual execution will be handled by Tool's secure execution."""
             # This function is just a placeholder - the actual execution
             # will be handled by the Tool's secure execution system
-            raise NotImplementedError(
-                "This function should be executed via Tool's secure execution"
-            )
+            raise NotImplementedError("This function should be executed via Tool's secure execution")
 
         # Set function metadata
         secure_function_wrapper.__name__ = target_function
-        secure_function_wrapper.__doc__ = (
-            f"Secure wrapper for {target_function} function"
-        )
+        secure_function_wrapper.__doc__ = f"Secure wrapper for {target_function} function"
 
         return secure_function_wrapper
 

@@ -1,0 +1,15 @@
+# Development and linting tools
+ruff>=0.6.0  # Fast Python linter (replaces flake8, isort, etc.)
+black>=24.0.0  # Code formatter
+pre-commit>=3.0.0  # Pre-commit hooks framework
+
+# Testing tools (additional to requirements.txt)
+pytest-xdist>=3.0.0  # Parallel test execution
+pytest-cov>=4.0.0  # Coverage reporting
+
+# Security scanning
+safety>=3.0.0  # Check for known security vulnerabilities
+bandit>=1.7.0  # Security linter for Python code
+
+# Type checking
+mypy>=1.0.0  # Static type checker

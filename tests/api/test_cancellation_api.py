@@ -32,6 +32,14 @@ from typing import Any
 
 import requests
 
+# Mark all tests in this module
+pytestmark = [
+    pytest.mark.api,
+    pytest.mark.flaky,
+    pytest.mark.slow,
+    pytest.mark.streaming,
+]
+
 # Test configuration
 TEST_CONFIG = {
     "base_url": "http://localhost:8000",
@@ -104,13 +112,13 @@ class APITestClient:
                 response_data=None,
             )
 
-    def get(self, endpoint: str, **kwargs) -> APITestResult:
-        """GET request."""
-        return self.request("GET", endpoint, **kwargs)
+        def get(self, endpoint: str, **kwargs) -> APITestResult:
+            """GET request."""
+            return self.request("GET", endpoint, **kwargs)
 
-    def post(self, endpoint: str, **kwargs) -> APITestResult:
-        """POST request."""
-        return self.request("POST", endpoint, **kwargs)
+        def post(self, endpoint: str, **kwargs) -> APITestResult:
+            """POST request."""
+            return self.request("POST", endpoint, **kwargs)
 
 
 def print_section(title: str, symbol: str = "="):
@@ -161,9 +169,7 @@ class CancellationAPITests:
     """Comprehensive test suite for cancellation functionality."""
 
     def __init__(self):
-        self.client = APITestClient(
-            TEST_CONFIG["base_url"], TEST_CONFIG["request_timeout"]
-        )
+        self.client = APITestClient(TEST_CONFIG["base_url"], TEST_CONFIG["request_timeout"])
         self.passed_tests = 0
         self.failed_tests = 0
         self.total_response_time = 0
@@ -189,10 +195,8 @@ class CancellationAPITests:
 
         if not result.success:
             print("❌ Server is not running or not accessible!")
-            print(
-                "   Please start the server with: python3 -m uvicorn main:app --host 0.0.0.0 --port 8000 --reload"
-            )
-            assert False  # Test failed
+            print("   Please start the server with: python3 -m uvicorn main:app --host 0.0.0.0 --port 8000 --reload")
+            raise AssertionError()  # Test failed
         assert True  # Test passed
 
     @measure_time
@@ -210,13 +214,13 @@ class CancellationAPITests:
             data = result.response_data
             if not isinstance(data, dict) or "active_calls" not in data:
                 print("❌ Response format incorrect - missing 'active_calls'")
-                assert False  # Test failed
+                raise AssertionError()  # Test failed
             if data["active_calls"] != []:
                 print("❌ Expected empty active calls list")
-                assert False  # Test failed
+                raise AssertionError()  # Test failed
             if data["count"] != 0:
                 print("❌ Expected count to be 0")
-                assert False  # Test failed
+                raise AssertionError()  # Test failed
         print_test("Cancel non-existent call")
         fake_call_id = f"fake-call-{uuid.uuid4().hex[:8]}"
         result = self.client.post(f"/cancel/{fake_call_id}")
@@ -225,12 +229,10 @@ class CancellationAPITests:
 
         if result.success:
             print("❌ Expected failure for non-existent call")
-            assert False  # Test failed
-        if (
-            result.status_code != 500
-        ):  # Error is wrapped in 500 due to exception handling
+            raise AssertionError()  # Test failed
+        if result.status_code != 500:  # Error is wrapped in 500 due to exception handling
             print(f"❌ Expected status code 500, got {result.status_code}")
-            assert False  # Test failed
+            raise AssertionError()  # Test failed
         print_test("Cancel all calls - empty state")
         result = self.client.post("/cancel/all")
         print_result(result, "Should succeed with 0 cancelled calls")
@@ -240,10 +242,10 @@ class CancellationAPITests:
             data = result.response_data
             if data["count"] != 0:
                 print("❌ Expected 0 cancelled calls")
-                assert False  # Test failed
+                raise AssertionError()  # Test failed
             if data["cancelled_calls"] != []:
                 print("❌ Expected empty cancelled calls list")
-                assert False  # Test failed
+                raise AssertionError()  # Test failed
         assert True  # Test passed
 
     @measure_time
@@ -258,11 +260,11 @@ class CancellationAPITests:
         self.record_result(result)
 
         if not result.success:
-            assert False  # Test failed
+            raise AssertionError()  # Test failed
         agents = result.response_data
         if not agents or len(agents) == 0:
             print("❌ No agents available for testing")
-            assert False  # Test failed
+            raise AssertionError()  # Test failed
         self.test_agent_id = agents[0]["id"]
         print(f"✅ Using agent ID: {self.test_agent_id}")
 
@@ -295,9 +297,7 @@ class CancellationAPITests:
                 # Process streaming response slowly to ensure it stays active
                 for chunk in response.iter_lines():
                     if chunk:
-                        time.sleep(
-                            0.2
-                        )  # Slow down processing to keep task active longer
+                        time.sleep(0.2)  # Slow down processing to keep task active longer
 
             except Exception as e:
                 print(f"Background agent task completed/cancelled: {e}")
@@ -309,7 +309,6 @@ class CancellationAPITests:
 
     @measure_time
     def test_cancellation_during_execution(self) -> bool:
-        """Test cancelling calls during active execution using direct agent API."""
         print_section("CANCELLATION DURING EXECUTION")
 
         import sys
@@ -335,9 +334,7 @@ class CancellationAPITests:
             async def _do(self, input, context):
                 # Simulate a long-running operation with many events
                 for i in range(20):  # More events to ensure we can catch it
-                    yield Event.delta(
-                        call_id=context.call_id, content=f"Processing step {i}..."
-                    )
+                    yield Event.delta(call_id=context.call_id, content=f"Processing step {i}...")
                     await asyncio.sleep(0.2)  # Simulate work
 
         async def test_cancellation_flow():
@@ -369,7 +366,7 @@ class CancellationAPITests:
             if len(active_calls) == 0:
                 print("❌ Expected at least one active call")
                 task.cancel()
-                assert False  # Test failed
+                raise AssertionError()  # Test failed
             call_to_cancel = active_calls[0]
             print(f"   Cancelling call: {call_to_cancel}")
 
@@ -379,17 +376,13 @@ class CancellationAPITests:
             if not cancelled:
                 print("❌ Failed to request cancellation")
                 task.cancel()
-                assert False  # Test failed
+                raise AssertionError()  # Test failed
             try:
                 events = await asyncio.wait_for(task, timeout=5.0)
                 print(f"   Task completed with {len(events)} events")
 
                 # Check if we got the cancellation error event
-                error_events = [
-                    e
-                    for e in events
-                    if hasattr(e, "type") and e.type == EventType.ERROR
-                ]
+                error_events = [e for e in events if hasattr(e, "type") and e.type == EventType.ERROR]
                 cancellation_events = [
                     e
                     for e in error_events
@@ -399,19 +392,15 @@ class CancellationAPITests:
                 ]
 
                 if len(cancellation_events) > 0:
-                    print(
-                        f"   ✅ Found cancellation event: {cancellation_events[0].content}"
-                    )
+                    print(f"   ✅ Found cancellation event: {cancellation_events[0].content}")
                     assert True  # Test passed
                 else:
-                    print(
-                        f"   ❌ No cancellation event found. Error events: {len(error_events)}"
-                    )
-                    assert False  # Test failed
-            except asyncio.TimeoutError:
+                    print(f"   ❌ No cancellation event found. Error events: {len(error_events)}")
+                    raise AssertionError()  # Test failed
+            except asyncio.TimeoutError as e:
                 print("   ❌ Task did not complete in time")
                 task.cancel()
-                assert False  # Test failed
+                raise AssertionError()  # Test failed
 
         try:
             print_test("Testing direct cancellation flow")
@@ -438,7 +427,7 @@ class CancellationAPITests:
 
         except Exception as e:
             print(f"❌ Test execution failed: {e}")
-            assert False  # Test failed
+            raise AssertionError()  # Test failed
 
     @measure_time
     def test_cancel_all_functionality(self) -> bool:
@@ -447,13 +436,11 @@ class CancellationAPITests:
 
         if not self.test_agent_id:
             print("❌ No test agent available")
-            assert False  # Test failed
+            raise AssertionError()  # Test failed
         print_test("Starting multiple agent tasks")
         threads = []
         for i in range(2):
-            thread = self.start_long_running_agent_task(
-                f"Task {i+1}: Count to 100 slowly"
-            )
+            thread = self.start_long_running_agent_task(f"Task {i+1}: Count to 100 slowly")
             threads.append(thread)
             time.sleep(0.5)  # Stagger starts
 
@@ -537,7 +524,7 @@ class CancellationAPITests:
             self.record_result(result)
             if not result.success:
                 print(f"❌ Call {i+1} failed")
-                assert False  # Test failed
+                raise AssertionError()  # Test failed
         duration = time.time() - start_time
         avg_time = duration / 10
 
@@ -597,17 +584,13 @@ class CancellationAPITests:
         print(f"   Total Categories: {total_categories}")
         print(f"   Successful Categories: {successful_categories}")
         print(f"   Failed Categories: {total_categories - successful_categories}")
-        print(
-            f"   Category Success Rate: {(successful_categories/total_categories)*100:.1f}%"
-        )
+        print(f"   Category Success Rate: {(successful_categories/total_categories)*100:.1f}%")
         print()
         print("📈 Request Statistics:")
         print(f"   Total Requests: {self.passed_tests + self.failed_tests}")
         print(f"   Successful Requests: {self.passed_tests}")
         print(f"   Failed Requests: {self.failed_tests}")
-        print(
-            f"   Request Success Rate: {(self.passed_tests/(self.passed_tests + self.failed_tests))*100:.1f}%"
-        )
+        print(f"   Request Success Rate: {(self.passed_tests/(self.passed_tests + self.failed_tests))*100:.1f}%")
         print(f"   Average Response Time: {avg_response_time:.0f}ms")
         print()
         print(f"⏱️  Total Execution Time: {total_duration:.2f} seconds")
@@ -633,12 +616,8 @@ class CancellationAPITests:
         else:
             print("\n⚠️  Some cancellation test categories failed.")
             print(f"   {successful_categories}/{total_categories} categories passed.")
-            print(
-                f"   {self.passed_tests}/{self.passed_tests + self.failed_tests} total HTTP requests made."
-            )
-            print(
-                "   Please review the failed test categories above and address any issues."
-            )
+            print(f"   {self.passed_tests}/{self.passed_tests + self.failed_tests} total HTTP requests made.")
+            print("   Please review the failed test categories above and address any issues.")
 
         return overall_success
 

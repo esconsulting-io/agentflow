@@ -83,12 +83,8 @@ Please give a short succinct context to situate this chunk within the overall do
                 # Use same ServiceRegistry access pattern as working features
                 self._llm_service = ServiceRegistry.get("llm_service")
             except ValueError as e:
-                logger.error(
-                    f"LLM service not available for contextual processing: {e}"
-                )
-                raise RuntimeError(
-                    "LLM service not available for contextual processing"
-                ) from e
+                logger.error(f"LLM service not available for contextual processing: {e}")
+                raise RuntimeError("LLM service not available for contextual processing") from e
         return self._llm_service
 
     async def process_document(
@@ -116,14 +112,10 @@ Please give a short succinct context to situate this chunk within the overall do
 
         try:
             # Process all chunks in parallel with controlled concurrency for better performance
-            contextualized_chunks = await self._process_all_chunks_concurrent(
-                document_content, chunks, document_id
-            )
+            contextualized_chunks = await self._process_all_chunks_concurrent(document_content, chunks, document_id)
 
             processing_time = time.time() - start_time
-            logger.info(
-                f"Contextual processing completed in {processing_time:.2f}s for {len(chunks)} chunks"
-            )
+            logger.info(f"Contextual processing completed in {processing_time:.2f}s for {len(chunks)} chunks")
 
             return contextualized_chunks
 
@@ -141,9 +133,7 @@ Please give a short succinct context to situate this chunk within the overall do
         """Process a batch of chunks."""
         tasks = []
         for chunk in chunks:
-            task = self._generate_context_for_chunk(
-                document_content, chunk, document_id
-            )
+            task = self._generate_context_for_chunk(document_content, chunk, document_id)
             tasks.append(task)
 
         results = await asyncio.gather(*tasks, return_exceptions=True)
@@ -187,13 +177,9 @@ Please give a short succinct context to situate this chunk within the overall do
         async def process_with_semaphore(chunk: Document) -> Document:
             async with semaphore:
                 try:
-                    return await self._generate_context_for_chunk(
-                        document_content, chunk, document_id
-                    )
+                    return await self._generate_context_for_chunk(document_content, chunk, document_id)
                 except Exception as e:
-                    logger.warning(
-                        f"Failed to process chunk {getattr(chunk, 'id', 'unknown')}: {str(e)}"
-                    )
+                    logger.warning(f"Failed to process chunk {getattr(chunk, 'id', 'unknown')}: {str(e)}")
                     return chunk  # Return original chunk on failure
 
         # Create tasks for all chunks
@@ -201,9 +187,7 @@ Please give a short succinct context to situate this chunk within the overall do
 
         # Log progress for large documents
         if len(chunks) > 20:
-            logger.debug(
-                f"Processing {len(chunks)} chunks with max {max_concurrent} concurrent LLM calls"
-            )
+            logger.debug(f"Processing {len(chunks)} chunks with max {max_concurrent} concurrent LLM calls")
 
         # Execute all tasks concurrently with controlled parallelism
         results = await asyncio.gather(*tasks, return_exceptions=True)
@@ -212,18 +196,14 @@ Please give a short succinct context to situate this chunk within the overall do
         contextualized_chunks = []
         for i, result in enumerate(results):
             if isinstance(result, Exception):
-                logger.warning(
-                    f"Chunk {i} processing failed with exception: {str(result)}"
-                )
+                logger.warning(f"Chunk {i} processing failed with exception: {str(result)}")
                 contextualized_chunks.append(chunks[i])  # Return original chunk
             else:
                 contextualized_chunks.append(result)
 
         return contextualized_chunks
 
-    def _optimize_context_prompt(
-        self, document_content: str, chunk_content: str
-    ) -> str:
+    def _optimize_context_prompt(self, document_content: str, chunk_content: str) -> str:
         """
         Optimize the context generation prompt for efficiency.
 
@@ -322,29 +302,21 @@ Provide a brief context (1-2 sentences) that situates this chunk within the docu
                             "processing_model": self.config.model,
                         }
                     )
-                    contextualized_chunk = Document(
-                        id=chunk.id, content=contextualized_content, metadata=base_md
-                    )
+                    contextualized_chunk = Document(id=chunk.id, content=contextualized_content, metadata=base_md)
 
                     return contextualized_chunk
 
                 except Exception as e:
                     if attempt == self.config.max_retries - 1:
                         raise e
-                    logger.warning(
-                        f"Attempt {attempt + 1} failed for chunk context generation: {str(e)}"
-                    )
+                    logger.warning(f"Attempt {attempt + 1} failed for chunk context generation: {str(e)}")
                     await asyncio.sleep(2**attempt)  # Exponential backoff
 
         except Exception as e:
             logger.error(f"Failed to generate context for chunk: {str(e)}")
             # Return original chunk with metadata indicating failure (without mutating in-place)
             try:
-                md = (
-                    chunk.metadata.model_dump()
-                    if hasattr(chunk.metadata, "model_dump")
-                    else dict(chunk.metadata)
-                )
+                md = chunk.metadata.model_dump() if hasattr(chunk.metadata, "model_dump") else dict(chunk.metadata)
             except Exception:
                 md = dict(getattr(chunk, "metadata", {}) or {})
             md["contextualization_failed"] = True
@@ -367,20 +339,14 @@ Provide a brief context (1-2 sentences) that situates this chunk within the docu
         Returns:
             Tuple of (contextualized_content, context)
         """
-        chunk = Document(
-            id="temp_chunk", content=chunk_content, metadata=chunk_metadata or {}
-        )
+        chunk = Document(id="temp_chunk", content=chunk_content, metadata=chunk_metadata or {})
 
-        processed_chunk = await self._generate_context_for_chunk(
-            document_content, chunk
-        )
+        processed_chunk = await self._generate_context_for_chunk(document_content, chunk)
 
         context = processed_chunk.metadata.get("context", "")
         return processed_chunk.content, context
 
-    def get_cost_estimate(
-        self, num_chunks: int, avg_document_tokens: int = 8000
-    ) -> dict[str, Any]:
+    def get_cost_estimate(self, num_chunks: int, avg_document_tokens: int = 8000) -> dict[str, Any]:
         """
         Estimate the cost of contextual processing.
 

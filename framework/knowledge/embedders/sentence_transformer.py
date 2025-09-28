@@ -88,9 +88,7 @@ class SentenceTransformerEmbedder(BaseEmbedder):
                         pass
                     return _Vector(vec)
 
-                def encode(
-                    self, inputs, convert_to_numpy=False, show_progress_bar=False
-                ):
+                def encode(self, inputs, convert_to_numpy=False, show_progress_bar=False):
                     if isinstance(inputs, list):
                         return [self._embed_text(text) for text in inputs]
                     return self._embed_text(inputs)
@@ -149,19 +147,14 @@ class SentenceTransformerEmbedder(BaseEmbedder):
                             list(
                                 map(
                                     float,
-                                    self._encoder.model.encode(
-                                        t, convert_to_numpy=False
-                                    ),
+                                    self._encoder.model.encode(t, convert_to_numpy=False),
                                 )
                             )
                             for t in input
                         ]  # type: ignore
                     except Exception:
                         # Fallback if model not available
-                        return [
-                            [0.0] * (self._encoder.get_embedding_dimension() or 384)
-                            for _ in input
-                        ]
+                        return [[0.0] * (self._encoder.get_embedding_dimension() or 384) for _ in input]
                 else:
                     try:
                         vec = self._encoder.model.encode(input, convert_to_numpy=False)  # type: ignore

@@ -16,9 +16,7 @@ from framework.decorators import tool
 logger = logging.getLogger(__name__)
 
 # UUID pattern for detecting query result file UUIDs
-UUID_PATTERN = re.compile(
-    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE
-)
+UUID_PATTERN = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
 QUERY_RESULTS_DIR = "uploads/query_results"
 
 
@@ -81,19 +79,13 @@ async def read_file(path: str, max_lines: int = 0) -> str:
                         lines = full_content.split("\n")
                         if len(lines) > max_lines:
                             limited_lines = lines[:max_lines]
-                            limited_lines.append(
-                                f"... [truncated, showing first {max_lines} lines] ..."
-                            )
+                            limited_lines.append(f"... [truncated, showing first {max_lines} lines] ...")
                             full_content = "\n".join(limited_lines)
 
-                    logger.info(
-                        f"Read uploaded attachment: {metadata['original_name']} (ID: {path})"
-                    )
+                    logger.info(f"Read uploaded attachment: {metadata['original_name']} (ID: {path})")
                     return full_content
             except Exception as e:
-                logger.debug(
-                    f"Not an attachment UUID or error reading attachment {path}: {e}"
-                )
+                logger.debug(f"Not an attachment UUID or error reading attachment {path}: {e}")
 
             # Not an attachment - try SQL query results
             query_results_path = Path(QUERY_RESULTS_DIR)
@@ -153,10 +145,7 @@ async def read_file(path: str, max_lines: int = 0) -> str:
         if max_lines > 0 and isinstance(content, str) and "\n" not in content:
             char_cap = 10000
             if len(content) > char_cap:
-                content = (
-                    content[:char_cap]
-                    + f"... [truncated to first {char_cap} chars due to single-line file] ..."
-                )
+                content = content[:char_cap] + f"... [truncated to first {char_cap} chars due to single-line file] ..."
 
         # Add helpful header for query result files
         if UUID_PATTERN.match(path):
@@ -168,9 +157,7 @@ async def read_file(path: str, max_lines: int = 0) -> str:
             header += "**Content:**\n"
             content = header + content
 
-        logger.info(
-            f"Read file: Successfully read {len(content)} characters from {file_path}"
-        )
+        logger.info(f"Read file: Successfully read {len(content)} characters from {file_path}")
         return content
     except Exception as e:
         logger.error(f"Error reading file {path}: {e}")
@@ -187,9 +174,7 @@ async def read_file(path: str, max_lines: int = 0) -> str:
 )
 async def list_directory(
     directory: str,
-    pattern: Literal[
-        "*", "*.txt", "*.csv", "*.json", "*.md", "*.pdf", "*.docx", "*.xlsx"
-    ] = "*",
+    pattern: Literal["*", "*.txt", "*.csv", "*.json", "*.md", "*.pdf", "*.docx", "*.xlsx"] = "*",
     show_details: bool = True,
 ) -> str:
     """List files in a filesystem directory with detailed metadata.
@@ -226,17 +211,13 @@ async def list_directory(
                     if attachment_file_path:
                         # Get the directory containing the attachment
                         directory = str(Path(attachment_file_path).parent)
-                        logger.info(
-                            f"Listing directory for attachment '{metadata['original_name']}': {directory}"
-                        )
+                        logger.info(f"Listing directory for attachment '{metadata['original_name']}': {directory}")
                     else:
                         return f"Error: No file path found for attachment {directory}"
                 else:
                     return f"Error: Attachment not found for UUID '{directory}'"
             except Exception as e:
-                logger.debug(
-                    f"Not an attachment UUID or error reading attachment {directory}: {e}"
-                )
+                logger.debug(f"Not an attachment UUID or error reading attachment {directory}: {e}")
                 return f"Error: Invalid UUID or attachment not found: {directory}"
 
         dir_path = Path(directory)
@@ -266,9 +247,7 @@ async def list_directory(
                             file_count = len([f for f in dir_files if f.is_file()])
                             dir_count = len([f for f in dir_files if f.is_dir()])
                             details = (
-                                f" ({file_count} files, {dir_count} dirs)"
-                                if file_count > 0 or dir_count > 0
-                                else ""
+                                f" ({file_count} files, {dir_count} dirs)" if file_count > 0 or dir_count > 0 else ""
                             )
                             file_list.append(f"📁 {rel_path}/{details}")
                         except (PermissionError, OSError):
@@ -295,16 +274,12 @@ async def list_directory(
                             # Format date
                             import datetime
 
-                            date_str = datetime.datetime.fromtimestamp(mtime).strftime(
-                                "%Y-%m-%d %H:%M"
-                            )
+                            date_str = datetime.datetime.fromtimestamp(mtime).strftime("%Y-%m-%d %H:%M")
 
                             # Get file extension
                             ext = path_obj.suffix.lower()
 
-                            file_list.append(
-                                f"📄 {rel_path} ({size_str}, {ext}, {date_str})"
-                            )
+                            file_list.append(f"📄 {rel_path} ({size_str}, {ext}, {date_str})")
                         except (PermissionError, OSError):
                             file_list.append(f"📄 {rel_path}")
                     else:
@@ -313,9 +288,7 @@ async def list_directory(
             return "\n".join(file_list)
 
         result = await asyncio.to_thread(list_sync)
-        logger.info(
-            f"List files: Successfully listed files in {directory} with pattern {pattern}"
-        )
+        logger.info(f"List files: Successfully listed files in {directory} with pattern {pattern}")
         return result
     except Exception as e:
         logger.error(f"Error listing files in {directory}: {e}")
@@ -330,9 +303,7 @@ async def list_directory(
     group="File Operations",
     icon="document-text",
 )
-async def write_file(
-    path: str, operation: str, content: str = "", old_text: str = "", new_text: str = ""
-) -> str:
+async def write_file(path: str, operation: str, content: str = "", old_text: str = "", new_text: str = "") -> str:
     """Write or edit a file.
 
     Args:
@@ -372,9 +343,7 @@ async def write_file(
     group="File Operations",
     icon="aws_s3",
 )
-async def search_attachments(
-    query: str = "", file_type: str = "", conversation_id: str = "", limit: int = 10
-) -> str:
+async def search_attachments(query: str = "", file_type: str = "", conversation_id: str = "", limit: int = 10) -> str:
     """Search for uploaded file attachments matching the criteria.
 
     Args:
@@ -442,9 +411,7 @@ async def search_attachments(
                 f"   📅 Uploaded: {upload_date}\n"
             )
 
-        result_lines.append(
-            '\n💡 **Tip**: Use `read_file("<file_id>")` to read any of these files.'
-        )
+        result_lines.append('\n💡 **Tip**: Use `read_file("<file_id>")` to read any of these files.')
 
         return "\n".join(result_lines)
 
@@ -464,9 +431,7 @@ async def search_attachments(
 )
 async def list_files(
     directory: str,
-    pattern: Literal[
-        "*", "*.txt", "*.csv", "*.json", "*.md", "*.pdf", "*.docx", "*.xlsx"
-    ] = "*",
+    pattern: Literal["*", "*.txt", "*.csv", "*.json", "*.md", "*.pdf", "*.docx", "*.xlsx"] = "*",
 ) -> str:
     """Legacy wrapper for list_directory with basic output."""
     return await list_directory(directory, pattern, show_details=False)

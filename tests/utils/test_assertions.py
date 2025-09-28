@@ -5,6 +5,9 @@ This module provides domain-specific assertions that make tests
 more readable and provide better error messages.
 """
 
+# Mark all tests in this module
+pytestmark = [pytest.mark.medium, pytest.mark.streaming]
+
 
 class TestAssertions:
     """Custom assertions for testing agent framework components."""
@@ -16,8 +19,7 @@ class TestAssertions:
 
         for expected_type in expected_types:
             assert expected_type in received_types, (
-                f"Expected chunk type '{expected_type}' not found. "
-                f"Received types: {received_types}"
+                f"Expected chunk type '{expected_type}' not found. " f"Received types: {received_types}"
             )
 
     @staticmethod
@@ -32,16 +34,13 @@ class TestAssertions:
 
         for expected_tool in expected_tools:
             assert expected_tool in tool_calls, (
-                f"Expected tool '{expected_tool}' was not called. "
-                f"Tools called: {tool_calls}"
+                f"Expected tool '{expected_tool}' was not called. " f"Tools called: {tool_calls}"
             )
 
     @staticmethod
     def assert_streaming_behavior(chunks: list[dict]):
         """Assert that chunks demonstrate proper streaming behavior."""
-        assert (
-            len(chunks) > 1
-        ), f"Expected multiple chunks for streaming, got {len(chunks)}"
+        assert len(chunks) > 1, f"Expected multiple chunks for streaming, got {len(chunks)}"
 
         # Check for start and end events
         start_events = [c for c in chunks if c.get("type") == "start"]
@@ -53,9 +52,7 @@ class TestAssertions:
     @staticmethod
     def assert_agent_response(chunks: list[dict], min_chunks: int = 0):
         """Assert that agent provided a proper response."""
-        assert (
-            len(chunks) >= min_chunks
-        ), f"Expected at least {min_chunks} chunks, got {len(chunks)}"
+        assert len(chunks) >= min_chunks, f"Expected at least {min_chunks} chunks, got {len(chunks)}"
 
         # Check for content in chunks
         content_chunks = [c for c in chunks if c.get("content")]

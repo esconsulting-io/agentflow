@@ -80,9 +80,7 @@ def validate_server_available(retries: int = 3, retry_delay: float = 2.0) -> boo
                         return response.status_code == 200
                 except Exception as e:
                     if attempt < retries - 1:
-                        print(
-                            f"⏳ Server check attempt {attempt + 1} failed, retrying in {retry_delay}s..."
-                        )
+                        print(f"⏳ Server check attempt {attempt + 1} failed, retrying in {retry_delay}s...")
                         await asyncio.sleep(retry_delay)
                     else:
                         print(f"❌ Server check failed after {retries} attempts: {e}")
@@ -96,9 +94,7 @@ def validate_server_available(retries: int = 3, retry_delay: float = 2.0) -> boo
         return True
 
 
-def validate_real_api_environment(
-    require_server: bool = False, server_optional: bool = True
-) -> None:
+def validate_real_api_environment(require_server: bool = False, server_optional: bool = True) -> None:
     """
     Validate all required environment variables for real API testing.
 
@@ -190,9 +186,7 @@ def print_environment_status():
 
     perplexity_key = os.getenv("PERPLEXITY_API_KEY")
     if perplexity_key:
-        print(
-            f"✅ PERPLEXITY_API_KEY: {perplexity_key[:10]}... ({len(perplexity_key)} chars)"
-        )
+        print(f"✅ PERPLEXITY_API_KEY: {perplexity_key[:10]}... ({len(perplexity_key)} chars)")
     else:
         print("⚠️  PERPLEXITY_API_KEY: Not set")
 

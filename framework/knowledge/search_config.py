@@ -71,9 +71,7 @@ def _load_search_config() -> SearchConfig:
         return _cached_search_config
 
     # Get the config file path (same pattern as chunking)
-    config_dir = os.path.dirname(
-        os.path.dirname(os.path.dirname(__file__))
-    )  # Go up to agentflow/
+    config_dir = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))  # Go up to agentflow/
     config_path = os.path.join(config_dir, "config", "search_defaults.yaml")
 
     try:
@@ -82,9 +80,7 @@ def _load_search_config() -> SearchConfig:
 
         # Parse quality presets
         quality_presets = {}
-        for quality, preset_config in yaml_config.get(
-            "search_quality_presets", {}
-        ).items():
+        for quality, preset_config in yaml_config.get("search_quality_presets", {}).items():
             quality_presets[quality] = SearchPreset(
                 similarity_threshold=preset_config["similarity_threshold"],
                 top_k_expansion_factor=preset_config["top_k_expansion_factor"],
@@ -120,9 +116,7 @@ def _load_search_config() -> SearchConfig:
         )
 
         _cached_search_config = config
-        logger.debug(
-            f"Loaded search configuration with {len(quality_presets)} quality presets"
-        )
+        logger.debug(f"Loaded search configuration with {len(quality_presets)} quality presets")
         return config
 
     except Exception as e:
@@ -144,9 +138,7 @@ def _create_fallback_config() -> SearchConfig:
             )
         },
         fusion_algorithms={
-            "reciprocal_rank_fusion": FusionConfig(
-                k_parameter=60, semantic_weight=1.0, keyword_weight=1.0
-            )
+            "reciprocal_rank_fusion": FusionConfig(k_parameter=60, semantic_weight=1.0, keyword_weight=1.0)
         },
         scoring={"bm25_normalization_factor": 10.0, "context_score_decay": 0.8},
         performance={"default_search_timeout": 30.0, "max_concurrent_searches": 5},
@@ -176,9 +168,7 @@ def get_search_preset(quality: SearchQuality) -> SearchPreset:
 def get_fusion_config(algorithm: str = "reciprocal_rank_fusion") -> FusionConfig:
     """Get fusion algorithm configuration."""
     config = _load_search_config()
-    return config.fusion_algorithms.get(
-        algorithm, config.fusion_algorithms["reciprocal_rank_fusion"]
-    )
+    return config.fusion_algorithms.get(algorithm, config.fusion_algorithms["reciprocal_rank_fusion"])
 
 
 def get_scoring_constant(key: str, default: float = 1.0) -> float:
@@ -263,9 +253,7 @@ def validate_search_config(config: dict[str, Any]) -> dict[str, Any]:
     global_config = _load_search_config()
 
     # Ensure similarity threshold is in valid range
-    threshold = validated.get(
-        "similarity_threshold", global_config.global_defaults["similarity_threshold"]
-    )
+    threshold = validated.get("similarity_threshold", global_config.global_defaults["similarity_threshold"])
     validated["similarity_threshold"] = max(0.0, min(1.0, threshold))
 
     # Ensure positive top_k
@@ -273,9 +261,7 @@ def validate_search_config(config: dict[str, Any]) -> dict[str, Any]:
     validated["top_k"] = max(1, top_k)
 
     # Ensure valid context window
-    context_window = validated.get(
-        "context_window", global_config.global_defaults.get("context_window", 0)
-    )
+    context_window = validated.get("context_window", global_config.global_defaults.get("context_window", 0))
     validated["context_window"] = max(0, min(5, context_window))
 
     return validated

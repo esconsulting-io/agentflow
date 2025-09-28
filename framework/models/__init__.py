@@ -9,7 +9,7 @@
 # - executable: Executable protocol and event system
 
 # Explicit imports for clear dependencies (no wildcard imports)
-from .agent_models import (
+from framework.models.agent_models import (
     AgentConfig,
     AgentInfo,
     AgentInfoResponse,
@@ -23,7 +23,7 @@ from .agent_models import (
     SubAgentInfo,
     SubAgentInfoResponse,
 )
-from .core_models import (
+from framework.models.core_models import (
     BaseAgentInfo,
     HistoryMessage,
     LLMParams,
@@ -32,7 +32,7 @@ from .core_models import (
     ToolRequest,
     ToolResponse,
 )
-from .enums import (
+from framework.models.enums import (
     AnimationType,
     ExecutionType,
     FileType,
@@ -44,7 +44,7 @@ from .enums import (
     VisionDetailLevel,
     VisualTreatment,
 )
-from .executable import Event, EventType, Executable, get_executable_role, is_executable
+from framework.models.executable import Event, EventType, Executable, get_executable_role, is_executable
 
 # Re-export all imported classes with explicit listing (prevents namespace pollution)
 __all__ = [

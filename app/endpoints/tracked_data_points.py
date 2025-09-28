@@ -133,9 +133,7 @@ async def get_tracked_data_points():
         return MOCK_TRACKED_DATA_POINTS
     except Exception as e:
         logger.error(f"Error fetching tracked data points: {e}")
-        raise HTTPException(
-            status_code=500, detail="Failed to fetch tracked data points"
-        )
+        raise HTTPException(status_code=500, detail="Failed to fetch tracked data points") from e
 
 
 @router.get("/agent/{agent_id}", response_model=list[TrackedDataPoint])
@@ -152,9 +150,7 @@ async def get_agent_tracked_data_points(agent_id: str):
         return MOCK_TRACKED_DATA_POINTS
     except Exception as e:
         logger.error(f"Error fetching agent tracked data points: {e}")
-        raise HTTPException(
-            status_code=500, detail="Failed to fetch agent tracked data points"
-        )
+        raise HTTPException(status_code=500, detail="Failed to fetch agent tracked data points") from e
 
 
 @router.post("/resolve", response_model=ResolveDataPointsResponse)
@@ -168,9 +164,7 @@ async def resolve_tracked_data_points(request: ResolveDataPointsRequest):
 
         for data_point_id in request.tracked_data_point_ids:
             # Find the data point definition
-            data_point = next(
-                (dp for dp in MOCK_TRACKED_DATA_POINTS if dp.id == data_point_id), None
-            )
+            data_point = next((dp for dp in MOCK_TRACKED_DATA_POINTS if dp.id == data_point_id), None)
 
             if not data_point:
                 logger.warning(f"Tracked data point not found: {data_point_id}")
@@ -192,9 +186,7 @@ async def resolve_tracked_data_points(request: ResolveDataPointsRequest):
 
     except Exception as e:
         logger.error(f"Error resolving tracked data points: {e}")
-        raise HTTPException(
-            status_code=500, detail="Failed to resolve tracked data points"
-        )
+        raise HTTPException(status_code=500, detail="Failed to resolve tracked data points") from e
 
 
 def get_mock_value_for_data_point(data_point_id: str) -> str:

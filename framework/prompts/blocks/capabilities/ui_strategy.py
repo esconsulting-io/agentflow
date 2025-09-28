@@ -10,6 +10,6 @@ Choose the most informative UI component for the insight:
 - **Tables** – Multi-row structured data.
 - **Email drafts** – Outbound message prep.
 - **Code blocks** – Technical output.
-Whenever possible, combine concise narrative with a visual element.  
+Whenever possible, combine concise narrative with a visual element.
 Mix XML-style tags (parsed by the frontend) with Markdown for clarity.
 </ui_strategy>"""

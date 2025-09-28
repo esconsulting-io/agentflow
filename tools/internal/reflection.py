@@ -65,9 +65,7 @@ async def reflection(
     # Apply LLM config override from tool context if provided
     llm_config_override = kwargs.get("_context", {}).get("llm_config_override")
     if llm_config_override:
-        logger.debug(
-            f"Applying LLM config override to reflection: {llm_config_override}"
-        )
+        logger.debug(f"Applying LLM config override to reflection: {llm_config_override}")
         llm_config.update(llm_config_override)
 
     # Ensure required keys exist by falling back to agent defaults when missing
@@ -129,9 +127,7 @@ async def reflection(
         "critique": "",
     }
 
-    reflection_data = safe_json_loads(
-        reflection_content, fallback=fallback_result, context="reflection_response"
-    )
+    reflection_data = safe_json_loads(reflection_content, fallback=fallback_result, context="reflection_response")
 
     is_adequate = reflection_data.get("adequate", True)
     critique = reflection_data.get("critique", "")

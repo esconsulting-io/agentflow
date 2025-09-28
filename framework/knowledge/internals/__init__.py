@@ -8,7 +8,7 @@ This package contains utility modules for the knowledge framework including:
 - Timeout management utilities
 """
 
-from .error_handling import (
+from framework.knowledge.internals.error_handling import (
     ErrorCategory,
     ErrorSeverity,
     StructuredError,
@@ -16,14 +16,9 @@ from .error_handling import (
     log_structured_error,
     log_structured_error_sync,
 )
-from .metadata_utils import LazyMetadataProxy, enrich_metadata_efficiently
-from .resource_utils import ResourceManager, resource_manager
-from .timeout_utils import (
-    TimeoutCategory,
-    TimeoutConfig,
-    TimeoutManager,
-    timeout_manager,
-)
+from framework.knowledge.internals.metadata_utils import LazyMetadataProxy, enrich_metadata_efficiently
+from framework.knowledge.internals.resource_utils import ResourceManager, resource_manager
+from framework.knowledge.internals.timeout_utils import TimeoutCategory, TimeoutConfig, TimeoutManager, timeout_manager
 
 __all__ = [
     # Error handling

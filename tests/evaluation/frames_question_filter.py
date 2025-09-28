@@ -59,9 +59,7 @@ class FramesQuestionFilter:
         logger.info(f"Loaded {len(self.questions_df)} total questions")
 
         # Parse wiki links for each question
-        self.questions_df["wiki_links_list"] = self.questions_df["wiki_links"].apply(
-            self.safe_parse_wiki_links
-        )
+        self.questions_df["wiki_links_list"] = self.questions_df["wiki_links"].apply(self.safe_parse_wiki_links)
 
         # Load available Wikipedia articles
         text_corpus_dir = self.corpus_dir / "text_corpus"
@@ -87,14 +85,12 @@ class FramesQuestionFilter:
                     logger.warning(f"Could not read title from {txt_file}: {e}")
                     self.available_articles.add(article_name.replace("_", " "))
 
-            logger.info(
-                f"Found {len(self.available_articles)} available Wikipedia articles"
-            )
+            logger.info(f"Found {len(self.available_articles)} available Wikipedia articles")
 
             # Save available articles list for reference
             available_articles_file = self.corpus_dir / "available_articles.json"
             with open(available_articles_file, "w") as f:
-                json.dump(sorted(list(self.available_articles)), f, indent=2)
+                json.dump(sorted(self.available_articles), f, indent=2)
 
             logger.info(f"Saved available articles list to: {available_articles_file}")
         else:
@@ -133,9 +129,7 @@ class FramesQuestionFilter:
         except Exception:
             return wikipedia_url
 
-    def calculate_article_overlap(
-        self, question_articles: list[str]
-    ) -> dict[str, float]:
+    def calculate_article_overlap(self, question_articles: list[str]) -> dict[str, float]:
         """
         Calculate how many of the question's required articles we have
 
@@ -154,9 +148,7 @@ class FramesQuestionFilter:
             }
 
         # Extract article titles from URLs
-        required_titles = [
-            self.extract_article_title_from_url(url) for url in question_articles
-        ]
+        required_titles = [self.extract_article_title_from_url(url) for url in question_articles]
 
         # Find matches with available articles (fuzzy matching)
         matched_articles = []
@@ -227,9 +219,7 @@ class FramesQuestionFilter:
             Tuple of (filtered_questions_df, filter_statistics)
         """
         logger.info("Filtering FRAMES questions...")
-        logger.info(
-            f"Criteria: min_overlap_ratio={min_overlap_ratio}, min_overlap_count={min_overlap_count}"
-        )
+        logger.info(f"Criteria: min_overlap_ratio={min_overlap_ratio}, min_overlap_count={min_overlap_count}")
 
         # Calculate overlap for each question
         overlap_data = []
@@ -275,32 +265,18 @@ class FramesQuestionFilter:
             "available_articles": len(self.available_articles),
             "filtered_questions": len(filtered_questions),
             "filter_ratio": len(filtered_questions) / len(self.questions_df),
-            "avg_overlap_ratio": (
-                filtered_questions["overlap_ratio"].mean()
-                if len(filtered_questions) > 0
-                else 0
-            ),
-            "avg_overlap_count": (
-                filtered_questions["overlap_count"].mean()
-                if len(filtered_questions) > 0
-                else 0
-            ),
+            "avg_overlap_ratio": (filtered_questions["overlap_ratio"].mean() if len(filtered_questions) > 0 else 0),
+            "avg_overlap_count": (filtered_questions["overlap_count"].mean() if len(filtered_questions) > 0 else 0),
             "reasoning_type_distribution": (
-                filtered_questions["reasoning_types"].value_counts().to_dict()
-                if len(filtered_questions) > 0
-                else {}
+                filtered_questions["reasoning_types"].value_counts().to_dict() if len(filtered_questions) > 0 else {}
             ),
             "min_overlap_ratio": min_overlap_ratio,
             "min_overlap_count": min_overlap_count,
         }
 
-        logger.info(
-            f"✅ Filtered to {len(filtered_questions)} questions ({stats['filter_ratio']:.1%} of total)"
-        )
+        logger.info(f"✅ Filtered to {len(filtered_questions)} questions ({stats['filter_ratio']:.1%} of total)")
         logger.info(f"📊 Average overlap ratio: {stats['avg_overlap_ratio']:.1%}")
-        logger.info(
-            f"📊 Average articles per question: {stats['avg_overlap_count']:.1f}"
-        )
+        logger.info(f"📊 Average articles per question: {stats['avg_overlap_count']:.1f}")
 
         return filtered_questions, stats
 
@@ -319,20 +295,12 @@ class FramesQuestionFilter:
             # Save only original FRAMES columns
             original_columns = ["Prompt", "Answer", "reasoning_types", "wiki_links"]
             # Add individual wiki link columns if they exist
-            wiki_cols = [
-                col
-                for col in filtered_questions.columns
-                if col.startswith("wikipedia_link_")
-            ]
+            wiki_cols = [col for col in filtered_questions.columns if col.startswith("wikipedia_link_")]
             output_columns = original_columns + wiki_cols
 
             # Only include columns that exist
-            existing_columns = [
-                col for col in output_columns if col in filtered_questions.columns
-            ]
-            filtered_questions[existing_columns].to_csv(
-                output_file, sep="\t", index=False
-            )
+            existing_columns = [col for col in output_columns if col in filtered_questions.columns]
+            filtered_questions[existing_columns].to_csv(output_file, sep="\t", index=False)
 
         logger.info(f"💾 Saved filtered benchmark to: {output_file}")
         logger.info(f"📊 Questions in filtered benchmark: {len(filtered_questions)}")
@@ -342,13 +310,9 @@ def main():
     """Main function for filtering FRAMES questions"""
     import argparse
 
-    parser = argparse.ArgumentParser(
-        description="Filter FRAMES questions based on available Wikipedia articles"
-    )
+    parser = argparse.ArgumentParser(description="Filter FRAMES questions based on available Wikipedia articles")
 
-    parser.add_argument(
-        "--benchmark-file", default="frames_benchmark.tsv", help="FRAMES benchmark file"
-    )
+    parser.add_argument("--benchmark-file", default="frames_benchmark.tsv", help="FRAMES benchmark file")
     parser.add_argument(
         "--corpus-dir",
         default="frames_wikipedia_corpus",
@@ -360,12 +324,8 @@ def main():
         default=0.5,
         help="Minimum overlap ratio (0.0-1.0)",
     )
-    parser.add_argument(
-        "--min-overlap-count", type=int, default=1, help="Minimum overlap count"
-    )
-    parser.add_argument(
-        "--max-questions", type=int, help="Maximum questions to include"
-    )
+    parser.add_argument("--min-overlap-count", type=int, default=1, help="Minimum overlap count")
+    parser.add_argument("--max-questions", type=int, help="Maximum questions to include")
     parser.add_argument(
         "--output-file",
         default="frames_benchmark_filtered.tsv",
@@ -382,9 +342,7 @@ def main():
 
     try:
         # Initialize filter
-        filter_system = FramesQuestionFilter(
-            benchmark_file=args.benchmark_file, corpus_dir=args.corpus_dir
-        )
+        filter_system = FramesQuestionFilter(benchmark_file=args.benchmark_file, corpus_dir=args.corpus_dir)
 
         # Filter questions
         filtered_questions, stats = filter_system.filter_questions(
@@ -423,16 +381,12 @@ def main():
                 print(f"  {i+1}. Question: {row['Prompt'][:80]}...")
                 print(f"     Answer: {row['Answer']}")
                 print(f"     Articles needed: {row['total_required']}")
-                print(
-                    f"     Articles available: {row['overlap_count']} ({row['overlap_ratio']:.1%})"
-                )
+                print(f"     Articles available: {row['overlap_count']} ({row['overlap_ratio']:.1%})")
                 print(f"     Reasoning: {row['reasoning_types']}")
                 print()
 
         print(f"💾 Filtered benchmark saved to: {args.output_file}")
-        print(
-            f"🚀 Ready for high-quality evaluation with {stats['filtered_questions']} questions!"
-        )
+        print(f"🚀 Ready for high-quality evaluation with {stats['filtered_questions']} questions!")
 
         return 0
 

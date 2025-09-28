@@ -22,13 +22,9 @@ class VisionAnalyzer:
         except ValueError:
             # LLM service not available (e.g., during testing or before full app startup)
             self.llm_service = None
-            logger.debug(
-                "LLM service not available in VisionAnalyzer - vision analysis will be skipped"
-            )
+            logger.debug("LLM service not available in VisionAnalyzer - vision analysis will be skipped")
 
-    async def analyze_image_from_path(
-        self, file_path: str, prompt: str, detail_level: str = "high"
-    ) -> str:
+    async def analyze_image_from_path(self, file_path: str, prompt: str, detail_level: str = "high") -> str:
         """
         Analyzes an image from a file path using a vision-capable LLM.
         """

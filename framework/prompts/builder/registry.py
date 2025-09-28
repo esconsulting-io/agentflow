@@ -86,11 +86,7 @@ class AgentRegistry:
     _registry: dict[str, dict[str, list[str]]] = {
         name: {
             "core": blocks,
-            "capabilities": [
-                b
-                for b in blocks
-                if b not in ("role", "communication", "instructions", "answer_format")
-            ],
+            "capabilities": [b for b in blocks if b not in ("role", "communication", "instructions", "answer_format")],
             "execution": [],
             "context": [
                 b

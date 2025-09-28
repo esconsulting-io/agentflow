@@ -75,9 +75,7 @@ class AgentResponseValidator:
     def __init__(self):
         self.validation_results = []
 
-    def validate_response_structure(
-        self, response: dict[str, Any], schema: dict[str, Any] = None
-    ) -> ValidationResult:
+    def validate_response_structure(self, response: dict[str, Any], schema: dict[str, Any] = None) -> ValidationResult:
         """Validate response structure against schema."""
         if schema is None:
             schema = self.AGENT_RESPONSE_SCHEMA
@@ -199,11 +197,7 @@ class EventSequenceValidator:
             event_types = []
             for event in events:
                 if hasattr(event, "type"):
-                    event_types.append(
-                        event.type.value
-                        if hasattr(event.type, "value")
-                        else str(event.type)
-                    )
+                    event_types.append(event.type.value if hasattr(event.type, "value") else str(event.type))
                 elif isinstance(event, dict):
                     event_types.append(event.get("type", "unknown"))
                 else:
@@ -230,9 +224,7 @@ class EventSequenceValidator:
             },
         )
 
-    def validate_streaming_consistency(
-        self, events: list[Any], stream_enabled: bool
-    ) -> ValidationResult:
+    def validate_streaming_consistency(self, events: list[Any], stream_enabled: bool) -> ValidationResult:
         """Validate streaming behavior consistency."""
         if not events:
             return ValidationResult(
@@ -320,17 +312,13 @@ class AssertionHelper:
     ):
         """Assert that agent response is valid with comprehensive checks."""
         # Structure validation
-        structure_result = self.agent_validator.validate_response_structure(
-            response, schema
-        )
+        structure_result = self.agent_validator.validate_response_structure(response, schema)
         if not structure_result.passed:
             pytest.fail(f"Response structure invalid: {structure_result.message}")
 
         # Content quality validation
         content = response.get("content", "")
-        content_result = self.agent_validator.validate_content_quality(
-            content, min_content_length, required_patterns
-        )
+        content_result = self.agent_validator.validate_content_quality(content, min_content_length, required_patterns)
         if not content_result.passed:
             pytest.fail(f"Content quality invalid: {content_result.message}")
 
@@ -339,13 +327,9 @@ class AssertionHelper:
         if status not in ["success", "error", "partial"]:
             pytest.fail(f"Invalid status: {status}")
 
-    def assert_mathematical_result(
-        self, content: str, expected_result: int | float, tolerance: float = 0.01
-    ):
+    def assert_mathematical_result(self, content: str, expected_result: int | float, tolerance: float = 0.01):
         """Assert that mathematical result is correct."""
-        result = self.agent_validator.validate_mathematical_result(
-            content, expected_result, tolerance
-        )
+        result = self.agent_validator.validate_mathematical_result(content, expected_result, tolerance)
         if not result.passed:
             pytest.fail(f"Mathematical result invalid: {result.message}")
 
@@ -358,29 +342,18 @@ class AssertionHelper:
     ):
         """Assert that event sequence is valid."""
         # Sequence validation
-        sequence_result = self.event_validator.validate_event_sequence(
-            events, expected_types, min_events
-        )
+        sequence_result = self.event_validator.validate_event_sequence(events, expected_types, min_events)
         if not sequence_result.passed:
             pytest.fail(f"Event sequence invalid: {sequence_result.message}")
 
         # Streaming consistency
-        streaming_result = self.event_validator.validate_streaming_consistency(
-            events, stream_enabled
-        )
-        if (
-            not streaming_result.passed
-            and streaming_result.severity == ValidationSeverity.ERROR
-        ):
+        streaming_result = self.event_validator.validate_streaming_consistency(events, stream_enabled)
+        if not streaming_result.passed and streaming_result.severity == ValidationSeverity.ERROR:
             pytest.fail(f"Streaming consistency invalid: {streaming_result.message}")
 
-    def assert_performance_acceptable(
-        self, execution_time: float, max_time: float = 30.0, warn_time: float = 10.0
-    ):
+    def assert_performance_acceptable(self, execution_time: float, max_time: float = 30.0, warn_time: float = 10.0):
         """Assert that performance is acceptable."""
-        result = self.performance_validator.validate_execution_time(
-            execution_time, max_time, warn_time
-        )
+        result = self.performance_validator.validate_execution_time(execution_time, max_time, warn_time)
         if not result.passed:
             pytest.fail(f"Performance unacceptable: {result.message}")
 

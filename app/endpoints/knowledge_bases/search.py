@@ -91,9 +91,7 @@ class SearchRequestModel(BaseModel):
         description="RRF (Reciprocal Rank Fusion) parameter for result merging",
     )
 
-    freshness_boost: float | None = Field(
-        default=None, ge=0.0, description="Boost factor for newer documents"
-    )
+    freshness_boost: float | None = Field(default=None, ge=0.0, description="Boost factor for newer documents")
 
     freshness_half_life_days: float | None = Field(
         default=None, ge=1.0, description="Half-life in days for freshness scoring"
@@ -111,13 +109,9 @@ class SearchRequestModel(BaseModel):
     )
 
     # Reranking options
-    rerank: bool | None = Field(
-        default=None, description="Enable result reranking for improved relevance"
-    )
+    rerank: bool | None = Field(default=None, description="Enable result reranking for improved relevance")
 
-    reranker_model: str | None = Field(
-        default=None, max_length=200, description="Model to use for reranking results"
-    )
+    reranker_model: str | None = Field(default=None, max_length=200, description="Model to use for reranking results")
 
     @field_validator("query")
     @classmethod
@@ -134,9 +128,7 @@ class SearchRequestModel(BaseModel):
         if v:
             for field, alpha in v.items():
                 if not (0.0 <= alpha <= 1.0):
-                    raise ValueError(
-                        f'Field alpha for "{field}" must be between 0.0 and 1.0'
-                    )
+                    raise ValueError(f'Field alpha for "{field}" must be between 0.0 and 1.0')
         return v
 
 
@@ -201,9 +193,7 @@ async def search_knowledge_base(
         kb = KnowledgeBase.get(id)
         if not kb:
             logger.warning(f"Search attempted on non-existent KB: {id}")
-            raise HTTPException(
-                status_code=404, detail=f"Knowledge base with ID '{id}' not found"
-            )
+            raise HTTPException(status_code=404, detail=f"Knowledge base with ID '{id}' not found")
 
         # Validate query is not empty (additional check beyond Pydantic)
         if not search_request.query or not search_request.query.strip():
@@ -239,18 +229,12 @@ async def search_knowledge_base(
             )
 
         except Exception as e:
-            logger.error(
-                f"Search failed for KB '{kb.name}' with error: {e}", exc_info=True
-            )
+            logger.error(f"Search failed for KB '{kb.name}' with error: {e}", exc_info=True)
             raise
 
         # Log successful search
         total_results = result.get("total_results", 0)
-        query_preview = (
-            search_request.query[:50] + "..."
-            if len(search_request.query) > 50
-            else search_request.query
-        )
+        query_preview = search_request.query[:50] + "..." if len(search_request.query) > 50 else search_request.query
         logger.info(
             f"Search completed for KB '{id}' (name: '{kb.name}') - "
             f"Query: '{query_preview}' - "
@@ -266,11 +250,11 @@ async def search_knowledge_base(
     except ValueError as e:
         # Handle validation errors from our custom validators
         logger.warning(f"Validation error in search for KB '{id}': {e}")
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=str(e)) from e
     except Exception as e:
         # Handle unexpected errors
         logger.error(f"Unexpected error searching KB '{id}': {e}", exc_info=True)
         raise HTTPException(
             status_code=500,
             detail="An unexpected error occurred during search. Please try again.",
-        )
+        ) from e

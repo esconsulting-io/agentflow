@@ -28,30 +28,14 @@ class MockLLMService:
         # Intelligent response patterns based on conversation context
         self.intelligent_responses = {
             # Tool usage patterns - return tool calls when these patterns are detected
-            "calculate": lambda tools: self._create_tool_call_response(
-                "simple_math", {"a": 5, "b": 3}, tools
-            ),
-            "math": lambda tools: self._create_tool_call_response(
-                "simple_math", {"a": 15, "b": 27}, tools
-            ),
-            "add": lambda tools: self._create_tool_call_response(
-                "simple_math", {"a": 5, "b": 3}, tools
-            ),
-            "sum": lambda tools: self._create_tool_call_response(
-                "simple_math", {"a": 15, "b": 27}, tools
-            ),
-            "5 + 3": lambda tools: self._create_tool_call_response(
-                "simple_math", {"a": 5, "b": 3}, tools
-            ),
-            "15 + 27": lambda tools: self._create_tool_call_response(
-                "simple_math", {"a": 15, "b": 27}, tools
-            ),
-            "TestTool": lambda tools: self._create_tool_call_response(
-                "TestTool", {}, tools
-            ),
-            "use the TestTool": lambda tools: self._create_tool_call_response(
-                "TestTool", {}, tools
-            ),
+            "calculate": lambda tools: self._create_tool_call_response("simple_math", {"a": 5, "b": 3}, tools),
+            "math": lambda tools: self._create_tool_call_response("simple_math", {"a": 15, "b": 27}, tools),
+            "add": lambda tools: self._create_tool_call_response("simple_math", {"a": 5, "b": 3}, tools),
+            "sum": lambda tools: self._create_tool_call_response("simple_math", {"a": 15, "b": 27}, tools),
+            "5 + 3": lambda tools: self._create_tool_call_response("simple_math", {"a": 5, "b": 3}, tools),
+            "15 + 27": lambda tools: self._create_tool_call_response("simple_math", {"a": 15, "b": 27}, tools),
+            "TestTool": lambda tools: self._create_tool_call_response("TestTool", {}, tools),
+            "use the TestTool": lambda tools: self._create_tool_call_response("TestTool", {}, tools),
             # Specific test responses
             "streaming mode": "**Edge case 1 works**\n\nStreaming mode refers to a method of data processing...",
             "Real service test successful": "Real service test successful",
@@ -121,11 +105,7 @@ class MockLLMService:
         else:
             # Try to extract parameters from the schema
             try:
-                properties = (
-                    tool_schema.get("function", {})
-                    .get("parameters", {})
-                    .get("properties", {})
-                )
+                properties = tool_schema.get("function", {}).get("parameters", {}).get("properties", {})
                 if properties:
                     # Generate sample values based on parameter types
                     for param_name, param_info in properties.items():
@@ -212,12 +192,8 @@ class MockLLMService:
                     content_val = " ".join(parts)
                 elif isinstance(content_val, dict):
                     # Attempt common keys
-                    content_val = (
-                        content_val.get("text") or content_val.get("content") or ""
-                    )
-                last_message = (
-                    content_val if isinstance(content_val, str) else str(content_val)
-                )
+                    content_val = content_val.get("text") or content_val.get("content") or ""
+                last_message = content_val if isinstance(content_val, str) else str(content_val)
                 break
 
         if not last_message:
@@ -296,9 +272,7 @@ class MockLLMService:
             tool_calls = None
 
             # Check if we should return tool calls
-            if self.tool_calls_responses and self.call_count < len(
-                self.tool_calls_responses
-            ):
+            if self.tool_calls_responses and self.call_count < len(self.tool_calls_responses):
                 tool_calls = self.tool_calls_responses[self.call_count]
 
         self.call_count += 1
@@ -333,9 +307,7 @@ class MockLLMService:
             content = self.responses[response_index]
             tool_calls = None
 
-            if self.tool_calls_responses and self.call_count < len(
-                self.tool_calls_responses
-            ):
+            if self.tool_calls_responses and self.call_count < len(self.tool_calls_responses):
                 tool_calls = self.tool_calls_responses[self.call_count]
 
         self.call_count += 1
@@ -368,9 +340,7 @@ class MockLLMService:
 
             # Final chunk for tool calls
             final_chunk = SimpleNamespace(
-                choices=[
-                    SimpleNamespace(delta=SimpleNamespace(), finish_reason="tool_calls")
-                ]
+                choices=[SimpleNamespace(delta=SimpleNamespace(), finish_reason="tool_calls")]
             )
             yield final_chunk
             return
@@ -392,9 +362,7 @@ class MockLLMService:
                 await asyncio.sleep(0.01)  # Small delay for realistic streaming
 
         # Final chunk
-        final_chunk = SimpleNamespace(
-            choices=[SimpleNamespace(delta=SimpleNamespace(), finish_reason="stop")]
-        )
+        final_chunk = SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(), finish_reason="stop")])
         yield final_chunk
 
     def assert_called_with_messages(self, expected_messages):
@@ -406,9 +374,7 @@ class MockLLMService:
         actual_messages = last_call["messages"]
 
         if actual_messages != expected_messages:
-            raise AssertionError(
-                f"Expected messages {expected_messages}, got {actual_messages}"
-            )
+            raise AssertionError(f"Expected messages {expected_messages}, got {actual_messages}")
 
     def assert_call_count(self, expected_count):
         """Assert that the service was called a specific number of times."""

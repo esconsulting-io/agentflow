@@ -14,6 +14,7 @@ from typing import Any
 import litellm
 
 from framework.constants import CHARS_PER_TOKEN_ESTIMATE
+
 from .model_registry import get_model_context_window
 
 logger = logging.getLogger(__name__)
@@ -25,7 +26,7 @@ class TokenCounter:
     def __init__(self, enable_caching: bool = True):
         """
         Initialize LiteLLM-based token counter.
-        
+
         Args:
             enable_caching: Enables internal caching (LiteLLM handles this automatically)
         """
@@ -35,7 +36,7 @@ class TokenCounter:
     def count_tokens(self, text: str, model: str = "gpt-4") -> int:
         """
         Count tokens in text using LiteLLM's optimized token counting.
-        
+
         🚀 PERFORMANCE: Much faster than tiktoken, supports all providers.
         """
         if not text:
@@ -53,7 +54,7 @@ class TokenCounter:
     def count_message_tokens(self, messages: list, model: str = "gpt-4") -> int:
         """
         Count tokens in a list of messages using LiteLLM.
-        
+
         🚀 PERFORMANCE: Uses LiteLLM's native message token counting.
         """
         if not messages:
@@ -65,7 +66,7 @@ class TokenCounter:
         except Exception as e:
             # Fallback to manual counting if needed
             logger.debug(f"LiteLLM message token counting failed for model {model}: {e}")
-            
+
             total_tokens = 0
             for message in messages:
                 if isinstance(message, dict):
@@ -75,7 +76,7 @@ class TokenCounter:
                     total_tokens += len(content) // CHARS_PER_TOKEN_ESTIMATE + len(role) // CHARS_PER_TOKEN_ESTIMATE + 4
                 elif isinstance(message, str):
                     total_tokens += len(message) // CHARS_PER_TOKEN_ESTIMATE
-            
+
             return max(total_tokens, 1)
 
     def get_token_info(self, text: str, model: str = "gpt-4") -> dict[str, Any]:
@@ -89,9 +90,7 @@ class TokenCounter:
             "model": model,
         }
 
-    def get_context_window_usage(
-        self, messages: list, model: str = "gpt-4"
-    ) -> tuple[int, int | None, float | None]:
+    def get_context_window_usage(self, messages: list, model: str = "gpt-4") -> tuple[int, int | None, float | None]:
         """
         Calculate context window usage for a conversation using LiteLLM.
 
@@ -125,9 +124,7 @@ class TokenCounter:
         Returns:
             Dictionary with context window usage information
         """
-        tokens_used, context_window, usage_percentage = self.get_context_window_usage(
-            messages, model
-        )
+        tokens_used, context_window, usage_percentage = self.get_context_window_usage(messages, model)
 
         return {
             "tokens_used": tokens_used,
@@ -138,7 +135,7 @@ class TokenCounter:
         }
 
 
-# Global instance for convenience  
+# Global instance for convenience
 default_token_counter = TokenCounter()
 
 
@@ -146,7 +143,7 @@ default_token_counter = TokenCounter()
 def count_tokens(text: str, model: str = "gpt-4") -> int:
     """
     Fast token counting using LiteLLM.
-    
+
     🚀 PERFORMANCE: Replaces slow tiktoken with optimized LiteLLM token counting.
     """
     return default_token_counter.count_tokens(text, model)
@@ -155,7 +152,7 @@ def count_tokens(text: str, model: str = "gpt-4") -> int:
 def count_message_tokens(messages: list, model: str = "gpt-4") -> int:
     """
     Fast message token counting using LiteLLM.
-    
+
     🚀 PERFORMANCE: Replaces slow tiktoken with optimized LiteLLM token counting.
     """
     return default_token_counter.count_message_tokens(messages, model)
