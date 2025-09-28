@@ -1,0 +1,353 @@
+"""
+Email Tools for EmailsAgent
+
+Clean, unified GraphQL-based tools mirroring the meetings tools pattern.
+These tools interact with the email endpoints defined in your API's GraphQL schema.
+"""
+
+from typing import Any, dict
+import logging
+from datetime import datetime, timedelta
+
+from framework.decorators.tool import tool
+from framework.base_client import depends_on_client, ToolError
+from tools.graphql.client_singleton import get_graphql_client
+
+logger = logging.getLogger(__name__)
+
+# GraphQL Queries
+FETCH_EMAILS_QUERY = """
+query FetchEmails {
+  fetchEmails {
+    id
+    threadId
+    from {
+      id
+      email
+      closestRecordUuid
+    }
+    to {
+      id
+      email
+      closestRecordUuid
+    }
+    cc {
+      id
+      email
+      closestRecordUuid
+    }
+    subject
+    messageId
+    hashedEmailId
+    direction
+    sourceRecordId
+    messageTimestamp
+    snippet
+    body
+    createdByUserId
+    updatedByUserId
+  }
+}
+"""
+
+FETCH_RECORD_THREADS_QUERY = """
+query FetchRecordThreads($input: FetchRecordEmailsInput!) {
+  fetchRecordThreads(input: $input) {
+    id
+    numberOfEmails
+    lastEmailTimestamp
+    emails {
+      id
+      threadId
+      from {
+        id
+        email
+        closestRecordUuid
+      }
+      to {
+        id
+        email
+        closestRecordUuid
+      }
+      cc {
+        id
+        email
+        closestRecordUuid
+      }
+      subject
+      messageId
+      hashedEmailId
+      direction
+      sourceRecordId
+      messageTimestamp
+      snippet
+      body
+      createdByUserId
+      updatedByUserId
+    }
+  }
+}
+"""
+
+def _filter_emails_by_time(emails: list, days_back: int | None = None, start_date: str | None = None, end_date: str | None = None) -> list:
+    """Helper function to filter emails by time range."""
+    if not days_back and not start_date and not end_date:
+        return emails
+    
+    filtered = []
+    
+    # Calculate time bounds
+    cutoff_date = None
+    if days_back:
+        cutoff_date = datetime.now() - timedelta(days=days_back)
+    
+    start_dt = None
+    if start_date:
+        try:
+            start_dt = datetime.fromisoformat(start_date.replace('Z', '+00:00'))
+        except (ValueError, AttributeError):
+            logger.warning(f"Could not parse start_date: {start_date}")
+    
+    end_dt = None 
+    if end_date:
+        try:
+            end_dt = datetime.fromisoformat(end_date.replace('Z', '+00:00'))
+        except (ValueError, AttributeError):
+            logger.warning(f"Could not parse end_date: {end_date}")
+    
+    for email in emails:
+        message_timestamp = email.get("messageTimestamp")
+        if not message_timestamp:
+            continue
+            
+        try:
+            email_date = datetime.fromisoformat(message_timestamp.replace('Z', '+00:00'))
+            
+            # Apply time filters
+            if cutoff_date and email_date < cutoff_date:
+                continue
+            if start_dt and email_date < start_dt:
+                continue  
+            if end_dt and email_date > end_dt:
+                continue
+                
+            filtered.append(email)
+        except (ValueError, AttributeError):
+            # If we can't parse the date, include it to be safe
+            filtered.append(email)
+    
+    return filtered
+
+def _filter_emails_by_participants(emails: list, sender_email: str | None = None, sender_domain: str | None = None, 
+                                   recipient_email: str | None = None, recipient_domain: str | None = None) -> list:
+    """Helper function to filter emails by sender/recipient."""
+    if not any([sender_email, sender_domain, recipient_email, recipient_domain]):
+        return emails
+        
+    filtered = []
+    
+    for email in emails:
+        include_email = True
+        
+        # Check sender filters
+        if sender_email or sender_domain:
+            sender_match = False
+            if email.get("from"):
+                for sender in email["from"]:
+                    sender_addr = sender.get("email", "").lower()
+                    if sender_email and sender_addr == sender_email.lower():
+                        sender_match = True
+                        break
+                    if sender_domain and sender_addr.endswith(f"@{sender_domain.lower()}"):
+                        sender_match = True
+                        break
+            if not sender_match:
+                include_email = False
+        
+        # Check recipient filters  
+        if include_email and (recipient_email or recipient_domain):
+            recipient_match = False
+            # Check both to and cc fields
+            for field in ["to", "cc"]:
+                if email.get(field):
+                    for recipient in email[field]:
+                        recipient_addr = recipient.get("email", "").lower()
+                        if recipient_email and recipient_addr == recipient_email.lower():
+                            recipient_match = True
+                            break
+                        if recipient_domain and recipient_addr.endswith(f"@{recipient_domain.lower()}"):
+                            recipient_match = True 
+                            break
+                    if recipient_match:
+                        break
+            if not recipient_match:
+                include_email = False
+        
+        if include_email:
+            filtered.append(email)
+    
+    return filtered
+
+@depends_on_client("graphql")
+@tool(
+    agent="EmailsAgent",
+    name="emails",
+    description="Query emails with flexible filtering options including dates, senders, recipients, subjects, and records. Main email search tool mirroring the meetings() pattern.",
+    tags=["emails", "search", "filter", "graphql"],
+    group="Emails", 
+    icon="magnifying_glass",
+)
+async def emails(
+    record_id: str | None = None,
+    days_back: int | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    sender_email: str | None = None,
+    sender_domain: str | None = None,
+    recipient_email: str | None = None,
+    recipient_domain: str | None = None,
+    subject_keywords: str | None = None,
+    thread_id: str | None = None,
+    direction: str | None = None,  # "INBOUND" or "OUTBOUND"
+    limit: int | None = None,
+) -> dict[str, Any]:
+    """
+    Query emails with flexible filtering options.
+    
+    Args:
+        record_id: Filter emails associated with a specific record
+        days_back: Number of days back to search (alternative to start_date/end_date)
+        start_date: Start date for email search (ISO format)
+        end_date: End date for email search (ISO format)  
+        sender_email: Filter by specific sender email address
+        sender_domain: Filter by sender domain (e.g., "company.com")
+        recipient_email: Filter by specific recipient email address
+        recipient_domain: Filter by recipient domain
+        subject_keywords: Filter by keywords in subject line (case-insensitive)
+        thread_id: Filter by specific thread ID
+        direction: Filter by email direction ("INBOUND" or "OUTBOUND")
+        limit: Maximum number of results to return
+    
+    Returns:
+        dict: Filtered email results matching the criteria
+    """
+    client = await get_graphql_client()
+    if client is None:
+        raise ToolError("GraphQL client not available", tool_name="emails")
+    
+    # If querying for a specific record, use the threads endpoint
+    if record_id:
+        variables = {
+            "input": {
+                "recordId": record_id,
+                "days": days_back or 30
+            }
+        }
+        
+        logger.info(f"Fetching email threads for record {record_id}")
+        data = await client.execute(
+            "FetchRecordThreads",
+            FETCH_RECORD_THREADS_QUERY,
+            variables=variables,
+            profile="default"
+        )
+        
+        # Extract emails from threads for consistent response format
+        if "data" in data and "fetchRecordThreads" in data["data"]:
+            all_emails = []
+            for thread in data["data"]["fetchRecordThreads"]:
+                all_emails.extend(thread.get("emails", []))
+            data = {"data": {"fetchEmails": all_emails}}
+            
+    else:
+        # Fetch all emails
+        logger.info("Fetching all emails")
+        data = await client.execute(
+            "FetchEmails",
+            FETCH_EMAILS_QUERY,
+            variables={},
+            profile="default"
+        )
+    
+    if "data" not in data or "fetchEmails" not in data["data"]:
+        return {"data": {"fetchEmails": []}}
+    
+    emails_list = data["data"]["fetchEmails"]
+    
+    # Apply client-side filters
+    if days_back or start_date or end_date:
+        emails_list = _filter_emails_by_time(emails_list, days_back, start_date, end_date)
+    
+    if sender_email or sender_domain or recipient_email or recipient_domain:
+        emails_list = _filter_emails_by_participants(emails_list, sender_email, sender_domain, recipient_email, recipient_domain)
+    
+    if subject_keywords:
+        keywords_lower = subject_keywords.lower()
+        emails_list = [email for email in emails_list 
+                      if email.get("subject", "") and keywords_lower in email["subject"].lower()]
+    
+    if thread_id:
+        emails_list = [email for email in emails_list if email.get("threadId") == thread_id]
+    
+    if direction:
+        emails_list = [email for email in emails_list if email.get("direction") == direction.upper()]
+    
+    # Apply limit
+    if limit and limit > 0:
+        emails_list = emails_list[:limit]
+    
+    # Sort by timestamp (most recent first)
+    emails_list.sort(key=lambda x: x.get("messageTimestamp", ""), reverse=True)
+    
+    logger.info(f"Returning {len(emails_list)} filtered emails")
+    
+    return {
+        "data": {
+            "fetchEmails": emails_list
+        }
+    }
+
+
+@depends_on_client("graphql")
+@tool(
+    agent="EmailsAgent",
+    name="email_threads",
+    description="Get email threads for a specific record, similar to how meetings are tracked per account. Useful for CRM integration.",
+    tags=["emails", "threads", "records", "graphql"],
+    group="Emails",
+    icon="forum",
+)
+async def email_threads(
+    record_id: str,
+    days: int = 30
+) -> dict[str, Any]:
+    """
+    Get email threads associated with a specific record.
+    
+    Args:
+        record_id: The ID of the record to fetch email threads for
+        days: Number of days to look back for emails (default: 30)
+    
+    Returns:
+        dict: Email threads with metadata and all emails in each thread
+    """
+    client = await get_graphql_client()
+    if client is None:
+        raise ToolError("GraphQL client not available", tool_name="email_threads")
+    
+    variables = {
+        "input": {
+            "recordId": record_id,
+            "days": days
+        }
+    }
+    
+    logger.info(f"Fetching email threads for record {record_id} (last {days} days)")
+    
+    data = await client.execute(
+        "FetchRecordThreads",
+        FETCH_RECORD_THREADS_QUERY,
+        variables=variables,
+        profile="default"
+    )
+    return data

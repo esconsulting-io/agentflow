@@ -47,12 +47,10 @@ if parent_dir not in sys.path:
     sys.path.insert(0, parent_dir)
 
 # Core imports
-from openai import AsyncOpenAI
-
 from core.startup import create_services, initialize_app
 from framework.agents.agent import Agent
 from framework.decorators.tool import tool
-from framework.llm.llm_service import OpenAICompletionService
+from framework.llm.litellm_service import LiteLLMService
 from framework.models.executable import EventType
 from framework.services import ServiceRegistry
 
@@ -109,21 +107,19 @@ class RealEndToEndTester:
                     "CRITICAL: Mock LLM service detected! Real testing compromised!"
                 )
 
-            if not isinstance(llm_service, OpenAICompletionService):
+            if not isinstance(llm_service, LiteLLMService):
                 raise RuntimeError(
-                    f"CRITICAL: Expected OpenAICompletionService, got {type(llm_service)}"
+                    f"CRITICAL: Expected LiteLLMService, got {type(llm_service)}"
                 )
 
-            if not hasattr(llm_service, "client") or not isinstance(
-                llm_service.client, AsyncOpenAI
-            ):
+            if not hasattr(llm_service, "default_model") or not llm_service.default_model.startswith("openai/"):
                 raise RuntimeError(
-                    "CRITICAL: Real OpenAI client not properly configured"
+                    "CRITICAL: LiteLLM service not properly configured for OpenAI"
                 )
 
             print("   ✅ No mock services detected")
             print(f"   ✅ Real LLM service type: {type(llm_service).__name__}")
-            print(f"   ✅ Real OpenAI client type: {type(llm_service.client).__name__}")
+            print(f"   ✅ Service model: {llm_service.default_model}")
 
         except ValueError:
             raise RuntimeError("CRITICAL: No LLM service registered at all!")

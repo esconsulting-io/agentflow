@@ -15,7 +15,6 @@ os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
 from agents.master_agent import MasterAgent
 from config.settings import MASTER_AGENT_NAME, settings
-from framework.llm.llm_service import OpenAICompletionService
 from framework.logging.enhanced_logger import get_logger
 from framework.services import ServiceRegistry
 from framework.services.in_memory_conversation_store import InMemoryConversationStore
@@ -29,14 +28,10 @@ _loaded_packages: set[str] = set()
 async def create_services() -> dict[str, Any]:
     """Create and register core services with support for multiple LLM providers."""
 
-    # Get LLM provider configuration
-    llm_provider = os.getenv("LLM_PROVIDER", "openai").lower()
-    logger.info(f"Initializing LLM provider: {llm_provider}")
-
-    if llm_provider == "litellm":
-        await _create_litellm_service()
-    else:
-        await _create_openai_service()
+    # Always use LiteLLM service (supports 100+ providers including OpenAI)
+    # LiteLLM handles OpenAI and all other providers through unified interface
+    logger.info("Initializing LiteLLM service (unified multi-provider support)")
+    await _create_litellm_service()
 
     # Register in-memory ConversationStore (swappable for DB later)
     try:
@@ -80,25 +75,6 @@ def _ensure_restricted_python_default():
     import os as _os
 
     _os.environ.setdefault("AGENTFLOW_DISABLE_WASM", "true")
-
-
-async def _create_openai_service():
-    """Create and register OpenAI service."""
-    if not settings or not settings.OPENAI_API_KEY:
-        logger.error(
-            "OpenAI API key not configured. Application cannot start LLM services."
-        )
-        raise ValueError(
-            "OpenAI API key not configured. Please set OPENAI_API_KEY environment variable."
-        )
-
-    logger.debug("Creating OpenAI LLM service.")
-    openai_client = AsyncOpenAI(api_key=settings.OPENAI_API_KEY)
-    llm_service = OpenAICompletionService(client=openai_client)
-
-    ServiceRegistry.register("llm_service", llm_service)
-    logger.info("OpenAI LLM service registered in ServiceRegistry.")
-    _ensure_restricted_python_default()
 
 
 async def _create_litellm_service():

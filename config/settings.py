@@ -56,6 +56,11 @@ DEFAULT_REASONING_LLM_MODEL = "openai/gpt-5-mini"
 DEFAULT_REASONING_LLM_TEMPERATURE = 1.0
 DEFAULT_REASONING_MAX_TOKENS = 4000
 
+# Title Generation Configuration  
+DEFAULT_TITLE_LLM_MODEL = "openai/gpt-5-nano"  # Lightweight model for simple title generation
+DEFAULT_TITLE_LLM_TEMPERATURE = 0.3  # Slightly creative but focused
+DEFAULT_TITLE_MAX_TOKENS = 100  # Short titles only
+
 # ============ RECOMMENDER DEFAULTS ============
 # Lightweight evaluator to pick the best among multiple candidate responses
 DEFAULT_RECOMMENDER_LLM_MODEL = DEFAULT_REFLECTION_LLM_MODEL

@@ -71,12 +71,24 @@ class ConversationTitleService:
             logger.debug(
                 f"Generating title for conversation {conversation_id} using message: {truncated_message[:100]}..."
             )
-
-            # Use your existing LLM service
+            
+            # Use title-specific configuration for optimal cost/performance
+            from config.settings import (
+                DEFAULT_TITLE_LLM_MODEL,
+                DEFAULT_TITLE_LLM_TEMPERATURE,
+                DEFAULT_TITLE_MAX_TOKENS,
+            )
+            
+            logger.debug(
+                f"Using title service config: model={DEFAULT_TITLE_LLM_MODEL}, "
+                f"temperature={DEFAULT_TITLE_LLM_TEMPERATURE}, max_tokens={DEFAULT_TITLE_MAX_TOKENS}"
+            )
+            
             response = await self.llm_service.create_chat_completion(
                 messages=messages,
-                model="gpt-4o-mini",  # Use a cheaper model for title generation
-                temperature=0.3,  # Lower temperature for more consistent titles
+                model=DEFAULT_TITLE_LLM_MODEL,  # Use configured title model (GPT-5-nano)
+                temperature=DEFAULT_TITLE_LLM_TEMPERATURE,  # Configured temperature for titles
+                max_tokens=DEFAULT_TITLE_MAX_TOKENS,  # Limit tokens for short titles
                 stream=False,
                 tools=None,
                 tool_choice="auto",
@@ -112,28 +124,18 @@ class ConversationTitleService:
             return fallback_title
 
     def _auto_initialize_llm_service(self) -> LLMService:
-        """Auto-initialize LLM service if not already available."""
-        import os
+        """Auto-initialize LLM service using title-specific configuration (supports 100+ providers via LiteLLM)."""
+        # Use title-specific model configuration (lightweight model for simple title generation)
+        from config.settings import DEFAULT_TITLE_LLM_MODEL
+        from framework.llm.litellm_service import LiteLLMService
 
-        from openai import AsyncOpenAI
-
-        from framework.llm.llm_service import OpenAICompletionService
-
-        # Check if API key is available
-        api_key = os.getenv("OPENAI_API_KEY")
-        if not api_key:
-            raise RuntimeError(
-                "Cannot auto-initialize LLM service for title generation: "
-                "OpenAI API key not configured. Please set OPENAI_API_KEY in your .env file."
-            )
-
-        # Create OpenAI client and service
-        openai_client = AsyncOpenAI(api_key=api_key)
-        llm_service = OpenAICompletionService(client=openai_client)
+        # Create LiteLLM service with title-specific defaults
+        # Uses GPT-5-nano for cost-effective, fast title generation
+        llm_service = LiteLLMService(default_model=DEFAULT_TITLE_LLM_MODEL)
 
         # Register it in ServiceRegistry for future use
         ServiceRegistry.register("llm_service", llm_service)
-        logger.info("Auto-initialized and registered LLM service for title generation")
+        logger.info(f"Auto-initialized LiteLLM service for title generation with model: {DEFAULT_TITLE_LLM_MODEL}")
 
         return llm_service
 

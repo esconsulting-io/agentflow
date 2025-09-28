@@ -32,11 +32,9 @@ if parent_dir not in sys.path:
     sys.path.insert(0, parent_dir)
 
 # Core imports
-from openai import AsyncOpenAI
-
 from framework.agents.agent import Agent
 from framework.decorators.tool import tool
-from framework.llm.llm_service import OpenAICompletionService
+from framework.llm.litellm_service import LiteLLMService
 from framework.models.executable import EventType
 from framework.services import ServiceRegistry
 from tests.utils.mock_services import MockLLMService
@@ -92,9 +90,8 @@ class RealLLMIntegrationTester:
         ServiceRegistry.clear()
         print("   ✅ Cleared existing services")
 
-        # 3. Create REAL OpenAI client and service
-        openai_client = AsyncOpenAI(api_key=api_key)
-        llm_service = OpenAICompletionService(client=openai_client)
+        # 3. Create REAL LiteLLM service (configured for OpenAI)
+        llm_service = LiteLLMService(default_model="openai/gpt-4o")
 
         # 4. Register REAL service
         ServiceRegistry.register("llm_service", llm_service)
@@ -107,18 +104,16 @@ class RealLLMIntegrationTester:
                 "CRITICAL: Mock service detected! Real integration test compromised!"
             )
 
-        if not isinstance(retrieved_service, OpenAICompletionService):
+        if not isinstance(retrieved_service, LiteLLMService):
             raise RuntimeError(
-                f"CRITICAL: Expected OpenAICompletionService, got {type(retrieved_service)}"
+                f"CRITICAL: Expected LiteLLMService, got {type(retrieved_service)}"
             )
 
-        if not hasattr(retrieved_service, "client") or not isinstance(
-            retrieved_service.client, AsyncOpenAI
-        ):
-            raise RuntimeError("CRITICAL: OpenAI client not properly configured")
+        if not hasattr(retrieved_service, "default_model") or not retrieved_service.default_model.startswith("openai/"):
+            raise RuntimeError("CRITICAL: LiteLLM service not properly configured for OpenAI")
 
-        print("   ✅ Validated real OpenAI service is active")
-        print(f"   ✅ Client type: {type(retrieved_service.client)}")
+        print("   ✅ Validated real LiteLLM service is active")
+        print(f"   ✅ Service model: {retrieved_service.default_model}")
 
         return llm_service
 
@@ -195,7 +190,7 @@ class RealLLMIntegrationTester:
             if isinstance(agent_llm_service, MockLLMService):
                 raise RuntimeError("CRITICAL: Agent is using mock service!")
 
-            if not isinstance(agent_llm_service, OpenAICompletionService):
+            if not isinstance(agent_llm_service, LiteLLMService):
                 raise RuntimeError(
                     f"CRITICAL: Agent using wrong service type: {type(agent_llm_service)}"
                 )

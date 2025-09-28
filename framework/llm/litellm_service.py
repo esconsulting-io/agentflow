@@ -312,10 +312,7 @@ class LiteLLMService:
     def __init__(
         self,
         default_model: str = "openai/gpt-4o",
-        retry_attempts: int = 3,
-        retry_multiplier: int = 1,
-        retry_min: int = 1,
-        retry_max: int = 10,
+        retry_attempts: int = 3,  # LiteLLM handles retry logic internally
         # Existing features from OpenAICompletionService
         enable_token_counting: bool = True,
         enable_cost_tracking: bool = True,
@@ -336,6 +333,7 @@ class LiteLLMService:
 
         Args:
             default_model: Default model to use (e.g., "openai/gpt-4o")
+            retry_attempts: Number of retry attempts (LiteLLM handles retry logic internally)
             request_timeout: Request timeout in seconds
             enable_response_caching: Enable in-memory response caching
             cache_ttl: Cache time-to-live in seconds (default: 1 hour)
@@ -364,25 +362,28 @@ class LiteLLMService:
         self.total_tokens = 0
         self.total_cost = 0.0
 
-        # 🚀 NEW: Initialize caching features
+        # Initialize dual caching system
+        # 1. Response-level caching (custom): Caches entire LLM responses for identical requests
+        # 2. Prompt-level caching (LiteLLM native): Caches system prompts/tools at provider level
         self.enable_response_caching = enable_response_caching
         self.enable_prompt_caching = enable_prompt_caching
         
-        # Initialize response cache
+        # Initialize custom response cache (for full response caching)
         if enable_response_caching:
             self.response_cache = ResponseCache(max_size=cache_max_size, default_ttl=cache_ttl)
-            logger.info(f"Response caching ENABLED (TTL: {cache_ttl}s, max size: {cache_max_size})")
+            logger.info(f"✅ Response-level caching ENABLED (TTL: {cache_ttl}s, max size: {cache_max_size})")
+            logger.info("   └─ Caches entire LLM responses for identical non-streaming requests")
         else:
             self.response_cache = None
-            logger.info("Response caching DISABLED")
+            logger.info("❌ Response-level caching DISABLED")
         
-        # Configure LiteLLM for prompt caching  
+        # Configure LiteLLM's native prompt caching (for system prompts/tools)
         if enable_prompt_caching:
-            # Enable caching in LiteLLM (this enables built-in prompt caching)
-            litellm.cache = litellm.Cache()
-            logger.info("LiteLLM prompt caching ENABLED for system prompts and tool definitions")
+            litellm.cache = litellm.Cache()  # Uses LiteLLM's built-in caching
+            logger.info("✅ Prompt-level caching ENABLED via LiteLLM native caching")
+            logger.info("   └─ Caches system prompts and tool definitions at provider level")
         else:
-            logger.info("LiteLLM prompt caching DISABLED")
+            logger.info("❌ Prompt-level caching DISABLED")
 
         logger.info(f"LiteLLMService initialized with model: {default_model}")
 
@@ -731,6 +732,8 @@ class LiteLLMService:
             "messages": normalized_messages,
             "temperature": temperature,
             "stream": stream,
+            "timeout": self.request_timeout,  # Use LiteLLM's native timeout handling
+            "stream_timeout": 60 if stream else None,  # Timeout for first chunk in streaming
         }
 
         # Add optional parameters
@@ -959,13 +962,28 @@ class LiteLLMService:
             logger.debug(f"Failed to monitor overhead header: {monitor_error}")
     
     def get_cache_stats(self) -> Dict[str, Any]:
-        """Get comprehensive cache statistics for monitoring."""
-        if not self.response_cache:
-            return {"response_caching": "disabled"}
-            
-        cache_stats = self.response_cache.stats()
+        """Get comprehensive cache statistics for dual caching system."""
+        # Response-level cache statistics  
+        response_cache_stats = {}
+        if self.response_cache:
+            response_cache_stats = {
+                "status": "enabled",
+                "stats": self.response_cache.stats(),
+                "description": "Caches entire LLM responses for identical requests"
+            }
+        else:
+            response_cache_stats = {
+                "status": "disabled",
+                "description": "Full response caching is disabled"
+            }
         
-        # Add overhead statistics if available
+        # Prompt-level cache statistics (LiteLLM native)
+        prompt_cache_stats = {
+            "status": "enabled" if self.enable_prompt_caching else "disabled",
+            "description": "LiteLLM native caching for system prompts and tool definitions"
+        }
+        
+        # Overhead monitoring statistics
         overhead_stats = {}
         if hasattr(self, 'total_overhead_ms') and hasattr(self, 'overhead_measurements'):
             overhead_stats = {
@@ -975,8 +993,8 @@ class LiteLLMService:
             }
         
         return {
-            "response_caching": "enabled",
-            "cache_stats": cache_stats,
-            "prompt_caching": "enabled" if self.enable_prompt_caching else "disabled",
-            "overhead_monitoring": overhead_stats
+            "response_level_caching": response_cache_stats,
+            "prompt_level_caching": prompt_cache_stats,
+            "overhead_monitoring": overhead_stats,
+            "cache_architecture": "dual_layer"
         }

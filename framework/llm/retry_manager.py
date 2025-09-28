@@ -49,8 +49,7 @@ from typing import Any, TypeVar
 
 import httpx
 
-# Common retry exceptions
-from openai import APIConnectionError, APITimeoutError, RateLimitError
+# Generic network and timeout exceptions (LiteLLM handles LLM-specific errors internally)
 from tenacity import (
     RetryError,
     retry_if_exception_type,
@@ -139,14 +138,13 @@ class RetryManager:
                     tuple(retry_on_exceptions)
                 )
             else:
-                # Default transient errors
+                # Default transient errors (generic network/timeout - LiteLLM handles LLM-specific errors)
                 default_retry_exceptions = (
-                    APIConnectionError,
-                    APITimeoutError,
-                    RateLimitError,
                     httpx.TimeoutException,
                     httpx.NetworkError,
+                    httpx.ConnectError,
                     asyncio.TimeoutError,
+                    ConnectionError,
                     IOError,
                 )
                 retry_config["retry"] = retry_if_exception_type(

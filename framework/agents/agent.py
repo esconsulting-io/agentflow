@@ -164,7 +164,7 @@ class Agent(Executable):
 
         # Timeout and retry configuration
         self._tool_timeout = getattr(self, "_tool_timeout", DEFAULT_TOOL_TIMEOUT)
-        self._llm_timeout = getattr(self, "_llm_timeout", DEFAULT_LLM_TIMEOUT)
+
         self._tool_retry_config = None  # Lazy-loaded
 
         # Service overrides
@@ -418,24 +418,14 @@ class Agent(Executable):
         return ConversationMemoryManager(memory_config)
 
     def _auto_initialize_llm_service(self) -> "LLMService":
-        """Auto-initialize LLM service if not already available."""
-        import os
+        """Auto-initialize LLM service using configured defaults (supports 100+ providers via LiteLLM)."""
+        # Use configured default model (supports all LiteLLM providers)
+        from config.settings import DEFAULT_AGENT_LLM_MODEL
+        from ..llm.litellm_service import LiteLLMService
 
-        from openai import AsyncOpenAI
-
-        # Check if API key is available
-        api_key = os.getenv("OPENAI_API_KEY")
-        if not api_key:
-            raise RuntimeError(
-                f"Cannot auto-initialize LLM service for agent '{self.name}': "
-                "OpenAI API key not configured. Please set OPENAI_API_KEY in your .env file."
-            )
-
-        # Create OpenAI client and service
-        from ..llm.llm_service import OpenAICompletionService
-
-        openai_client = AsyncOpenAI(api_key=api_key)
-        llm_service = OpenAICompletionService(client=openai_client)
+        # Create LiteLLM service with configured defaults
+        # LiteLLM will automatically handle API key validation for the specific provider
+        llm_service = LiteLLMService(default_model=DEFAULT_AGENT_LLM_MODEL)
 
         # Register it in ServiceRegistry for future use
         ServiceRegistry.register("llm_service", llm_service)
@@ -1234,23 +1224,20 @@ class Agent(Executable):
         # Validate required configuration keys exist
         self._validate_llm_config(llm_config)
 
-        # Create streaming chat completion with timeout (LLM service has its own retry)
-        stream_generator = await asyncio.wait_for(
-            self.llm_service.create_chat_completion(
-                messages=messages,
-                model=llm_config["model"],
-                temperature=llm_config["temperature"],
-                stream=True,
-                tools=tools,
-                tool_choice="auto" if tools else "none",
-                context=context,
-                max_tokens=max_tokens_override,
-                top_p=top_p_override,
-                frequency_penalty=frequency_penalty_override,
-                presence_penalty=presence_penalty_override,
-                reasoning_effort=reasoning_effort,
-            ),
-            timeout=self._llm_timeout,
+        # Create streaming chat completion (LiteLLM handles timeout and retry natively)
+        stream_generator = await self.llm_service.create_chat_completion(
+            messages=messages,
+            model=llm_config["model"],
+            temperature=llm_config["temperature"],
+            stream=True,
+            tools=tools,
+            tool_choice="auto" if tools else "none",
+            context=context,
+            max_tokens=max_tokens_override,
+            top_p=top_p_override,
+            frequency_penalty=frequency_penalty_override,
+            presence_penalty=presence_penalty_override,
+            reasoning_effort=reasoning_effort,
         )
 
         # Stream the response
