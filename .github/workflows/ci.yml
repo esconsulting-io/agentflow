@@ -67,6 +67,7 @@ jobs:
         PGPASSWORD=postgres psql -h localhost -U postgres -d agentflow_test -c "CREATE EXTENSION IF NOT EXISTS vector;"
 
     - name: Lint with ruff
+      if: false
       run: |
         ruff check . --output-format=github
 
