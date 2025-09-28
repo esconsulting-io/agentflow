@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from config.settings import MASTER_AGENT_NAME
 from framework.base_client import depends_on_client
 from framework.decorators.tool import tool
 
@@ -9,7 +10,7 @@ from .client_singleton import get_youtube_client
 
 
 @tool(
-    name="youtube_search_videos",
+    agent=MASTER_AGENT_NAME,
     description="Search YouTube videos and return videoId/title/description/thumbnail metadata.",
     icon="youtube",
     icon_color="red",
@@ -17,7 +18,7 @@ from .client_singleton import get_youtube_client
     group="YouTube",
 )
 @depends_on_client("youtube")
-async def youtube_search_videos(
+async def search_youtube_videos(
     query: str, max_results: int = 10, order: str = "relevance"
 ) -> dict[str, Any]:
     """Search YouTube for videos.
@@ -37,7 +38,7 @@ async def youtube_search_videos(
 
 
 @tool(
-    name="youtube_list_videos",
+    agent=MASTER_AGENT_NAME,
     description="Fetch detailed info for given video IDs (snippet, contentDetails, statistics).",
     icon="youtube",
     icon_color="red",
@@ -45,7 +46,7 @@ async def youtube_search_videos(
     group="YouTube",
 )
 @depends_on_client("youtube")
-async def youtube_list_videos(video_ids: list[str]) -> dict[str, Any]:
+async def list_youtube_videos(video_ids: list[str]) -> dict[str, Any]:
     """Get details for specific YouTube video IDs.
 
     Args:

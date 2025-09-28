@@ -5,13 +5,17 @@ Clean, unified GraphQL-based tools mirroring the meetings tools pattern.
 These tools interact with the email endpoints defined in your API's GraphQL schema.
 """
 
-from typing import Any, dict
+from typing import Any
 import logging
 from datetime import datetime, timedelta
 
 from framework.decorators.tool import tool
-from framework.base_client import depends_on_client, ToolError
+from framework.base_client import depends_on_client
+from config.error_handling import ToolError
 from tools.graphql.client_singleton import get_graphql_client
+
+# Use dynamic agent name for consistency
+EMAILS_AGENT_NAME = "EmailsAgent"
 
 logger = logging.getLogger(__name__)
 
@@ -190,7 +194,7 @@ def _filter_emails_by_participants(emails: list, sender_email: str | None = None
 
 @depends_on_client("graphql")
 @tool(
-    agent="EmailsAgent",
+    agent=EMAILS_AGENT_NAME,
     name="emails",
     description="Query emails with flexible filtering options including dates, senders, recipients, subjects, and records. Main email search tool mirroring the meetings() pattern.",
     tags=["emails", "search", "filter", "graphql"],
@@ -310,7 +314,7 @@ async def emails(
 
 @depends_on_client("graphql")
 @tool(
-    agent="EmailsAgent",
+    agent=EMAILS_AGENT_NAME,
     name="email_threads",
     description="Get email threads for a specific record, similar to how meetings are tracked per account. Useful for CRM integration.",
     tags=["emails", "threads", "records", "graphql"],
