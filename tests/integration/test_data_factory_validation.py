@@ -28,9 +28,7 @@ class TestRealDataFactoryValidation:
     async def test_real_approval_request_creation(self):
         """Validate that approval requests contain real data."""
 
-        request = await RealTestDataFactory.create_real_approval_request(
-            tool_name="test_validation_tool"
-        )
+        request = await RealTestDataFactory.create_real_approval_request(tool_name="test_validation_tool")
 
         # ✅ Following our guidelines: Test with real data
         assert request is not None
@@ -72,14 +70,14 @@ class TestRealDataFactoryValidation:
         assert len(kb.name) > 6  # Contains timestamp/UUID
 
         # ✅ Should have real source documents that exist
-        assert hasattr(kb, 'source_paths')
+        assert hasattr(kb, "source_paths")
         assert len(kb.source_paths) >= 3  # company_policy, technical_guide, troubleshooting
 
         for path in kb.source_paths:
             assert os.path.exists(path), f"Source file should exist: {path}"
 
             # Check that files have real content (not empty/fake)
-            with open(path, 'r') as f:
+            with open(path, "r") as f:
                 content = f.read()
                 assert len(content) > 50, f"File should have meaningful content: {path}"
 
@@ -98,7 +96,7 @@ class TestRealDataFactoryValidation:
             assert os.path.exists(file_path), f"Test file should exist: {file_path}"
 
             # Check file has real content
-            with open(file_path, 'r') as f:
+            with open(file_path, "r") as f:
                 content = f.read()
                 assert len(content) > 20, "Test file should have meaningful content"
                 assert "Test file" in content, "Should contain expected content"
@@ -115,10 +113,7 @@ class TestRealDataFactoryValidation:
 
         try:
             # ✅ Environment should have all required components
-            required_components = [
-                "agent", "restricted_agent", "knowledge_base",
-                "approval_manager", "test_files"
-            ]
+            required_components = ["agent", "restricted_agent", "knowledge_base", "approval_manager", "test_files"]
 
             for component in required_components:
                 assert component in env, f"Environment missing component: {component}"
@@ -146,11 +141,11 @@ class TestRealDataFactoryValidation:
 
         fake_request = ApprovalRequest(
             id="test-approval-123",  # ❌ Fake hardcoded ID
-            tool_id="fake-tool",     # ❌ Fake hardcoded ID
+            tool_id="fake-tool",  # ❌ Fake hardcoded ID
             tool_name="fake_tool",
-            arguments={},             # ❌ Empty arguments
+            arguments={},  # ❌ Empty arguments
             risk_level=RiskLevel.LOW,
-            timestamp=datetime.utcnow() - timedelta(hours=2)  # ❌ Too old
+            timestamp=datetime.utcnow() - timedelta(hours=2),  # ❌ Too old
         )
 
         # ✅ Validator should reject fake data
@@ -163,21 +158,13 @@ class TestRealDataFactoryValidation:
         agent = await RealTestDataFactory.create_real_agent_with_tools()
 
         # ✅ Test calculator tool works for real
-        result = await agent.call_tool("test_calculator", {
-            "a": 5,
-            "b": 3,
-            "operation": "add"
-        })
+        result = await agent.call_tool("test_calculator", {"a": 5, "b": 3, "operation": "add"})
 
         # Should get real calculation result
         assert result == 8, f"Calculator should return 8, got {result}"
 
         # ✅ Test with multiplication
-        result = await agent.call_tool("test_calculator", {
-            "a": 4,
-            "b": 7,
-            "operation": "multiply"
-        })
+        result = await agent.call_tool("test_calculator", {"a": 4, "b": 7, "operation": "multiply"})
 
         assert result == 28, f"Calculator should return 28, got {result}"
 
@@ -186,9 +173,7 @@ class TestRealDataFactoryValidation:
         test_file = test_files[0]
 
         try:
-            result = await agent.call_tool("test_file_reader", {
-                "file_path": test_file
-            })
+            result = await agent.call_tool("test_file_reader", {"file_path": test_file})
 
             # Should read actual file content
             assert isinstance(result, str)

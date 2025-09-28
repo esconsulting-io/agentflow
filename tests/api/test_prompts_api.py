@@ -65,7 +65,7 @@ class TestPromptConfigurationAPI:
             "enable_retrieval": True,
             "enable_planning": True,
             "enable_reasoning": True,
-            "enable_reflection": True
+            "enable_reflection": True,
         }
 
         response = requests.post(f"{BASE_URL}/agents", json=agent_data, timeout=TIMEOUT)
@@ -118,14 +118,10 @@ class TestPromptConfigurationAPI:
             "system_prompt": "You are a helpful AI assistant for testing purposes.",
             "temperature": 0.7,
             "max_tokens": 150,
-            "custom_instructions": "Always be polite and helpful."
+            "custom_instructions": "Always be polite and helpful.",
         }
 
-        response = requests.post(
-            f"{BASE_URL}/agent/{test_agent_id}/prompts/config",
-            json=config_data,
-            timeout=TIMEOUT
-        )
+        response = requests.post(f"{BASE_URL}/agent/{test_agent_id}/prompts/config", json=config_data, timeout=TIMEOUT)
 
         if response.status_code == 404:
             print("ℹ️  Endpoint not implemented yet, skipping test")
@@ -144,14 +140,10 @@ class TestPromptConfigurationAPI:
         config_data = {
             "system_prompt": "You are an updated helpful AI assistant.",
             "temperature": 0.8,
-            "max_tokens": 200
+            "max_tokens": 200,
         }
 
-        response = requests.put(
-            f"{BASE_URL}/agent/{test_agent_id}/prompts/config",
-            json=config_data,
-            timeout=TIMEOUT
-        )
+        response = requests.put(f"{BASE_URL}/agent/{test_agent_id}/prompts/config", json=config_data, timeout=TIMEOUT)
 
         if response.status_code == 404:
             print("ℹ️  Endpoint not implemented yet, skipping test")
@@ -182,17 +174,12 @@ class TestPromptConfigurationAPI:
 
         # Test preview request data
         preview_data = {
-            "config": {
-                "system_prompt": "You are a test assistant.",
-                "temperature": 0.7
-            },
-            "sample_input": "Hello, how are you?"
+            "config": {"system_prompt": "You are a test assistant.", "temperature": 0.7},
+            "sample_input": "Hello, how are you?",
         }
 
         response = requests.post(
-            f"{BASE_URL}/agent/{test_agent_id}/prompts/preview",
-            json=preview_data,
-            timeout=TIMEOUT
+            f"{BASE_URL}/agent/{test_agent_id}/prompts/preview", json=preview_data, timeout=TIMEOUT
         )
 
         if response.status_code == 404:
@@ -226,16 +213,10 @@ class TestPromptConfigurationAPI:
         print(f"\n🧪 Testing POST /agent/{test_agent_id}/prompts/validate...")
 
         # Test validation data
-        validation_data = {
-            "system_prompt": "You are a helpful assistant.",
-            "temperature": 0.7,
-            "max_tokens": 150
-        }
+        validation_data = {"system_prompt": "You are a helpful assistant.", "temperature": 0.7, "max_tokens": 150}
 
         response = requests.post(
-            f"{BASE_URL}/agent/{test_agent_id}/prompts/validate",
-            json=validation_data,
-            timeout=TIMEOUT
+            f"{BASE_URL}/agent/{test_agent_id}/prompts/validate", json=validation_data, timeout=TIMEOUT
         )
 
         if response.status_code == 404:
@@ -255,13 +236,11 @@ class TestPromptConfigurationAPI:
         # Test analysis data
         analysis_data = {
             "system_prompt": "You are a helpful assistant that provides detailed explanations.",
-            "temperature": 0.7
+            "temperature": 0.7,
         }
 
         response = requests.post(
-            f"{BASE_URL}/agent/{test_agent_id}/prompts/analyze",
-            json=analysis_data,
-            timeout=TIMEOUT
+            f"{BASE_URL}/agent/{test_agent_id}/prompts/analyze", json=analysis_data, timeout=TIMEOUT
         )
 
         if response.status_code == 404:
@@ -286,19 +265,17 @@ class TestPromptConfigurationAPI:
             assert response.status_code in [400, 404], f"Expected 400/404 for invalid agent, got {response.status_code}"
 
         # Test with invalid configuration data
-        invalid_config = {
-            "temperature": "invalid",  # Should be numeric
-            "max_tokens": -1  # Should be positive
-        }
+        invalid_config = {"temperature": "invalid", "max_tokens": -1}  # Should be numeric  # Should be positive
 
         response = requests.post(
-            f"{BASE_URL}/agent/{test_agent_id}/prompts/config",
-            json=invalid_config,
-            timeout=TIMEOUT
+            f"{BASE_URL}/agent/{test_agent_id}/prompts/config", json=invalid_config, timeout=TIMEOUT
         )
 
         if response.status_code != 404:  # If endpoint exists
-            assert response.status_code in [400, 422], f"Expected 400/422 for invalid config, got {response.status_code}"
+            assert response.status_code in [
+                400,
+                422,
+            ], f"Expected 400/422 for invalid config, got {response.status_code}"
 
         print("✅ Error handling tests completed")
 
@@ -308,10 +285,7 @@ class TestPromptConfigurationAPI:
 
         # Test with a sample block ID
         test_block_id = "system_instructions"
-        response = requests.get(
-            f"{BASE_URL}/agent/{test_agent_id}/prompts/blocks/{test_block_id}",
-            timeout=TIMEOUT
-        )
+        response = requests.get(f"{BASE_URL}/agent/{test_agent_id}/prompts/blocks/{test_block_id}", timeout=TIMEOUT)
 
         if response.status_code == 404:
             print("ℹ️  Endpoint not implemented yet, skipping test")
@@ -333,16 +307,10 @@ class TestPromptConfigurationAPI:
         print(f"\n🧪 Testing prompt configuration persistence...")
 
         # Save a configuration
-        config_data = {
-            "system_prompt": "Persistent test prompt",
-            "temperature": 0.9,
-            "max_tokens": 100
-        }
+        config_data = {"system_prompt": "Persistent test prompt", "temperature": 0.9, "max_tokens": 100}
 
         save_response = requests.post(
-            f"{BASE_URL}/agent/{test_agent_id}/prompts/config",
-            json=config_data,
-            timeout=TIMEOUT
+            f"{BASE_URL}/agent/{test_agent_id}/prompts/config", json=config_data, timeout=TIMEOUT
         )
 
         if save_response.status_code == 404:
@@ -399,10 +367,7 @@ class TestSubAgentPromptConfiguration:
 
         print(f"\n🧪 Testing sub-agent prompt blocks: {agent_id}/{subagent_id}...")
 
-        response = requests.get(
-            f"{BASE_URL}/agent/{agent_id}/subagents/{subagent_id}/prompts/blocks",
-            timeout=TIMEOUT
-        )
+        response = requests.get(f"{BASE_URL}/agent/{agent_id}/subagents/{subagent_id}/prompts/blocks", timeout=TIMEOUT)
 
         if response.status_code == 404:
             print("ℹ️  Sub-agent prompt endpoints not implemented yet")
@@ -424,8 +389,7 @@ class TestSubAgentPromptConfiguration:
 
         # Test GET
         get_response = requests.get(
-            f"{BASE_URL}/agent/{agent_id}/subagents/{subagent_id}/prompts/config",
-            timeout=TIMEOUT
+            f"{BASE_URL}/agent/{agent_id}/subagents/{subagent_id}/prompts/config", timeout=TIMEOUT
         )
 
         if get_response.status_code == 404:
@@ -434,16 +398,11 @@ class TestSubAgentPromptConfiguration:
 
         # Test POST/PUT if GET works
         if get_response.status_code in [200, 404]:  # 404 means no config exists yet
-            config_data = {
-                "system_prompt": "You are a helpful sub-agent.",
-                "temperature": 0.6
-            }
+            config_data = {"system_prompt": "You are a helpful sub-agent.", "temperature": 0.6}
 
             # Test save
             post_response = requests.post(
-                f"{BASE_URL}/agent/{agent_id}/subagents/{subagent_id}/prompts/config",
-                json=config_data,
-                timeout=TIMEOUT
+                f"{BASE_URL}/agent/{agent_id}/subagents/{subagent_id}/prompts/config", json=config_data, timeout=TIMEOUT
             )
 
             if post_response.status_code not in [404]:
@@ -456,4 +415,5 @@ class TestSubAgentPromptConfiguration:
 if __name__ == "__main__":
     # Run the tests
     import pytest
+
     pytest.main([__file__, "-v", "--tb=short"])

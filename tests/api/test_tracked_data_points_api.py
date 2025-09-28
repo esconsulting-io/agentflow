@@ -48,11 +48,7 @@ class TestTrackedDataPointsAPI:
         print("\n🧪 Testing GET /api/tracked-data-points/...")
 
         # Optional query parameters
-        params = {
-            "limit": 100,
-            "offset": 0,
-            "include_values": True
-        }
+        params = {"limit": 100, "offset": 0, "include_values": True}
 
         response = requests.get(f"{BASE_URL}/api/tracked-data-points/", params=params, timeout=TIMEOUT)
 
@@ -105,16 +101,10 @@ class TestTrackedDataPointsAPI:
                 print(f"  Using agent ID: {test_agent_id}")
 
         # Optional filtering parameters
-        params = {
-            "data_type": "metric",
-            "time_range": "24h",
-            "include_metadata": True
-        }
+        params = {"data_type": "metric", "time_range": "24h", "include_metadata": True}
 
         response = requests.get(
-            f"{BASE_URL}/api/tracked-data-points/agent/{test_agent_id}",
-            params=params,
-            timeout=TIMEOUT
+            f"{BASE_URL}/api/tracked-data-points/agent/{test_agent_id}", params=params, timeout=TIMEOUT
         )
 
         if response.status_code == 404:
@@ -153,17 +143,13 @@ class TestTrackedDataPointsAPI:
                 "agent.performance.avg_response_time",
                 "agent.usage.total_requests",
                 "system.memory.usage_percent",
-                "nonexistent.data.point"  # Test non-existent ID
+                "nonexistent.data.point",  # Test non-existent ID
             ],
             "format": "detailed",
-            "include_timestamp": True
+            "include_timestamp": True,
         }
 
-        response = requests.post(
-            f"{BASE_URL}/api/tracked-data-points/resolve",
-            json=resolve_data,
-            timeout=TIMEOUT
-        )
+        response = requests.post(f"{BASE_URL}/api/tracked-data-points/resolve", json=resolve_data, timeout=TIMEOUT)
 
         if response.status_code == 404:
             print("ℹ️  Data points resolve endpoint not implemented yet, skipping test")
@@ -204,22 +190,10 @@ class TestTrackedDataPointsAPI:
 
         # Test various filtering scenarios
         filter_tests = [
-            {
-                "name": "by_type",
-                "params": {"type": "metric"}
-            },
-            {
-                "name": "by_time_range",
-                "params": {"since": "1h"}
-            },
-            {
-                "name": "by_key_pattern",
-                "params": {"key_contains": "response_time"}
-            },
-            {
-                "name": "pagination",
-                "params": {"limit": 5, "offset": 0}
-            }
+            {"name": "by_type", "params": {"type": "metric"}},
+            {"name": "by_time_range", "params": {"since": "1h"}},
+            {"name": "by_key_pattern", "params": {"key_contains": "response_time"}},
+            {"name": "pagination", "params": {"limit": 5, "offset": 0}},
         ]
 
         successful_filters = []
@@ -228,9 +202,7 @@ class TestTrackedDataPointsAPI:
             print(f"  Testing filter: {filter_test['name']}")
 
             response = requests.get(
-                f"{BASE_URL}/api/tracked-data-points/",
-                params=filter_test['params'],
-                timeout=TIMEOUT
+                f"{BASE_URL}/api/tracked-data-points/", params=filter_test["params"], timeout=TIMEOUT
             )
 
             if response.status_code == 404:
@@ -238,7 +210,7 @@ class TestTrackedDataPointsAPI:
                 pytest.skip("Tracked data points endpoint not implemented")
             elif response.status_code == 200:
                 data = response.json()
-                successful_filters.append(filter_test['name'])
+                successful_filters.append(filter_test["name"])
 
                 # Basic validation
                 if isinstance(data, list):
@@ -259,15 +231,10 @@ class TestTrackedDataPointsAPI:
         print("\n🧪 Testing tracked data points validation...")
 
         # Test invalid resolve request
-        invalid_resolve_data = {
-            "data_point_ids": "not_a_list",  # Should be array
-            "format": "invalid_format"
-        }
+        invalid_resolve_data = {"data_point_ids": "not_a_list", "format": "invalid_format"}  # Should be array
 
         response = requests.post(
-            f"{BASE_URL}/api/tracked-data-points/resolve",
-            json=invalid_resolve_data,
-            timeout=TIMEOUT
+            f"{BASE_URL}/api/tracked-data-points/resolve", json=invalid_resolve_data, timeout=TIMEOUT
         )
 
         if response.status_code == 404:
@@ -278,14 +245,10 @@ class TestTrackedDataPointsAPI:
         assert response.status_code in [400, 422], f"Expected 400/422 for invalid data, got {response.status_code}"
 
         # Test empty resolve request
-        empty_resolve_data = {
-            "data_point_ids": []
-        }
+        empty_resolve_data = {"data_point_ids": []}
 
         response = requests.post(
-            f"{BASE_URL}/api/tracked-data-points/resolve",
-            json=empty_resolve_data,
-            timeout=TIMEOUT
+            f"{BASE_URL}/api/tracked-data-points/resolve", json=empty_resolve_data, timeout=TIMEOUT
         )
 
         if response.status_code not in [404]:  # If endpoint exists
@@ -315,11 +278,7 @@ class TestTrackedDataPointsAPI:
 
         responses = []
         for i in range(5):
-            response = requests.get(
-                f"{BASE_URL}/api/tracked-data-points/",
-                params={"limit": 50},
-                timeout=TIMEOUT
-            )
+            response = requests.get(f"{BASE_URL}/api/tracked-data-points/", params={"limit": 50}, timeout=TIMEOUT)
             responses.append(response)
 
         end_time = time.time()
@@ -333,8 +292,10 @@ class TestTrackedDataPointsAPI:
             print(f"✅ Performance test passed: {total_time:.2f}s for 5 requests")
 
             # Check response consistency
-            response_sizes = [len(r.json()) if isinstance(r.json(), list) else len(r.json().get("items", []))
-                            for r in successful_responses]
+            response_sizes = [
+                len(r.json()) if isinstance(r.json(), list) else len(r.json().get("items", []))
+                for r in successful_responses
+            ]
 
             if all(size == response_sizes[0] for size in response_sizes):
                 print("  ✅ Response consistency: all requests returned same count")
@@ -352,18 +313,16 @@ class TestTrackedDataPointsAPI:
         diverse_data_points = {
             "data_point_ids": [
                 "agent.performance.avg_response_time",  # Numeric (float)
-                "agent.status.is_active",               # Boolean
-                "agent.config.model_name",              # String
-                "agent.metrics.request_count",          # Numeric (integer)
-                "agent.metadata.last_updated"           # Timestamp
+                "agent.status.is_active",  # Boolean
+                "agent.config.model_name",  # String
+                "agent.metrics.request_count",  # Numeric (integer)
+                "agent.metadata.last_updated",  # Timestamp
             ],
-            "include_type_info": True
+            "include_type_info": True,
         }
 
         response = requests.post(
-            f"{BASE_URL}/api/tracked-data-points/resolve",
-            json=diverse_data_points,
-            timeout=TIMEOUT
+            f"{BASE_URL}/api/tracked-data-points/resolve", json=diverse_data_points, timeout=TIMEOUT
         )
 
         if response.status_code == 404:
@@ -405,7 +364,7 @@ class TestTrackedDataPointsAPI:
                 f"{BASE_URL}/api/tracked-data-points/resolve",
                 data="invalid json",
                 headers={"Content-Type": "application/json"},
-                timeout=TIMEOUT
+                timeout=TIMEOUT,
             )
 
             if response.status_code not in [404]:  # If endpoint exists
@@ -414,19 +373,21 @@ class TestTrackedDataPointsAPI:
             pass  # Request failed as expected
 
         # Test with extremely long data point ID list
-        long_id_list = {
-            "data_point_ids": [f"test.point.{i}" for i in range(1000)]  # Large list
-        }
+        long_id_list = {"data_point_ids": [f"test.point.{i}" for i in range(1000)]}  # Large list
 
         response = requests.post(
             f"{BASE_URL}/api/tracked-data-points/resolve",
             json=long_id_list,
-            timeout=60  # Longer timeout for large request
+            timeout=60,  # Longer timeout for large request
         )
 
         if response.status_code not in [404]:  # If endpoint exists
             # Should handle large requests appropriately
-            assert response.status_code in [200, 400, 413], f"Unexpected status for large request: {response.status_code}"
+            assert response.status_code in [
+                200,
+                400,
+                413,
+            ], f"Unexpected status for large request: {response.status_code}"
 
             if response.status_code == 413:
                 print("  ✅ Large request rejected appropriately (413 Payload Too Large)")
@@ -485,8 +446,7 @@ class TestTrackedDataPointsAPI:
 
                 # Check if there are data points for this agent
                 agent_data_response = requests.get(
-                    f"{BASE_URL}/api/tracked-data-points/agent/{agent_id}",
-                    timeout=TIMEOUT
+                    f"{BASE_URL}/api/tracked-data-points/agent/{agent_id}", timeout=TIMEOUT
                 )
 
                 if agent_data_response.status_code == 404:
@@ -501,14 +461,12 @@ class TestTrackedDataPointsAPI:
                         "data_point_ids": [
                             f"agent.{agent_id}.requests_count",
                             f"agent.{agent_id}.avg_response_time",
-                            f"agent.{agent_id}.error_rate"
+                            f"agent.{agent_id}.error_rate",
                         ]
                     }
 
                     resolve_response = requests.post(
-                        f"{BASE_URL}/api/tracked-data-points/resolve",
-                        json=common_agent_points,
-                        timeout=TIMEOUT
+                        f"{BASE_URL}/api/tracked-data-points/resolve", json=common_agent_points, timeout=TIMEOUT
                     )
 
                     if resolve_response.status_code == 200:
@@ -521,4 +479,5 @@ class TestTrackedDataPointsAPI:
 if __name__ == "__main__":
     # Run the tests
     import pytest
+
     pytest.main([__file__, "-v", "--tb=short"])

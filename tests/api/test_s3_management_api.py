@@ -77,11 +77,7 @@ class TestS3ManagementAPI:
         print("\n🧪 Testing GET /api/s3/files...")
 
         # Test with optional query parameters
-        params = {
-            "prefix": "",
-            "limit": 50,
-            "page": 1
-        }
+        params = {"prefix": "", "limit": 50, "page": 1}
 
         response = requests.get(f"{BASE_URL}/api/s3/files", params=params, timeout=TIMEOUT)
 
@@ -145,25 +141,15 @@ class TestS3ManagementAPI:
 
         # Create a test file to upload
         test_content = "This is a test file for S3 upload testing."
-        test_file = io.BytesIO(test_content.encode('utf-8'))
+        test_file = io.BytesIO(test_content.encode("utf-8"))
         test_filename = f"test_upload_{int(time.time())}.txt"
 
-        files = {
-            'file': (test_filename, test_file, 'text/plain')
-        }
+        files = {"file": (test_filename, test_file, "text/plain")}
 
         # Optional metadata
-        data = {
-            'description': 'Test file upload',
-            'category': 'test'
-        }
+        data = {"description": "Test file upload", "category": "test"}
 
-        response = requests.post(
-            f"{BASE_URL}/api/s3/upload",
-            files=files,
-            data=data,
-            timeout=TIMEOUT
-        )
+        response = requests.post(f"{BASE_URL}/api/s3/upload", files=files, data=data, timeout=TIMEOUT)
 
         if response.status_code == 404:
             print("ℹ️  S3 upload endpoint not implemented yet, skipping test")
@@ -199,13 +185,11 @@ class TestS3ManagementAPI:
         migration_data = {
             "dry_run": True,  # Don't actually migrate in test
             "batch_size": 10,
-            "file_types": ["pdf", "txt", "docx"]
+            "file_types": ["pdf", "txt", "docx"],
         }
 
         response = requests.post(
-            f"{BASE_URL}/api/s3/migrate-attachments",
-            json=migration_data,
-            timeout=60  # Migration might take longer
+            f"{BASE_URL}/api/s3/migrate-attachments", json=migration_data, timeout=60  # Migration might take longer
         )
 
         if response.status_code == 404:
@@ -248,7 +232,11 @@ class TestS3ManagementAPI:
             pytest.skip("S3 service not configured")
 
         # Should handle non-existent file gracefully (204 or 404)
-        assert response.status_code in [200, 204, 404], f"Expected 200/204/404, got {response.status_code}: {response.text}"
+        assert response.status_code in [
+            200,
+            204,
+            404,
+        ], f"Expected 200/204/404, got {response.status_code}: {response.text}"
 
         if response.status_code in [200, 204]:
             print("✅ File deletion completed successfully")
@@ -264,16 +252,9 @@ class TestS3ManagementAPI:
         encoded_file_key = test_file_key.replace("/", "%2F")
 
         # Optional query parameters
-        params = {
-            "expires_in": 3600,  # 1 hour
-            "download": "true"
-        }
+        params = {"expires_in": 3600, "download": "true"}  # 1 hour
 
-        response = requests.get(
-            f"{BASE_URL}/api/s3/download/{encoded_file_key}",
-            params=params,
-            timeout=TIMEOUT
-        )
+        response = requests.get(f"{BASE_URL}/api/s3/download/{encoded_file_key}", params=params, timeout=TIMEOUT)
 
         if response.status_code == 404:
             print("ℹ️  S3 download URL endpoint not implemented yet, skipping test")
@@ -305,16 +286,10 @@ class TestS3ManagementAPI:
         """Test POST /api/s3/import-attachments - Import S3 attachments to metadata."""
         print("\n🧪 Testing POST /api/s3/import-attachments...")
 
-        import_data = {
-            "prefix": "attachments/",
-            "sync_mode": "metadata_only",
-            "update_existing": False
-        }
+        import_data = {"prefix": "attachments/", "sync_mode": "metadata_only", "update_existing": False}
 
         response = requests.post(
-            f"{BASE_URL}/api/s3/import-attachments",
-            json=import_data,
-            timeout=60  # Import might take longer
+            f"{BASE_URL}/api/s3/import-attachments", json=import_data, timeout=60  # Import might take longer
         )
 
         if response.status_code == 404:
@@ -342,17 +317,9 @@ class TestS3ManagementAPI:
         """Test POST /api/s3/cleanup-temp - Clean up temporary S3 files."""
         print("\n🧪 Testing POST /api/s3/cleanup-temp...")
 
-        cleanup_data = {
-            "max_age_hours": 24,
-            "prefix": "temp/",
-            "dry_run": True
-        }
+        cleanup_data = {"max_age_hours": 24, "prefix": "temp/", "dry_run": True}
 
-        response = requests.post(
-            f"{BASE_URL}/api/s3/cleanup-temp",
-            json=cleanup_data,
-            timeout=60
-        )
+        response = requests.post(f"{BASE_URL}/api/s3/cleanup-temp", json=cleanup_data, timeout=60)
 
         if response.status_code == 404:
             print("ℹ️  S3 cleanup temp endpoint not implemented yet, skipping test")
@@ -397,16 +364,9 @@ class TestS3ManagementAPI:
             assert response.status_code in [400, 422], f"Expected 400/422 for missing file"
 
         # Test migration with invalid parameters
-        invalid_migration_data = {
-            "batch_size": -1,  # Invalid batch size
-            "file_types": "invalid"  # Should be array
-        }
+        invalid_migration_data = {"batch_size": -1, "file_types": "invalid"}  # Invalid batch size  # Should be array
 
-        response = requests.post(
-            f"{BASE_URL}/api/s3/migrate-attachments",
-            json=invalid_migration_data,
-            timeout=TIMEOUT
-        )
+        response = requests.post(f"{BASE_URL}/api/s3/migrate-attachments", json=invalid_migration_data, timeout=TIMEOUT)
 
         if response.status_code not in [404, 503]:  # If endpoint exists and S3 available
             assert response.status_code in [400, 422], f"Expected 400/422 for invalid migration data"
@@ -444,9 +404,7 @@ class TestS3ManagementAPI:
 
         # 3. Test cleanup (dry run)
         cleanup_response = requests.post(
-            f"{BASE_URL}/api/s3/cleanup-temp",
-            json={"dry_run": True, "max_age_hours": 1},
-            timeout=TIMEOUT
+            f"{BASE_URL}/api/s3/cleanup-temp", json={"dry_run": True, "max_age_hours": 1}, timeout=TIMEOUT
         )
         if cleanup_response.status_code == 200:
             cleanup_data = cleanup_response.json()
@@ -488,7 +446,7 @@ class TestS3ManagementAPI:
             "folder/file name with spaces.txt",
             "folder/file+with+plus.txt",
             "folder/file%20encoded.txt",
-            "深度/中文文件名.txt"  # Unicode characters
+            "深度/中文文件名.txt",  # Unicode characters
         ]
 
         for file_key in test_file_keys:
@@ -496,8 +454,7 @@ class TestS3ManagementAPI:
 
             # Test download URL generation (most common encoding scenario)
             response = requests.get(
-                f"{BASE_URL}/api/s3/download/{requests.utils.quote(file_key, safe='')}",
-                timeout=TIMEOUT
+                f"{BASE_URL}/api/s3/download/{requests.utils.quote(file_key, safe='')}", timeout=TIMEOUT
             )
 
             if response.status_code == 404:
@@ -509,7 +466,9 @@ class TestS3ManagementAPI:
             else:
                 # File may not exist, but encoding should be handled
                 expected_codes = [200, 404, 400]  # 400 for encoding issues
-                assert response.status_code in expected_codes, f"Unexpected status for '{file_key}': {response.status_code}"
+                assert (
+                    response.status_code in expected_codes
+                ), f"Unexpected status for '{file_key}': {response.status_code}"
                 print(f"  ✅ Handled encoding: {response.status_code}")
 
         print("✅ File key encoding test completed")
@@ -518,4 +477,5 @@ class TestS3ManagementAPI:
 if __name__ == "__main__":
     # Run the tests
     import pytest
+
     pytest.main([__file__, "-v", "--tb=short"])

@@ -82,13 +82,14 @@ class RealTestDataFactory:
             if not os.path.exists(file_path):
                 raise FileNotFoundError(f"File not found: {file_path}")
 
-            with open(file_path, 'r') as f:
+            with open(file_path, "r") as f:
                 content = f.read()
 
             return f"File content ({len(content)} chars): {content[:100]}..."
 
         # Create unique tool copies to avoid ID conflicts
         from tests.conftest import create_unique_tool_copy
+
         calculator_tool = create_unique_tool_copy(calculator)
         file_reader_tool = create_unique_tool_copy(file_reader)
 
@@ -127,6 +128,7 @@ class RealTestDataFactory:
 
         # Create unique tool copies
         from tests.conftest import create_unique_tool_copy
+
         delete_file_tool = create_unique_tool_copy(delete_file)
         restricted_action_tool = create_unique_tool_copy(restricted_action)
 
@@ -138,9 +140,7 @@ class RealTestDataFactory:
 
     @staticmethod
     async def create_real_approval_request(
-        tool_name: str = "test_restricted_tool",
-        agent_name: str | None = None,
-        risk_level: RiskLevel = RiskLevel.MEDIUM
+        tool_name: str = "test_restricted_tool", agent_name: str | None = None, risk_level: RiskLevel = RiskLevel.MEDIUM
     ) -> ApprovalRequest:
         """
         Create a REAL approval request that can be processed by the approval system.
@@ -162,7 +162,7 @@ class RealTestDataFactory:
             call_id=RealTestDataFactory.create_unique_id("call"),
             session_id=RealTestDataFactory.create_unique_id("session"),
             timeout_seconds=300,
-            expires_at=datetime.utcnow() + timedelta(minutes=5)
+            expires_at=datetime.utcnow() + timedelta(minutes=5),
         )
 
         logger.info(f"Created real approval request {request.id} for tool '{tool_name}'")
@@ -222,14 +222,14 @@ class RealTestDataFactory:
 
                 Issue: Slow API responses
                 Solution: Add caching layer and optimize queries
-            """
+            """,
         }
 
         # Write documents to temporary files
         document_paths = []
         for filename, content in documents.items():
             file_path = os.path.join(temp_dir, filename)
-            with open(file_path, 'w') as f:
+            with open(file_path, "w") as f:
                 f.write(content.strip())
             document_paths.append(file_path)
 
@@ -240,7 +240,7 @@ class RealTestDataFactory:
             source_paths=document_paths,
             search_type="semantic",
             chunk_size=200,
-            chunk_overlap=50
+            chunk_overlap=50,
         )
 
         # Initialize the knowledge base
@@ -271,7 +271,7 @@ Content: This is test file number {i} with some meaningful content.
 Size: {len(f"Test file content {i}")} characters
             """.strip()
 
-            with open(file_path, 'w') as f:
+            with open(file_path, "w") as f:
                 f.write(content)
 
             file_paths.append(file_path)
@@ -281,8 +281,7 @@ Size: {len(f"Test file content {i}")} characters
 
     @staticmethod
     async def create_approval_manager_with_config(
-        timeout_seconds: int = 60,
-        auto_approve_after_success: int = 0
+        timeout_seconds: int = 60, auto_approve_after_success: int = 0
     ) -> ApprovalManager:
         """
         Create a REAL approval manager with specific configuration.
@@ -294,7 +293,7 @@ Size: {len(f"Test file content {i}")} characters
             timeout_seconds=timeout_seconds,
             auto_approve_after_success=auto_approve_after_success,
             escalate_on_timeout=False,
-            require_reason_on_denial=True
+            require_reason_on_denial=True,
         )
 
         manager = ApprovalManager()
@@ -335,7 +334,7 @@ Size: {len(f"Test file content {i}")} characters
             "knowledge_base": kb,
             "approval_manager": approval_manager,
             "test_files": test_files,
-            "temp_dirs": [os.path.dirname(test_files[0])]
+            "temp_dirs": [os.path.dirname(test_files[0])],
         }
 
         logger.info("Set up complete test environment with all real components")
@@ -363,6 +362,7 @@ Size: {len(f"Test file content {i}")} characters
                 try:
                     if os.path.exists(temp_dir):
                         import shutil
+
                         shutil.rmtree(temp_dir)
                 except Exception as e:
                     logger.warning(f"Failed to clean up temp directory {temp_dir}: {e}")
@@ -372,7 +372,7 @@ Size: {len(f"Test file content {i}")} characters
             try:
                 kb = environment["knowledge_base"]
                 # Clean up KB resources if it has cleanup method
-                if hasattr(kb, 'cleanup'):
+                if hasattr(kb, "cleanup"):
                     await kb.cleanup()
             except Exception as e:
                 logger.warning(f"Failed to clean up knowledge base: {e}")
@@ -421,7 +421,7 @@ class TestDataValidator:
     def validate_knowledge_base(kb: KnowledgeBase) -> bool:
         """Validate that knowledge base contains real content."""
         # KB should have meaningful content, not empty/fake
-        if not hasattr(kb, 'source_paths') or not kb.source_paths:
+        if not hasattr(kb, "source_paths") or not kb.source_paths:
             raise ValueError("Knowledge base has no source paths - not real data")
 
         # Check that source files actually exist

@@ -555,9 +555,7 @@ class Agent(Executable):
 
         # Check for duplicates - raise error for duplicate registration
         if agent.name in self._sub_agents:
-            raise ValueError(
-                f"Sub-agent '{agent.name}' is already registered for agent '{self.name}'"
-            )
+            raise ValueError(f"Sub-agent '{agent.name}' is already registered for agent '{self.name}'")
 
         # Store in local registry for direct access
         self._sub_agents[agent.name] = agent

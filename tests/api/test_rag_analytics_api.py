@@ -80,10 +80,7 @@ class TestRAGAnalyticsAPI:
         print("\n🧪 Testing GET /api/rag-analytics/configurations...")
 
         # Optional query parameters for filtering
-        params = {
-            "limit": 10,
-            "include_metrics": True
-        }
+        params = {"limit": 10, "include_metrics": True}
 
         response = requests.get(f"{BASE_URL}/api/rag-analytics/configurations", params=params, timeout=TIMEOUT)
 
@@ -111,11 +108,7 @@ class TestRAGAnalyticsAPI:
         print("\n🧪 Testing GET /api/rag-analytics/questions...")
 
         # Optional filtering parameters
-        params = {
-            "evaluation_id": "test-evaluation-123",
-            "score_threshold": 0.7,
-            "limit": 20
-        }
+        params = {"evaluation_id": "test-evaluation-123", "score_threshold": 0.7, "limit": 20}
 
         response = requests.get(f"{BASE_URL}/api/rag-analytics/questions", params=params, timeout=TIMEOUT)
 
@@ -168,11 +161,7 @@ class TestRAGAnalyticsAPI:
         print("\n🧪 Testing GET /api/rag-analytics/performance-trends...")
 
         # Optional time range parameters
-        params = {
-            "time_range": "30d",
-            "metric": "avg_score",
-            "granularity": "daily"
-        }
+        params = {"time_range": "30d", "metric": "avg_score", "granularity": "daily"}
 
         response = requests.get(f"{BASE_URL}/api/rag-analytics/performance-trends", params=params, timeout=TIMEOUT)
 
@@ -204,10 +193,7 @@ class TestRAGAnalyticsAPI:
         print("\n🧪 Testing GET /api/rag-analytics/baseline-comparison...")
 
         # Optional comparison parameters
-        params = {
-            "baseline_type": "industry_standard",
-            "metric": "all"
-        }
+        params = {"baseline_type": "industry_standard", "metric": "all"}
 
         response = requests.get(f"{BASE_URL}/api/rag-analytics/baseline-comparison", params=params, timeout=TIMEOUT)
 
@@ -268,16 +254,11 @@ class TestRAGAnalyticsAPI:
         evaluation_data = {
             "configuration_id": "test-config-123",
             "evaluation_name": f"Test Evaluation {int(time.time())}",
-            "parameters": {
-                "dataset": "test_dataset",
-                "metrics": ["accuracy", "relevance"]
-            }
+            "parameters": {"dataset": "test_dataset", "metrics": ["accuracy", "relevance"]},
         }
 
         response = requests.post(
-            f"{BASE_URL}/api/rag-analytics/run-evaluation",
-            json=evaluation_data,
-            timeout=LONG_TIMEOUT
+            f"{BASE_URL}/api/rag-analytics/run-evaluation", json=evaluation_data, timeout=LONG_TIMEOUT
         )
 
         if response.status_code == 404:
@@ -310,15 +291,10 @@ class TestRAGAnalyticsAPI:
             print(f"  Testing export format: {export_format}")
 
             # Optional export parameters
-            params = {
-                "evaluation_id": "test-evaluation-123",
-                "include_details": True
-            }
+            params = {"evaluation_id": "test-evaluation-123", "include_details": True}
 
             response = requests.get(
-                f"{BASE_URL}/api/rag-analytics/export/{export_format}",
-                params=params,
-                timeout=TIMEOUT
+                f"{BASE_URL}/api/rag-analytics/export/{export_format}", params=params, timeout=TIMEOUT
             )
 
             if response.status_code == 404:
@@ -331,7 +307,7 @@ class TestRAGAnalyticsAPI:
             assert response.status_code in [200, 404], f"Expected 200/404, got {response.status_code}"
 
             if response.status_code == 200:
-                content_type = response.headers.get('content-type', '')
+                content_type = response.headers.get("content-type", "")
                 print(f"  ✅ {export_format} export: {content_type}")
 
                 # Validate content type
@@ -340,7 +316,9 @@ class TestRAGAnalyticsAPI:
                 elif export_format == "csv":
                     assert "text/csv" in content_type or "application" in content_type, f"CSV export content type issue"
                 elif export_format == "xlsx":
-                    assert "spreadsheet" in content_type or "application" in content_type, f"Excel export content type issue"
+                    assert (
+                        "spreadsheet" in content_type or "application" in content_type
+                    ), f"Excel export content type issue"
 
         print("✅ Export format tests completed")
 
@@ -356,17 +334,11 @@ class TestRAGEvaluationDevAPI:
             "knowledge_base_id": "test-kb-123",
             "benchmark_file": "test_benchmark.json",
             "evaluation_name": f"Dev Evaluation {int(time.time())}",
-            "config": {
-                "chunk_size": 500,
-                "top_k": 3,
-                "search_type": "semantic"
-            }
+            "config": {"chunk_size": 500, "top_k": 3, "search_type": "semantic"},
         }
 
         response = requests.post(
-            f"{BASE_URL}/api/rag-evaluation-dev/run-evaluation",
-            json=evaluation_config,
-            timeout=LONG_TIMEOUT
+            f"{BASE_URL}/api/rag-evaluation-dev/run-evaluation", json=evaluation_config, timeout=LONG_TIMEOUT
         )
 
         if response.status_code == 404:
@@ -390,7 +362,7 @@ class TestRAGEvaluationDevAPI:
         """Test GET /api/rag-evaluation-dev/status/{evaluation_id} - Get evaluation status."""
         print("\n🧪 Testing GET /api/rag-evaluation-dev/status/{evaluation_id}...")
 
-        test_evaluation_id = getattr(self, '_test_evaluation_id', 'test-evaluation-123')
+        test_evaluation_id = getattr(self, "_test_evaluation_id", "test-evaluation-123")
         response = requests.get(f"{BASE_URL}/api/rag-evaluation-dev/status/{test_evaluation_id}", timeout=TIMEOUT)
 
         if response.status_code == 404:
@@ -468,14 +440,12 @@ class TestRAGEvaluationDevAPI:
             "parameter_grid": {
                 "chunk_size": [250, 500, 1000],
                 "top_k": [3, 5, 10],
-                "search_type": ["semantic", "hybrid"]
-            }
+                "search_type": ["semantic", "hybrid"],
+            },
         }
 
         response = requests.post(
-            f"{BASE_URL}/api/rag-evaluation-dev/run-sweep",
-            json=sweep_config,
-            timeout=LONG_TIMEOUT
+            f"{BASE_URL}/api/rag-evaluation-dev/run-sweep", json=sweep_config, timeout=LONG_TIMEOUT
         )
 
         if response.status_code == 404:
@@ -497,10 +467,7 @@ class TestRAGEvaluationDevAPI:
         print("\n🧪 Testing GET /api/rag-evaluation-dev/evaluations...")
 
         # Optional filtering parameters
-        params = {
-            "limit": 20,
-            "status": "completed"
-        }
+        params = {"limit": 20, "status": "completed"}
 
         response = requests.get(f"{BASE_URL}/api/rag-evaluation-dev/evaluations", params=params, timeout=TIMEOUT)
 
@@ -529,16 +496,11 @@ class TestRAGEvaluationDevAPI:
         # Test invalid evaluation configuration
         invalid_config = {
             "knowledge_base_id": "",  # Empty required field
-            "config": {
-                "chunk_size": -1,  # Invalid chunk size
-                "top_k": 0  # Invalid top_k
-            }
+            "config": {"chunk_size": -1, "top_k": 0},  # Invalid chunk size  # Invalid top_k
         }
 
         response = requests.post(
-            f"{BASE_URL}/api/rag-evaluation-dev/run-evaluation",
-            json=invalid_config,
-            timeout=TIMEOUT
+            f"{BASE_URL}/api/rag-evaluation-dev/run-evaluation", json=invalid_config, timeout=TIMEOUT
         )
 
         if response.status_code == 404:
@@ -548,15 +510,9 @@ class TestRAGEvaluationDevAPI:
         assert response.status_code in [400, 422], f"Expected 400/422 for invalid config, got {response.status_code}"
 
         # Test invalid sweep configuration
-        invalid_sweep = {
-            "parameter_grid": {}  # Empty parameter grid
-        }
+        invalid_sweep = {"parameter_grid": {}}  # Empty parameter grid
 
-        response = requests.post(
-            f"{BASE_URL}/api/rag-evaluation-dev/run-sweep",
-            json=invalid_sweep,
-            timeout=TIMEOUT
-        )
+        response = requests.post(f"{BASE_URL}/api/rag-evaluation-dev/run-sweep", json=invalid_sweep, timeout=TIMEOUT)
 
         if response.status_code not in [404]:
             assert response.status_code in [400, 422], f"Expected 400/422 for invalid sweep config"
@@ -594,4 +550,5 @@ class TestRAGEvaluationDevAPI:
 if __name__ == "__main__":
     # Run the tests
     import pytest
+
     pytest.main([__file__, "-v", "--tb=short"])

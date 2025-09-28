@@ -29,7 +29,7 @@ import pytest
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.real_api,  # These tests require real services
-    pytest.mark.slow,      # Real workflows take time
+    pytest.mark.slow,  # Real workflows take time
 ]
 
 from framework.models.approval_models import (
@@ -53,8 +53,7 @@ class TestRealApprovalWorkflows:
     async def approval_manager(self):
         """Create a REAL approval manager for testing."""
         manager = await RealTestDataFactory.create_approval_manager_with_config(
-            timeout_seconds=5,  # Short timeout for test speed
-            auto_approve_after_success=0
+            timeout_seconds=5, auto_approve_after_success=0  # Short timeout for test speed
         )
         yield manager
         # Cleanup: Cancel any pending requests
@@ -68,8 +67,7 @@ class TestRealApprovalWorkflows:
     async def real_approval_request(self):
         """Create a REAL approval request with actual data."""
         request = await RealTestDataFactory.create_real_approval_request(
-            tool_name="delete_sensitive_file",
-            risk_level=RiskLevel.HIGH
+            tool_name="delete_sensitive_file", risk_level=RiskLevel.HIGH
         )
 
         # Validate that we created REAL data, not fake
@@ -84,8 +82,7 @@ class TestRealApprovalWorkflows:
         """
         # Setup: Create REAL approval request
         request = await RealTestDataFactory.create_real_approval_request(
-            tool_name="execute_privileged_command",
-            risk_level=RiskLevel.HIGH
+            tool_name="execute_privileged_command", risk_level=RiskLevel.HIGH
         )
 
         # Validate we have real test data
@@ -96,9 +93,7 @@ class TestRealApprovalWorkflows:
         assert request.timestamp > datetime.utcnow() - timedelta(minutes=1)
 
         # Action: Submit approval request (async)
-        approval_task = asyncio.create_task(
-            approval_manager.request_approval(request)
-        )
+        approval_task = asyncio.create_task(approval_manager.request_approval(request))
 
         # Wait briefly to ensure request is registered
         await asyncio.sleep(0.1)
@@ -111,10 +106,7 @@ class TestRealApprovalWorkflows:
 
         # Action: Approve the request (this is the business logic we're testing)
         response = await approval_manager.respond_to_approval(
-            approval_id=request.id,
-            approved=True,
-            approver_id="test_approver",
-            reason="Approved for testing purposes"
+            approval_id=request.id, approved=True, approver_id="test_approver", reason="Approved for testing purposes"
         )
 
         # Wait for the approval task to complete
@@ -145,14 +137,11 @@ class TestRealApprovalWorkflows:
         """
         # Setup: Create REAL approval request
         request = await RealTestDataFactory.create_real_approval_request(
-            tool_name="delete_database",
-            risk_level=RiskLevel.HIGH
+            tool_name="delete_database", risk_level=RiskLevel.HIGH
         )
 
         # Action: Submit approval request (async)
-        approval_task = asyncio.create_task(
-            approval_manager.request_approval(request)
-        )
+        approval_task = asyncio.create_task(approval_manager.request_approval(request))
 
         await asyncio.sleep(0.1)  # Let request register
 
@@ -161,7 +150,7 @@ class TestRealApprovalWorkflows:
             approval_id=request.id,
             approved=False,
             approver_id="security_admin",
-            reason="Too risky - database deletion not allowed"
+            reason="Too risky - database deletion not allowed",
         )
 
         # The approval task should complete with denial
@@ -187,8 +176,7 @@ class TestRealApprovalWorkflows:
         """
         # Setup: Create request with SHORT timeout for testing
         request = await RealTestDataFactory.create_real_approval_request(
-            tool_name="slow_operation",
-            risk_level=RiskLevel.MEDIUM
+            tool_name="slow_operation", risk_level=RiskLevel.MEDIUM
         )
         request.timeout_seconds = 2  # Very short timeout for test
         request.expires_at = datetime.utcnow() + timedelta(seconds=2)
@@ -204,7 +192,7 @@ class TestRealApprovalWorkflows:
 
         # Assert: REAL timeout occurred
         assert elapsed >= 2.0  # Actually waited for timeout
-        assert elapsed < 4.0   # Didn't wait too long
+        assert elapsed < 4.0  # Didn't wait too long
 
         assert "timed out" in str(exc_info.value).lower()
         assert request.id in str(exc_info.value)
@@ -226,8 +214,7 @@ class TestRealApprovalWorkflows:
         requests = []
         for i in range(3):
             request = await RealTestDataFactory.create_real_approval_request(
-                tool_name=f"bulk_operation_{i}",
-                risk_level=RiskLevel.MEDIUM
+                tool_name=f"bulk_operation_{i}", risk_level=RiskLevel.MEDIUM
             )
             requests.append(request)
 
@@ -236,10 +223,7 @@ class TestRealApprovalWorkflows:
             TestDataValidator.validate_approval_request(request)
 
         # Action: Submit all requests asynchronously
-        approval_tasks = [
-            asyncio.create_task(approval_manager.request_approval(request))
-            for request in requests
-        ]
+        approval_tasks = [asyncio.create_task(approval_manager.request_approval(request)) for request in requests]
 
         await asyncio.sleep(0.1)  # Let all register
 
@@ -250,10 +234,7 @@ class TestRealApprovalWorkflows:
         # Action: Bulk approve all requests
         approval_ids = [req.id for req in requests]
         bulk_response = await approval_manager.bulk_respond_to_approvals(
-            approval_ids=approval_ids,
-            approved=True,
-            approver_id="bulk_approver",
-            reason="Bulk approved for testing"
+            approval_ids=approval_ids, approved=True, approver_id="bulk_approver", reason="Bulk approved for testing"
         )
 
         # Wait for all approval tasks to complete
@@ -280,15 +261,12 @@ class TestRealApprovalWorkflows:
         """
         # Setup: Create request with SPECIFIC allowed approvers
         request = await RealTestDataFactory.create_real_approval_request(
-            tool_name="admin_only_operation",
-            risk_level=RiskLevel.HIGH
+            tool_name="admin_only_operation", risk_level=RiskLevel.HIGH
         )
         request.allowed_approvers = ["admin_user", "security_admin"]
 
         # Action: Submit request
-        approval_task = asyncio.create_task(
-            approval_manager.request_approval(request)
-        )
+        approval_task = asyncio.create_task(approval_manager.request_approval(request))
 
         await asyncio.sleep(0.1)
 
@@ -298,7 +276,7 @@ class TestRealApprovalWorkflows:
                 approval_id=request.id,
                 approved=True,
                 approver_id="unauthorized_user",  # Not in allowed_approvers
-                reason="Trying to approve without permission"
+                reason="Trying to approve without permission",
             )
 
         # The request should still be pending (approval failed)
@@ -309,7 +287,7 @@ class TestRealApprovalWorkflows:
             approval_id=request.id,
             approved=True,
             approver_id="admin_user",  # In allowed_approvers list
-            reason="Authorized admin approval"
+            reason="Authorized admin approval",
         )
 
         approval_result = await approval_task
@@ -334,7 +312,7 @@ class TestRealApprovalWorkflows:
                 approval_id=non_existent_id,
                 approved=True,
                 approver_id="test_approver",
-                reason="Trying to approve non-existent request"
+                reason="Trying to approve non-existent request",
             )
 
         # Assert: Proper error with real ID
@@ -349,17 +327,13 @@ class TestRealApprovalWorkflows:
         """
         # Setup: Manager with auto-approve after 2 successes
         manager = await RealTestDataFactory.create_approval_manager_with_config(
-            timeout_seconds=60,
-            auto_approve_after_success=2
+            timeout_seconds=60, auto_approve_after_success=2
         )
 
         tool_name = "auto_approve_test_tool"
 
         # First request: Should require manual approval
-        request1 = await RealTestDataFactory.create_real_approval_request(
-            tool_name=tool_name,
-            risk_level=RiskLevel.LOW
-        )
+        request1 = await RealTestDataFactory.create_real_approval_request(tool_name=tool_name, risk_level=RiskLevel.LOW)
 
         approval_task1 = asyncio.create_task(manager.request_approval(request1))
         await asyncio.sleep(0.1)
@@ -373,10 +347,7 @@ class TestRealApprovalWorkflows:
         assert result1.approved is True
 
         # Second request: Should still require manual approval
-        request2 = await RealTestDataFactory.create_real_approval_request(
-            tool_name=tool_name,
-            risk_level=RiskLevel.LOW
-        )
+        request2 = await RealTestDataFactory.create_real_approval_request(tool_name=tool_name, risk_level=RiskLevel.LOW)
 
         approval_task2 = asyncio.create_task(manager.request_approval(request2))
         await asyncio.sleep(0.1)
@@ -390,10 +361,7 @@ class TestRealApprovalWorkflows:
         assert result2.approved is True
 
         # Third request: Should be AUTO-APPROVED (business logic test)
-        request3 = await RealTestDataFactory.create_real_approval_request(
-            tool_name=tool_name,
-            risk_level=RiskLevel.LOW
-        )
+        request3 = await RealTestDataFactory.create_real_approval_request(tool_name=tool_name, risk_level=RiskLevel.LOW)
 
         # This should complete immediately with auto-approval
         result3 = await manager.request_approval(request3)
@@ -414,17 +382,13 @@ class TestRealApprovalWorkflows:
         """
         # Setup: Manager with escalation enabled
         manager = await RealTestDataFactory.create_approval_manager_with_config(
-            timeout_seconds=2,  # Short for testing
-            auto_approve_after_success=0
+            timeout_seconds=2, auto_approve_after_success=0  # Short for testing
         )
-        manager.default_config = manager.default_config.model_copy(
-            update={"escalate_on_timeout": True}
-        )
+        manager.default_config = manager.default_config.model_copy(update={"escalate_on_timeout": True})
 
         # Create request that will timeout
         request = await RealTestDataFactory.create_real_approval_request(
-            tool_name="escalation_test",
-            risk_level=RiskLevel.HIGH
+            tool_name="escalation_test", risk_level=RiskLevel.HIGH
         )
 
         # Track escalation calls
@@ -473,9 +437,7 @@ class TestApprovalIntegrationWithAgents:
 
         # Action: Agent attempts to execute restricted tool
         # This should create an approval request
-        execution_task = asyncio.create_task(
-            restricted_agent.call_tool("delete_file", {"file_path": test_file_path})
-        )
+        execution_task = asyncio.create_task(restricted_agent.call_tool("delete_file", {"file_path": test_file_path}))
 
         # Wait for approval request to be created
         await asyncio.sleep(0.5)
@@ -498,7 +460,7 @@ class TestApprovalIntegrationWithAgents:
             approval_id=approval_request.id,
             approved=True,
             approver_id="test_admin",
-            reason="Approved file deletion for testing"
+            reason="Approved file deletion for testing",
         )
 
         # Action: Wait for tool execution to complete
