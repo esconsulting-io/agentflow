@@ -9,7 +9,7 @@ from typing import Any
 import logging
 from datetime import datetime, timedelta
 
-from framework.decorators.tool import tool
+from framework.decorators import tool
 from framework.base_client import depends_on_client
 from config.error_handling import ToolError
 from tools.graphql.client_singleton import get_graphql_client
@@ -28,28 +28,19 @@ query FetchEmails {
     from {
       id
       email
-      closestRecordUuid
     }
     to {
       id
       email
-      closestRecordUuid
     }
     cc {
       id
       email
-      closestRecordUuid
     }
     subject
     messageId
-    hashedEmailId
     direction
-    sourceRecordId
     messageTimestamp
-    snippet
-    body
-    createdByUserId
-    updatedByUserId
   }
 }
 """
@@ -66,28 +57,19 @@ query FetchRecordThreads($input: FetchRecordEmailsInput!) {
       from {
         id
         email
-        closestRecordUuid
       }
       to {
         id
         email
-        closestRecordUuid
       }
       cc {
         id
         email
-        closestRecordUuid
       }
       subject
       messageId
-      hashedEmailId
       direction
-      sourceRecordId
       messageTimestamp
-      snippet
-      body
-      createdByUserId
-      updatedByUserId
     }
   }
 }
@@ -110,14 +92,14 @@ def _filter_emails_by_time(emails: list, days_back: int | None = None, start_dat
         try:
             start_dt = datetime.fromisoformat(start_date.replace('Z', '+00:00'))
         except (ValueError, AttributeError):
-            logger.warning(f"Could not parse start_date: {start_date}")
+            pass
     
     end_dt = None 
     if end_date:
         try:
             end_dt = datetime.fromisoformat(end_date.replace('Z', '+00:00'))
         except (ValueError, AttributeError):
-            logger.warning(f"Could not parse end_date: {end_date}")
+            pass
     
     for email in emails:
         message_timestamp = email.get("messageTimestamp")
@@ -125,7 +107,14 @@ def _filter_emails_by_time(emails: list, days_back: int | None = None, start_dat
             continue
             
         try:
-            email_date = datetime.fromisoformat(message_timestamp.replace('Z', '+00:00'))
+            # Handle different timestamp formats
+            if message_timestamp.endswith('Z'):
+                email_date = datetime.fromisoformat(message_timestamp.replace('Z', '+00:00'))
+            elif '+' in message_timestamp or '-' in message_timestamp[-6:]:
+                email_date = datetime.fromisoformat(message_timestamp)
+            else:
+                # Assume UTC if no timezone info
+                email_date = datetime.fromisoformat(message_timestamp + '+00:00')
             
             # Apply time filters
             if cutoff_date and email_date < cutoff_date:
@@ -136,7 +125,7 @@ def _filter_emails_by_time(emails: list, days_back: int | None = None, start_dat
                 continue
                 
             filtered.append(email)
-        except (ValueError, AttributeError):
+        except (ValueError, AttributeError, TypeError):
             # If we can't parse the date, include it to be safe
             filtered.append(email)
     
@@ -199,7 +188,7 @@ def _filter_emails_by_participants(emails: list, sender_email: str | None = None
     description="Query emails with flexible filtering options including dates, senders, recipients, subjects, and records. Main email search tool mirroring the meetings() pattern.",
     tags=["emails", "search", "filter", "graphql"],
     group="Emails", 
-    icon="magnifying_glass",
+    icon="gmail",
 )
 async def emails(
     record_id: str | None = None,
@@ -257,15 +246,21 @@ async def emails(
         )
         
         # Extract emails from threads for consistent response format
-        if "data" in data and "fetchRecordThreads" in data["data"]:
+        if "fetchRecordThreads" in data:
+            all_emails = []
+            for thread in data["fetchRecordThreads"]:
+                all_emails.extend(thread.get("emails", []))
+            emails_list = all_emails
+        elif "data" in data and "fetchRecordThreads" in data["data"]:
             all_emails = []
             for thread in data["data"]["fetchRecordThreads"]:
                 all_emails.extend(thread.get("emails", []))
-            data = {"data": {"fetchEmails": all_emails}}
+            emails_list = all_emails
+        else:
+            emails_list = []
             
     else:
         # Fetch all emails
-        logger.info("Fetching all emails")
         data = await client.execute(
             "FetchEmails",
             FETCH_EMAILS_QUERY,
@@ -273,10 +268,16 @@ async def emails(
             profile="default"
         )
     
-    if "data" not in data or "fetchEmails" not in data["data"]:
+    # Handle both wrapped and unwrapped GraphQL responses
+    if "fetchEmails" in data:
+        emails_list = data["fetchEmails"]
+    elif "data" in data and "fetchEmails" in data["data"]:
+        emails_list = data["data"]["fetchEmails"]  
+    else:
         return {"data": {"fetchEmails": []}}
     
-    emails_list = data["data"]["fetchEmails"]
+    if not emails_list:
+        emails_list = []
     
     # Apply client-side filters
     if days_back or start_date or end_date:
@@ -303,7 +304,6 @@ async def emails(
     # Sort by timestamp (most recent first)
     emails_list.sort(key=lambda x: x.get("messageTimestamp", ""), reverse=True)
     
-    logger.info(f"Returning {len(emails_list)} filtered emails")
     
     return {
         "data": {
@@ -319,7 +319,7 @@ async def emails(
     description="Get email threads for a specific record, similar to how meetings are tracked per account. Useful for CRM integration.",
     tags=["emails", "threads", "records", "graphql"],
     group="Emails",
-    icon="forum",
+    icon="queue_list",
 )
 async def email_threads(
     record_id: str,
@@ -346,7 +346,6 @@ async def email_threads(
         }
     }
     
-    logger.info(f"Fetching email threads for record {record_id} (last {days} days)")
     
     data = await client.execute(
         "FetchRecordThreads",

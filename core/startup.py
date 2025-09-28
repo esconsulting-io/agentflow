@@ -169,25 +169,30 @@ def _validate_litellm_api_keys(default_model: str, fallback_models: list):
         logger.warning("Some models may not work without proper API keys.")
 
 
-def load_application_modules() -> None:
+
+
+def load_agents_only() -> None:
     """
-    Load all application modules exactly once.
-
-    This is the centralized function for loading all agent and tool modules.
-    It ensures automatic discovery while preventing duplicate loading.
-
-    This function should be called at the start of any initialization sequence
-    to ensure all decorators are triggered and modules are available.
+    Load only agent modules to ensure agents exist before tool registration.
+    
+    This triggers @agent and @sub_agent decorators, making agents available
+    for tools to register with during the subsequent load_tools_only() call.
     """
-    logger.info("📦 Loading application modules...")
-
-    # Load agent modules (triggers @agent and @sub_agent decorators)
+    logger.info("🤖 Loading agent modules...")
     ensure_package_loaded("agents", recursive=True)
+    logger.debug("Agent module loading complete")
 
-    # Load tool modules (triggers @tool decorators)
+
+def load_tools_only() -> None:
+    """
+    Load only tool modules after agents are registered.
+    
+    This triggers @tool decorators, and tools can immediately find their
+    target agents since agents were loaded and registered first.
+    """
+    logger.info("🔧 Loading tool modules...")
     ensure_package_loaded("tools", recursive=True)
-
-    logger.debug("Application module loading complete")
+    logger.debug("Tool module loading complete")
 
 
 def ensure_package_loaded(package_name: str, recursive: bool = True) -> None:
@@ -318,25 +323,66 @@ async def _warm_agent_caches(services: dict[str, Any]) -> None:
         logger.warning(f"Error warming agent caches: {e}")
 
 
-async def startup_sequence() -> dict[str, Any]:
-    """Complete startup sequence for the application."""
-    logger.info("🚀 Starting AgentFlow application...")
+async def _initialize_knowledge_bases(services: dict[str, Any]) -> None:
+    """Initialize knowledge bases from configuration."""
+    from config.settings import GLOBAL_KNOWLEDGE_BASES
+    import asyncio
+    
+    logger.debug(
+        f"GLOBAL_KNOWLEDGE_BASES configured: {len(GLOBAL_KNOWLEDGE_BASES) if GLOBAL_KNOWLEDGE_BASES else 0}"
+    )
+    
+    if not GLOBAL_KNOWLEDGE_BASES or len(GLOBAL_KNOWLEDGE_BASES) == 0:
+        logger.debug("No knowledge bases configured, skipping initialization")
+        return
+        
+    from framework.knowledge.knowledge_base import KnowledgeBase
+    
+    kb_success_count = 0
+    kb_failure_count = 0
+    
+    for i, kb_config in enumerate(GLOBAL_KNOWLEDGE_BASES):
+        kb_name = kb_config.get("name", f"unknown_{i}")
+        logger.debug(f"Loading KB {i+1}/{len(GLOBAL_KNOWLEDGE_BASES)}: {kb_name}")
+        
+        try:
+            # Check if file paths exist
+            source_paths = kb_config.get("source_paths", [])
+            for path in source_paths:
+                if os.path.exists(path):
+                    logger.debug(f"File exists: {path}")
+                else:
+                    logger.error(f"File missing: {path}")
+                    raise FileNotFoundError(f"Knowledge base source file not found: {path}")
+            
+            logger.debug("Creating KnowledgeBase instance...")
+            kb = KnowledgeBase(**kb_config)
+            logger.debug(f"KnowledgeBase created: {kb.name} (ID: {kb.id})")
+            
+            await asyncio.wait_for(kb.initialize(), timeout=60.0)
+            
+            await KnowledgeBase.register(kb)
+            logger.info(f"KnowledgeBase {kb.name} registered in global registry")
+            
+            # Verify registration
+            registered_kb = KnowledgeBase.get(kb_name)
+            if registered_kb:
+                logger.debug(f"Registration verified: {kb_name}")
+                kb_success_count += 1
+            else:
+                logger.error(f"Registration verification failed: {kb_name}")
+                kb_failure_count += 1
+                
+        except asyncio.TimeoutError:
+            logger.error(f"TIMEOUT: Knowledge base '{kb_name}' initialization took longer than 60 seconds")
+            kb_failure_count += 1
+        except Exception as e:
+            logger.error(f"Failed to load knowledge base '{kb_name}': {e}", exc_info=True)
+            kb_failure_count += 1
+    
+    logger.info(f"Knowledge base loading completed: {kb_success_count} loaded successfully, {kb_failure_count} failed")
 
-    # Load all modules to trigger decorators BEFORE creating services
-    load_application_modules()
 
-    # Create and register services AFTER modules are loaded
-    logger.info("🔧 Creating core services...")
-    services = await create_services()
-
-    # Reload tools for agents that may have been created before tools were loaded
-    await _reload_agent_tools(services)
-
-    # Warm up agent caches to eliminate first-request delays
-    await _warm_agent_caches(services)
-
-    logger.info("✅ AgentFlow startup completed successfully!")
-    return services
 
 
 # Optional: Function to switch LLM provider at runtime
@@ -383,7 +429,8 @@ def process_deferred_registrations(
     logger.info("Processing deferred registrations...")
 
     # === MODULE LOADING ===
-    load_application_modules()
+    load_agents_only()
+    load_tools_only()
 
     # === SUB-AGENT AUTO-REGISTRATION ===
     # IMPORTANT: Process sub-agent registrations BEFORE tool registration
@@ -465,40 +512,102 @@ def process_deferred_registrations(
     logger.info(f"Global tool registry stats: {registry_stats}")
 
 
-async def initialize_app() -> dict[str, Any]:
-    """Initialize the application."""
-    logger.info("Application startup: Initializing core services and components...")
 
-    # Load modules BEFORE creating services to ensure tools are registered
-    load_application_modules()
 
+async def initialize_app_clean() -> dict[str, Any]:
+    """
+    Clean startup sequence that eliminates timing issues and redundant loading.
+    
+    Flow:
+    1. Load agents only → All agents exist
+    2. Create services and register all agents  
+    3. Load tools only → Tools find their target agents immediately
+    4. Initialize knowledge bases and warm caches
+    
+    This eliminates the warnings about tools not finding target agents.
+    """
+    logger.info("🚀 Starting clean application initialization...")
+    
+    # Step 1: Load agents first to trigger decorators
+    load_agents_only()
+    
+    # Step 2: Create core services (includes master agent)
+    logger.info("🔧 Creating core services...")
     services = await create_services()
-
-    # Process deferred registrations including sub-agent registration
+    
+    # Step 3: Register master agent and process sub-agent auto-registrations  
     from main import AgentRegistry
-
+    from framework.agents.agent import Agent
     agent_registry = AgentRegistry()
-    # Register the master agent with the registry
-    if services.get("master_agent"):
-        agent_registry.register(services["master_agent"])
-    process_deferred_registrations(
-        services, agent_registry, skip_sub_agent_registration=False
-    )
-
-    # Reload tools for agents AFTER sub-agents are registered
-    await _reload_agent_tools(services)
-
-    # Warm up agent caches to eliminate first-request delays
+    
+    master_agent = services.get("master_agent")
+    if not master_agent:
+        raise RuntimeError("Master agent not created during service initialization")
+    
+    # Register master agent
+    master_agent_id = agent_registry.register(master_agent)
+    logger.info(f"Registered master agent '{master_agent.name}' with ID '{master_agent_id}'")
+    
+    # Process sub-agent auto-registrations
+    logger.info("🤖 Processing sub-agent auto-registrations...")
+    from framework.registry import process_pending_sub_agent_registrations
+    process_pending_sub_agent_registrations(agent_registry)
+    
+    # Register sub-agents with the registry
+    sub_agents = master_agent.get_sub_agents()
+    for sub_agent in sub_agents:
+        if isinstance(sub_agent, Agent):
+            sub_agent_id = agent_registry.register(sub_agent)
+            logger.info(f"Registered sub-agent '{sub_agent.name}' with ID '{sub_agent_id}'")
+    
+    # Step 4: Now load tools - they can find their target agents immediately
+    load_tools_only()
+    
+    # Step 5: Register tools with agents (no more warnings!)
+    logger.info("🔧 Registering tools with agents...")
+    from framework.registry import global_tool_registry
+    
+    all_tools = global_tool_registry.list_all_tools()
+    logger.info(f"Found {len(all_tools)} tools for registration")
+    
+    tools_registered = 0
+    for tool in all_tools:
+        target_agents = global_tool_registry._tool_target_agents.get(tool.name, set())
+        
+        if not target_agents:
+            # Tool available to all agents - register with master agent only
+            if not master_agent.tool_manager.has_tool_id(tool.id):
+                master_agent.tool_manager.register_tool(tool)
+                tools_registered += 1
+                logger.debug(f"Registered global tool '{tool.name}' with master agent")
+        else:
+            # Tool targeted to specific agents
+            for agent_name in target_agents:
+                target_agent = None
+                if agent_name == master_agent.name:
+                    target_agent = master_agent
+                else:
+                    target_agent = agent_registry.get_by_name(agent_name)
+                
+                if target_agent and not target_agent.tool_manager.has_tool_id(tool.id):
+                    target_agent.tool_manager.register_tool(tool)
+                    tools_registered += 1
+                    logger.debug(f"Registered tool '{tool.name}' with agent '{agent_name}'")
+                elif not target_agent:
+                    logger.warning(f"Target agent '{agent_name}' not found for tool '{tool.name}'")
+    
+    logger.info(f"Registered {tools_registered} tool instances with agents")
+    
+    # Step 6: Initialize knowledge bases and finish setup
+    await _initialize_knowledge_bases(services)
     await _warm_agent_caches(services)
-
+    
     # Update config module with instances
     import config.settings as core_config
-
-    # Set the config globals
     core_config.llm_service = services["llm_service"]
     core_config.master_agent = services["master_agent"]
-
-    logger.info("Application initialization complete.")
+    
+    logger.info("✅ Clean application initialization complete!")
     return services
 
 

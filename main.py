@@ -361,9 +361,9 @@ async def lifespan(app: FastAPI):
     logger.info("Starting application initialization...")
 
     # Initialize core services and agents
-    from core.startup import complete_initialization, initialize_app
+    from core.startup import initialize_app_clean
 
-    services = await initialize_app()
+    services = await initialize_app_clean()
 
     # Register the master agent from startup
     if "master_agent" in services:
@@ -399,10 +399,6 @@ async def lifespan(app: FastAPI):
             )
     else:
         logger.warning("Master agent not found in services during startup")
-
-    # Complete initialization with deferred registrations
-    # Skip sub-agent registration since it was already processed above
-    complete_initialization(services, agent_registry, skip_sub_agent_registration=True)
 
     # Initialize knowledge bases if configured
     logger.debug(
@@ -913,9 +909,9 @@ async def list_agents():
     # Ensure registry populated when lifespan isn't executed (e.g., in-process ASGI tests)
     try:
         if not agent_registry:
-            from core.startup import complete_initialization, initialize_app
+            from core.startup import initialize_app_clean
 
-            services = await initialize_app()
+            services = await initialize_app_clean()
             if "master_agent" in services and isinstance(
                 services["master_agent"], Agent
             ):
@@ -1084,8 +1080,8 @@ async def list_available_models():
                 "available": True,  # For now, assume all are available
             }
 
-            # Only add models that have proper LiteLLM format or are legacy
-            if "/" in model.value or model.value in ["gpt-4o", "gpt-4o-mini"]:
+            # Only add models that have proper LiteLLM format
+            if "/" in model.value:
                 available_models.append(model_info)
 
         logger.info(f"Returning {len(available_models)} available models")
@@ -1093,21 +1089,8 @@ async def list_available_models():
 
     except Exception as e:
         logger.error(f"Error fetching available models: {e}", exc_info=True)
-        # Return basic OpenAI models as fallback
-        return [
-            {
-                "id": "openai/gpt-4o",
-                "name": "GPT-4o",
-                "provider": "openai",
-                "available": True,
-            },
-            {
-                "id": "openai/gpt-4o-mini",
-                "name": "GPT-4o Mini",
-                "provider": "openai",
-                "available": True,
-            },
-        ]
+        # Return empty list when no models are available - cleaner than fake defaults
+        return []
 
 
 # =============================================================================
@@ -1123,6 +1106,6 @@ if __name__ == "__main__":
         logger.info(
             f"Starting Uvicorn server on port {port}...", event=LogEventType.SYSTEM_INFO
         )
-        uvicorn.run("app:app", host="0.0.0.0", port=port, reload=False)
+        uvicorn.run("main:app", host="0.0.0.0", port=port, reload=False)
     except Exception as e:
         logger.exception(f"Error starting server: {e}", event=LogEventType.SYSTEM_ERROR)
