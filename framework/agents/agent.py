@@ -1161,7 +1161,7 @@ class Agent(Executable):
                 total_count=len(self.tool_manager.list_tools()),
             )
         else:
-            tools = self.get_tool_definitions
+            tools = self.get_tool_definitions()
             logger.debug(
                 f"Using all available tools for agent '{self.name}': {len(tools)} tools",
                 agent=self.name,
