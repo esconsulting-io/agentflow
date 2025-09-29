@@ -75,6 +75,23 @@ query FetchRecordThreads($input: FetchRecordEmailsInput!) {
 }
 """
 
+# GraphQL Mutations
+SEND_EMAIL_MUTATION = """
+mutation SendEmail($input: SendEmailInput!) {
+  sendEmail(input: $input)
+}
+"""
+
+CREATE_EMAIL_DRAFT_MUTATION = """
+mutation CreateEmailDraft($input: CreateEmailDraftInput!) {
+  createEmailDraft(input: $input) {
+    success
+    draft_id
+    message
+  }
+}
+"""
+
 def _filter_emails_by_time(emails: list, days_back: int | None = None, start_date: str | None = None, end_date: str | None = None) -> list:
     """Helper function to filter emails by time range."""
     if not days_back and not start_date and not end_date:
@@ -354,3 +371,207 @@ async def email_threads(
         profile="default"
     )
     return data
+
+
+@depends_on_client("graphql")
+@tool(
+    agent=EMAILS_AGENT_NAME,
+    name="draft_email",
+    description="Create an actual Gmail draft in your inbox that you can review and send later. Creates a real draft in Gmail, not just local formatting.",
+    tags=["emails", "draft", "compose", "gmail"],
+    group="Emails",
+    icon="pencil_square",
+)
+async def draft_email(
+    to: str,
+    subject: str,
+    body: str,
+    cc: str | None = None,
+    bcc: str | None = None,
+) -> dict[str, Any]:
+    """
+    Create an actual Gmail draft that appears in your Gmail drafts folder.
+    
+    Args:
+        to: Recipient email address (required)
+        subject: Email subject line (required)  
+        body: Email body content (required)
+        cc: CC recipients (optional, comma-separated)
+        bcc: BCC recipients (optional, comma-separated)
+    
+    Returns:
+        dict: Gmail draft creation result with draft ID for future sending
+    """
+    if not to or not to.strip():
+        raise ToolError("Recipient email address is required", tool_name="draft_email")
+    
+    if not subject or not subject.strip():
+        raise ToolError("Email subject is required", tool_name="draft_email")
+        
+    if not body or not body.strip():
+        raise ToolError("Email body content is required", tool_name="draft_email")
+    
+    # Basic email validation
+    def validate_email_format(email: str) -> bool:
+        return "@" in email and "." in email
+    
+    if not validate_email_format(to.strip()):
+        raise ToolError(f"Invalid email format: {to}", tool_name="draft_email")
+    
+    client = await get_graphql_client()
+    if client is None:
+        raise ToolError("GraphQL client not available", tool_name="draft_email")
+    
+    variables = {
+        "input": {
+            "to": to.strip(),
+            "subject": subject.strip(),
+            "body": body.strip()
+        }
+    }
+    
+    # Add optional CC/BCC if provided
+    if cc and cc.strip():
+        variables["input"]["cc"] = cc.strip()
+    if bcc and bcc.strip():
+        variables["input"]["bcc"] = bcc.strip()
+    
+    logger.info(f"Creating Gmail draft for {to} with subject: {subject}")
+    
+    try:
+        data = await client.execute(
+            "CreateEmailDraft",
+            CREATE_EMAIL_DRAFT_MUTATION,
+            variables=variables,
+            profile="default"
+        )
+        
+        # Handle both wrapped and unwrapped GraphQL responses
+        draft_result = None
+        if "createEmailDraft" in data:
+            draft_result = data["createEmailDraft"]
+        elif "data" in data and "createEmailDraft" in data["data"]:
+            draft_result = data["data"]["createEmailDraft"]
+        
+        if draft_result and draft_result.get("success"):
+            return {
+                "success": True,
+                "message": draft_result.get("message", "Gmail draft created successfully"),
+                "draft_id": draft_result.get("draft_id"),
+                "gmail_draft_created": True,
+                "draft": {
+                    "to": to.strip(),
+                    "subject": subject.strip(),
+                    "body": body.strip(),
+                    "cc": cc.strip() if cc else None,
+                    "bcc": bcc.strip() if bcc else None,
+                    "status": "gmail_draft",
+                    "draft_id": draft_result.get("draft_id"),
+                    "created_at": datetime.now().isoformat()
+                }
+            }
+        else:
+            error_msg = draft_result.get("message", "Unknown error") if draft_result else "No response from server"
+            return {
+                "success": False,
+                "message": f"Failed to create Gmail draft: {error_msg}",
+                "draft_id": None,
+                "gmail_draft_created": False
+            }
+            
+    except Exception as e:
+        logger.error(f"Error creating Gmail draft: {str(e)}")
+        raise ToolError(f"Failed to create Gmail draft: {str(e)}", tool_name="draft_email")
+
+
+@depends_on_client("graphql")
+@tool(
+    agent=EMAILS_AGENT_NAME,
+    name="send_email",
+    description="Send an email to recipients with subject and body content. Uses Gmail integration to deliver the email.",
+    tags=["emails", "send", "gmail", "graphql"],
+    group="Emails",
+    icon="share",
+)
+async def send_email(
+    to: str,
+    subject: str,
+    body: str,
+) -> dict[str, Any]:
+    """
+    Send an email using the Gmail integration.
+    
+    Args:
+        to: Recipient email address (required)
+        subject: Email subject line (required)
+        body: Email body content (required)
+    
+    Returns:
+        dict: Send result with success status and message
+    """
+    if not to or not to.strip():
+        raise ToolError("Recipient email address is required", tool_name="send_email")
+    
+    if not subject or not subject.strip():
+        raise ToolError("Email subject is required", tool_name="send_email")
+        
+    if not body or not body.strip():
+        raise ToolError("Email body content is required", tool_name="send_email")
+    
+    # Basic email validation
+    to = to.strip()
+    if "@" not in to or "." not in to:
+        raise ToolError(f"Invalid email format: {to}", tool_name="send_email")
+    
+    client = await get_graphql_client()
+    if client is None:
+        raise ToolError("GraphQL client not available", tool_name="send_email")
+    
+    variables = {
+        "input": {
+            "to": to,
+            "subject": subject.strip(),
+            "body": body.strip()
+        }
+    }
+    
+    logger.info(f"Sending email to {to} with subject: {subject}")
+    
+    try:
+        data = await client.execute(
+            "SendEmail",
+            SEND_EMAIL_MUTATION,
+            variables=variables,
+            profile="default"
+        )
+        
+        # Check the result
+        success = False
+        if "sendEmail" in data:
+            success = data["sendEmail"]
+        elif "data" in data and "sendEmail" in data["data"]:
+            success = data["data"]["sendEmail"]
+        
+        if success:
+            return {
+                "success": True,
+                "message": f"Email sent successfully to {to}",
+                "details": {
+                    "recipient": to,
+                    "subject": subject.strip(),
+                    "sent_at": datetime.now().isoformat()
+                }
+            }
+        else:
+            return {
+                "success": False,
+                "message": "Failed to send email - unknown error",
+                "details": {
+                    "recipient": to,
+                    "subject": subject.strip()
+                }
+            }
+            
+    except Exception as e:
+        logger.error(f"Error sending email: {str(e)}")
+        raise ToolError(f"Failed to send email: {str(e)}", tool_name="send_email")

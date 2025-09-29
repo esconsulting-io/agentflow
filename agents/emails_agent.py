@@ -19,18 +19,23 @@ logger = get_logger()
 
 EMAILS_CUSTOM_INSTRUCTIONS = """When answering questions about emails:
 - Use emails() for flexible queries; use email_threads() for record-specific searches.
+- Use draft_email() to compose and format emails with recipient, subject, and body content.
+- Use send_email() to deliver emails via Gmail integration after validation.
 - Infer reasonable defaults (e.g., recent emails, current period) if unspecified.
 - Return concise, scannable results with sender, subject, timestamp, and key details.
 - Handle both individual emails and email threads appropriately.
+- For email composition, always validate recipient addresses and required fields.
+- Provide email previews when drafting to confirm content before sending.
 """
 
 
 @sub_agent(
     name="EmailsAgent",
     description=(
-        "A specialized AI assistant for querying and analyzing email data. "
+        "A specialized AI assistant for email operations including querying, drafting, and sending. "
         "Call this agent when you need to search emails, analyze email patterns, "
         "find emails by sender or subject, check email threads, "
+        "draft new emails, send emails via Gmail, "
         "or track email communications and integration data."
     ),
     icon="gmail",

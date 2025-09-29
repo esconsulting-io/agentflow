@@ -1198,8 +1198,8 @@ class Agent(Executable):
             )
         else:
             # Use filtered tool definitions method to handle dynamic selection
-            selected_tools = kwargs.get('selected_tools') or effective_capabilities.get('selected_tools')
-            tools = self.get_filtered_tool_definitions(selected_tools)
+            selected_tools_effective = selected_tools or effective_capabilities.get('selected_tools')
+            tools = self.get_filtered_tool_definitions(selected_tools_effective)
             logger.debug(
                 f"Using tool definitions for agent '{self.name}': {len(tools)} tools",
                 agent=self.name,

@@ -225,7 +225,7 @@ async def deep_research(
         Exception: For other research execution errors
     """
     # Extract framework-injected context from kwargs
-    kwargs.get("conversation_id")
+    conversation_id = kwargs.get("conversation_id")
 
     logger.info(f"Starting deep research: query='{query[:50]}...', max_iterations={max_iterations}")
 
