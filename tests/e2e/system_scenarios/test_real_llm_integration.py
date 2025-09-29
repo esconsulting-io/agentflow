@@ -109,21 +109,11 @@ class RealLLMIntegrationTester:
         if isinstance(retrieved_service, MockLLMService):
             raise RuntimeError("CRITICAL: Mock service detected! Real integration test compromised!")
 
-<<<<<<< HEAD:tests/test_real_llm_integration.py
         if not isinstance(retrieved_service, LiteLLMService):
-            raise RuntimeError(
-                f"CRITICAL: Expected LiteLLMService, got {type(retrieved_service)}"
-            )
+            raise RuntimeError(f"CRITICAL: Expected LiteLLMService, got {type(retrieved_service)}")
 
         if not hasattr(retrieved_service, "default_model") or not retrieved_service.default_model.startswith("openai/"):
             raise RuntimeError("CRITICAL: LiteLLM service not properly configured for OpenAI")
-=======
-        if not isinstance(retrieved_service, OpenAICompletionService):
-            raise RuntimeError(f"CRITICAL: Expected OpenAICompletionService, got {type(retrieved_service)}")
-
-        if not hasattr(retrieved_service, "client") or not isinstance(retrieved_service.client, AsyncOpenAI):
-            raise RuntimeError("CRITICAL: OpenAI client not properly configured")
->>>>>>> origin/main:tests/e2e/system_scenarios/test_real_llm_integration.py
 
         print("   ✅ Validated real LiteLLM service is active")
         print(f"   ✅ Service model: {retrieved_service.default_model}")
@@ -199,15 +189,8 @@ class RealLLMIntegrationTester:
             if isinstance(agent_llm_service, MockLLMService):
                 raise RuntimeError("CRITICAL: Agent is using mock service!")
 
-<<<<<<< HEAD:tests/test_real_llm_integration.py
             if not isinstance(agent_llm_service, LiteLLMService):
-                raise RuntimeError(
-                    f"CRITICAL: Agent using wrong service type: {type(agent_llm_service)}"
-                )
-=======
-            if not isinstance(agent_llm_service, OpenAICompletionService):
                 raise RuntimeError(f"CRITICAL: Agent using wrong service type: {type(agent_llm_service)}")
->>>>>>> origin/main:tests/e2e/system_scenarios/test_real_llm_integration.py
 
             duration = time.time() - start_time
 

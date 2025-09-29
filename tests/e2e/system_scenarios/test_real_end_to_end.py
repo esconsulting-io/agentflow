@@ -114,23 +114,11 @@ class RealEndToEndTester:
             if isinstance(llm_service, (MockLLMService, MockLLMService2)):
                 raise RuntimeError("CRITICAL: Mock LLM service detected! Real testing compromised!")
 
-<<<<<<< HEAD:tests/test_real_end_to_end.py
             if not isinstance(llm_service, LiteLLMService):
-                raise RuntimeError(
-                    f"CRITICAL: Expected LiteLLMService, got {type(llm_service)}"
-                )
+                raise RuntimeError(f"CRITICAL: Expected LiteLLMService, got {type(llm_service)}")
 
             if not hasattr(llm_service, "default_model") or not llm_service.default_model.startswith("openai/"):
-                raise RuntimeError(
-                    "CRITICAL: LiteLLM service not properly configured for OpenAI"
-                )
-=======
-            if not isinstance(llm_service, OpenAICompletionService):
-                raise RuntimeError(f"CRITICAL: Expected OpenAICompletionService, got {type(llm_service)}")
-
-            if not hasattr(llm_service, "client") or not isinstance(llm_service.client, AsyncOpenAI):
-                raise RuntimeError("CRITICAL: Real OpenAI client not properly configured")
->>>>>>> origin/main:tests/e2e/system_scenarios/test_real_end_to_end.py
+                raise RuntimeError("CRITICAL: LiteLLM service not properly configured for OpenAI")
 
             print("   ✅ No mock services detected")
             print(f"   ✅ Real LLM service type: {type(llm_service).__name__}")
