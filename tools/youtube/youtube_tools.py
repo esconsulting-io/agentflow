@@ -9,6 +9,7 @@ from tools.youtube.client_singleton import get_youtube_client
 
 
 @tool(
+    name="search_youtube_videos",
     agent=MASTER_AGENT_NAME,
     description="Search YouTube videos and return videoId/title/description/thumbnail metadata.",
     icon="youtube",
@@ -17,9 +18,7 @@ from tools.youtube.client_singleton import get_youtube_client
     group="YouTube",
 )
 @depends_on_client("youtube")
-async def search_youtube_videos(
-    query: str, max_results: int = 10, order: str = "relevance"
-) -> dict[str, Any]:
+async def search_youtube_videos(query: str, max_results: int = 10, order: str = "relevance") -> dict[str, Any]:
     """Search YouTube for videos.
 
     Args:
@@ -37,6 +36,7 @@ async def search_youtube_videos(
 
 
 @tool(
+    name="list_youtube_videos",
     agent=MASTER_AGENT_NAME,
     description="Fetch detailed info for given video IDs (snippet, contentDetails, statistics).",
     icon="youtube",

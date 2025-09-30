@@ -92,6 +92,7 @@ class GraphQLClient:
         headers = {
             "Authorization": f"{auth_scheme} {prof.bearer_token}".strip(),
             "Content-Type": "application/json",
+            "Accept": "application/json",
         }
 
         # Optional API key header support
@@ -126,7 +127,7 @@ class GraphQLClient:
                 details={"operation": operation_name, "profile": profile or "default"},
                 is_retryable=True,
                 error_type="HTTP_ERROR",
-            )
+            ) from e
 
         if response.status_code != 200:
             try:

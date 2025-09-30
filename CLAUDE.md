@@ -306,11 +306,14 @@ See `tests/TEST_CATEGORIZATION_GUIDE.md` for complete marker documentation.
 
 ### Linting & Formatting
 ```bash
-# Format with black
-black . --line-length 88
+# Format with ruff
+ruff format .
 
 # Lint with ruff (includes relative import checking)
 ruff check . --fix
+
+# Format and lint in one command
+ruff check . --fix && ruff format .
 
 # Check for relative imports specifically
 ruff check . --select TID
@@ -337,7 +340,7 @@ mypy framework/
 ## Configuration Files
 - **requirements.txt** - Python dependencies (in root directory)
 - **requirements.lock** - Locked dependencies for reproducible installs
-- **pyproject.toml** - Black, Ruff, and Pytest configuration
+- **pyproject.toml** - Ruff and Pytest configuration
 - **.pre-commit-config.yaml** - Pre-commit hooks for code quality
 - **.editorconfig** - Consistent formatting across editors/IDEs
 - **.env** - Environment variables and API keys (create from .env.sample)
@@ -438,7 +441,7 @@ These files exceed 2000 lines and should be split:
 2. Write tests for new functionality (**MUST follow Testing Standards below**)
 3. Implement feature with proper logging
 4. Run test suite
-5. Format with black
+5. Format and lint with ruff (`ruff check . --fix && ruff format .`)
 6. Create PR with clear description
 
 ## Testing Standards & Requirements
