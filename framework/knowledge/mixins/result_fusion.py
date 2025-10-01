@@ -268,14 +268,27 @@ class ReciprocalRankFusion(ResultFusionStrategy):
         rrf_scores: dict[str, float] = defaultdict(float)
         source_info: dict[str, list[str]] = defaultdict(list)
 
-        # Runtime overrides
-        local_k = kwargs.get("rrf_k", self.k)
-        try:
-            local_k = int(local_k) if local_k is not None else 60
-            if local_k <= 0:
+        # Runtime overrides with adaptive k based on top_k
+        # If user explicitly provides rrf_k, use it; otherwise make k adaptive
+        explicit_k = kwargs.get("rrf_k")
+        
+        if explicit_k is not None:
+            # User explicitly set k - respect their choice
+            try:
+                local_k = int(explicit_k)
+                if local_k <= 0:
+                    local_k = 60  # Invalid value, use default
+            except Exception:
                 local_k = 60
-        except Exception:
-            local_k = 60
+        else:
+            # Make k adaptive based on result set size for better discrimination
+            # Formula: k = max(top_k, min(2 * top_k, 60))
+            # This gives good spread for small top_k, caps at 60 for large top_k
+            max_results = max(len(semantic_results), len(keyword_results))
+            if max_results > 0:
+                local_k = max(max_results, min(2 * max_results, 60))
+            else:
+                local_k = self.k or 60
         alpha = kwargs.get("alpha")
         if alpha is not None:
             try:
@@ -298,17 +311,27 @@ class ReciprocalRankFusion(ResultFusionStrategy):
         semantic_results = normalize_scores_for_fusion(semantic_results, "semantic")
         keyword_results = normalize_scores_for_fusion(keyword_results, "keyword")
 
+        # Track metadata from both sources for merging
+        semantic_metadata: dict[str, dict[str, Any]] = {}
+        keyword_metadata: dict[str, dict[str, Any]] = {}
+        
         # Process semantic results (RRF uses ranks, not raw scores)
         for rank, (doc, _score) in enumerate(semantic_results, 1):
             doc_id = self._get_doc_id(doc)
-            doc_map[doc_id] = doc
+            if doc_id not in doc_map:
+                doc_map[doc_id] = doc
+            # Store semantic metadata for later merging
+            semantic_metadata[doc_id] = {k: v for k, v in doc.metadata.items() if 'semantic' in k.lower()}
             rrf_scores[doc_id] += semantic_w * (1.0 / (local_k + rank))
             source_info[doc_id].append("semantic")
 
         # Process keyword results (RRF uses ranks, not raw scores)
         for rank, (doc, _score) in enumerate(keyword_results, 1):
             doc_id = self._get_doc_id(doc)
-            doc_map[doc_id] = doc
+            if doc_id not in doc_map:
+                doc_map[doc_id] = doc
+            # Store keyword metadata for later merging
+            keyword_metadata[doc_id] = {k: v for k, v in doc.metadata.items() if 'bm25' in k.lower() or 'keyword' in k.lower()}
             rrf_scores[doc_id] += keyword_w * (1.0 / (local_k + rank))
             source_info[doc_id].append("keyword")
 
@@ -322,14 +345,31 @@ class ReciprocalRankFusion(ResultFusionStrategy):
                 enrich_metadata_efficiently,
             )
 
+            # Merge metadata from both sources (preserve both semantic_score and bm25_score)
+            merged_metadata = {
+                **semantic_metadata.get(doc_id, {}),
+                **keyword_metadata.get(doc_id, {}),
+                "rrf_score": rrf_score,
+                "fusion_sources": source_info[doc_id],
+                "found_in_both": len(source_info[doc_id]) > 1,
+            }
+            
+            # Set source based on which searches returned this document
+            sources = source_info[doc_id]
+            if len(sources) > 1:
+                # Document was returned by BOTH semantic and keyword search
+                merged_metadata["source"] = "both"
+            elif "semantic" in sources:
+                # Document was ONLY returned by semantic search
+                merged_metadata["source"] = "semantic"
+            elif "keyword" in sources:
+                # Document was ONLY returned by keyword search
+                merged_metadata["source"] = "keyword"
+
             doc.metadata = enrich_metadata_efficiently(
                 doc.metadata,
                 {},
-                {
-                    "rrf_score": rrf_score,
-                    "fusion_sources": source_info[doc_id],
-                    "found_in_both": len(source_info[doc_id]) > 1,
-                },
+                merged_metadata,
             ).materialized
 
             fused_results.append((doc, rrf_score))

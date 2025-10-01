@@ -272,7 +272,8 @@ async def search_knowledge_bases(
                 metadata = getattr(doc, "metadata", {}) or {}
                 metadata = {
                     **metadata,
-                    "rrf_score": float(score),
+                    "score": float(score),  # ALWAYS normalize final score to "score" field
+                    "rrf_score": float(score),  # Keep rrf_score for debugging/transparency
                     "fusion_sources": doc_sources.get(doc_id, []),
                 }
                 # Produce a shallow copy Document preserving id/content but updated metadata
@@ -487,17 +488,55 @@ async def search_knowledge_bases(
             metadata = _to_jsonable(raw_metadata)
             if not isinstance(metadata, dict):
                 metadata = {}
+            
+            # Flatten custom metadata (Pydantic DocumentMetadata puts scores in "custom" dict)
+            if "custom" in metadata and isinstance(metadata["custom"], dict):
+                # Merge custom fields into top-level metadata for API response
+                custom_data = metadata.pop("custom")
+                metadata = {**metadata, **custom_data}
+            
             # Normalize metadata keys
             if "source" in metadata and "search_source" not in metadata:
                 metadata = {**metadata, "search_source": metadata.get("source")}
-            source_file = metadata.get("source_file") or metadata.get("source", "unknown")
-            score = (
-                metadata.get("score")
-                or metadata.get("weighted_score")
-                or metadata.get("rrf_score")
-                or metadata.get("semantic_score")
-                or metadata.get("bm25_normalized_score", 0.0)
-            )
+            
+            # source_file is required - fail if missing
+            source_file = metadata.get("source_file")
+            if not source_file:
+                raise ValueError(f"Document missing 'source_file' in metadata. Doc ID: {getattr(doc, 'id', 'unknown')}")
+            
+            # For user-facing display, prefer original search scores over fusion scores
+            # Fusion scores (RRF) are mathematically sound but not intuitive (e.g., 1.6%)
+            source = metadata.get("source")
+            
+            if not source:
+                raise ValueError(f"Document missing 'source' field in metadata. Doc ID: {getattr(doc, 'id', 'unknown')}")
+            
+            if source == "semantic":
+                # Pure semantic result - MUST have semantic_score
+                if "semantic_score" not in metadata:
+                    raise ValueError(f"Semantic result missing 'semantic_score'. Doc ID: {getattr(doc, 'id', 'unknown')}")
+                score = metadata["semantic_score"]
+                
+            elif source == "keyword":
+                # Pure keyword result - MUST have bm25_normalized_score
+                if "bm25_normalized_score" not in metadata:
+                    raise ValueError(f"Keyword result missing 'bm25_normalized_score'. Doc ID: {getattr(doc, 'id', 'unknown')}")
+                score = metadata["bm25_normalized_score"]
+                
+            elif source == "both":
+                # Hybrid result - MUST have both scores
+                if "semantic_score" not in metadata or "bm25_normalized_score" not in metadata:
+                    raise ValueError(
+                        f"Hybrid result missing required scores. Has semantic: {'semantic_score' in metadata}, "
+                        f"Has bm25: {'bm25_normalized_score' in metadata}. Doc ID: {getattr(doc, 'id', 'unknown')}"
+                    )
+                score = max(metadata["semantic_score"], metadata["bm25_normalized_score"])
+                
+            else:
+                raise ValueError(f"Unknown source type: '{source}'. Expected 'semantic', 'keyword', or 'both'")
+            
+            # Update metadata.score to match the display score
+            metadata["score"] = score
             content = doc.content
             word_count = len(content.split())
             char_count = len(content)
