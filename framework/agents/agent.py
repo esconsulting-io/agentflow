@@ -1186,22 +1186,39 @@ class Agent(Executable):
         Yields:
             Events with LLM response tokens
         """
-        # Get tools if available - apply filtering if selected_tools is provided
+        # Get tools based on explicit selection from UI
+        # UI sends exactly which tools are selected:
+        # - []: Use NO tools (user disabled all tools)
+        # - ["all"]: Special marker to use ALL available tools
+        # - ["tool1", "tool2"]: Use only these specific tools
+        # - None: Fallback for backward compatibility (use all tools)
+        
         if selected_tools is not None:
-            tools = self.tool_manager.get_filtered_tool_definitions(tool_filter=selected_tools)
-            logger.debug(
-                f"Using filtered tools for agent '{self.name}': {len(tools)} tools selected from {len(self.tool_manager.list_tools())} total",
-                agent=self.name,
-                selected_tools=selected_tools,
-                filtered_count=len(tools),
-                total_count=len(self.tool_manager.list_tools()),
-            )
+            # Check for special "all" marker from UI
+            if selected_tools == ["all"] or (len(selected_tools) == 1 and selected_tools[0] == "all"):
+                # UI explicitly requested all tools
+                tools = self.tool_manager.get_tool_definitions()
+                logger.debug(
+                    f"Using all tools for agent '{self.name}': {len(tools)} tools (UI sent 'all' marker)",
+                    agent=self.name,
+                    tool_count=len(tools),
+                )
+            else:
+                # Use exact tools provided by UI (can be empty list for no tools)
+                tools = self.tool_manager.get_filtered_tool_definitions(tool_filter=selected_tools)
+                logger.debug(
+                    f"Using filtered tools for agent '{self.name}': {len(tools)} tools selected from {len(self.tool_manager.list_tools())} total",
+                    agent=self.name,
+                    selected_tools=selected_tools,
+                    filtered_count=len(tools),
+                    total_count=len(self.tool_manager.list_tools()),
+                )
         else:
-            # Use filtered tool definitions method to handle dynamic selection
-            selected_tools_effective = selected_tools or effective_capabilities.get('selected_tools')
-            tools = self.get_filtered_tool_definitions(selected_tools_effective)
+            # None - backward compatibility fallback (use all tools)
+            # This shouldn't happen from UI but may occur from direct API calls
+            tools = self.tool_manager.get_tool_definitions()
             logger.debug(
-                f"Using tool definitions for agent '{self.name}': {len(tools)} tools",
+                f"Using all tools for agent '{self.name}': {len(tools)} tools (selected_tools=None fallback)",
                 agent=self.name,
                 tool_count=len(tools),
             )
