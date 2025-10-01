@@ -43,6 +43,11 @@ def agent(
     description: str | None = None,
     system_prompt: str | None = None,
     llm_config: dict[str, Any] | None = None,
+    reasoning_effort: str | None = None,
+    max_tokens: int | None = None,
+    top_p: float | None = None,
+    frequency_penalty: float | None = None,
+    presence_penalty: float | None = None,
     examples: list[dict[str, Any]] | None = None,
     icon: str | None = None,
     enable_planning: bool = False,
@@ -74,6 +79,11 @@ def agent(
         description: Description of the agent's capabilities (defaults to docstring)
         system_prompt: System prompt for the agent
         llm_config: Configuration for the LLM (model, temperature, etc.)
+        reasoning_effort: Default reasoning effort for this agent (minimal, low, medium, high)
+        max_tokens: Maximum output tokens for this agent
+        top_p: Nucleus sampling parameter (0.0 to 1.0)
+        frequency_penalty: Repetition penalty (-2.0 to 2.0)
+        presence_penalty: Topic diversity penalty (-2.0 to 2.0)
         examples: List of example interactions showing how the agent should behave
         icon: Optional UI icon identifier
         enable_planning: Enable pre-run planning phase
@@ -160,6 +170,18 @@ def agent(
         # Only include llm_config if provided (so Pydantic defaults work)
         if llm_config is not None:
             config["llm_config"] = llm_config
+        
+        # Only include LLM generation parameters if provided (so defaults work)
+        if reasoning_effort is not None:
+            config["reasoning_effort"] = reasoning_effort
+        if max_tokens is not None:
+            config["max_tokens"] = max_tokens
+        if top_p is not None:
+            config["top_p"] = top_p
+        if frequency_penalty is not None:
+            config["frequency_penalty"] = frequency_penalty
+        if presence_penalty is not None:
+            config["presence_penalty"] = presence_penalty
 
         # Store the configuration on the class
         cls._agent_config = config  # type: ignore

@@ -30,7 +30,6 @@ from config.settings import (
     DEFAULT_ENABLE_REASONING,
     DEFAULT_ENABLE_REFLECTION,
     DEFAULT_ENABLE_RETRIEVAL,
-    DEFAULT_LLM_TIMEOUT,
     DEFAULT_MAX_REFLECTION_ATTEMPTS,
     DEFAULT_MAX_TURNS,
     DEFAULT_TOOL_BACKOFF_FACTOR,
@@ -93,6 +92,11 @@ class Agent(Executable):
         icon: str | None = None,
         llm_service: Any | None = None,
         llm_config: dict[str, Any] | None = None,
+        reasoning_effort: str | None = None,
+        max_tokens: int | None = None,
+        top_p: float | None = None,
+        frequency_penalty: float | None = None,
+        presence_penalty: float | None = None,
         system_prompt: str | None = None,
         enable_retrieval: bool = DEFAULT_ENABLE_RETRIEVAL,
         enable_planning: bool = DEFAULT_ENABLE_PLANNING,
@@ -114,6 +118,11 @@ class Agent(Executable):
             icon: Optional icon for UI
             llm_service: LLM service for conversation
             llm_config: LLM configuration (model, temperature, etc.)
+            reasoning_effort: Default reasoning effort for this agent (minimal, low, medium, high)
+            max_tokens: Maximum output tokens for this agent
+            top_p: Nucleus sampling parameter (0.0 to 1.0)
+            frequency_penalty: Repetition penalty (-2.0 to 2.0)
+            presence_penalty: Topic diversity penalty (-2.0 to 2.0)
             system_prompt: Custom system prompt
             enable_retrieval: Enable retrieval capabilities
             enable_planning: Enable planning capabilities
@@ -140,6 +149,11 @@ class Agent(Executable):
             "description": description,
             "icon": icon,
             "llm_config": merged_llm_config,
+            "reasoning_effort": reasoning_effort,
+            "max_tokens": max_tokens,
+            "top_p": top_p,
+            "frequency_penalty": frequency_penalty,
+            "presence_penalty": presence_penalty,
             "system_prompt": system_prompt,
             "enable_retrieval": enable_retrieval,
             "enable_planning": enable_planning,
@@ -182,7 +196,8 @@ class Agent(Executable):
         if not self._initialized:
             # Initialize components that don't require LLM service
             _ = self.tool_manager
-            _ = self.config
+            # NOTE: Don't access self.config here - it will cache before __init__ completes
+            # Config will be lazily loaded when first accessed
 
             # Auto-register capability tools if enabled
             self._register_capability_tools()
@@ -193,24 +208,38 @@ class Agent(Executable):
 
     def _register_capability_tools(self) -> None:
         """
-        Register all capability tools for this agent.
+        Register capability tools for this agent.
 
-        IMPORTANT: Capability tools are ALWAYS registered and available for LLM function calling,
-        regardless of the agent's default capability settings (enable_retrieval, enable_planning, etc.).
+        Capability tools are only registered if at least one capability is enabled.
+        This prevents unnecessary tool definitions from being sent to the LLM,
+        improving performance and reducing token costs.
 
-        The capability flags (enable_*) only control:
-        1. Whether capabilities run automatically at their designated phases:
+        The capability flags (enable_*) control:
+        1. Whether capability tools are registered and available for LLM function calling
+        2. Whether capabilities run automatically at their designated phases:
            - retrieval & planning: PRE-CONVERSATION (before main chat loop)
            - reasoning: POST-TOOL (after non-capability tool calls during conversation)
            - reflection: POST-RESPONSE (after LLM generates response)
-        2. Whether frontend overrides can enable/disable automatic execution
-
-        The LLM can always call these tools during conversation, regardless of capability settings.
-        This design allows maximum flexibility - the LLM can decide when to use capabilities,
-        and the frontend can control automatic pre-conversation execution.
 
         Uses shared tool instances from the global registry to prevent duplication.
         """
+        # Performance optimization: Skip capability tool registration if ALL capabilities are disabled
+        # This is especially important for sub-agents that don't need planning/reasoning/reflection
+        has_any_capability = any([
+            self.config.enable_retrieval,
+            self.config.enable_planning,
+            self.config.enable_reasoning,
+            self.config.enable_reflection,
+        ])
+        
+        if not has_any_capability:
+            logger.debug(
+                f"Skipping capability tool registration for '{self.name}' - all capabilities disabled"
+            )
+            # Still register agent-specific tools
+            self._register_agent_specific_tools()
+            return
+        
         try:
             # Import the global registry
             from ..registry import global_tool_registry
@@ -323,7 +352,7 @@ class Agent(Executable):
         """Build configuration from decorator + overrides."""
         decorator_config = getattr(self.__class__, "_agent_config", {})
 
-        # Extract only config-related overrides (not service instances)
+        # Extract only config-related keys (filter out internal keys like agent_class, agent_type, etc.)
         config_keys = {
             "description",
             "icon",
@@ -339,13 +368,32 @@ class Agent(Executable):
             "max_reflection_attempts",
             "knowledge_bases",
             "max_turns",  # Added to support max_turns configuration
+            # LLM generation parameters
+            "reasoning_effort",
+            "max_tokens",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty",
+            # Memory management parameters
+            "max_conversation_messages",
+            "target_conversation_messages",
+            "preserve_recent_turns",
+            # Capability-specific configurations
+            "planning_config",
+            "reasoning_config",
+            "reflection_config",
+            "retrieval_config",
         }
-        config_overrides = {k: v for k, v in self._config_overrides.items() if k in config_keys}
+        
+        # Filter both decorator config and overrides to only include valid AgentConfig keys
+        filtered_decorator_config = {k: v for k, v in decorator_config.items() if k in config_keys}
+        # Only include non-None values from overrides (don't override decorator values with None)
+        config_overrides = {k: v for k, v in self._config_overrides.items() if k in config_keys and v is not None}
 
         config_data = {
             "name": self.name,
-            **decorator_config,  # Start with decorator values
-            **config_overrides,  # Override with constructor values
+            **filtered_decorator_config,  # Start with decorator values (filtered)
+            **config_overrides,  # Override with constructor values (filtered, non-None only)
         }
 
         return AgentConfig(**config_data)
@@ -1248,6 +1296,18 @@ class Agent(Executable):
         # Validate required configuration keys exist
         self._validate_llm_config(llm_config)
 
+        # Get effective LLM parameters (override > agent default > global default)
+        # Priority: request override → agent config default → None (LiteLLM applies global defaults)
+        effective_reasoning_effort = reasoning_effort or self.config.reasoning_effort
+        effective_max_tokens = max_tokens_override if max_tokens_override is not None else self.config.max_tokens
+        effective_top_p = top_p_override if top_p_override is not None else self.config.top_p
+        effective_frequency_penalty = (
+            frequency_penalty_override if frequency_penalty_override is not None else self.config.frequency_penalty
+        )
+        effective_presence_penalty = (
+            presence_penalty_override if presence_penalty_override is not None else self.config.presence_penalty
+        )
+
         # Create streaming chat completion (LiteLLM handles timeout and retry natively)
         stream_generator = await self.llm_service.create_chat_completion(
             messages=messages,
@@ -1257,11 +1317,11 @@ class Agent(Executable):
             tools=tools,
             tool_choice="auto" if tools else "none",
             context=context,
-            max_tokens=max_tokens_override,
-            top_p=top_p_override,
-            frequency_penalty=frequency_penalty_override,
-            presence_penalty=presence_penalty_override,
-            reasoning_effort=reasoning_effort,
+            max_tokens=effective_max_tokens,
+            top_p=effective_top_p,
+            frequency_penalty=effective_frequency_penalty,
+            presence_penalty=effective_presence_penalty,
+            reasoning_effort=effective_reasoning_effort,
         )
 
         # Stream the response
@@ -1364,10 +1424,7 @@ class Agent(Executable):
         content: str = "",
         model_override: str | None = None,
         temperature_override: float | None = None,
-        enable_retrieval: bool | None = None,
-        enable_planning: bool | None = None,
-        enable_reasoning: bool | None = None,
-        enable_reflection: bool | None = None,
+        reasoning_effort: str | None = None,
     ) -> AsyncIterator[Event]:
         """
         Execute tool calls concurrently and stream events to client.
@@ -1375,6 +1432,10 @@ class Agent(Executable):
         Args:
             tool_calls: List of tool calls in OpenAI format
             context: Execution context
+            content: Assistant message content before tool calls
+            model_override: LLM model override to pass to sub-agents
+            temperature_override: Temperature override to pass to sub-agents
+            reasoning_effort: Reasoning effort override to pass to sub-agents
 
         Yields:
             Events from tool execution (tools emit their own events)
@@ -1906,6 +1967,7 @@ class Agent(Executable):
                             # Pass LLM overrides from parent agent
                             model_override=model_override,
                             temperature_override=temperature_override,
+                            reasoning_effort=reasoning_effort,
                         ):
                             # Put event in queue for streaming to client
                             await event_queue.put(event)
@@ -2348,10 +2410,7 @@ class Agent(Executable):
                     content_buffer,
                     model_override,
                     temperature_override,
-                    enable_retrieval,
-                    enable_planning,
-                    enable_reasoning,
-                    enable_reflection,
+                    reasoning_effort,
                 ):
                     yield tool_event
 

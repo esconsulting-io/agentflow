@@ -195,32 +195,11 @@ class SubAgent(Agent):
                         description="Override the default temperature for this sub-agent call (value between 0.0 and 2.0).",
                     ),
                 ),
-                "enable_planning": (
-                    Optional[bool],
+                "reasoning_effort": (
+                    Optional[str],
                     Field(
                         default=None,
-                        description="Enable a pre-execution planning phase for complex tasks. The agent will formulate a step-by-step plan before acting. Set to True to enable, False to disable.",
-                    ),
-                ),
-                "enable_reasoning": (
-                    Optional[bool],
-                    Field(
-                        default=None,
-                        description="Enable a post-tool execution thinking phase. The agent will analyze tool results and reflect on its progress before deciding on the next action. Set to True to enable, False to disable.",
-                    ),
-                ),
-                "enable_reflection": (
-                    Optional[bool],
-                    Field(
-                        default=None,
-                        description="Enable a post-response self-critique phase. The agent will evaluate its own answer for quality and accuracy, and attempt to refine it if necessary. Set to True to enable, False to disable.",
-                    ),
-                ),
-                "enable_retrieval": (
-                    Optional[bool],
-                    Field(
-                        default=None,
-                        description="Enable retrieval (knowledge base auto-search) phase.",
+                        description="Override reasoning effort for this sub-agent call. Valid values: minimal, low, medium, high. Use 'minimal' for fast responses, 'high' for complex reasoning tasks.",
                     ),
                 ),
                 "reset_conversation_history": (
@@ -312,10 +291,7 @@ class SubAgent(Agent):
         conversation_id: str | None = None,
         model: str | None = None,
         temperature: float | None = None,
-        enable_retrieval: bool | None = None,
-        enable_planning: bool | None = None,
-        enable_reasoning: bool | None = None,
-        enable_reflection: bool | None = None,
+        reasoning_effort: str | None = None,
         parent_call_id: str | None = None,
         message_id: str | None = None,
         conversation_history: list[dict[str, Any]] | None = None,
@@ -333,13 +309,11 @@ class SubAgent(Agent):
             conversation_id: Conversation ID (inherited from parent)
             model: Override LLM model
             temperature: Override LLM temperature
-            enable_retrieval: Override retrieval setting
-            enable_planning: Override planning setting
-            enable_reasoning: Override reasoning setting
-            enable_reflection: Override reflection setting
+            reasoning_effort: Override reasoning effort (minimal, low, medium, high)
             parent_call_id: Parent call ID for context inheritance
             message_id: Message ID for context inheritance
             conversation_history: Optional conversation history from parent agent
+            reset_conversation_history: Reset sub-agent's conversation history before running
             **kwargs: Additional arguments
 
         Yields:
@@ -369,6 +343,7 @@ class SubAgent(Agent):
             # Pass LLM overrides only (not capability overrides)
             model_override=model,
             temperature_override=temperature,
+            reasoning_effort=reasoning_effort,
             # Pass reset flag to _do method
             reset_conversation_history=reset_conversation_history,
         ):
