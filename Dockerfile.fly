@@ -88,10 +88,10 @@ RUN mkdir -p /data/knowledge_bases \
     /data/logs \
     && chown -R agentflow:agentflow /data
 
-# Create symlinks for backward compatibility if needed
-RUN ln -s /data/knowledge_bases /app/knowledge_bases && \
-    ln -s /data/uploads /app/uploads && \
-    ln -s /data/logs /app/logs
+# Create symlinks for backward compatibility if needed (ignore if they exist)
+RUN ln -sf /data/knowledge_bases /app/knowledge_bases || true && \
+    ln -sf /data/uploads /app/uploads || true && \
+    ln -sf /data/logs /app/logs || true
 
 # Switch to non-root user
 USER agentflow
