@@ -1,0 +1,106 @@
+# fly.toml for AgentFlow - Production-Ready AI Agent Framework
+
+app = "agentflow"
+primary_region = "iad"  # US East (Washington, DC) - Change to your preferred region
+kill_signal = "SIGINT"
+kill_timeout = "30s"
+
+[build]
+  dockerfile = "Dockerfile.fly"
+
+[deploy]
+  release_command = "python scripts/migrate.py"
+  strategy = "bluegreen"  # Zero-downtime deployments
+
+[env]
+  PORT = "8000"
+  PYTHONUNBUFFERED = "1"
+  PYTHONDONTWRITEBYTECODE = "1"
+  LOG_LEVEL = "INFO"
+  ENVIRONMENT = "production"
+  PYTHONPATH = "/app"
+  # OpenMP and Tokenizers settings for FAISS + sentence-transformers
+  KMP_DUPLICATE_LIB_OK = "TRUE"
+  TOKENIZERS_PARALLELISM = "false"
+  # DuckDB path for persistent storage
+  DUCKDB_PATH = "/data/duckdb/agent_analysis.duckdb"
+  # ChromaDB persistent directory
+  CHROMA_PERSIST_DIR = "/data/chroma"
+  # Knowledge base storage
+  KNOWLEDGE_BASE_DIR = "/data/knowledge_bases"
+  # Upload directory
+  UPLOAD_DIR = "/data/uploads"
+
+# HTTP service configuration
+[[services]]
+  protocol = "tcp"
+  internal_port = 8000
+  processes = ["app"]
+
+  [[services.ports]]
+    port = 443
+    handlers = ["tls", "http"]
+
+  [[services.ports]]
+    port = 80
+    handlers = ["http"]
+    force_https = true
+
+  [services.concurrency]
+    type = "requests"
+    soft_limit = 25
+    hard_limit = 50
+
+  [[services.tcp_checks]]
+    interval = "15s"
+    timeout = "2s"
+    grace_period = "30s"
+    restart_limit = 0
+
+  [[services.http_checks]]
+    interval = "30s"
+    timeout = "3s"
+    grace_period = "30s"
+    method = "get"
+    path = "/health"
+    protocol = "http"
+    tls_skip_verify = false
+    [services.http_checks.headers]
+      X-Health-Check = "fly"
+
+# Machine resources - adjust based on your needs
+[[vm]]
+  cpu_kind = "shared"
+  cpus = 2
+  memory_mb = 2048
+
+# Persistent volumes for data storage
+[mounts]
+  source = "agentflow_data"
+  destination = "/data"
+
+# Statics configuration for frontend assets if needed
+[[statics]]
+  guest_path = "/app/static"
+  url_prefix = "/static/"
+
+# Process management
+[processes]
+  app = "python -m uvicorn main:app --host 0.0.0.0 --port 8000 --workers 1"
+
+# Metrics endpoint for monitoring
+[metrics]
+  port = 9091
+  path = "/metrics"
+
+# Experimental features
+[experimental]
+  auto_rollback = true  # Automatically rollback on failed deployments
+
+# Scale configuration
+[[regions]]
+  iad = 1  # Start with 1 machine in primary region
+  # Add more regions as needed:
+  # lhr = 1  # London
+  # sin = 1  # Singapore
+  # syd = 1  # Sydney
