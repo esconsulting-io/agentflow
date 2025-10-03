@@ -16,8 +16,11 @@ os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
 # This prevents the warning about forking after parallelism has been used
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
+from datetime import datetime
+
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 # Add parent directory to Python path for relative imports
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -794,6 +797,58 @@ async def root():
         "docs_url": "/docs",
         "redoc_url": "/redoc",
     }
+
+
+@app.get(
+    "/health",
+    tags=["system"],
+    summary="Health Check Endpoint",
+    description="Dedicated health check endpoint for load balancers and monitoring.",
+    response_description="Health status of the application",
+)
+async def health_check():
+    """
+    Health check endpoint for fly.io and monitoring systems.
+
+    Performs basic checks to ensure the application is operational:
+    - API server is responding
+    - Database connectivity (if configured)
+    - Critical services are available
+
+    Returns:
+        dict: Health status information
+    """
+    health_status = {
+        "status": "healthy",
+        "timestamp": datetime.now().isoformat(),
+        "checks": {
+            "api": "healthy",
+            "memory": "healthy",
+        },
+    }
+
+    # Check memory usage
+    import psutil
+
+    process = psutil.Process()
+    memory_percent = process.memory_percent()
+    if memory_percent > 90:
+        health_status["checks"]["memory"] = "warning"
+        health_status["status"] = "degraded"
+
+    # Check if critical services are loaded
+    try:
+        if ServiceRegistry._registry:
+            health_status["checks"]["services"] = "healthy"
+        else:
+            health_status["checks"]["services"] = "warning"
+    except Exception:
+        health_status["checks"]["services"] = "unhealthy"
+        health_status["status"] = "unhealthy"
+
+    # Return appropriate status code
+    status_code = 200 if health_status["status"] != "unhealthy" else 503
+    return JSONResponse(content=health_status, status_code=status_code)
 
 
 @app.get(

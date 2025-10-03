@@ -47,6 +47,7 @@ pytest>=7.0.0  # Testing framework
 rich>=13.0.0  # Rich text and beautiful formatting for terminal output
 docstring_parser>=0.15  # Robust docstring parsing
 typing_extensions>=4.0.0  # Backport typing features for Python < 3.10
+psutil>=5.9.0  # System and process monitoring for health checks
 
 
 # Enhanced PDF Processing with Aryn Integration (Optional - conflicts with Snowflake pyarrow requirements)
