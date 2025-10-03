@@ -31,6 +31,21 @@ DEFAULT_TOOL_MAX_RETRIES = 3
 DEFAULT_TOOL_RETRY_DELAY = 1.0
 DEFAULT_TOOL_BACKOFF_FACTOR = 2.0
 
+# ============ TOOL LLM DEFAULTS ============
+# Centralized LLM defaults for tools that need LLM access
+# When tools need to make LLM calls, they should use these defaults
+# This allows changing models/providers globally without updating individual tools
+DEFAULT_TOOL_LLM_MODEL = "openai/gpt-4o-mini"  # Fast, cost-effective model for tool operations
+DEFAULT_TOOL_LLM_TEMPERATURE = 0.0  # Deterministic by default for consistent tool behavior
+DEFAULT_TOOL_MAX_TOKENS = 2048  # Reasonable limit for tool responses
+
+# Export as config dict for easy import in tools
+DEFAULT_TOOL_LLM_CONFIG: dict[str, Any] = {
+    "model": DEFAULT_TOOL_LLM_MODEL,
+    "temperature": DEFAULT_TOOL_LLM_TEMPERATURE,
+    "max_tokens": DEFAULT_TOOL_MAX_TOKENS,
+}
+
 # ============ AGENT EXECUTION DEFAULTS ============
 DEFAULT_MAX_TURNS = 10
 DEFAULT_ENABLE_RETRIEVAL = False
@@ -300,6 +315,11 @@ __all__ = [
     "DEFAULT_TOOL_MAX_RETRIES",
     "DEFAULT_TOOL_RETRY_DELAY",
     "DEFAULT_TOOL_BACKOFF_FACTOR",
+    # Tool LLM defaults
+    "DEFAULT_TOOL_LLM_MODEL",
+    "DEFAULT_TOOL_LLM_TEMPERATURE",
+    "DEFAULT_TOOL_MAX_TOKENS",
+    "DEFAULT_TOOL_LLM_CONFIG",
     # Research tool configuration
     "DEFAULT_RESEARCH_MAX_ITERATIONS",
     "DEFAULT_RESEARCH_QUALITY_THRESHOLD",
