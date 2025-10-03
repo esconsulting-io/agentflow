@@ -65,10 +65,7 @@ RUN groupadd --gid 1000 agentflow \
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONPATH=/app \
-    PATH=/home/agentflow/.local/bin:${PATH} \
-    # OpenMP and tokenizers settings for FAISS + sentence-transformers
-    KMP_DUPLICATE_LIB_OK=TRUE \
-    TOKENIZERS_PARALLELISM=false
+    PATH=/home/agentflow/.local/bin:${PATH}
 
 # Copy Python packages from builder
 COPY --from=builder --chown=agentflow:agentflow /root/.local /home/agentflow/.local

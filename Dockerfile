@@ -38,50 +38,11 @@ WORKDIR /app
 
 # Copy requirements first for optimal layer caching
 # This layer will only rebuild if requirements change
-COPY config/requirements.txt ./config/
+COPY requirements.txt .
 RUN pip install --upgrade pip setuptools wheel
 
-# Install Python dependencies in separate layers for better caching
-# Base dependencies (rarely change)
-RUN pip install \
-    fastapi>=0.109.0 \
-    uvicorn[standard]>=0.27.0 \
-    python-dotenv>=1.0.0 \
-    pydantic>=2.6.0 \
-    pydantic-settings>=2.0.0 \
-    requests \
-    httpx \
-    aiohttp \
-    python-multipart \
-    tenacity>=8.2.3
-
-# ML/AI dependencies (larger, change less frequently)
-RUN pip install \
-    torch \
-    numpy \
-    sentence-transformers \
-    chromadb \
-    faiss-cpu \
-    rank-bm25
-
-# Document processing dependencies
-RUN pip install \
-    beautifulsoup4>=4.0.0 \
-    flashrank \
-    langchain_text_splitters \
-    pypdf \
-    python-docx
-
-# API and specialized dependencies
-RUN pip install \
-    openai>=1.12.0 \
-    simple-salesforce==1.12.5
-
-# Development and testing dependencies (if needed)
-RUN pip install pytest
-
-# Install any remaining requirements
-RUN pip install -r config/requirements.txt
+# Install all Python dependencies from requirements.txt
+RUN pip install -r requirements.txt
 
 # =============================================================================
 # Production stage
