@@ -12,10 +12,7 @@ from typing import Any, Literal
 import chromadb
 
 from framework.knowledge.base import BaseEmbedder, BaseVectorDB, Document
-from framework.knowledge.exceptions import (
-    VectorDBError,
-    log_and_handle_error,
-)
+from framework.knowledge.exceptions import VectorDBError
 from framework.knowledge.mixins import HybridSearchMixin
 from framework.knowledge.search_config import distance_to_similarity
 from framework.logging.enhanced_logger import get_logger
@@ -290,18 +287,7 @@ class ChromaVectorDB(BaseVectorDB, HybridSearchMixin):
             return semantic_results
 
         except Exception as e:
-            log_and_handle_error(
-                e,
-                {
-                    "operation": "semantic_search",
-                    "db_type": "chroma",
-                    "threshold": threshold,
-                    "top_k": top_k,
-                },
-                level="warning",
-            )
-
-            # For search operations, return empty results rather than crash
+            logger.warning(f"Chroma semantic search failed (top_k={top_k}, threshold={threshold}): {e}")
             return []
 
     async def _create_document_from_id(self, doc_id: str) -> Document:

@@ -313,23 +313,7 @@ class HybridSearchMixin(MetadataFilterMixin):
                     semantic_results = blended
                 except Exception as e:
                     # Log title alpha blending failure but continue with original scores
-                    from framework.knowledge.internals.error_handling import (
-                        ErrorCategory,
-                        ErrorSeverity,
-                        handle_error_gracefully,
-                    )
-
-                    await handle_error_gracefully(
-                        error=e,
-                        operation="title_alpha_blending",
-                        category=ErrorCategory.INTERNAL,
-                        severity=ErrorSeverity.LOW,
-                        context={
-                            "title_alpha": ta,
-                            "has_title_scores": bool(title_scores),
-                        },
-                        fallback_value=None,
-                    )
+                    logger.warning(f"Title alpha blending failed (title_alpha={ta}): {e}")
 
             # Generic per-field FAISS indices blending
             if field_alphas:

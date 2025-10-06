@@ -1,0 +1,149 @@
+"""NewsAPI integration for company news and announcements.
+
+NewsAPI documentation: https://newsapi.org/docs
+Free tier: 100 requests/day
+Business tier: $449/month for production use
+
+Setup: Set NEWSAPI_API_KEY environment variable
+Get API key at: https://newsapi.org/register
+"""
+
+import os
+from datetime import datetime, timedelta
+from typing import Any
+
+import httpx
+
+from config.settings import MASTER_AGENT_NAME
+from framework import tool
+from framework.logging.enhanced_logger import get_logger
+
+logger = get_logger()
+
+NEWSAPI_BASE_URL = "https://newsapi.org/v2"
+
+
+@tool(
+    agent=MASTER_AGENT_NAME,
+    tags=["research", "news", "newsapi", "company", "articles"],
+    group="Account Research",
+    icon="newspaper",
+)
+async def fetch_company_news_newsapi(
+    company_name: str,
+    lookback_days: int = 30,
+    max_results: int = 10,
+    language: str = "en",
+    sort_by: str = "publishedAt",
+    timeout: float = 30.0,
+) -> dict[str, Any]:
+    """
+    Fetch company news and announcements from NewsAPI.
+
+    Args:
+        company_name: Company name to search for
+        lookback_days: How many days back to search (max 30 for free tier)
+        max_results: Maximum number of articles to return
+        language: Language code (e.g., 'en', 'es')
+        sort_by: How to sort results ('relevancy', 'popularity', 'publishedAt')
+        timeout: Request timeout in seconds
+
+    Returns:
+        dict with news articles and metadata
+    """
+    start_time = datetime.utcnow()
+
+    try:
+        api_key = os.getenv("NEWSAPI_API_KEY")
+        if not api_key:
+            return {
+                "success": False,
+                "error": "NEWSAPI_API_KEY not configured in environment",
+                "source": "NewsAPI",
+            }
+
+        logger.info(f"Fetching news for company: {company_name} (lookback: {lookback_days} days)")
+
+        # Calculate date range
+        to_date = datetime.utcnow()
+        from_date = to_date - timedelta(days=lookback_days)
+
+        # Build query
+        params = {
+            "q": f'"{company_name}"',  # Exact phrase match
+            "from": from_date.strftime("%Y-%m-%d"),
+            "to": to_date.strftime("%Y-%m-%d"),
+            "language": language,
+            "sortBy": sort_by,
+            "pageSize": min(max_results, 100),  # NewsAPI max is 100
+            "apiKey": api_key,
+        }
+
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            response = await client.get(f"{NEWSAPI_BASE_URL}/everything", params=params)
+            response.raise_for_status()
+            data = response.json()
+
+        # Check API response status
+        if data.get("status") != "ok":
+            return {
+                "success": False,
+                "error": data.get("message", "Unknown NewsAPI error"),
+                "source": "NewsAPI",
+                "duration_seconds": (datetime.utcnow() - start_time).total_seconds(),
+            }
+
+        # Parse articles
+        articles = []
+        for article in data.get("articles", []):
+            if not article.get("title") and not article.get("description"):
+                continue
+
+            articles.append({
+                "title": article.get("title"),
+                "description": article.get("description"),
+                "content": article.get("content"),
+                "url": article.get("url"),
+                "image_url": article.get("urlToImage"),
+                "published_at": article.get("publishedAt"),
+                "source": {
+                    "id": article.get("source", {}).get("id"),
+                    "name": article.get("source", {}).get("name"),
+                },
+                "author": article.get("author"),
+            })
+
+        return {
+            "success": True,
+            "source": "NewsAPI",
+            "total_results": data.get("totalResults", 0),
+            "articles": articles[:max_results],
+            "query": company_name,
+            "date_range": {"from": from_date.isoformat(), "to": to_date.isoformat()},
+            "items_count": len(articles),
+            "duration_seconds": (datetime.utcnow() - start_time).total_seconds(),
+        }
+
+    except httpx.HTTPStatusError as e:
+        error_msg = f"HTTP {e.response.status_code}: {str(e)}"
+        if e.response.status_code == 401:
+            error_msg = "Invalid NewsAPI key or unauthorized"
+        elif e.response.status_code == 429:
+            error_msg = "NewsAPI rate limit exceeded (100 requests/day on free tier)"
+
+        logger.warning(f"NewsAPI HTTP error: {error_msg}")
+        return {
+            "success": False,
+            "error": error_msg,
+            "source": "NewsAPI",
+            "duration_seconds": (datetime.utcnow() - start_time).total_seconds(),
+        }
+
+    except Exception as e:
+        logger.error(f"NewsAPI fetch failed: {str(e)}", exc_info=True)
+        return {
+            "success": False,
+            "error": str(e),
+            "source": "NewsAPI",
+            "duration_seconds": (datetime.utcnow() - start_time).total_seconds(),
+        }

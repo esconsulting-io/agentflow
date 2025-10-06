@@ -78,7 +78,11 @@ except Exception:
 sys.modules.setdefault("sentence_transformers", types.SimpleNamespace(SentenceTransformer=object))
 sys.modules.setdefault("bs4", types.SimpleNamespace(BeautifulSoup=object))
 sys.modules.setdefault("framework.knowledge.sources.url", types.SimpleNamespace(UrlKnowledgeSource=object))
-sys.modules.setdefault("docx", types.SimpleNamespace())
+# Only stub docx if not actually available
+try:
+    import docx as _docx_check  # noqa: F401
+except ImportError:
+    sys.modules.setdefault("docx", types.SimpleNamespace())
 sys.modules.setdefault("faiss", types.SimpleNamespace())
 # Proper chromadb package stub with utils submodule (must be a module, not a SimpleNamespace)
 import types as _types_pkg_top

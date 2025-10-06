@@ -339,7 +339,9 @@ async def _initialize_knowledge_bases(services: dict[str, Any]) -> None:
             kb = KnowledgeBase(**kb_config)
             logger.debug(f"KnowledgeBase created: {kb.name} (ID: {kb.id})")
             
-            await asyncio.wait_for(kb.initialize(), timeout=60.0)
+            # Increase timeout for website KBs with enrichment (can take 2-3 minutes)
+            timeout_seconds = 180.0 if kb_config.get("source_type") == "website" and kb_config.get("enable_llm_enrichment") else 60.0
+            await asyncio.wait_for(kb.initialize(), timeout=timeout_seconds)
             
             await KnowledgeBase.register(kb)
             logger.info(f"KnowledgeBase {kb.name} registered in global registry")

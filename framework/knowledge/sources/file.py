@@ -1,7 +1,10 @@
 import asyncio
 import logging
 import os
+import tempfile
+import zipfile
 from collections.abc import AsyncGenerator
+from typing import Any
 
 from framework.knowledge.base import BaseKnowledgeSource, Document
 from framework.knowledge.chunking import (
@@ -23,178 +26,190 @@ class FileKnowledgeSource(BaseKnowledgeSource):
     def __init__(
         self,
         paths: list[str],
-        chunking_config: ChunkingConfig | None = None,
-        # Legacy parameters for backward compatibility
-        chunk_size: int = 1000,
-        chunk_overlap: int = 200,
+        chunking_config: ChunkingConfig,
         enable_llm_enrichment: bool = False,
-        extra_metadata: dict | None = None,
-        per_file_metadata: dict | None = None,
-        # NEW: ML processing parameters
-        enable_ml_processing: bool = False,
-        enable_layout_detection: bool = True,
-        enable_table_extraction: bool = True,
-        ml_confidence_threshold: float = 0.5,
+        enrichment_schema: Any | None = None,
+        kb_metadata: dict | None = None,
     ):
         self.paths = paths
         self.enable_llm_enrichment = enable_llm_enrichment
-        self.extra_metadata = extra_metadata or {}
-        self.per_file_metadata = per_file_metadata or {}
+        self.enrichment_schema = enrichment_schema
+        self.kb_metadata = kb_metadata or {}
+        self.chunking_config = chunking_config
+        self.chunker = DocumentSplitter.create_chunker(chunking_config)
+        self._temp_dirs = []  # Track temp directories for cleanup
 
-        # ML processing configuration
-        self.enable_ml_processing = enable_ml_processing
-        self.enable_layout_detection = enable_layout_detection
-        self.enable_table_extraction = enable_table_extraction
-        self.ml_confidence_threshold = ml_confidence_threshold
+    def _extract_zip_files(self, paths: list[str]) -> list[str]:
+        """
+        Extract zip files and return expanded list of file paths.
+        
+        Args:
+            paths: List of file paths that may include zip files
+            
+        Returns:
+            Expanded list with zip contents extracted
+        """
+        expanded_paths = []
+        
+        for path in paths:
+            if not os.path.isfile(path):
+                expanded_paths.append(path)
+                continue
+                
+            # Check if it's a zip file
+            if path.lower().endswith('.zip') and zipfile.is_zipfile(path):
+                try:
+                    # Create temp directory for extraction
+                    temp_dir = tempfile.mkdtemp(prefix="kb_zip_")
+                    self._temp_dirs.append(temp_dir)
+                    
+                    # Extract zip file
+                    with zipfile.ZipFile(path, 'r') as zip_ref:
+                        zip_ref.extractall(temp_dir)
+                    
+                    # Find all extracted files
+                    for root, dirs, files in os.walk(temp_dir):
+                        for file in files:
+                            # Skip hidden files and __MACOSX
+                            if file.startswith('.') or '__MACOSX' in root:
+                                continue
+                            file_path = os.path.join(root, file)
+                            expanded_paths.append(file_path)
+                    
+                    logger.info(f"Extracted {len(expanded_paths)} files from zip: {os.path.basename(path)}")
+                    
+                except Exception as e:
+                    logger.error(f"Error extracting zip file {path}: {e}")
+                    # If extraction fails, add original path (will likely fail later)
+                    expanded_paths.append(path)
+            else:
+                expanded_paths.append(path)
+        
+        return expanded_paths
 
-        # Initialize ML processor if needed
-        self.ml_processor = None
-        if self.enable_ml_processing:
+    def __del__(self):
+        """Cleanup temporary directories created for zip extraction."""
+        import shutil
+        for temp_dir in self._temp_dirs:
             try:
-                from ..processors.universal_ml_processor import UniversalMLProcessor
+                shutil.rmtree(temp_dir)
+            except Exception:
+                pass  # Ignore cleanup errors
 
-                self.ml_processor = UniversalMLProcessor()
-                if self.ml_processor.is_available():
-                    logger.info("✅ ML processing enabled for FileKnowledgeSource")
-                else:
-                    logger.warning("⚠️ ML processing requested but not available")
-                    self.enable_ml_processing = False
-            except ImportError as e:
-                logger.warning(f"⚠️ Could not initialize ML processor: {e}")
-                self.enable_ml_processing = False
-
-        # Use provided config or create default with legacy parameters
-        self.chunking_config = self._configure_chunking(chunking_config, chunk_size, chunk_overlap, "text")
-
-        # Create appropriate chunker
-        self.chunker = DocumentSplitter.create_chunker(self.chunking_config)
+    async def _load_file_with_appropriate_handler(self, file_path: str) -> str:
+        """
+        Load file content using appropriate handler based on extension.
+        
+        For structured files like DOCX/PDF, delegate to specialized handlers.
+        For plain text, read directly.
+        """
+        ext = os.path.splitext(file_path)[1].lower()
+        
+        # Delegate to specialized handlers for structured formats
+        if ext == '.docx':
+            from framework.knowledge.sources.docx import DocxKnowledgeSource
+            source = DocxKnowledgeSource(
+                paths=[file_path],
+                chunking_config=self.chunking_config,
+                enrichment_schema=None,  # We'll handle enrichment at the batch level
+            )
+            content, _ = await source._read_docx(file_path)
+            return content
+        
+        elif ext == '.pdf':
+            from framework.knowledge.sources.pdf import PdfKnowledgeSource
+            source = PdfKnowledgeSource(
+                paths=[file_path],
+                chunking_config=self.chunking_config,
+                enrichment_schema=None,
+            )
+            content, _ = await source._read_pdf(file_path)
+            return content
+        
+        # Default: read as plain text
+        loop = asyncio.get_running_loop()
+        with open(file_path, encoding="utf-8") as f:
+            return await loop.run_in_executor(None, f.read)
 
     async def load(self) -> AsyncGenerator[Document, None]:
-        """
-        Reads files from the specified paths, chunks them using enhanced strategies, and yields Documents.
-        """
-        for file_path in self.paths:
+        """Load and chunk files, yielding Documents with batch enrichment."""
+        # Step 0: Extract zip files if any
+        expanded_paths = self._extract_zip_files(self.paths)
+        
+        # Step 1: Load all files and prepare metadata
+        files_to_process = []
+        
+        for file_path in expanded_paths:
             if not os.path.isfile(file_path):
                 logger.warning(f"Path {file_path} does not exist or is not a file. Skipping.")
                 continue
 
             try:
-                # Read file asynchronously
-                loop = asyncio.get_running_loop()
-                with open(file_path, encoding="utf-8") as f:
-                    content = await loop.run_in_executor(None, f.read)
+                # Read file using appropriate handler
+                content = await self._load_file_with_appropriate_handler(file_path)
 
-                # Get file metadata
-                file_mod_time = os.path.getmtime(file_path)
-                file_size = os.path.getsize(file_path)
-                file_ext = os.path.splitext(file_path)[1].lower()
-
-                # Determine document type based on extension
-                doc_type = get_document_type_from_extension(file_ext)
-
-                # Prepare metadata for chunking
-                chunking_metadata = {
+                # Build metadata
+                metadata = {
                     "source_file": file_path,
-                    "source_type": doc_type,
-                    "last_modified": file_mod_time,
-                    "file_size": file_size,
-                    "file_extension": file_ext,
+                    "source_type": get_document_type_from_extension(os.path.splitext(file_path)[1].lower()),
+                    "last_modified": os.path.getmtime(file_path),
+                    "file_size": os.path.getsize(file_path),
+                    "file_extension": os.path.splitext(file_path)[1].lower(),
+                    **self.kb_metadata,
                 }
 
-                # Merge user-supplied metadata (global and per-file)
-                try:
-                    from pathlib import Path as _Path
-
-                    base = _Path(file_path).name
-                    per_file = self.per_file_metadata.get(base, {})
-                    if self.extra_metadata:
-                        chunking_metadata.update(self.extra_metadata)
-                    if per_file:
-                        chunking_metadata.update(per_file)
-                except Exception:
-                    pass
-
-                # ENHANCED: Apply ML processing if enabled
-                ml_results = {}
-                if self.enable_ml_processing and self.ml_processor:
-                    try:
-                        ml_results = await self.ml_processor.process_document(
-                            file_path,
-                            enable_layout_detection=self.enable_layout_detection,
-                            enable_table_extraction=self.enable_table_extraction,
-                            confidence_threshold=self.ml_confidence_threshold,
-                        )
-
-                        # Enhance content with ML results
-                        if ml_results.get("tables") or ml_results.get("layout_elements"):
-                            enhanced_content, ml_metadata = await self.ml_processor.enhance_document_content(
-                                content, file_path, ml_results
-                            )
-                            content = enhanced_content
-                            chunking_metadata.update(ml_metadata)
-                            logger.debug(
-                                f"ML processing enhanced {file_path}: "
-                                f"{len(ml_results.get('tables', []))} tables, "
-                                f"{len(ml_results.get('layout_elements', []))} elements"
-                            )
-                    except Exception as e:
-                        logger.warning(f"ML processing failed for {file_path}: {e}")
-
-                # Split content into enhanced chunks with rich metadata
-                try:
-                    # Strip common boilerplate headers to avoid polluting embeddings
-                    lines = content.split("\n")
-                    if (
-                        len(lines) >= 3
-                        and lines[0].startswith("Title:")
-                        and lines[1].startswith("URL:")
-                        and lines[2].startswith("Word Count:")
-                    ):
-                        content = "\n".join(lines[3:])
-                except Exception:
-                    pass
-
-                enhanced_chunks = await self.chunker.chunk_text_with_metadata(
-                    content,
-                    file_path,
-                    chunking_metadata,
-                    enable_llm_enrichment=self.enable_llm_enrichment,
-                )
-
-                for enhanced_doc in enhanced_chunks:
-                    # Convert to base Document format for compatibility
-                    yield Document(
-                        id=enhanced_doc.id,
-                        content=enhanced_doc.content,
-                        metadata={
-                            **enhanced_doc.metadata,
-                            "chunk_quality": (
-                                (
-                                    enhanced_doc.quality_metrics.model_dump()
-                                    if hasattr(enhanced_doc.quality_metrics, "model_dump")
-                                    else enhanced_doc.quality_metrics.dict()
-                                )
-                                if enhanced_doc.quality_metrics
-                                else None
-                            ),
-                            "chunking_strategy": self.chunking_config.strategy.value,
-                            "token_count": (
-                                enhanced_doc.quality_metrics.token_count if enhanced_doc.quality_metrics else None
-                            ),
-                            "character_count": (
-                                enhanced_doc.quality_metrics.character_count if enhanced_doc.quality_metrics else None
-                            ),
-                            # ML processing results
-                            "ml_processing_applied": self.enable_ml_processing,
-                            "ml_tables_extracted": (len(ml_results.get("tables", [])) if ml_results else 0),
-                            "ml_elements_extracted": (len(ml_results.get("layout_elements", [])) if ml_results else 0),
-                        },
-                    )
-
-                logger.info(
-                    f"Successfully processed {file_path} into {len(enhanced_chunks)} chunks using {self.chunking_config.strategy.value} strategy"
-                )
+                files_to_process.append({
+                    "path": file_path,
+                    "content": content,
+                    "metadata": metadata,
+                })
 
             except Exception as e:
-                logger.error(f"Error processing file {file_path}: {e}")
+                logger.error(f"Error loading file {file_path}: {e}")
+                continue
+
+        # Step 2: Batch enrich all files if configured
+        if self.enrichment_schema and files_to_process:
+            try:
+                from framework.knowledge.enrichment import EnrichmentProcessor
+                
+                processor = EnrichmentProcessor(self.enrichment_schema)
+                
+                # Prepare batch items: (content, context) tuples
+                batch_items = [
+                    (
+                        file_data["content"],
+                        {"filename": file_data["path"], "file_size": file_data["metadata"]["file_size"]}
+                    )
+                    for file_data in files_to_process
+                ]
+                
+                # Batch enrich in parallel
+                enrichment_results = await processor.enrich_batch(batch_items)
+                
+                # Apply enrichment results to metadata
+                for file_data, result in zip(files_to_process, enrichment_results):
+                    if result["success"]:
+                        file_data["metadata"].update(result["metadata"])
+                    else:
+                        logger.warning(f"Enrichment failed for {file_data['path']}: {result.get('warnings', [])}")
+                        
+            except Exception as e:
+                logger.warning(f"Batch enrichment failed, skipping: {e}")
+
+        # Step 3: Chunk and yield documents
+        for file_data in files_to_process:
+            try:
+                chunks = await self.chunker.chunk_text_with_metadata(
+                    file_data["content"],
+                    file_data["path"],
+                    file_data["metadata"],
+                    enable_llm_enrichment=self.enable_llm_enrichment
+                )
+
+                for chunk in chunks:
+                    yield Document(id=chunk.id, content=chunk.content, metadata=chunk.metadata)
+
+            except Exception as e:
+                logger.error(f"Error processing file {file_data['path']}: {e}")
                 continue

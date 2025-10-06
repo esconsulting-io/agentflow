@@ -1,4 +1,5 @@
 from typing import Any
+import pytest
 
 from framework.knowledge.base.document import Document, DocumentMetadata
 from framework.knowledge.search_models import SearchResult

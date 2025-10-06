@@ -49,6 +49,8 @@ try:
         attachments_router,
         cancellation_router,
         capabilities_router,
+        emails_router,
+        enrichment_router,
         execution_router,
         llm_router,
         management_router,
@@ -76,6 +78,8 @@ except ImportError:
             attachments_router,
             cancellation_router,
             capabilities_router,
+            emails_router,
+            enrichment_router,
             execution_router,
             llm_router,
             management_router,
@@ -96,6 +100,8 @@ except ImportError:
         cancellation_router = None
         attachments_router = None
         universal_attachments_router = None
+        emails_router = None
+        enrichment_router = None
         prompts_router = None
         tracked_data_points_router = None
         s3_management_router = None
@@ -623,6 +629,10 @@ if attachments_router:
     app.include_router(attachments_router)
 if universal_attachments_router:
     app.include_router(universal_attachments_router)
+if emails_router:
+    app.include_router(emails_router)
+if enrichment_router:
+    app.include_router(enrichment_router)
 if prompts_router:
     app.include_router(prompts_router)
     if tracked_data_points_router:

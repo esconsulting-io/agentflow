@@ -46,6 +46,19 @@ DEFAULT_TOOL_LLM_CONFIG: dict[str, Any] = {
     "max_tokens": DEFAULT_TOOL_MAX_TOKENS,
 }
 
+# ============ ENRICHMENT DEFAULTS ============
+# LLM defaults for document/content enrichment and metadata extraction
+# Used for categorization, sentiment analysis, and structured metadata extraction
+DEFAULT_ENRICHMENT_LLM_MODEL = "openai/gpt-5-nano"  # Fast, cost-effective for metadata extraction
+DEFAULT_ENRICHMENT_LLM_TEMPERATURE = 1.0
+DEFAULT_ENRICHMENT_MAX_TOKENS = 1024
+
+DEFAULT_ENRICHMENT_LLM_CONFIG: dict[str, Any] = {
+    "model": DEFAULT_ENRICHMENT_LLM_MODEL,
+    "temperature": DEFAULT_ENRICHMENT_LLM_TEMPERATURE,
+    "max_tokens": DEFAULT_ENRICHMENT_MAX_TOKENS,
+}
+
 # ============ AGENT EXECUTION DEFAULTS ============
 DEFAULT_MAX_TURNS = 10
 DEFAULT_ENABLE_RETRIEVAL = False
@@ -187,6 +200,64 @@ GLOBAL_KNOWLEDGE_BASES: list[dict[str, Any]] = [
         "icon_variant": "outline",
         "icon_color": "green",
     },
+    {
+        "name": "datarobot_api_docs",
+        "description": "DataRobot API documentation with enriched metadata - sentiment, GenAI detection, HTTP methods, content categorization",
+        "source_type": "website",
+        "source_paths": [
+            "https://docs.datarobot.com/en/docs/api/index.html",
+        ],
+        "vector_db_type": "chroma",
+        "collection_name": "datarobot_api_collection",
+        "search_type": "hybrid",
+        "similarity_threshold": 0.1,
+        "top_k": 10,
+        "chunk_size": 1000,
+        "chunk_overlap": 200,
+        "enable_reranking": True,
+        "enable_query_rewriting": False,
+        "enable_contextual_retrieval": True,
+        "enable_llm_enrichment": True,
+        "enrichment_schema": {
+            "fields": [
+                {
+                    "name": "sentiment",
+                    "type": "sentiment",
+                    "required": True
+                },
+                {
+                    "name": "contains_genai_llm",
+                    "type": "boolean",
+                    "prompt": "Does this content mention GenAI, LLM, AI, machine learning, or artificial intelligence?",
+                    "required": True
+                },
+                {
+                    "name": "http_method_type",
+                    "type": "category",
+                    "categories": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"],
+                    "category_mode": "multi",
+                    "required": True
+                },
+                {
+                    "name": "content_category",
+                    "type": "category", 
+                    "categories": ["Getting Started", "User Guide", "API Reference", "Examples", "Troubleshooting"],
+                    "category_mode": "single",
+                    "required": True
+                }
+            ]
+        },
+        "reranker_model": "ms-marco-TinyBERT-L-2-v2",
+        "reranker_top_n": 5,
+        "max_crawl_depth": 1,
+        "max_crawl_pages": 4,
+        "crawl_delay": 1.0,
+        "tags": ["datarobot", "api", "documentation", "ai", "enriched"],
+        "group": "API Documentation",
+        "icon": "globe-alt",
+        "icon_variant": "outline",
+        "icon_color": "purple",
+    },
 ]
 
 # ============ CONSOLIDATED LLM CONFIGURATIONS ============
@@ -320,6 +391,11 @@ __all__ = [
     "DEFAULT_TOOL_LLM_TEMPERATURE",
     "DEFAULT_TOOL_MAX_TOKENS",
     "DEFAULT_TOOL_LLM_CONFIG",
+    # Enrichment defaults
+    "DEFAULT_ENRICHMENT_LLM_MODEL",
+    "DEFAULT_ENRICHMENT_LLM_TEMPERATURE",
+    "DEFAULT_ENRICHMENT_MAX_TOKENS",
+    "DEFAULT_ENRICHMENT_LLM_CONFIG",
     # Research tool configuration
     "DEFAULT_RESEARCH_MAX_ITERATIONS",
     "DEFAULT_RESEARCH_QUALITY_THRESHOLD",

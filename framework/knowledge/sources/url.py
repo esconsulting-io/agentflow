@@ -18,29 +18,17 @@ class UrlKnowledgeSource(BaseKnowledgeSource):
     def __init__(
         self,
         urls: list[str],
-        chunking_config: ChunkingConfig | None = None,
-        # Legacy parameters for backward compatibility
-        chunk_size: int = 1000,
-        chunk_overlap: int = 200,
+        chunking_config: ChunkingConfig,
         enable_llm_enrichment: bool = False,
-        extra_metadata: dict | None = None,
-        per_file_metadata: dict | None = None,
-        # NEW: ML processing parameters
-        enable_ml_processing: bool = False,
-        enable_layout_detection: bool = True,
-        enable_table_extraction: bool = False,  # URLs typically don't need table extraction
-        ml_confidence_threshold: float = 0.6,
+        enrichment_schema=None,
+        kb_metadata: dict | None = None,
     ):
         self.urls = urls
         self.enable_llm_enrichment = enable_llm_enrichment
-        self.extra_metadata = extra_metadata or {}
-        self.per_file_metadata = per_file_metadata or {}
-
-        # Use provided config or create default with legacy parameters
-        self.chunking_config = self._configure_chunking(chunking_config, chunk_size, chunk_overlap, "html")
-
-        # Create appropriate chunker
-        self.chunker = DocumentSplitter.create_chunker(self.chunking_config)
+        self.enrichment_schema = enrichment_schema
+        self.kb_metadata = kb_metadata or {}
+        self.chunking_config = chunking_config
+        self.chunker = DocumentSplitter.create_chunker(chunking_config)
 
     async def _fetch_url_content(self, session: aiohttp.ClientSession, url: str) -> tuple[str, dict]:
         """Fetches content from a URL and returns text with metadata."""
@@ -133,8 +121,11 @@ class UrlKnowledgeSource(BaseKnowledgeSource):
 
     async def load(self) -> AsyncGenerator[Document, None]:
         """
-        Fetches content from URLs, chunks using enhanced strategies, and yields Documents.
+        Fetches content from URLs, chunks using enhanced strategies, and yields Documents with batch enrichment.
         """
+        # Step 1: Fetch all URLs and prepare metadata
+        urls_to_process = []
+        
         async with aiohttp.ClientSession() as session:
             for url in self.urls:
                 try:
@@ -153,51 +144,82 @@ class UrlKnowledgeSource(BaseKnowledgeSource):
                         **url_metadata,  # Include URL-specific metadata
                     }
 
-                    # Merge user-supplied metadata (global and per-file-style by URL key)
-                    try:
-                        base = url
-                        per_file = self.per_file_metadata.get(base, {})
-                        if self.extra_metadata:
-                            chunking_metadata.update(self.extra_metadata)
-                        if per_file:
-                            chunking_metadata.update(per_file)
-                    except Exception:
-                        pass
+                    # Merge user-supplied metadata
+                    if self.kb_metadata:
+                        chunking_metadata.update(self.kb_metadata)
 
-                    # Split content into enhanced chunks
-                    enhanced_chunks = await self.chunker.chunk_text_with_metadata(
-                        content,
-                        url,
-                        chunking_metadata,
-                        enable_llm_enrichment=self.enable_llm_enrichment,
-                    )
-
-                    for enhanced_doc in enhanced_chunks:
-                        # Convert to base Document format for compatibility
-                        yield Document(
-                            id=enhanced_doc.id,
-                            content=enhanced_doc.content,
-                            metadata={
-                                **enhanced_doc.metadata,
-                                "chunk_quality": (
-                                    enhanced_doc.quality_metrics.dict() if enhanced_doc.quality_metrics else None
-                                ),
-                                "chunking_strategy": self.chunking_config.strategy.value,
-                                "token_count": (
-                                    enhanced_doc.quality_metrics.token_count if enhanced_doc.quality_metrics else None
-                                ),
-                                "character_count": (
-                                    enhanced_doc.quality_metrics.character_count
-                                    if enhanced_doc.quality_metrics
-                                    else None
-                                ),
-                            },
-                        )
-
-                    logger.info(
-                        f"Successfully processed URL {url} into {len(enhanced_chunks)} chunks using {self.chunking_config.strategy.value} strategy"
-                    )
+                    urls_to_process.append({
+                        "url": url,
+                        "content": content,
+                        "metadata": chunking_metadata,
+                    })
 
                 except Exception as e:
-                    logger.error(f"Error processing URL {url}: {e}")
+                    logger.error(f"Error fetching URL {url}: {e}")
                     continue
+
+        # Step 2: Batch enrich all URLs if configured
+        if self.enrichment_schema and urls_to_process:
+            try:
+                from framework.knowledge.enrichment import EnrichmentProcessor
+                
+                processor = EnrichmentProcessor(self.enrichment_schema)
+                
+                # Prepare batch items: (content, context) tuples
+                batch_items = [
+                    (
+                        url_data["content"],
+                        {"url": url_data["url"], "source_type": "html"}
+                    )
+                    for url_data in urls_to_process
+                ]
+                
+                # Batch enrich in parallel
+                enrichment_results = await processor.enrich_batch(batch_items)
+                
+                # Apply enrichment results to metadata
+                for url_data, result in zip(urls_to_process, enrichment_results):
+                    if result["success"]:
+                        url_data["metadata"].update(result["metadata"])
+                    else:
+                        logger.warning(f"Enrichment failed for {url_data['url']}: {result.get('warnings', [])}")
+                        
+            except Exception as e:
+                logger.warning(f"Batch enrichment failed, skipping: {e}")
+
+        # Step 3: Chunk and yield documents
+        for url_data in urls_to_process:
+            try:
+                # Split content into enhanced chunks
+                enhanced_chunks = await self.chunker.chunk_text_with_metadata(
+                    url_data["content"],
+                    url_data["url"],
+                    url_data["metadata"],
+                    enable_llm_enrichment=self.enable_llm_enrichment,
+                )
+
+                for enhanced_doc in enhanced_chunks:
+                    # Convert to base Document format for compatibility
+                    yield Document(
+                        id=enhanced_doc.id,
+                        content=enhanced_doc.content,
+                        metadata={
+                            **enhanced_doc.metadata,
+                            "chunk_quality": (
+                                enhanced_doc.quality_metrics.dict() if enhanced_doc.quality_metrics else None
+                            ),
+                            "chunking_strategy": self.chunking_config.strategy.value,
+                            "token_count": (
+                                enhanced_doc.quality_metrics.token_count if enhanced_doc.quality_metrics else None
+                            ),
+                            "character_count": (
+                                enhanced_doc.quality_metrics.character_count
+                                if enhanced_doc.quality_metrics
+                                else None
+                            ),
+                        },
+                    )
+
+            except Exception as e:
+                logger.error(f"Error processing URL {url_data['url']}: {e}")
+                continue
