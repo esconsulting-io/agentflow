@@ -9,11 +9,11 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from frameworkdatabase.base import ExecutionMetricData, ToolCallData
-from frameworkdatabase.connection import get_database
-from frameworklogging.enhanced_logger import get_logger
-from frameworkmodels.enums import ExecutionType
-from frameworkmodels.executable import ExecutionContext, ExecutionMetrics
+from framework.database.base import ExecutionMetricData, ToolCallData
+from framework.database.connection import get_database
+from framework.logging.enhanced_logger import get_logger
+from framework.models.enums import ExecutionType
+from framework.models.executable import ExecutionContext, ExecutionMetrics
 
 logger = get_logger()
 

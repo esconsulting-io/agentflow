@@ -9,11 +9,11 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from frameworkdatabase.base import AttachmentData, ConversationData, MessageData
-from frameworkdatabase.connection import get_database
-from frameworklogging.enhanced_logger import get_logger
-from frameworkmodels.core_models import HistoryMessage
-from frameworkmodels.enums import MessageRole
+from framework.database.base import AttachmentData, ConversationData, MessageData
+from framework.database.connection import get_database
+from framework.logging.enhanced_logger import get_logger
+from framework.models.core_models import HistoryMessage
+from framework.models.enums import MessageRole
 
 logger = get_logger()
 
