@@ -10,9 +10,10 @@ AgentFlow is a production-ready AI agent framework built with FastAPI (backend) 
 - **agents/** - Agent implementations (master_agent, salesforce_agent, meetings_agent, etc.)
 - **framework/** - Core framework code
   - `agents/agent.py` - Base Agent class (2600+ lines - needs refactoring)
+  - `database/` - PostgreSQL database layer with agent/conversation persistence
   - `tools/` - Tool management and registration system
   - `knowledge/` - Knowledge base and RAG implementation
-  - `services/` - Service registry and approval management
+  - `services/` - Service registry, conversation/agent persistence, approval management
   - `logging/` - Enhanced logging with event types
 - **tools/** - Tool implementations organized by category
   - `salesforce/` - Salesforce integration tools
@@ -21,6 +22,7 @@ AgentFlow is a production-ready AI agent framework built with FastAPI (backend) 
   - `basic/` - Common utility tools
 - **app/endpoints/** - FastAPI route handlers
 - **tests/** - Test suite with multiple runners
+- **migrations/** - Alembic database migration scripts
 
 ### Key Design Patterns
 
@@ -333,6 +335,18 @@ mypy framework/
    pip install -r requirements.txt
    ```
 4. **Environment Variables**: Copy `.env.sample` to `.env` and fill in your credentials
+5. **Database** (Optional): Set DATABASE_URL for PostgreSQL persistence
+   ```bash
+   # Local development
+   export DATABASE_URL="postgresql://postgres:postgres@localhost:5432/agentflow"
+
+   # Run migrations
+   python scripts/db_migrate.py
+
+   # Verify setup
+   python scripts/check_database.py
+   ```
+   Leave DATABASE_URL unset to use in-memory storage (default)
 
 ## Configuration Files
 - **requirements.txt** - Python dependencies (in root directory)
@@ -343,10 +357,17 @@ mypy framework/
 - **.env** - Environment variables and API keys (create from .env.sample)
 
 ## Database & Storage
-- **PostgreSQL** with PGVector for embeddings storage
+- **PostgreSQL** with PGVector for embeddings and application data
+  - Agents - Agent configurations with capabilities
+  - Conversations - Chat sessions with full history
+  - Messages - Individual messages with tool call tracking
+  - Tool Calls - Execution tracking with hierarchy
+  - Execution Metrics - Token usage, costs, performance
+  - Attachments - File attachment metadata
 - **ChromaDB** for local vector storage
 - **DuckDB** for analytical queries
 - **File uploads** stored in `uploads/` directory
+- **Graceful degradation** - Works without DATABASE_URL (in-memory mode)
 
 ## Knowledge Base System
 - Documents stored in `knowledge_bases/` directory
@@ -435,11 +456,38 @@ These files exceed 2000 lines and should be split:
 ## Development Workflow
 0. This is a python environment, use python3 and ensure you are using the virtual environment by doing `source .venv/bin/activate`
 1. Create feature branch from main
-2. Write tests for new functionality (**MUST follow Testing Standards below**)
-3. Implement feature with proper logging
-4. Run test suite
-5. Format with black
-6. Create PR with clear description
+2. Set up database (optional): `export DATABASE_URL="postgresql://localhost/agentflow"`
+3. Run migrations (if using database): `python scripts/db_migrate.py`
+4. Write tests for new functionality (**MUST follow Testing Standards below**)
+5. Implement feature with proper logging
+6. Run test suite
+7. Format with black
+8. Create PR with clear description
+
+## Database Operations
+
+### Agent Persistence
+```bash
+# List agent IDs
+python scripts/manage_agent_ids.py list
+
+# Set custom agent ID
+python scripts/manage_agent_ids.py set MasterAgent master-agent-001
+```
+
+### Migrations
+```bash
+# Run migrations
+python scripts/db_migrate.py
+
+# Validate database
+python scripts/check_database.py
+
+# Alembic commands
+alembic revision --autogenerate -m "description"
+alembic upgrade head
+alembic current
+```
 
 ## Testing Standards & Requirements
 
