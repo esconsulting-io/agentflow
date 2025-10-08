@@ -155,8 +155,16 @@ class KnowledgeConfig(BaseModel):
 
 
 class AgentConfig(BaseAgentInfo):
-    """Configuration for an agent."""
+    """Configuration for an agent with optional database persistence support."""
 
+    # Database fields (optional for backward compatibility)
+    agent_id: str | None = None  # UUID, optional for creation, required for persistence
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+    is_active: bool = True
+    metadata: dict[str, Any] | None = None
+
+    # Agent configuration fields
     llm_config: dict[str, Any] = Field(default_factory=lambda: DEFAULT_AGENT_LLM_CONFIG.copy())
     system_prompt: str | None = None
     custom_instructions: str | None = None
@@ -185,7 +193,7 @@ class AgentConfig(BaseAgentInfo):
     target_conversation_messages: int = 30  # Target number of messages after pruning
     preserve_recent_turns: int = 10  # Always preserve this many recent complete turns
 
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="allow", from_attributes=True)
 
 
 class DeepResearchOutcome(BaseModel):
