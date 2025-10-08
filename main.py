@@ -836,16 +836,6 @@ async def health_check():
         health_status["checks"]["memory"] = "warning"
         health_status["status"] = "degraded"
 
-    # Check if critical services are loaded
-    try:
-        if ServiceRegistry._registry:
-            health_status["checks"]["services"] = "healthy"
-        else:
-            health_status["checks"]["services"] = "warning"
-    except Exception:
-        health_status["checks"]["services"] = "unhealthy"
-        health_status["status"] = "unhealthy"
-
     # Return appropriate status code
     status_code = 200 if health_status["status"] != "unhealthy" else 503
     return JSONResponse(content=health_status, status_code=status_code)
