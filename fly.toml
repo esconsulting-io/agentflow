@@ -9,7 +9,7 @@ kill_timeout = "30s"
   dockerfile = "Dockerfile.fly"  # Standard optimized version
 
 [deploy]
-  # release_command = "python scripts/migrate.py"  # Temporarily disabled - run manually after deployment
+  release_command = "python scripts/db_migrate.py"  # Run database migrations on deployment
   strategy = "bluegreen"  # Zero-downtime deployments
 
 [env]

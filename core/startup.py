@@ -56,10 +56,10 @@ async def create_services() -> dict[str, Any]:
         logger.warning(f"S3Service not available: {e}. File operations will use local storage only.")
         s3_service = None
 
-    # Create master agent with minimal setup
-    master_agent = MasterAgent(name=MASTER_AGENT_NAME)
+    # Create or load master agent from persistence
+    master_agent = await create_or_load_master_agent()
 
-    logger.debug(f"MasterAgent '{MASTER_AGENT_NAME}' instance created.")
+    logger.debug(f"MasterAgent '{MASTER_AGENT_NAME}' instance created/loaded.")
 
     services = {
         "llm_service": ServiceRegistry.get("llm_service"),
@@ -119,7 +119,8 @@ async def _create_litellm_service():
 
     logger.debug(f"Creating LiteLLM service with model: {default_model}")
     logger.debug(
-        f"Caching config: response={enable_response_caching}, prompt={enable_prompt_caching}, TTL={cache_ttl}s, max_size={cache_max_size}"
+        f"Caching config: response={enable_response_caching}, "
+        f"prompt={enable_prompt_caching}, TTL={cache_ttl}s, max_size={cache_max_size}"
     )
 
     # Validate required API keys for the primary model
@@ -340,7 +341,7 @@ async def startup_sequence() -> dict[str, Any]:
 
 
 # Optional: Function to switch LLM provider at runtime
-async def switch_llm_provider(provider: str, **kwargs):
+async def switch_llm_provider(provider: str, **kwargs):  # noqa: ARG001
     """Switch LLM provider at runtime (useful for testing)."""
     current_service = ServiceRegistry.get("llm_service", raise_if_missing=False)
     if current_service:
@@ -454,8 +455,11 @@ def process_deferred_registrations(
 
 
 async def initialize_app() -> dict[str, Any]:
-    """Initialize the application."""
+    """Initialize the application with agent persistence support."""
     logger.info("Application startup: Initializing core services and components...")
+
+    # Initialize database-persisted agents first
+    await initialize_persisted_agents()
 
     # Load modules BEFORE creating services to ensure tools are registered
     load_application_modules()
@@ -492,9 +496,93 @@ def complete_initialization(
     services: dict[str, Any], agent_registry, skip_sub_agent_registration: bool = False
 ) -> None:
     """Complete the initialization by processing deferred registrations."""
+    import asyncio
+
     # Process deferred registrations, skipping sub-agent registration if already done
     process_deferred_registrations(
         services,
         agent_registry,
         skip_sub_agent_registration=skip_sub_agent_registration,
     )
+
+    # Sync agents to database after tools and sub-agents are registered
+    asyncio.create_task(sync_agents_to_database(agent_registry))
+
+
+async def initialize_persisted_agents() -> None:
+    """Initialize agents from database persistence."""
+    try:
+        from framework.services.agent_persistence_service import AgentPersistenceService
+
+        logger.info("🗄️ Initializing persisted agents from database...")
+
+        # Load existing agents from database
+        existing_agents = await AgentPersistenceService.load_agents_from_database()
+
+        if not existing_agents:
+            logger.info("No agents found in database, will create default agent during startup")
+        else:
+            logger.info(f"Found {len(existing_agents)} persisted agents in database")
+            for agent_data in existing_agents:
+                logger.debug(f"  - {agent_data.name} (ID: {agent_data.agent_id})")
+
+    except Exception as e:
+        logger.error(f"Error initializing persisted agents: {e}")
+        logger.info("Continuing with standard agent initialization")
+
+
+async def create_or_load_master_agent():
+    """Create or load the master agent from database persistence."""
+    try:
+        from framework.services.agent_persistence_service import AgentPersistenceService
+
+        logger.info("🤖 Creating or loading master agent...")
+
+        # Ensure default agent exists in database
+        await AgentPersistenceService.ensure_default_agent_exists()
+
+        # For now, create a standard MasterAgent instance
+        # In the future, we could load configuration from agent_data
+        master_agent = MasterAgent(name=MASTER_AGENT_NAME)
+
+        # Try to sync the agent back to database with the persistent ID
+        try:
+            # Get agent ID from persistence system
+            from config.agent_persistence import ensure_agent_id
+
+            agent_id = ensure_agent_id(MASTER_AGENT_NAME)
+
+            # Update the agent record in database with current stats
+            await AgentPersistenceService.sync_agent_to_database(master_agent, agent_id)
+        except Exception as sync_error:
+            logger.debug(f"Could not sync agent to database: {sync_error}")
+
+        logger.info(f"✅ Successfully loaded/created master agent: {master_agent.name}")
+        return master_agent
+
+    except Exception as e:
+        logger.error(f"Error in create_or_load_master_agent: {e}")
+        logger.info("Falling back to basic MasterAgent creation")
+
+        # Ultimate fallback
+        return MasterAgent(name=MASTER_AGENT_NAME)
+
+
+async def sync_agents_to_database(agent_registry) -> None:
+    """Sync all registered agents to the database with current statistics."""
+    try:
+        from framework.services.agent_persistence_service import AgentPersistenceService
+
+        logger.info("🔄 Syncing agents to database with updated statistics...")
+
+        # Sync all registered agents
+        for agent_id, agent in agent_registry.list_all():
+            try:
+                await AgentPersistenceService.sync_agent_to_database(agent, agent_id)
+            except Exception as sync_error:
+                logger.error(f"Failed to sync agent '{agent.name}' to database: {sync_error}")
+
+        logger.info("✅ Agent database synchronization completed")
+
+    except Exception as e:
+        logger.error(f"Error during agent database synchronization: {e}")
