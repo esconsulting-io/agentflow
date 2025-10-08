@@ -19,8 +19,6 @@ kill_timeout = "30s"
   LOG_LEVEL = "INFO"
   ENVIRONMENT = "production"
   PYTHONPATH = "/app"
-  MINIMAL_MODE = "true"  # Run without heavy ML dependencies
-  DISABLE_ML_FEATURES = "true"  # Disable features requiring large models
   # OpenMP and Tokenizers settings for FAISS + sentence-transformers
   KMP_DUPLICATE_LIB_OK = "TRUE"
   TOKENIZERS_PARALLELISM = "false"
