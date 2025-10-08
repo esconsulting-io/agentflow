@@ -28,7 +28,7 @@ class ConversationService:
         agent_id: str | None = None,
         agent_config: dict[str, Any] | None = None,
         metadata: dict[str, Any] | None = None,
-    ) -> ConversationData:
+    ) -> ConversationData | None:
         """Create a new conversation."""
         if not conversation_id:
             conversation_id = f"conv_{uuid.uuid4().hex[:12]}"
@@ -45,12 +45,18 @@ class ConversationService:
         )
 
         db = await get_database()
+        if db is None:
+            logger.warning("Database not configured, cannot create conversation")
+            return None
         return await db.create_conversation(conversation)
 
     @staticmethod
     async def get_conversation(conversation_id: str) -> ConversationData | None:
         """Get a conversation by ID."""
         db = await get_database()
+        if db is None:
+            logger.debug("Database not configured, cannot get conversation")
+            return None
         return await db.get_conversation(conversation_id)
 
     @staticmethod
@@ -62,16 +68,16 @@ class ConversationService:
         is_active: bool | None = None,
     ) -> ConversationData | None:
         """Update a conversation."""
-        logger.info(f"🔄 ConversationService.update_conversation called for {conversation_id}")
+        logger.info(f"ConversationService.update_conversation called for {conversation_id}")
         logger.debug(
-            f"📝 Update parameters: title={title}, agent_config={agent_config}, "
+            f"Update parameters: title={title}, agent_config={agent_config}, "
             f"metadata={metadata}, is_active={is_active}"
         )
 
         updates = {}
         if title is not None:
             updates["title"] = title
-            logger.info(f"📝 Adding title update: '{title}'")
+            logger.info(f"Adding title update: '{title}'")
         if agent_config is not None:
             updates["agent_config"] = agent_config
         if metadata is not None:
@@ -80,18 +86,22 @@ class ConversationService:
             updates["is_active"] = is_active
 
         if not updates:
-            logger.warning(f"⚠️ No updates provided for conversation {conversation_id}")
+            logger.warning(f"No updates provided for conversation {conversation_id}")
             return await ConversationService.get_conversation(conversation_id)
 
-        logger.info(f"📤 Sending updates to database: {updates}")
+        logger.info(f"Sending updates to database: {updates}")
         db = await get_database()
+        if db is None:
+            logger.warning("Database not configured, cannot update conversation")
+            return None
+
         result = await db.update_conversation(conversation_id, updates)
 
         if result:
-            logger.info(f"✅ Successfully updated conversation {conversation_id} in database")
-            logger.debug(f"📥 Updated conversation data: {result}")
+            logger.info(f"Successfully updated conversation {conversation_id} in database")
+            logger.debug(f"Updated conversation data: {result}")
         else:
-            logger.error(f"❌ Database update returned None for conversation {conversation_id}")
+            logger.error(f"Database update returned None for conversation {conversation_id}")
 
         return result
 
@@ -101,18 +111,27 @@ class ConversationService:
     ) -> list[ConversationData]:
         """List conversations with pagination."""
         db = await get_database()
+        if db is None:
+            logger.debug("Database not configured, returning empty list")
+            return []
         return await db.list_conversations(limit=limit, offset=offset, agent_id=agent_id)
 
     @staticmethod
     async def delete_conversation(conversation_id: str) -> bool:
         """Delete a conversation and all related data."""
         db = await get_database()
+        if db is None:
+            logger.warning("Database not configured, cannot delete conversation")
+            return False
         return await db.delete_conversation(conversation_id)
 
     @staticmethod
     async def search_conversations(query: str, limit: int = 20) -> list[ConversationData]:
         """Search conversations by content."""
         db = await get_database()
+        if db is None:
+            logger.debug("Database not configured, returning empty search results")
+            return []
         return await db.search_conversations(query, limit)
 
     @staticmethod
@@ -126,7 +145,7 @@ class ConversationService:
         parent_call_id: str | None = None,
         call_depth: int = 0,
         metadata: dict[str, Any] | None = None,
-    ) -> MessageData:
+    ) -> MessageData | None:
         """Add a message to a conversation."""
         if not message_id:
             message_id = f"msg_{uuid.uuid4().hex[:12]}"
@@ -145,6 +164,10 @@ class ConversationService:
         )
 
         db = await get_database()
+        if db is None:
+            logger.warning("Database not configured, cannot add message")
+            return None
+
         created_message = await db.create_message(message)
 
         # Update conversation updated_at timestamp
@@ -158,6 +181,9 @@ class ConversationService:
     async def get_message(message_id: str) -> MessageData | None:
         """Get a message by ID."""
         db = await get_database()
+        if db is None:
+            logger.debug("Database not configured, cannot get message")
+            return None
         return await db.get_message(message_id)
 
     # Tool Call Management Methods
@@ -165,60 +191,72 @@ class ConversationService:
     async def create_tool_call(tool_call_data: dict[str, Any]) -> Any | None:
         """Create a new tool call record in the database."""
         try:
-            logger.info(f"🔄 ConversationService.create_tool_call called for {tool_call_data.get('call_id')}")
+            logger.info(f"ConversationService.create_tool_call called for {tool_call_data.get('call_id')}")
 
             db = await get_database()
+            if db is None:
+                logger.warning("Database not configured, cannot create tool call")
+                return None
+
             result = await db.create_tool_call(tool_call_data)
 
             if result:
-                logger.info(f"✅ Successfully created tool call {tool_call_data.get('call_id')} in database")
-                logger.debug(f"📥 Created tool call data: {result}")
+                logger.info(f"Successfully created tool call {tool_call_data.get('call_id')} in database")
+                logger.debug(f"Created tool call data: {result}")
             else:
-                logger.error(f"❌ Database tool call creation returned None for {tool_call_data.get('call_id')}")
+                logger.error(f"Database tool call creation returned None for {tool_call_data.get('call_id')}")
 
             return result
 
         except Exception as e:
-            logger.error(f"❌ Error creating tool call: {e}", exc_info=True)
+            logger.error(f"Error creating tool call: {e}", exc_info=True)
             raise
 
     @staticmethod
     async def update_tool_call(call_id: str, updates: dict[str, Any]) -> Any | None:
         """Update an existing tool call record."""
         try:
-            logger.info(f"🔄 ConversationService.update_tool_call called for {call_id}")
-            logger.debug(f"📝 Update parameters: {updates}")
+            logger.info(f"ConversationService.update_tool_call called for {call_id}")
+            logger.debug(f"Update parameters: {updates}")
 
             db = await get_database()
+            if db is None:
+                logger.warning("Database not configured, cannot update tool call")
+                return None
+
             result = await db.update_tool_call(call_id, updates)
 
             if result:
-                logger.info(f"✅ Successfully updated tool call {call_id} in database")
-                logger.debug(f"📥 Updated tool call data: {result}")
+                logger.info(f"Successfully updated tool call {call_id} in database")
+                logger.debug(f"Updated tool call data: {result}")
             else:
-                logger.error(f"❌ Database tool call update returned None for {call_id}")
+                logger.error(f"Database tool call update returned None for {call_id}")
 
             return result
 
         except Exception as e:
-            logger.error(f"❌ Error updating tool call {call_id}: {e}", exc_info=True)
+            logger.error(f"Error updating tool call {call_id}: {e}", exc_info=True)
             raise
 
     @staticmethod
     async def list_tool_calls(conversation_id: str, limit: int = 100, offset: int = 0) -> list[Any]:
         """List tool calls for a conversation."""
         try:
-            logger.info(f"🔄 ConversationService.list_tool_calls called for conversation {conversation_id}")
+            logger.info(f"ConversationService.list_tool_calls called for conversation {conversation_id}")
 
             db = await get_database()
+            if db is None:
+                logger.warning("Database not configured, returning empty tool call list")
+                return []
+
             result = await db.list_tool_calls(conversation_id, limit, offset)
 
-            logger.info(f"✅ Successfully retrieved {len(result)} tool calls for conversation {conversation_id}")
+            logger.info(f"Successfully retrieved {len(result)} tool calls for conversation {conversation_id}")
             return result
 
         except Exception as e:
             logger.error(
-                f"❌ Error listing tool calls for conversation {conversation_id}: {e}",
+                f"Error listing tool calls for conversation {conversation_id}: {e}",
                 exc_info=True,
             )
             raise
@@ -227,26 +265,33 @@ class ConversationService:
     async def get_tool_call(call_id: str) -> Any | None:
         """Get a specific tool call record."""
         try:
-            logger.info(f"🔄 ConversationService.get_tool_call called for {call_id}")
+            logger.info(f"ConversationService.get_tool_call called for {call_id}")
 
             db = await get_database()
+            if db is None:
+                logger.warning("Database not configured, cannot get tool call")
+                return None
+
             result = await db.get_tool_call(call_id)
 
             if result:
-                logger.info(f"✅ Successfully retrieved tool call {call_id} from database")
+                logger.info(f"Successfully retrieved tool call {call_id} from database")
             else:
-                logger.warning(f"⚠️ Tool call {call_id} not found in database")
+                logger.warning(f"Tool call {call_id} not found in database")
 
             return result
 
         except Exception as e:
-            logger.error(f"❌ Error getting tool call {call_id}: {e}", exc_info=True)
+            logger.error(f"Error getting tool call {call_id}: {e}", exc_info=True)
             raise
 
     @staticmethod
     async def get_conversation_messages(conversation_id: str, limit: int = 100, offset: int = 0) -> list[MessageData]:
         """Get messages for a conversation."""
         db = await get_database()
+        if db is None:
+            logger.debug("Database not configured, returning empty message list")
+            return []
         return await db.get_conversation_messages(conversation_id, limit, offset)
 
     @staticmethod
@@ -269,12 +314,18 @@ class ConversationService:
             return await ConversationService.get_message(message_id)
 
         db = await get_database()
+        if db is None:
+            logger.warning("Database not configured, cannot update message")
+            return None
         return await db.update_message(message_id, updates)
 
     @staticmethod
     async def delete_message(message_id: str) -> bool:
         """Delete a message."""
         db = await get_database()
+        if db is None:
+            logger.warning("Database not configured, cannot delete message")
+            return False
         return await db.delete_message(message_id)
 
     @staticmethod
@@ -309,7 +360,7 @@ class ConversationService:
         content: str,
         message_id: str | None = None,
         metadata: dict[str, Any] | None = None,
-    ) -> MessageData:
+    ) -> MessageData | None:
         """Convenience method to add a user message."""
         return await ConversationService.add_message(
             conversation_id=conversation_id,
@@ -326,7 +377,7 @@ class ConversationService:
         message_id: str | None = None,
         tool_calls: list[dict[str, Any]] | None = None,
         metadata: dict[str, Any] | None = None,
-    ) -> MessageData:
+    ) -> MessageData | None:
         """Convenience method to add an assistant message."""
         return await ConversationService.add_message(
             conversation_id=conversation_id,
@@ -346,7 +397,7 @@ class ConversationService:
         parent_call_id: str | None = None,
         call_depth: int = 0,
         metadata: dict[str, Any] | None = None,
-    ) -> MessageData:
+    ) -> MessageData | None:
         """Convenience method to add a tool message."""
         return await ConversationService.add_message(
             conversation_id=conversation_id,
@@ -362,6 +413,11 @@ class ConversationService:
     @staticmethod
     async def bulk_add_messages(conversation_id: str, messages: list[dict[str, Any]]) -> list[MessageData]:
         """Add multiple messages in a single transaction."""
+        db = await get_database()
+        if db is None:
+            logger.warning("Database not configured, cannot bulk add messages")
+            return []
+
         message_data_list = []
 
         for msg in messages:
@@ -380,7 +436,6 @@ class ConversationService:
             )
             message_data_list.append(message_data)
 
-        db = await get_database()
         created_messages = await db.bulk_create_messages(message_data_list)
 
         # Update conversation timestamp
@@ -401,7 +456,7 @@ class ConversationService:
         content_type: str,
         file_path: str,
         metadata: dict[str, Any] | None = None,
-    ) -> AttachmentData:
+    ) -> AttachmentData | None:
         """Add an attachment to a message."""
         attachment = AttachmentData(
             attachment_id=attachment_id,
@@ -417,18 +472,27 @@ class ConversationService:
         )
 
         db = await get_database()
+        if db is None:
+            logger.warning("Database not configured, cannot add attachment")
+            return None
         return await db.create_attachment(attachment)
 
     @staticmethod
     async def get_message_attachments(message_id: str) -> list[AttachmentData]:
         """Get attachments for a message."""
         db = await get_database()
+        if db is None:
+            logger.debug("Database not configured, returning empty attachment list")
+            return []
         return await db.get_message_attachments(message_id)
 
     @staticmethod
     async def get_conversation_stats(conversation_id: str) -> dict[str, Any]:
         """Get statistics for a conversation."""
         db = await get_database()
+        if db is None:
+            logger.warning("Database not configured, returning empty stats")
+            return {}
 
         # Get basic conversation info
         conversation = await db.get_conversation(conversation_id)

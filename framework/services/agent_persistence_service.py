@@ -7,13 +7,14 @@ including creation of default agents when none exist.
 
 import uuid
 from datetime import datetime
+from typing import Any
 
 from config.settings import MASTER_AGENT_NAME
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
 
-logger = get_logger(__name__)
+logger = get_logger()
 
 
 class AgentPersistenceService:
@@ -45,17 +46,22 @@ class AgentPersistenceService:
                 "temperature": 0.7,
                 "max_tokens": 4000,
             },
-            system_prompt="""You are an AI assistant designed to help users with a wide variety of tasks. You have access to many tools and capabilities that allow you to:
-
-- Search and retrieve information from knowledge bases
-- Execute code and perform calculations
-- Interact with external services and APIs
-- Plan complex multi-step tasks
-- Reason through problems step by step
-- Reflect on your responses to improve quality
-
-You should be helpful, accurate, and thorough in your responses. When using tools, explain what you're doing and why. If you're unsure about something, say so and suggest how you might find the answer.""",
-            custom_instructions="Always strive to be helpful, accurate, and transparent about your capabilities and limitations.",
+            system_prompt=(
+                "You are an AI assistant designed to help users with a wide variety of tasks. "
+                "You have access to many tools and capabilities that allow you to:\n\n"
+                "- Search and retrieve information from knowledge bases\n"
+                "- Execute code and perform calculations\n"
+                "- Interact with external services and APIs\n"
+                "- Plan complex multi-step tasks\n"
+                "- Reason through problems step by step\n"
+                "- Reflect on your responses to improve quality\n\n"
+                "You should be helpful, accurate, and thorough in your responses. "
+                "When using tools, explain what you're doing and why. "
+                "If you're unsure about something, say so and suggest how you might find the answer."
+            ),
+            custom_instructions=(
+                "Always strive to be helpful, accurate, and transparent " "about your capabilities and limitations."
+            ),
             additional_context={
                 "creation_reason": "default_agent",
                 "auto_created": True,
@@ -67,7 +73,11 @@ You should be helpful, accurate, and thorough in your responses. When using tool
                 },
                 {
                     "input": "Can you help me plan a project?",
-                    "output": "I'd be happy to help you plan a project! I can break down complex tasks, create timelines, and suggest implementation strategies. What kind of project are you working on?",
+                    "output": (
+                        "I'd be happy to help you plan a project! I can break down complex tasks, "
+                        "create timelines, and suggest implementation strategies. "
+                        "What kind of project are you working on?"
+                    ),
                 },
             ],
             max_turns=20,
@@ -130,7 +140,7 @@ You should be helpful, accurate, and thorough in your responses. When using tool
             return False
 
     @staticmethod
-    async def update_agent_in_database(agent_id: str, updates: dict[str, any]) -> bool:
+    async def update_agent_in_database(agent_id: str, updates: dict[str, Any]) -> bool:
         """Update an agent in the database."""
         try:
             db = await get_database()

@@ -1,8 +1,8 @@
 """Initial database schema
 
 Revision ID: 11fb71c3df8e
-Revises: 
-Create Date: 2025-07-26 17:28:18.687607
+Revises:
+Create Date: 2024-10-08 12:00:00.000000
 
 """
 from alembic import op

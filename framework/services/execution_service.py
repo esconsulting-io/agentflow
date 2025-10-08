@@ -32,7 +32,7 @@ class ExecutionService:
         parent_call_id: str | None = None,
         root_call_id: str | None = None,
         call_depth: int = 0,
-    ) -> ToolCallData:
+    ) -> ToolCallData | None:
         """Start tracking a new execution (tool call or agent run)."""
         tool_call = ToolCallData(
             call_id=call_id,
@@ -53,6 +53,9 @@ class ExecutionService:
         )
 
         db = await get_database()
+        if db is None:
+            logger.warning("Database not configured, cannot start execution tracking")
+            return None
         return await db.create_tool_call(tool_call)
 
     @staticmethod
@@ -64,6 +67,9 @@ class ExecutionService:
     ) -> ToolCallData | None:
         """Mark an execution as completed with results or error."""
         db = await get_database()
+        if db is None:
+            logger.warning("Database not configured, cannot complete execution")
+            return None
 
         # Get the original tool call to calculate duration
         original_call = await db.get_tool_call(call_id)
@@ -88,6 +94,9 @@ class ExecutionService:
     async def get_execution(call_id: str) -> ToolCallData | None:
         """Get an execution by call ID."""
         db = await get_database()
+        if db is None:
+            logger.debug("Database not configured, cannot get execution")
+            return None
         return await db.get_tool_call(call_id)
 
     @staticmethod
@@ -96,12 +105,18 @@ class ExecutionService:
     ) -> list[ToolCallData]:
         """Get all executions for a conversation."""
         db = await get_database()
+        if db is None:
+            logger.debug("Database not configured, returning empty execution list")
+            return []
         return await db.get_conversation_tool_calls(conversation_id, limit, offset)
 
     @staticmethod
     async def get_execution_hierarchy(root_call_id: str) -> list[ToolCallData]:
         """Get the full hierarchy of executions for a root call."""
         db = await get_database()
+        if db is None:
+            logger.debug("Database not configured, returning empty hierarchy")
+            return []
         return await db.get_tool_call_hierarchy(root_call_id)
 
     @staticmethod
@@ -110,7 +125,7 @@ class ExecutionService:
         conversation_id: str,
         execution_type: ExecutionType,
         metrics: ExecutionMetrics,
-    ) -> ExecutionMetricData:
+    ) -> ExecutionMetricData | None:
         """Log execution metrics for a call."""
         metric_data = ExecutionMetricData(
             metric_id=f"metric_{uuid.uuid4().hex[:12]}",
@@ -132,6 +147,9 @@ class ExecutionService:
         )
 
         db = await get_database()
+        if db is None:
+            logger.warning("Database not configured, cannot log execution metrics")
+            return None
         return await db.create_execution_metric(metric_data)
 
     @staticmethod
@@ -168,6 +186,9 @@ class ExecutionService:
     async def get_execution_metrics(call_id: str) -> list[ExecutionMetricData]:
         """Get all metrics for an execution."""
         db = await get_database()
+        if db is None:
+            logger.debug("Database not configured, returning empty metrics list")
+            return []
         return await db.get_execution_metrics(call_id)
 
     @staticmethod
@@ -176,12 +197,18 @@ class ExecutionService:
     ) -> list[ExecutionMetricData]:
         """Get all metrics for a conversation."""
         db = await get_database()
+        if db is None:
+            logger.debug("Database not configured, returning empty metrics list")
+            return []
         return await db.get_conversation_metrics(conversation_id)
 
     @staticmethod
     async def get_conversation_metrics_summary(conversation_id: str) -> dict[str, Any]:
         """Get aggregated metrics summary for a conversation."""
         db = await get_database()
+        if db is None:
+            logger.debug("Database not configured, returning empty metrics summary")
+            return {}
         return await db.get_metrics_summary(conversation_id)
 
     @staticmethod
@@ -192,6 +219,9 @@ class ExecutionService:
     ) -> dict[str, Any]:
         """Get execution statistics with optional filters."""
         db = await get_database()
+        if db is None:
+            logger.debug("Database not configured, returning empty stats")
+            return {}
 
         if start_date and end_date:
             return await db.get_usage_stats(start_date, end_date)
@@ -268,6 +298,11 @@ class ExecutionService:
     @staticmethod
     async def bulk_log_executions(executions: list[dict[str, Any]]) -> list[ToolCallData]:
         """Log multiple executions in a single transaction."""
+        db = await get_database()
+        if db is None:
+            logger.warning("Database not configured, cannot bulk log executions")
+            return []
+
         tool_call_data_list = []
 
         for exec_data in executions:
@@ -290,7 +325,6 @@ class ExecutionService:
             )
             tool_call_data_list.append(tool_call)
 
-        db = await get_database()
         return await db.bulk_create_tool_calls(tool_call_data_list)
 
     @staticmethod
@@ -299,6 +333,9 @@ class ExecutionService:
     ) -> list[ToolCallData]:
         """Get currently running executions."""
         db = await get_database()
+        if db is None:
+            logger.debug("Database not configured, returning empty active executions list")
+            return []
 
         if conversation_id:
             all_calls = await db.get_conversation_tool_calls(conversation_id, limit=1000)
