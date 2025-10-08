@@ -24,9 +24,19 @@ rank-bm25
 litellm>=1.74.0  # Multi-provider LLM support (stable X.ai streaming)
 wasm_exec>=0.1.9
 RestrictedPython>=8.0
+# =============================================================================
+# VECTOR DATABASES - Multi-backend support (CPU-optimized)
+# =============================================================================
+# PostgreSQL + PGVector backend
 asyncpg>=0.29.0  # Async Postgres driver for PGVector
 psycopg[binary]>=3.1  # For psql tooling if needed
 pgvector>=0.2.5  # PGVector client helpers (optional)
+
+# ChromaDB backend - persistent vector storage
+chromadb>=0.4.0  # ChromaDB vector database (CPU-only, no CUDA)
+
+# FAISS backend - high-performance similarity search (CPU-only)
+faiss-cpu>=1.7.0  # CPU-only FAISS (avoids CUDA dependencies)
 
 # Google Drive API client
 google-api-python-client>=2.126.0
@@ -62,7 +72,6 @@ PyMuPDF>=1.23.0  # Enhanced PDF processing (already installed as fitz)
 
 # Core Document Processing
 unstructured>=0.10.0  # Universal document element extraction (PDF, Office, HTML, text)
-unstructured[pdf]>=0.10.0  # PDF parsing support for unstructured
 pdfplumber>=0.9.0  # Superior PDF table extraction and structure analysis
 
 # Office Document Support
@@ -79,3 +88,15 @@ xlrd>=2.0.1  # Legacy Excel (.xls) file support for older spreadsheets
 
 # Note: All libraries are lightweight, CPU-only, and work immediately after installation
 # No model downloads, GPU setup, or complex configuration required
+
+# =============================================================================
+# DOCUMENT RERANKING (CPU-ONLY)
+# =============================================================================
+# FlashRank for document reranking - requires CPU-only PyTorch to avoid CUDA
+# Install PyTorch CPU-only first to prevent CUDA installation
+--index-url https://download.pytorch.org/whl/cpu
+torch>=2.1.0
+torchvision>=0.16.0
+torchaudio>=2.1.0
+--index-url https://pypi.org/simple/
+flashrank>=0.2.0  # Lightweight document reranking with cross-encoders
