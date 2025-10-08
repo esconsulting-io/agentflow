@@ -31,6 +31,8 @@ RestrictedPython>=8.0
 asyncpg>=0.29.0  # Async Postgres driver for PGVector
 psycopg[binary]>=3.1  # For psql tooling if needed
 pgvector>=0.2.5  # PGVector client helpers (optional)
+SQLAlchemy[asyncio]>=2.0.0  # SQL toolkit and ORM with async support
+alembic>=1.13.0  # Database migration tool for SQLAlchemy
 
 # ChromaDB backend - persistent vector storage
 chromadb>=0.4.0  # ChromaDB vector database (CPU-only, no CUDA)
