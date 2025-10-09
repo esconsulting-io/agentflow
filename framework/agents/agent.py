@@ -27,7 +27,6 @@ if TYPE_CHECKING:
 from config.settings import (
     DEFAULT_AGENT_LLM_CONFIG,
     DEFAULT_ENABLE_PLANNING,
-    DEFAULT_ENABLE_REASONING,
     DEFAULT_ENABLE_REFLECTION,
     DEFAULT_ENABLE_RETRIEVAL,
     DEFAULT_MAX_REFLECTION_ATTEMPTS,
@@ -100,7 +99,6 @@ class Agent(Executable):
         system_prompt: str | None = None,
         enable_retrieval: bool = DEFAULT_ENABLE_RETRIEVAL,
         enable_planning: bool = DEFAULT_ENABLE_PLANNING,
-        enable_reasoning: bool = DEFAULT_ENABLE_REASONING,
         enable_reflection: bool = DEFAULT_ENABLE_REFLECTION,
         max_reflection_attempts: int = DEFAULT_MAX_REFLECTION_ATTEMPTS,
         max_turns: int = DEFAULT_MAX_TURNS,
@@ -126,7 +124,6 @@ class Agent(Executable):
             system_prompt: Custom system prompt
             enable_retrieval: Enable retrieval capabilities
             enable_planning: Enable planning capabilities
-            enable_reasoning: Enable reasoning capabilities
             enable_reflection: Enable reflection capabilities
             max_turns: Maximum conversation turns before stopping (default from config)
             max_conversation_messages: Maximum total messages before pruning (default: 50)
@@ -157,7 +154,6 @@ class Agent(Executable):
             "system_prompt": system_prompt,
             "enable_retrieval": enable_retrieval,
             "enable_planning": enable_planning,
-            "enable_reasoning": enable_reasoning,
             "enable_reflection": enable_reflection,
             "max_reflection_attempts": max_reflection_attempts,
             "max_turns": max_turns,
@@ -228,7 +224,6 @@ class Agent(Executable):
         has_any_capability = any([
             self.config.enable_retrieval,
             self.config.enable_planning,
-            self.config.enable_reasoning,
             self.config.enable_reflection,
         ])
         
@@ -363,7 +358,6 @@ class Agent(Executable):
             "examples",
             "enable_planning",
             "enable_reflection",
-            "enable_reasoning",
             "enable_retrieval",
             "max_reflection_attempts",
             "knowledge_bases",
@@ -793,7 +787,6 @@ class Agent(Executable):
             return {
                 "retrieval": getattr(self.config, "enable_retrieval", False),
                 "planning": getattr(self.config, "enable_planning", False),
-                "reasoning": getattr(self.config, "enable_reasoning", False),
                 "reflection": getattr(self.config, "enable_reflection", False),
             }
         except Exception as e:
@@ -801,7 +794,6 @@ class Agent(Executable):
             return {
                 "retrieval": False,
                 "planning": False,
-                "reasoning": False,
                 "reflection": False,
             }
 
@@ -867,7 +859,6 @@ class Agent(Executable):
         message_id: str | None = None,
         model_override: str | None = None,
         temperature_override: float | None = None,
-        reasoning_effort: str | None = None,
     ) -> AsyncIterator[Event]:
         """
         Execute planning capability directly.
@@ -900,7 +891,6 @@ class Agent(Executable):
         llm_config_override = build_llm_overrides_simple(
             model=model_override,
             temperature=temperature_override,
-            reasoning_effort=reasoning_effort,
         )
 
         async for event in tool.run(
@@ -968,67 +958,6 @@ class Agent(Executable):
         ):
             yield event
 
-    async def reason(
-        self,
-        query: str,
-        conversation_history: list[dict[str, Any]] | None = None,
-        call_id: str | None = None,
-        verbose: bool | None = None,
-        parent_call_id: str | None = None,
-        root_call_id: str | None = None,
-        conversation_id: str | None = None,
-        message_id: str | None = None,
-        model_override: str | None = None,
-        temperature_override: float | None = None,
-        reasoning_effort: str | None = None,
-    ) -> AsyncIterator[Event]:
-        """
-        Execute reasoning capability directly.
-
-        Args:
-            query: The user query to reason about
-            conversation_history: Optional conversation history to include
-            call_id: Optional call ID to use for the reasoning execution
-            verbose: Optional verbose setting (inherits from parent context if not provided)
-            parent_call_id: Optional parent call ID for proper call hierarchy
-            root_call_id: Optional root call ID for proper call hierarchy
-            conversation_id: Optional conversation ID (inherits from parent context if not provided)
-            message_id: Optional message ID (inherits from parent context if not provided)
-
-        Yields:
-            Events from reasoning execution
-        """
-        # Get the reasoning tool directly and call it
-        tool = self.tool_manager.get_tool("reasoning")
-        if tool is None:
-            raise ValueError("Reasoning tool not found")
-
-        arguments = {
-            "query": query,
-            "conversation_history": conversation_history or [],
-            "agent_name": self.name,
-        }
-
-        # Pass UI overrides into tool context for LLM config
-        llm_config_override = build_llm_overrides_simple(
-            model=model_override,
-            temperature=temperature_override,
-            reasoning_effort=reasoning_effort,
-        )
-
-        async for event in tool.run(
-            input=json.dumps(arguments, default=json_serialize_fallback),
-            call_id=call_id or build_call_id("reasoning"),
-            parent_call_id=parent_call_id,
-            root_call_id=root_call_id,
-            stream=True,
-            verbose=verbose if verbose is not None else False,
-            conversation_id=conversation_id,
-            message_id=message_id,
-            conversation_history=conversation_history or [],
-            _context=({"llm_config_override": llm_config_override} if llm_config_override else {}),
-        ):
-            yield event
 
     async def reflect(
         self,
@@ -1043,7 +972,6 @@ class Agent(Executable):
         message_id: str | None = None,
         model_override: str | None = None,
         temperature_override: float | None = None,
-        reasoning_effort: str | None = None,
     ) -> AsyncIterator[Event]:
         """
         Execute reflection capability directly.
@@ -1078,7 +1006,6 @@ class Agent(Executable):
         llm_config_override = build_llm_overrides_simple(
             model=model_override,
             temperature=temperature_override,
-            reasoning_effort=reasoning_effort,
         )
 
         async for event in tool.run(
@@ -1213,7 +1140,6 @@ class Agent(Executable):
         top_p_override: float | None = None,
         frequency_penalty_override: float | None = None,
         presence_penalty_override: float | None = None,
-        reasoning_effort: str | None = None,
         selected_tools: list[str] | None = None,
     ) -> AsyncIterator[Event]:
         """
@@ -1228,7 +1154,6 @@ class Agent(Executable):
             top_p_override: Override top_p for this request
             frequency_penalty_override: Override frequency penalty for this request
             presence_penalty_override: Override presence penalty for this request
-            reasoning_effort: Override reasoning effort for this request
             selected_tools: List of tool names/IDs to filter available tools, None for all tools
 
         Yields:
@@ -1298,7 +1223,6 @@ class Agent(Executable):
 
         # Get effective LLM parameters (override > agent default > global default)
         # Priority: request override → agent config default → None (LiteLLM applies global defaults)
-        effective_reasoning_effort = reasoning_effort or self.config.reasoning_effort
         effective_max_tokens = max_tokens_override if max_tokens_override is not None else self.config.max_tokens
         effective_top_p = top_p_override if top_p_override is not None else self.config.top_p
         effective_frequency_penalty = (
@@ -1321,7 +1245,6 @@ class Agent(Executable):
             top_p=effective_top_p,
             frequency_penalty=effective_frequency_penalty,
             presence_penalty=effective_presence_penalty,
-            reasoning_effort=effective_reasoning_effort,
         )
 
         # Stream the response
@@ -1424,7 +1347,6 @@ class Agent(Executable):
         content: str = "",
         model_override: str | None = None,
         temperature_override: float | None = None,
-        reasoning_effort: str | None = None,
     ) -> AsyncIterator[Event]:
         """
         Execute tool calls concurrently and stream events to client.
@@ -1435,7 +1357,6 @@ class Agent(Executable):
             content: Assistant message content before tool calls
             model_override: LLM model override to pass to sub-agents
             temperature_override: Temperature override to pass to sub-agents
-            reasoning_effort: Reasoning effort override to pass to sub-agents
 
         Yields:
             Events from tool execution (tools emit their own events)
@@ -1967,7 +1888,6 @@ class Agent(Executable):
                             # Pass LLM overrides from parent agent
                             model_override=model_override,
                             temperature_override=temperature_override,
-                            reasoning_effort=reasoning_effort,
                         ):
                             # Put event in queue for streaming to client
                             await event_queue.put(event)
@@ -2179,10 +2099,8 @@ class Agent(Executable):
         top_p_override: float | None = None,
         frequency_penalty_override: float | None = None,
         presence_penalty_override: float | None = None,
-        reasoning_effort: str | None = None,
         enable_retrieval: bool | None = None,
         enable_planning: bool | None = None,
-        enable_reasoning: bool | None = None,
         enable_reflection: bool | None = None,
         selected_tools: list[str] | None = None,
         **kwargs,
@@ -2204,7 +2122,6 @@ class Agent(Executable):
             temperature_override: Override LLM temperature for this conversation
             enable_retrieval: Override retrieval capability for this execution
             enable_planning: Override planning capability for this execution
-            enable_reasoning: Override reasoning capability for this execution
             enable_reflection: Override reflection capability for this execution
             **kwargs: Additional arguments
 
@@ -2277,7 +2194,6 @@ class Agent(Executable):
         capability_overrides = {
             "retrieval": enable_retrieval,
             "planning": enable_planning,
-            "reasoning": enable_reasoning,
             "reflection": enable_reflection,
         }
 
@@ -2287,7 +2203,7 @@ class Agent(Executable):
         }
 
         # Capability tools that should be prevented from creating reasoning loops
-        CAPABILITY_TOOLS = {"retrieval", "planning", "reasoning", "reflection"}
+        CAPABILITY_TOOLS = {"retrieval", "planning", "reflection"}
 
         # =================================================================
         # AUTOMATIC CAPABILITY EXECUTION PHASES
@@ -2328,7 +2244,6 @@ class Agent(Executable):
                 message_id=context.message_id,
                 model_override=model_override,
                 temperature_override=temperature_override,
-                reasoning_effort=reasoning_effort,
             ):
                 yield event
                 # Capture planning call_id for result checking
@@ -2377,7 +2292,6 @@ class Agent(Executable):
                 top_p_override=top_p_override,
                 frequency_penalty_override=frequency_penalty_override,
                 presence_penalty_override=presence_penalty_override,
-                reasoning_effort=reasoning_effort,
                 selected_tools=selected_tools,
             ):
                 if event.type == EventType.DELTA:
@@ -2410,29 +2324,9 @@ class Agent(Executable):
                     content_buffer,
                     model_override,
                     temperature_override,
-                    reasoning_effort,
                 ):
                     yield tool_event
 
-                # 3. POST-TOOL REASONING (only for non-capability tools)
-                if effective_capabilities["reasoning"]:
-                    non_capability_tools = [tc for tc in tool_calls if tc["function"]["name"] not in CAPABILITY_TOOLS]
-
-                    if non_capability_tools:
-                        # Use the new developer API method with effective reasoning setting
-                        async for event in self.reason(
-                            input,
-                            context.conversation_history[-10:],
-                            verbose=context.verbose,
-                            parent_call_id=context.call_id,
-                            root_call_id=context.root_call_id,
-                            conversation_id=context.conversation_id,
-                            message_id=context.message_id,
-                            model_override=model_override,
-                            temperature_override=temperature_override,
-                            reasoning_effort=reasoning_effort,
-                        ):
-                            yield event
 
                 # Continue conversation loop with tool results
                 continue
@@ -2459,7 +2353,6 @@ class Agent(Executable):
                         message_id=context.message_id,
                         model_override=model_override,
                         temperature_override=temperature_override,
-                        reasoning_effort=reasoning_effort,
                     ):
                         yield event  # Always return reflection response to client
                         # Capture reflection call_id for result checking

@@ -412,7 +412,9 @@ class HybridSearchMixin(MetadataFilterMixin):
                         srcs.append("semantic")
                     if did in kw_ids:
                         srcs.append("keyword")
-                    md = getattr(doc, "metadata", {}) or {}
+                    md = getattr(doc, "metadata")
+                    if md is None:
+                        raise ValueError(f"Document missing required metadata. Doc ID: {getattr(doc, 'id', 'unknown')}")
                     if hasattr(doc, "metadata"):
                         md_copy = md.model_copy() if hasattr(md, "model_copy") else dict(md)
                     else:
@@ -422,12 +424,31 @@ class HybridSearchMixin(MetadataFilterMixin):
                         if len(srcs) > 1
                         else (srcs[0] if srcs else (md.get("source") if hasattr(md, "get") else "unknown"))
                     )
+                    # Always put source field and search scores at top level for retrieval tool compatibility
                     if hasattr(md_copy, "custom"):
+                        # For DocumentMetadata objects, set source and scores at top level
+                        setattr(md_copy, "source", source_val)
+                        
+                        # Move critical search scores from custom to top level
                         custom = dict(getattr(md_copy, "custom", {}) or {})
                         custom.update({"source": source_val})
+                        
+                        # Copy search scores to top level if they exist in custom
+                        for score_field in ["semantic_score", "bm25_normalized_score", "bm25_score", "semantic_normalized_score"]:
+                            if score_field in custom:
+                                setattr(md_copy, score_field, custom[score_field])
+                        
                         md_copy.custom = custom
                     else:
-                        md_copy.update({"source": source_val})
+                        # For dict metadata, set at top level  
+                        md_copy["source"] = source_val
+                        
+                        # Move search scores from custom to top level if they exist
+                        custom = md_copy.get("custom", {})
+                        if isinstance(custom, dict):
+                            for score_field in ["semantic_score", "bm25_normalized_score", "bm25_score", "semantic_normalized_score"]:
+                                if score_field in custom:
+                                    md_copy[score_field] = custom[score_field]
                     doc.metadata = md_copy
                     enriched.append((doc, score))
                 results = enriched
@@ -437,6 +458,59 @@ class HybridSearchMixin(MetadataFilterMixin):
         # Apply context window expansion if requested
         if context_window > 0:
             results = await self._expand_context_window(results, context_window)
+            
+            # Re-apply source metadata to all results (including context chunks)
+            # The context expansion creates new Documents that need source fields
+            enriched_results = []
+            for doc, score in results:
+                # Ensure source field exists (critical for retrieval tool)
+                metadata = getattr(doc, "metadata")
+                if metadata:
+                    # Check if source field already exists
+                    source_val = None
+                    if hasattr(metadata, "source") and metadata.source:
+                        source_val = metadata.source
+                    elif hasattr(metadata, "get") and metadata.get("source"):
+                        source_val = metadata.get("source")
+                    elif hasattr(metadata, "custom"):
+                        custom = getattr(metadata, "custom", {})
+                        source_val = custom.get("source") if isinstance(custom, dict) else None
+                    
+                    # If no source field, this is a context chunk - inherit from search type
+                    if not source_val:
+                        # For context chunks, determine source from available search scores
+                        has_semantic = (
+                            (hasattr(metadata, "semantic_score") and metadata.semantic_score is not None) or
+                            (hasattr(metadata, "get") and metadata.get("semantic_score") is not None) or
+                            (hasattr(metadata, "custom") and 
+                             isinstance(getattr(metadata, "custom", {}), dict) and
+                             getattr(metadata, "custom", {}).get("semantic_score") is not None)
+                        )
+                        has_keyword = (
+                            (hasattr(metadata, "bm25_normalized_score") and metadata.bm25_normalized_score is not None) or
+                            (hasattr(metadata, "get") and metadata.get("bm25_normalized_score") is not None) or
+                            (hasattr(metadata, "custom") and 
+                             isinstance(getattr(metadata, "custom", {}), dict) and
+                             getattr(metadata, "custom", {}).get("bm25_normalized_score") is not None)
+                        )
+                        
+                        if has_semantic and has_keyword:
+                            source_val = "both"
+                        elif has_semantic:
+                            source_val = "semantic"
+                        elif has_keyword:
+                            source_val = "keyword"
+                        else:
+                            source_val = "semantic"  # Default for context chunks
+                        
+                        # Set source field at top level
+                        if hasattr(metadata, "source"):
+                            metadata.source = source_val
+                        elif hasattr(metadata, "__setitem__"):
+                            metadata["source"] = source_val
+                
+                enriched_results.append((doc, score))
+            results = enriched_results
 
         # Optional freshness/time-decay boosting
         if freshness_boost:
@@ -448,7 +522,9 @@ class HybridSearchMixin(MetadataFilterMixin):
             decay_lambda = math.log(2) / max(half_life, 1e-6)
             boosted = []
             for doc, score in results:
-                md = getattr(doc, "metadata", {}) or {}
+                md = getattr(doc, "metadata")
+                if md is None:
+                    raise ValueError(f"Document missing required metadata for freshness calculation. Doc ID: {getattr(doc, 'id', 'unknown')}")
                 date_str = md.get("modified_date") or md.get("created_date")
                 if date_str:
                     try:
@@ -456,7 +532,7 @@ class HybridSearchMixin(MetadataFilterMixin):
                         dt = datetime.fromisoformat(date_str.replace("Z", "+00:00"))
                         age_days = max((now - dt).total_seconds() / 86400.0, 0.0)
                         freshness = math.exp(-decay_lambda * age_days)
-                        score *= 0.5 + 0.5 * freshness  # clamp to [0.5,1]
+                        score *= freshness  # Apply pure freshness decay without artificial clamping
                     except Exception:
                         pass
                 boosted.append((doc, score))
@@ -521,6 +597,40 @@ class HybridSearchMixin(MetadataFilterMixin):
                                     "context_distance": abs(i - primary_index),
                                 },
                             ).materialized
+
+                            # Copy search metadata from primary result to context chunk
+                            # Context chunks need same search fields as primary result for retrieval tool compatibility
+                            primary_metadata = doc.metadata  # The search result that triggered this context expansion
+                            
+                            # Essential search fields that must be copied
+                            required_search_fields = ["source", "semantic_score", "bm25_normalized_score"]
+                            optional_search_fields = ["bm25_score", "semantic_normalized_score", "score", "search_source"]
+                            
+                            def copy_field_to_chunk(field_name: str, required: bool = False):
+                                value = None
+                                
+                                # Get from primary result (search processed)
+                                if hasattr(primary_metadata, field_name):
+                                    value = getattr(primary_metadata, field_name)
+                                elif hasattr(primary_metadata, "get"):
+                                    value = primary_metadata.get(field_name)
+                                
+                                # Set on chunk metadata at top level (required by retrieval tool)
+                                if value is not None:
+                                    if hasattr(chunk_metadata, "__setitem__"):
+                                        chunk_metadata[field_name] = value
+                                    elif hasattr(chunk_metadata, field_name):
+                                        setattr(chunk_metadata, field_name, value)
+                                elif required:
+                                    raise ValueError(f"Primary result missing required field '{field_name}' for context expansion. Doc ID: {getattr(doc, 'id', 'unknown')}")
+                            
+                            # Copy all required fields
+                            for field in required_search_fields:
+                                copy_field_to_chunk(field, required=True)
+                            
+                            # Copy optional fields  
+                            for field in optional_search_fields:
+                                copy_field_to_chunk(field, required=False)
 
                             context_doc = Document(
                                 id=chunk.id,

@@ -14,7 +14,7 @@ from pydantic import BaseModel
 
 from app.endpoints.shared import (
     AgentConfigResponse,
-    AgentConfigUpdate,  # Added for config updates
+    AgentConfigUpdate,
     SubAgentConfigResponse,
     SubAgentConfigUpdate,
     SubAgentRegistrationRequest,

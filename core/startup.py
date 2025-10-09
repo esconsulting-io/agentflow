@@ -339,8 +339,15 @@ async def _initialize_knowledge_bases(services: dict[str, Any]) -> None:
             kb = KnowledgeBase(**kb_config)
             logger.debug(f"KnowledgeBase created: {kb.name} (ID: {kb.id})")
             
-            # Increase timeout for website KBs with enrichment (can take 2-3 minutes)
-            timeout_seconds = 180.0 if kb_config.get("source_type") == "website" and kb_config.get("enable_llm_enrichment") else 60.0
+            # Increase timeout for KBs with enrichment (can take 10+ minutes for many files)
+            if kb_config.get("enable_llm_enrichment", False):
+                # Calculate timeout based on content size for enriched KBs
+                source_paths = kb_config.get("source_paths", [])
+                num_sources = len(source_paths)
+                # Estimate ~30 seconds per source file for enrichment processing
+                timeout_seconds = max(300.0, num_sources * 30.0)  # Minimum 5 minutes, 30 seconds per file
+            else:
+                timeout_seconds = 60.0  # Standard timeout for non-enriched KBs
             await asyncio.wait_for(kb.initialize(), timeout=timeout_seconds)
             
             await KnowledgeBase.register(kb)
@@ -356,7 +363,7 @@ async def _initialize_knowledge_bases(services: dict[str, Any]) -> None:
                 kb_failure_count += 1
                 
         except asyncio.TimeoutError:
-            logger.error(f"TIMEOUT: Knowledge base '{kb_name}' initialization took longer than 60 seconds")
+            logger.error(f"TIMEOUT: Knowledge base '{kb_name}' initialization took longer than {timeout_seconds} seconds")
             kb_failure_count += 1
         except Exception as e:
             logger.error(f"Failed to load knowledge base '{kb_name}': {e}", exc_info=True)

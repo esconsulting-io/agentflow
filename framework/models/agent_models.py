@@ -14,13 +14,11 @@ from pydantic import BaseModel, ConfigDict, Field
 from config.settings import (
     DEFAULT_AGENT_LLM_CONFIG,
     DEFAULT_ENABLE_PLANNING,
-    DEFAULT_ENABLE_REASONING,
     DEFAULT_ENABLE_REFLECTION,
     DEFAULT_ENABLE_RETRIEVAL,
     DEFAULT_MAX_REFLECTION_ATTEMPTS,
     DEFAULT_MAX_TURNS,
     DEFAULT_PLANNING_LLM_CONFIG,
-    DEFAULT_REASONING_LLM_CONFIG,
     DEFAULT_REFLECTION_LLM_CONFIG,
     DEFAULT_RETRIEVAL_LLM_CONFIG,
 )
@@ -76,11 +74,6 @@ class PlanningConfig(BaseModel):
     prompt_template: str | None = None
 
 
-class ReasoningConfig(BaseModel):
-    """Configuration for reasoning capability."""
-
-    llm_config: dict[str, Any] = Field(default_factory=lambda: DEFAULT_REASONING_LLM_CONFIG.copy())
-    prompt_template: str | None = None
 
 
 class ReflectionConfig(BaseModel):
@@ -173,14 +166,12 @@ class AgentConfig(BaseAgentInfo):
 
     # Capability toggles
     enable_planning: bool = DEFAULT_ENABLE_PLANNING
-    enable_reasoning: bool = DEFAULT_ENABLE_REASONING
     enable_reflection: bool = DEFAULT_ENABLE_REFLECTION
     enable_retrieval: bool = DEFAULT_ENABLE_RETRIEVAL
     max_reflection_attempts: int = DEFAULT_MAX_REFLECTION_ATTEMPTS
 
     # Capability configurations - now properly included
     planning_config: PlanningConfig | None = None
-    reasoning_config: ReasoningConfig | None = None
     reflection_config: ReflectionConfig | None = None
     retrieval_config: RetrievalConfig | None = None
 

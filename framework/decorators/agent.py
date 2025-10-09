@@ -43,7 +43,6 @@ def agent(
     description: str | None = None,
     system_prompt: str | None = None,
     llm_config: dict[str, Any] | None = None,
-    reasoning_effort: str | None = None,
     max_tokens: int | None = None,
     top_p: float | None = None,
     frequency_penalty: float | None = None,
@@ -60,9 +59,6 @@ def agent(
     reflection_llm_config: dict[str, Any] | None = None,
     reflection_prompt_template: str | None = None,
     max_reflection_attempts: int | None = None,
-    enable_reasoning: bool = False,
-    reasoning_llm_config: dict[str, Any] | None = None,
-    reasoning_prompt_template: str | None = None,
     enable_retrieval: bool = False,
     retrieval_config: dict[str, Any] | None = None,
     knowledge_bases: list[dict[str, Any]] | None = None,
@@ -79,7 +75,6 @@ def agent(
         description: Description of the agent's capabilities (defaults to docstring)
         system_prompt: System prompt for the agent
         llm_config: Configuration for the LLM (model, temperature, etc.)
-        reasoning_effort: Default reasoning effort for this agent (minimal, low, medium, high)
         max_tokens: Maximum output tokens for this agent
         top_p: Nucleus sampling parameter (0.0 to 1.0)
         frequency_penalty: Repetition penalty (-2.0 to 2.0)
@@ -96,9 +91,6 @@ def agent(
         reflection_llm_config: LLM config for reflection phase
         reflection_prompt_template: Custom prompt for reflection
         max_reflection_attempts: Max reflection attempts
-        enable_reasoning: Enable thinking steps between tool calls
-        reasoning_llm_config: LLM config for reasoning phase
-        reasoning_prompt_template: Custom prompt for reasoning
         enable_retrieval: Enable retrieval (knowledge base auto-search)
         retrieval_config: Configuration for retrieval phase
         knowledge_bases: List of knowledge base configs for retrieval
@@ -159,9 +151,6 @@ def agent(
             "reflection_llm_config": reflection_llm_config,
             "reflection_prompt_template": reflection_prompt_template,
             "max_reflection_attempts": max_reflection_attempts,
-            "enable_reasoning": enable_reasoning,
-            "reasoning_llm_config": reasoning_llm_config,
-            "reasoning_prompt_template": reasoning_prompt_template,
             "enable_retrieval": enable_retrieval,
             "retrieval_config": retrieval_config,
             "knowledge_bases": knowledge_bases,
@@ -172,8 +161,6 @@ def agent(
             config["llm_config"] = llm_config
         
         # Only include LLM generation parameters if provided (so defaults work)
-        if reasoning_effort is not None:
-            config["reasoning_effort"] = reasoning_effort
         if max_tokens is not None:
             config["max_tokens"] = max_tokens
         if top_p is not None:

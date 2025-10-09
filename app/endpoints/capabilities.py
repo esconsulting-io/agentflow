@@ -100,44 +100,6 @@ async def call_planning_capability(request: CapabilityRequest, agent_id: str = P
         raise HTTPException(status_code=500, detail=str(e)) from e
 
 
-@router.post("/{agent_id}/capability/reason")
-async def call_reasoning_capability(request: CapabilityRequest, agent_id: str = Path(..., description="The agent ID")):
-    """Call the reasoning capability of an agent."""
-    try:
-        agent = get_agent_by_id(agent_id)
-
-        # Check if agent has reasoning capability
-        if not getattr(agent.config, "enable_reasoning", False):
-            raise HTTPException(
-                status_code=400,
-                detail="Agent does not have reasoning capability enabled",
-            )
-
-        # Use internal call ID for capability calls
-        call_id = request.call_id or f"reason_{agent_id}"
-
-        # Call the reasoning capability and collect results
-        result_content = ""
-        async for event in agent.reason(
-            query=request.query,
-            conversation_history=request.conversation_history or [],
-            call_id=call_id,
-            parent_call_id=None,
-            root_call_id=None,
-        ):
-            if event.type.value == "delta" and event.content:
-                if isinstance(event.content, str):
-                    result_content += event.content
-                elif isinstance(event.content, dict) and "result" in event.content:
-                    result_content = event.content["result"]
-
-        return {"result": result_content}
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error calling reasoning capability: {e}")
-        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.post("/{agent_id}/capability/reflect")

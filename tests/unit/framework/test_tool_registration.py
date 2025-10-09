@@ -338,7 +338,6 @@ class TestToolCapabilityRegistration:
         # Verify capabilities are properly configured
         capabilities = agent.get_capabilities()
         assert capabilities["planning"] is True
-        assert capabilities["reasoning"] is True
         assert capabilities["reflection"] is True
         assert capabilities["retrieval"] is True
 

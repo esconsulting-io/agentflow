@@ -207,7 +207,7 @@ class EnhancedDocument(Document):
 
     id: str  # Add id field
     quality_metrics: ChunkQualityMetrics | None = None
-    chunk_index: int = 0
+    chunk_index: int = Field(0, description="Index if this is a chunk of a larger document")
     total_chunks: int = 0
     document_context: str | None = None
     document_metadata: DocumentMetadata | None = None

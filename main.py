@@ -87,6 +87,7 @@ except ImportError:
             rag_analytics_router,
             rag_evaluation_dev_router,
             s3_management_router,
+            tool_cache_router,
             tracked_data_points_router,
             universal_attachments_router,
         )
@@ -108,6 +109,7 @@ except ImportError:
         rag_analytics_router = None
         approval_router = None
         llm_router = None
+        tool_cache_router = None
 
 # Import enhanced documentation
 try:

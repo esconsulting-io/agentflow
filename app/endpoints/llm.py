@@ -10,7 +10,6 @@ from config.settings import (
     DEFAULT_AGENT_LLM_MODEL,
     DEFAULT_AGENT_LLM_TEMPERATURE,
     DEFAULT_AGENT_MAX_TOKENS,
-    DEFAULT_CHAT_REASONING_EFFORT,
     DEFAULT_RECOMMENDER_LLM_MODEL,
     DEFAULT_RECOMMENDER_LLM_TEMPERATURE,
     DEFAULT_RECOMMENDER_MAX_TOKENS,
@@ -18,7 +17,6 @@ from config.settings import (
 )
 from framework.logging.enhanced_logger import get_logger
 from framework.services import ServiceRegistry
-from framework.utils.reasoning_utils import extract_streaming_reasoning
 from framework.utils.sse import create_sse_response
 
 router = APIRouter(prefix="/api/llm", tags=["llm"])

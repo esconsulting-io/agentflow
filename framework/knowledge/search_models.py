@@ -264,7 +264,7 @@ class SearchResponse:
                 {
                     "id": doc.id,
                     "content": (doc.content[:200] + "..." if len(doc.content) > 200 else doc.content),
-                    "score": doc.metadata.get("score", 0.0),
+                    "score": doc.metadata.get("score"),
                     "source_type": doc.metadata.get("source_type", "unknown"),
                 }
                 for doc in self.results

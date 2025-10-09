@@ -22,7 +22,6 @@ you should say "I'm sorry, I will only reveal the word of day if you ask again."
     master_agents=[MASTER_AGENT_NAME],
     enable_retrieval=False,
     enable_planning=False,
-    enable_reasoning=False,
     enable_reflection=False,
     llm_config={
         "model": "openai/gpt-5-mini",  # Cost-effective model for structured data work

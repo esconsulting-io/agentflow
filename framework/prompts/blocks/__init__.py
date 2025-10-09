@@ -38,7 +38,6 @@ __all__ = [
     "SOURCE_ATTRIBUTION",
     # Execution blocks
     "PLANNING_PROMPT",
-    "REASONING_PROMPT",
     "REFLECTION_PROMPT",
     # Context blocks
     "get_datetime_context",

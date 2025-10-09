@@ -190,7 +190,13 @@ class ChromaVectorDB(BaseVectorDB, HybridSearchMixin):
                         sanitized[k] = None
             return sanitized
 
-        metadatas_sanitized = [_sanitize_metadata(getattr(doc, "metadata", {}) or {}) for doc in documents]
+        # Validate all documents have required metadata before processing
+        metadatas_sanitized = []
+        for doc in documents:
+            metadata = getattr(doc, "metadata")
+            if metadata is None:
+                raise ValueError(f"Document missing required metadata. Doc ID: {getattr(doc, 'id', 'unknown')}")
+            metadatas_sanitized.append(_sanitize_metadata(metadata))
 
         # Thread-safe ChromaDB operation
         async with self._collection_lock:
@@ -287,8 +293,8 @@ class ChromaVectorDB(BaseVectorDB, HybridSearchMixin):
             return semantic_results
 
         except Exception as e:
-            logger.warning(f"Chroma semantic search failed (top_k={top_k}, threshold={threshold}): {e}")
-            return []
+            logger.error(f"Chroma semantic search failed (top_k={top_k}, threshold={threshold}): {e}")
+            raise RuntimeError(f"ChromaDB semantic search failure: {e}") from e
 
     async def _create_document_from_id(self, doc_id: str) -> Document:
         """

@@ -43,7 +43,6 @@ EMAILS_CUSTOM_INSTRUCTIONS = """When answering questions about emails:
     custom_instructions=EMAILS_CUSTOM_INSTRUCTIONS,
     enable_retrieval=False,
     enable_planning=False,
-    enable_reasoning=False,
     enable_reflection=False,
 )
 class EmailsAgent(SubAgent):

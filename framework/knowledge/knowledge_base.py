@@ -222,6 +222,7 @@ class KnowledgeBase:
         # Advanced features (initialization time)
         self.enable_reranking = enable_reranking
         self.enable_query_rewriting = enable_query_rewriting
+        self.enable_surrounding_chunks = kwargs.get("enable_surrounding_chunks", False)
         # Normalize reranker model to known-good identifiers for FlashRank
         if isinstance(reranker_model, str) and reranker_model.startswith("sentence-transformers/"):
             logger.warning(
@@ -658,6 +659,8 @@ class KnowledgeBase:
                 docs_to_embed.append(doc)
 
             if docs_to_embed:
+                # Apply global chunk numbering across all documents in the KB
+                self._apply_global_chunk_numbering(docs_to_embed)
                 # Apply contextual processing if enabled
                 final_docs = await self._apply_contextual_processing(docs_to_embed)
 
@@ -801,6 +804,61 @@ class KnowledgeBase:
             logger.error(f"Error in contextual processing, falling back to original documents: {e}")
             return documents
 
+    def _apply_global_chunk_numbering(self, documents: list[BaseDocument]) -> None:
+        """
+        Apply global chunk numbering across all documents in the knowledge base.
+        
+        This ensures chunk indices are unique across the entire KB rather than 
+        restarting from 0 for each document. Critical for multi-document KBs
+        where users expect sequential chunk numbering.
+        
+        Args:
+            documents: List of all documents/chunks to renumber
+        """
+        logger.debug(f"Applying global chunk numbering to {len(documents)} documents")
+        
+        # Group documents by source file to maintain document-level context
+        doc_groups: dict[str, list[BaseDocument]] = {}
+        for doc in documents:
+            source_file = doc.metadata.get("source_file", "unknown")
+            if source_file not in doc_groups:
+                doc_groups[source_file] = []
+            doc_groups[source_file].append(doc)
+        
+        # Apply global numbering across all documents
+        global_chunk_index = 0
+        total_chunks = len(documents)
+        
+        # Sort document groups by source file for consistent ordering
+        for source_file in sorted(doc_groups.keys()):
+            doc_list = doc_groups[source_file]
+            
+            # Sort chunks within each document by their original index
+            doc_list.sort(key=lambda d: d.metadata.get("chunk_index", 0))
+            
+            for doc in doc_list:
+                # Update both top-level and metadata chunk_index
+                doc.chunk_index = global_chunk_index
+                
+                # Update metadata (handle both dict and DocumentMetadata objects)
+                if hasattr(doc.metadata, 'custom'):
+                    doc.metadata.custom["chunk_index"] = global_chunk_index
+                    doc.metadata.custom["kb_chunk_index"] = global_chunk_index  # For clarity
+                    doc.metadata.custom["total_kb_chunks"] = total_chunks
+                    # Move source field from custom to top level for hybrid search compatibility
+                    if "source" in doc.metadata.custom:
+                        # Use setattr to set top-level field on DocumentMetadata object
+                        setattr(doc.metadata, "source", doc.metadata.custom["source"])
+                elif isinstance(doc.metadata, dict):
+                    doc.metadata["chunk_index"] = global_chunk_index
+                    doc.metadata["kb_chunk_index"] = global_chunk_index
+                    doc.metadata["total_kb_chunks"] = total_chunks
+                    # For dict metadata, source should already be at top level
+                
+                global_chunk_index += 1
+        
+        logger.info(f"Applied global chunk numbering: 0-{global_chunk_index-1} across {len(doc_groups)} documents")
+
     async def search(
         self,
         query: str,
@@ -883,6 +941,15 @@ class KnowledgeBase:
             ...     filter_by_author="John Doe"
             ... )
         """
+        # Respect KB-level surrounding chunks setting (don't allow override if KB has it disabled)
+        kb_surrounding_chunks_disabled = not getattr(self, "enable_surrounding_chunks", False)
+        final_enable_surrounding_chunks = enable_surrounding_chunks and not kb_surrounding_chunks_disabled
+        final_neighboring_chunks_count = neighboring_chunks_count if not kb_surrounding_chunks_disabled else 0
+        
+        # DEBUG: Log the override logic
+        if kb_surrounding_chunks_disabled and neighboring_chunks_count > 0:
+            logger.info(f"OVERRIDE DEBUG: KB '{self.name}' disabled surrounding chunks, forcing neighboring_chunks_count from {neighboring_chunks_count} to 0")
+        
         # Create search request with all parameters
         request = SearchRequest(
             query=query,
@@ -894,8 +961,8 @@ class KnowledgeBase:
             enable_query_rewrite=enable_query_rewrite,
             enable_query_expansion=enable_query_expansion,
             enable_hyde=enable_hyde,
-            enable_surrounding_chunks=enable_surrounding_chunks,
-            neighboring_chunks_count=neighboring_chunks_count,
+            enable_surrounding_chunks=final_enable_surrounding_chunks,
+            neighboring_chunks_count=final_neighboring_chunks_count,
             enable_query_processors=enable_query_processors,
             query_processor_config=query_processor_config,
             metadata_filters=metadata_filters,
@@ -954,8 +1021,13 @@ class KnowledgeBase:
                 # Get query embedding for MMR calculation
                 query_embedding = await self.embedder.embed_query(query)
                 if query_embedding:
-                    # Convert Document results to (Document, score) tuples
-                    document_score_tuples = [(doc, doc.metadata.get("score", 1.0)) for doc in final_documents]
+                    # Convert Document results to (Document, score) tuples - score must exist
+                    document_score_tuples = []
+                    for doc in final_documents:
+                        score = doc.metadata.get("score")
+                        if score is None:
+                            raise ValueError(f"Document missing required 'score' field in metadata. Doc ID: {getattr(doc, 'id', 'unknown')}")
+                        document_score_tuples.append((doc, score))
 
                     # Apply MMR and return the documents
                     mmr_results = apply_maximal_marginal_relevance(
@@ -1196,7 +1268,7 @@ class KnowledgeBase:
                     "query_rewriting": self.enable_query_rewriting,
                     "query_expansion": True,
                     "hyde": True,
-                    "surrounding_chunks": True,
+                    "surrounding_chunks": self.enable_surrounding_chunks,
                     "llm_metadata_enrichment": self.enable_llm_enrichment,
                     "multi_vector": multi_vector_effective,
                 },

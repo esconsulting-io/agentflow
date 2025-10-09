@@ -31,7 +31,6 @@ MEETINGS_CUSTOM_INSTRUCTIONS = """When answering questions about meetings:
     custom_instructions=MEETINGS_CUSTOM_INSTRUCTIONS,
     enable_retrieval=False,
     enable_planning=False,
-    enable_reasoning=False,
     enable_reflection=False,
 )
 class MeetingsAgent(SubAgent):

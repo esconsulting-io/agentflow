@@ -281,45 +281,6 @@ CRITICAL:
 """
 )
 
-DEFAULT_REASONING_PROMPT = dedent(
-    """\
-<context>
-You are in the reasoning phase. Reflect on the conversation so far, including the USER's original request, prior assistant responses, system messages, and any executed tool calls.
-</context>
-
-<instructions>
-Think step by step and consider:
-- Are we on the right track?
-- Have we overlooked key context or misunderstood the request?
-- Could a different approach yield better results?
-- What is the most logical next step?
-- Are there risks, gaps, or uncertainty that need to be addressed?
-- Should we update an existing plan if new requirements emerge?
-
-Explore options as needed. It’s okay to revise or backtrack.
-If tool use is warranted, propose it as part of your reasoning.
-Consider using update_plan if you need to modify existing plans.
-Do not call tools—just reason about what should happen next.
-</instructions>
-
-<format>
-Respond in this JSON format:
-```json
-{
-  "reasoning_steps": [
-    "Step 1: [observation or analysis]",
-    "Step 2: [next deduction or reflection]",
-    "Step 3: ..."
-  ],
-  "key_insights": [
-    "Insight 1: [notable realization]",
-    "Insight 2: [clarified assumption or insight]",
-    "..."
-  ],
-  "conclusions": "[Summary of where we are and what to do next]"
-}
-"""
-)
 
 DEFAULT_SELF_REFLECTION_PROMPT = dedent(
     """\
@@ -466,14 +427,6 @@ def format_plan_steps(plan_steps: list[str]) -> str:
         return "No specific steps needed."
 
     return "\n".join([f"{i}. {step}" for i, step in enumerate(plan_steps, 1)])
-
-
-def format_reasoning_steps(reasoning_steps: list[str]) -> str:
-    """Format reasoning steps into a numbered list."""
-    if not reasoning_steps:
-        return "No specific reasoning steps available."
-
-    return "\n".join([f"{i}. {step}" for i, step in enumerate(reasoning_steps, 1)])
 
 
 def format_key_insights(insights: list[str]) -> str:
