@@ -81,7 +81,17 @@ repos:
     hooks:
       - id: check-migration-conflicts
         name: Check for database migration conflicts
-        entry: bash -c 'if command -v alembic &> /dev/null; then HEAD_COUNT=$(alembic heads 2>/dev/null | grep -c "^[a-f0-9]" || echo "0"); if [ "$HEAD_COUNT" -gt 1 ]; then echo "❌ Multiple migration heads detected! Run: make db-heads"; exit 1; fi; fi'
+        entry: bash
+        args:
+          - -c
+          - |
+            if command -v alembic &> /dev/null; then
+              HEAD_COUNT=$(alembic heads 2>/dev/null | grep -c "^[a-f0-9]" || echo "0")
+              if [ "$HEAD_COUNT" -gt 1 ]; then
+                echo "❌ Multiple migration heads detected! Run: make db-heads"
+                exit 1
+              fi
+            fi
         language: system
         pass_filenames: false
         files: ^migrations/versions/.*\.py$

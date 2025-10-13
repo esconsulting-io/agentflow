@@ -53,8 +53,25 @@ alwaysApply: true
 - **Docker production**: `make start` - Production environment with database and proxy
 - **API Documentation**: Swagger at `/docs`, ReDoc at `/redoc`
 
+## Database
+
+### PostgreSQL (Optional - Production Recommended)
+- **Agent persistence**: Stable IDs in database (migration 002)
+- **Tables**: agents, conversations, messages, tool_calls, execution_metrics, attachments
+- **Setup**: `make db-setup` (local) or automatic (Fly.io)
+- **Multi-dev**: Each developer gets `agentflow_${USER}` database
+- **Graceful degradation**: Works without DATABASE_URL
+
+### Setup Commands
+```bash
+make db-setup      # Automated local setup
+make db-migrate    # Run migrations
+make db-check      # Health check
+make db-heads      # Check for conflicts (multi-dev)
+```
+
 ## Key Features
-- **UUID-stable agent registry**: Persists to `.agent_uuids.json` with stable agent identification
+- **Database-first agent IDs**: Stable IDs in PostgreSQL (migration 002)
 - **Global knowledge bases**: Auto-initialized from `config.settings.GLOBAL_KNOWLEDGE_BASES`
 - **Multi-provider LLM support**: OpenAI, Anthropic, xAI, Google, and others via LiteLLM
 - **Advanced RAG**: Hybrid search with FAISS, Chroma, and PGVector support

@@ -4,12 +4,15 @@ Seed development database with sample data.
 
 This script creates sample agents, conversations, and messages for local development
 and testing purposes.
+
+Note: Default agent IDs are defined in migration 002_seed_default_agents.py
+This script creates additional test data (conversations, messages).
 """
 
 import asyncio
 import os
 import sys
-from datetime import datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
 from uuid import uuid4
 
@@ -17,12 +20,21 @@ from uuid import uuid4
 project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root))
 
+# Default agent IDs from migration 002_seed_default_agents
+# These agents are created by the migration, we just reference them here
+DEFAULT_AGENT_IDS = {
+    "MainAgent": "314c9222-262c-4110-822f-f81e34b7859f",
+    "MeetingsAgent": "038f1be6-fe25-4fc2-af2b-6c9666705ec1",
+    "SalesforceAgent": "7fa82919-7a1f-4a8e-ab07-7ab97498d2ed",
+    "WordOfTheDayAgent": "d7908fea-8020-4832-be39-7e329947662e",
+}
+
 
 async def seed_database():
     """Seed the database with development data."""
     try:
+        from framework.database.base import ConversationData, MessageData
         from framework.database.connection import get_database
-        from framework.database.base import AgentData, ConversationData, MessageData
 
         print("=" * 70)
         print("AgentFlow Development Data Seeder")
@@ -37,7 +49,7 @@ async def seed_database():
             print("   Example: export DATABASE_URL='postgresql://postgres:postgres@localhost:5432/agentflow'")
             return 1
 
-        print(f"✓ DATABASE_URL is set")
+        print("✓ DATABASE_URL is set")
         print(f"  Connection: {database_url.split('@')[-1] if '@' in database_url else 'local'}")
         print()
 
@@ -50,62 +62,20 @@ async def seed_database():
         print("✓ Connected to database")
         print()
 
-        # Seed agents
-        print("Creating sample agents...")
-        now = datetime.utcnow()
+        # Note: Default agents are created by migration 002_seed_default_agents
+        # We just verify they exist and use their IDs for conversations
+        print("Verifying default agents from migration 002...")
 
-        sample_agents = [
-            AgentData(
-                agent_id=str(uuid4()),
-                name="MasterAgent",
-                description="Primary agent for coordinating tasks and delegating to sub-agents",
-                icon="🤖",
-                tool_count=15,
-                sub_agent_count=3,
-                system_prompt="You are a helpful AI assistant that coordinates with specialized sub-agents.",
-                enable_planning=True,
-                enable_reasoning=True,
-                created_at=now,
-                updated_at=now,
-                is_active=True,
-            ),
-            AgentData(
-                agent_id=str(uuid4()),
-                name="SalesforceAgent",
-                description="Specialized agent for Salesforce operations",
-                icon="☁️",
-                tool_count=8,
-                sub_agent_count=0,
-                system_prompt="You are a Salesforce expert that helps users interact with their Salesforce data.",
-                enable_retrieval=True,
-                created_at=now,
-                updated_at=now,
-                is_active=True,
-            ),
-            AgentData(
-                agent_id=str(uuid4()),
-                name="DataAnalystAgent",
-                description="Agent specialized in data analysis and visualization",
-                icon="📊",
-                tool_count=10,
-                sub_agent_count=0,
-                system_prompt="You are a data analyst that helps users understand and visualize their data.",
-                enable_reasoning=True,
-                created_at=now,
-                updated_at=now,
-                is_active=True,
-            ),
-        ]
+        # Load existing agents from database (created by migration)
+        existing_agents = await db.list_agents()
+        agent_map = {agent.name: agent for agent in existing_agents}
 
-        created_agents = []
-        for agent_data in sample_agents:
-            try:
-                await db.create_agent(agent_data)
-                created_agents.append(agent_data)
-                print(f"  ✓ Created agent: {agent_data.name} ({agent_data.agent_id})")
-            except Exception as e:
-                # Agent might already exist
-                print(f"  ⚠ Agent {agent_data.name} may already exist: {e}")
+        print(f"  Found {len(existing_agents)} agents in database:")
+        for agent in existing_agents:
+            print(f"    - {agent.name} ({agent.agent_id})")
+
+        # Use default agents for conversation creation
+        created_agents = existing_agents[:3] if len(existing_agents) >= 3 else existing_agents
 
         print()
 
@@ -119,8 +89,8 @@ async def seed_database():
                     conversation_id=str(uuid4()),
                     title=f"Sample Conversation {i+1}-{j+1}",
                     agent_id=agent.agent_id,
-                    created_at=now - timedelta(days=i+j),
-                    updated_at=now - timedelta(hours=i+j),
+                    created_at=now - timedelta(days=i + j),
+                    updated_at=now - timedelta(hours=i + j),
                     is_active=True,
                 )
                 try:

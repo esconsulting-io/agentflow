@@ -357,17 +357,21 @@ mypy framework/
 - **.env** - Environment variables and API keys (create from .env.sample)
 
 ## Database & Storage
-- **PostgreSQL** with PGVector for embeddings and application data
-  - Agents - Agent configurations with capabilities
-  - Conversations - Chat sessions with full history
-  - Messages - Individual messages with tool call tracking
-  - Tool Calls - Execution tracking with hierarchy
-  - Execution Metrics - Token usage, costs, performance
-  - Attachments - File attachment metadata
-- **ChromaDB** for local vector storage
-- **DuckDB** for analytical queries
-- **File uploads** stored in `uploads/` directory
-- **Graceful degradation** - Works without DATABASE_URL (in-memory mode)
+
+### PostgreSQL (Optional - Production Recommended)
+- **Setup:** `make db-setup` (creates `agentflow_${USER}` database per developer)
+- **Tables:** agents, conversations, messages, tool_calls, execution_metrics, attachments
+- **Agent IDs:** Stable IDs from migration `002_seed_default_agents.py`
+- **Multi-dev:** Each developer gets isolated database
+- **Graceful degradation:** Works without DATABASE_URL (in-memory mode)
+- **Local:** PostgreSQL 15+ with PGVector extension required
+- **Production:** Fly.io Postgres with PGVector (auto-configured)
+
+### Other Storage
+- **DuckDB** - Analytical queries (`uploads/.cache/duckdb/`)
+- **ChromaDB** - Optional local vector storage
+- **File uploads** - `uploads/` directory
+- **Knowledge bases** - `knowledge_bases/` directory
 
 ## Knowledge Base System
 - Documents stored in `knowledge_bases/` directory
@@ -467,12 +471,16 @@ These files exceed 2000 lines and should be split:
 ## Database Operations
 
 ### Agent Persistence
-```bash
-# List agent IDs
-python scripts/manage_agent_ids.py list
 
-# Set custom agent ID
-python scripts/manage_agent_ids.py set MasterAgent master-agent-001
+Agent IDs are stored in the database. Default agents are seeded by migration `002_seed_default_agents.py` with stable IDs:
+- MainAgent: `314c9222-262c-4110-822f-f81e34b7859f`
+- MeetingsAgent: `038f1be6-fe25-4fc2-af2b-6c9666705ec1`
+- SalesforceAgent: `7fa82919-7a1f-4a8e-ab07-7ab97498d2ed`
+- WordOfTheDayAgent: `d7908fea-8020-4832-be39-7e329947662e`
+
+Query agents:
+```bash
+psql $DATABASE_URL -c "SELECT agent_id, name FROM agents;"
 ```
 
 ### Migrations

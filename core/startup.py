@@ -545,17 +545,9 @@ async def create_or_load_master_agent():
         # In the future, we could load configuration from agent_data
         master_agent = MasterAgent(name=MASTER_AGENT_NAME)
 
-        # Try to sync the agent back to database with the persistent ID
-        try:
-            # Get agent ID from persistence system
-            from config.agent_persistence import ensure_agent_id
-
-            agent_id = ensure_agent_id(MASTER_AGENT_NAME)
-
-            # Update the agent record in database with current stats
-            await AgentPersistenceService.sync_agent_to_database(master_agent, agent_id)
-        except Exception as sync_error:
-            logger.debug(f"Could not sync agent to database: {sync_error}")
+        # Agent ID will be assigned by AgentRegistry and synced to database
+        # by sync_agents_to_database() after registration
+        logger.debug("Master agent will be synced to database after registration")
 
         logger.info(f"✅ Successfully loaded/created master agent: {master_agent.name}")
         return master_agent

@@ -1,5 +1,4 @@
 import asyncio
-import json
 import logging
 import os
 import sys
@@ -225,60 +224,61 @@ class AgentRegistry:
         return bool(self._agents)
 
     def _load_existing_uuids(self) -> None:
-        """Load existing UUID mappings from disk on startup."""
-        try:
-            uuid_file = self._get_uuid_file_path()
-            if uuid_file.exists():
-                with open(uuid_file) as f:
-                    uuid_map = json.load(f)
-                    # Store in a class variable for quick lookup during registration
-                    self._persistent_uuids = uuid_map
-                    logger.info(f"Loaded {len(uuid_map)} persistent UUID mappings")
-            else:
-                self._persistent_uuids = {}
-                logger.debug("No existing UUID file found, will create new mappings")
-        except Exception as e:
-            logger.warning(f"Failed to load existing UUIDs: {e}")
-            self._persistent_uuids = {}
+        """Load existing UUID mappings (database is now source of truth)."""
+        # Database is the source of truth for agent IDs (migration 002_seed_default_agents)
+        # Agents are loaded from database on startup by core/startup.py
+        logger.debug("Agent IDs managed in database - see migration 002_seed_default_agents")
 
     def _get_uuid_file_path(self) -> PathLibPath:
-        """Get the path to the UUID persistence file."""
-        return PathLibPath(".agent_uuids.json")
+        """Get UUID file path (deprecated - database is source of truth)."""
+        return PathLibPath(".agent_uuids.json.deprecated")
 
     def _get_persistent_uuid(self, agent_name: str) -> str:
-        """Get a persistent UUID for an agent name, or generate a new one."""
-        # Check if we have a persistent UUID for this agent
-        if hasattr(self, "_persistent_uuids") and agent_name in self._persistent_uuids:
-            return self._persistent_uuids[agent_name]
+        """
+        Get persistent UUID for agent from database or generate new one.
 
-        # Generate new UUID for this agent
-        return str(uuid.uuid4())
+        Priority:
+        1. Database (if configured and agent exists)
+        2. Generate new UUID (will be synced to database by startup.py)
+        """
+        # Try to get from database (if configured)
+        try:
+            import asyncio
+
+            from framework.services.agent_persistence_service import (
+                AgentPersistenceService,
+            )
+
+            # Attempt to get agent from database
+            try:
+                # Try to use existing event loop
+                loop = asyncio.get_running_loop()
+                # Can't run asyncio.run() in running loop, generate new ID
+                # Database sync will happen in startup.py
+                logger.debug(f"Event loop running, {agent_name} will be synced to database later")
+                return str(uuid.uuid4())
+            except RuntimeError:
+                # No running loop, safe to use asyncio.run()
+                agent = asyncio.run(AgentPersistenceService.get_agent_by_name(agent_name))
+                if agent:
+                    logger.info(f"Loaded {agent_name} ID from database: {agent.agent_id}")
+                    return agent.agent_id
+        except Exception as e:
+            logger.debug(f"Could not load {agent_name} from database, will generate new ID: {e}")
+
+        # Generate new UUID (will be synced to database by startup.py)
+        new_id = str(uuid.uuid4())
+        logger.debug(f"Generated new ID for {agent_name}: {new_id} (will sync to database)")
+        return new_id
 
     def _persist_uuid(self, agent_name: str, agent_id: str) -> None:
-        """Persist a UUID mapping to disk."""
-        try:
-            uuid_file = self._get_uuid_file_path()
-            uuid_map = {}
+        """
+        Persist UUID to database (handled asynchronously by startup.py).
 
-            # Load existing mappings if file exists
-            if uuid_file.exists():
-                try:
-                    with open(uuid_file) as f:
-                        uuid_map = json.load(f)
-                except json.JSONDecodeError:
-                    # If file is corrupted, start fresh
-                    pass
-
-            # Update the mapping
-            uuid_map[agent_name] = agent_id
-
-            # Save back to file
-            with open(uuid_file, "w") as f:
-                json.dump(uuid_map, f, indent=2)
-
-        except Exception as e:
-            logger.warning(f"Failed to persist UUID for agent '{agent_name}': {e}")
-            # Don't raise - persistence failure shouldn't break agent registration
+        Note: Database persistence is handled by sync_agents_to_database()
+        in core/startup.py after all agents are fully registered.
+        """
+        logger.debug(f"Agent {agent_name} ({agent_id}) will be persisted by startup sequence")
 
     def get_persistent_uuids(self) -> dict[str, str]:
         """Get all persistent UUID mappings for debugging."""
