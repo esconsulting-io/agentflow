@@ -220,13 +220,15 @@ make dev-db                             # Makefile shortcut
 
 ## 📁 **Files Changed Summary**
 
-### Created (7 files)
+### Created (9 files)
 ```
 scripts/local-postgres-setup.sh       - Automated local setup with multi-dev isolation
 scripts/reset-local-db.sh            - Database reset tool
 scripts/seed-dev-data.py             - Development data seeder
 docs/MIGRATION_CONFLICTS.md          - Comprehensive conflict resolution guide
-DEPLOYMENT_READY.md                  - This file
+docs/MIGRATING_TO_POSTGRES.md        - Existing installation migration guide
+docs/PRODUCTION_MIGRATION_CHECKLIST.md - Production deployment checklist
+DEPLOYMENT_READY.md                  - This file (deployment summary)
 ```
 
 ### Modified (12 files)
@@ -243,7 +245,7 @@ CLAUDE.md                                 - Comprehensive migration workflow doc
 README.md                                 - Database section
 ```
 
-**Total:** 7 new files, 12 modified files
+**Total:** 9 new files, 12 modified files (13 including docker-compose v3.9 update)
 
 ---
 

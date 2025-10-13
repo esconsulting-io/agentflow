@@ -23,6 +23,12 @@ def parse_database_url(database_url: str) -> DatabaseConfig:
     parsed = urlparse(database_url)
 
     if parsed.scheme in ("postgresql", "postgres", "postgresql+asyncpg"):
+        # Convert to asyncpg if using standard postgresql:// scheme
+        if database_url.startswith("postgresql://") and "+asyncpg" not in database_url:
+            database_url = database_url.replace("postgresql://", "postgresql+asyncpg://", 1)
+        elif database_url.startswith("postgres://"):
+            database_url = database_url.replace("postgres://", "postgresql+asyncpg://", 1)
+
         return DatabaseConfig(
             database_type="postgresql",
             connection_string=database_url,

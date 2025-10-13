@@ -136,7 +136,11 @@ docker-compose --profile database up -d
 make dev-db  # Development with database
 ```
 
-**Documentation:** See `docs/POSTGRES_DEPLOYMENT.md` for complete setup guide, Fly.io deployment, and troubleshooting.
+**Documentation:**
+- **Complete Setup Guide**: `docs/POSTGRES_DEPLOYMENT.md`
+- **Migration Conflicts**: `docs/MIGRATION_CONFLICTS.md` (multi-developer teams)
+- **Existing Install Migration**: `docs/MIGRATING_TO_POSTGRES.md`
+- **Production Checklist**: `docs/PRODUCTION_MIGRATION_CHECKLIST.md`
 
 ## 🏗️ **Architecture Overview**
 
