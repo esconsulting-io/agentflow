@@ -67,6 +67,30 @@ jobs:
         # Create PGVector extension
         PGPASSWORD=postgres psql -h localhost -U postgres -d agentflow_test -c "CREATE EXTENSION IF NOT EXISTS vector;"
 
+        # Check for migration conflicts (multiple heads)
+        echo "Checking for migration conflicts..."
+        HEADS=$(alembic heads 2>&1 || echo "")
+        HEAD_COUNT=$(echo "$HEADS" | grep -c "^[a-f0-9]" || echo "0")
+
+        if [ "$HEAD_COUNT" -gt 1 ]; then
+          echo "❌ ERROR: Multiple migration heads detected!"
+          echo "This indicates a migration conflict that must be resolved."
+          echo ""
+          echo "Migration heads found:"
+          alembic heads
+          echo ""
+          echo "To resolve:"
+          echo "1. Pull latest changes from main"
+          echo "2. Run: alembic merge -m 'merge migration heads' HEAD1 HEAD2"
+          echo "3. Commit and push the merge migration"
+          exit 1
+        elif [ "$HEAD_COUNT" -eq 1 ]; then
+          echo "✓ Single migration head found (no conflicts)"
+        fi
+
+        # Run database migrations
+        python scripts/db_migrate.py
+
     - name: Lint changed files with ruff
       run: |
         # Get list of changed Python files

@@ -76,6 +76,24 @@ repos:
         args: [--fix, --disable, MD013, MD024, MD033, MD041]
         exclude: ^(\.venv/|venv/|CHANGELOG\.md$)
 
+  # Database migration validation (local hook)
+  - repo: local
+    hooks:
+      - id: check-migration-conflicts
+        name: Check for database migration conflicts
+        entry: bash -c 'if command -v alembic &> /dev/null; then HEAD_COUNT=$(alembic heads 2>/dev/null | grep -c "^[a-f0-9]" || echo "0"); if [ "$HEAD_COUNT" -gt 1 ]; then echo "❌ Multiple migration heads detected! Run: make db-heads"; exit 1; fi; fi'
+        language: system
+        pass_filenames: false
+        files: ^migrations/versions/.*\.py$
+        stages: [commit]
+
+      - id: validate-migration-syntax
+        name: Validate migration file syntax
+        entry: python -m py_compile
+        language: system
+        files: ^migrations/versions/.*\.py$
+        stages: [commit]
+
 # Global excludes
 exclude: |
   (?x)^(

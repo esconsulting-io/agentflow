@@ -476,17 +476,167 @@ python scripts/manage_agent_ids.py set MasterAgent master-agent-001
 ```
 
 ### Migrations
+
+#### Quick Commands (Makefile)
 ```bash
-# Run migrations
+# Setup and migration
+make db-setup      # Automated local PostgreSQL setup
+make db-migrate    # Run all pending migrations
+make db-check      # Verify database health
+
+# Migration management
+make db-current    # Show current migration revision
+make db-history    # Show migration history
+make db-heads      # Check for migration conflicts (multi-dev)
+make db-upgrade    # Upgrade to latest migration
+make db-downgrade  # Rollback one migration
+
+# Database access
+make db-shell-local  # PostgreSQL shell (local)
+make db-shell        # PostgreSQL shell (Docker)
+make db-reset        # Reset database (WARNING: deletes all data)
+```
+
+#### Creating New Migrations
+```bash
+# Auto-generate migration from model changes
+alembic revision --autogenerate -m "add user preferences table"
+
+# Create empty migration (for data migrations)
+alembic revision -m "migrate user data format"
+
+# Always check the generated migration file!
+# Alembic may miss some changes or generate incorrect code
+```
+
+#### Multi-Developer Workflow
+
+**IMPORTANT**: In a multi-developer environment, migration conflicts can occur when multiple developers create migrations simultaneously.
+
+**Before Creating a Migration:**
+```bash
+# 1. Pull latest changes
+git pull origin main
+
+# 2. Check for conflicts
+make db-heads  # Should show single head
+
+# 3. If multiple heads exist, resolve before creating new migration
+```
+
+**Handling Migration Conflicts:**
+```bash
+# Check if conflicts exist
+alembic heads  # Multiple heads = conflict
+
+# View the conflicting migrations
+alembic history --verbose
+
+# Merge the conflicting heads
+alembic merge -m "merge migration heads" <rev1> <rev2>
+
+# This creates a new migration that merges both branches
+# Commit and push the merge migration
+
+# Update your database
+alembic upgrade head
+```
+
+**CI Conflict Detection:**
+The CI pipeline automatically detects migration conflicts and will fail the build if multiple heads are found. This prevents merging conflicting migrations.
+
+#### Migration Best Practices
+
+**DO:**
+- ✓ Pull latest before creating migrations
+- ✓ Check `make db-heads` before creating new migrations
+- ✓ Review auto-generated migrations carefully
+- ✓ Test migrations locally before committing
+- ✓ Use descriptive migration messages
+- ✓ Include both upgrade() and downgrade() paths
+- ✓ Test the downgrade path works
+
+**DON'T:**
+- ✗ Edit existing migrations after they're merged to main
+- ✗ Skip testing migrations locally
+- ✗ Create data migrations without backups
+- ✗ Use string literals for SQL defaults (use `sa.text()`)
+- ✗ Ignore migration conflicts
+
+#### Common Migration Operations
+```bash
+# Show current migration state
+alembic current
+
+# Show migration history
+alembic history --verbose
+
+# Upgrade to specific revision
+alembic upgrade <revision>
+
+# Downgrade to specific revision
+alembic downgrade <revision>
+
+# Downgrade one step
+alembic downgrade -1
+
+# Show SQL without executing
+alembic upgrade head --sql
+
+# Stamp database with revision (without running migration)
+alembic stamp head
+```
+
+#### Troubleshooting Migrations
+
+**"Multiple heads" error:**
+```bash
+# Check conflicting heads
+alembic heads
+
+# Merge them
+alembic merge -m "merge heads" <rev1> <rev2>
+alembic upgrade head
+```
+
+**"Can't locate revision" error:**
+```bash
+# Database is out of sync with migration files
+# Check current state
+alembic current
+
+# If database has revision not in files, you may need to:
+# 1. Restore migration files from git history
+# 2. Or stamp database to correct revision
+alembic stamp <known_good_revision>
+```
+
+**Migration fails partway through:**
+```bash
+# Check what revision database thinks it's at
+alembic current
+
+# If it's at the failed migration, stamp it back
+alembic stamp <previous_revision>
+
+# Fix the migration file
+# Then try again
+alembic upgrade head
+```
+
+#### Testing Migrations
+```bash
+# Test migration on fresh database
+createdb agentflow_test
+export DATABASE_URL="postgresql://postgres:postgres@localhost:5432/agentflow_test"
 python scripts/db_migrate.py
 
-# Validate database
-python scripts/check_database.py
-
-# Alembic commands
-alembic revision --autogenerate -m "description"
+# Test downgrade works
+alembic downgrade -1
 alembic upgrade head
-alembic current
+
+# Clean up
+dropdb agentflow_test
 ```
 
 ## Testing Standards & Requirements
