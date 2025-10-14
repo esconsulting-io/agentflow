@@ -1,8 +1,5 @@
 """Capability-specific prompt blocks for features and behaviors."""
 
-from framework.prompts.blocks.capabilities.data_analysis_workflow import (
-    DATA_ANALYSIS_WORKFLOW,
-)
 from framework.prompts.blocks.capabilities.error_handling import ERROR_HANDLING
 from framework.prompts.blocks.capabilities.salesforce_operations import SALESFORCE_OPERATIONS
 from framework.prompts.blocks.capabilities.source_attribution import SOURCE_ATTRIBUTION
@@ -19,7 +16,6 @@ __all__ = [
     "UI_FORMATTING",
     "UI_STRATEGY",
     "UI",
-    "DATA_ANALYSIS_WORKFLOW",
     "TOOL_GUIDANCE",
     "ERROR_HANDLING",
     "SALESFORCE_OPERATIONS",

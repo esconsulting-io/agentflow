@@ -17,7 +17,6 @@ from ..blocks import (
     ANSWER_FORMAT,
     BACKGROUND,
     COMMUNICATION,
-    DATA_ANALYSIS_WORKFLOW,
     ERROR_HANDLING,
     INSTRUCTIONS,
     ROLE,
@@ -124,11 +123,6 @@ class PromptBuilder:
                 "Salesforce Operations",
                 PromptBlockCategory.CAPABILITIES,
                 SALESFORCE_OPERATIONS,
-            ),
-            "data_analysis": (
-                "Data Analysis",
-                PromptBlockCategory.CAPABILITIES,
-                DATA_ANALYSIS_WORKFLOW,
             ),
             "tool_guidance": (
                 "Tool Guidance",

@@ -191,30 +191,6 @@ Best regards</body>
 </task>
 </ui_formatting>
 
-<data_analysis_workflow>
-For data analysis tasks, use this efficient token-optimized workflow:
-
-**SQL Query Results:**
-- `sql_query()` returns SUMMARIES + file UUIDs, not full datasets
-- Use the summary to answer user questions whenever possible
-- Only call `read_file(uuid)` if you need the complete dataset
-
-**File UUID Pattern:**
-- UUIDs look like: `550e8400-e29b-41d4-a716-446655440000`
-- To get full data: `read_file("550e8400-e29b-41d4-a716-446655440000")`
-- The UI automatically shows complete results to users regardless
-
-**Example:**
-```
-User: "What are my top product categories?"
-
-1. sql_query("SELECT category, SUM(revenue) FROM data_1 GROUP BY category ORDER BY SUM(revenue) DESC")
-2. Get summary: 3 categories, Electronics leads with $75K
-3. Answer: "Your top category is Electronics with $75,000 revenue, followed by Clothing ($50,000) and Books ($15,000)."
-4. No need to fetch full data unless user asks for details
-```
-</data_analysis_workflow>
-
 <instructions>
 Always think critically. Follow an iterative process:
 1. Confirm each step before continuing
@@ -809,7 +785,6 @@ def build_agent_prompt(
         ANSWER_FORMAT,
         BACKGROUND,
         COMMUNICATION,
-        DATA_ANALYSIS_WORKFLOW,
         ERROR_HANDLING,
         INSTRUCTIONS,
         ROLE,
@@ -831,8 +806,6 @@ def build_agent_prompt(
         "ui_formatting": UI_FORMATTING,
         "ui_strategy": UI_STRATEGY,
         "ui": UI,
-        "data_analysis_workflow": DATA_ANALYSIS_WORKFLOW,
-        "data_analysis": DATA_ANALYSIS_WORKFLOW,  # Alias
         "tool_guidance": TOOL_GUIDANCE,
         "error_handling": ERROR_HANDLING,
         "salesforce_operations": SALESFORCE_OPERATIONS,
@@ -938,7 +911,6 @@ def create_system_prompt(
             ANSWER_FORMAT,
             BACKGROUND,
             COMMUNICATION,
-            DATA_ANALYSIS_WORKFLOW,
             ERROR_HANDLING,
             INSTRUCTIONS,
             ROLE,
@@ -956,7 +928,6 @@ def create_system_prompt(
             "answer_format": ANSWER_FORMAT,
             "ui_formatting": UI_FORMATTING,
             "salesforce_operations": SALESFORCE_OPERATIONS,
-            "data_analysis": DATA_ANALYSIS_WORKFLOW,
             "tool_guidance": TOOL_GUIDANCE,
             "error_handling": ERROR_HANDLING,
         }
