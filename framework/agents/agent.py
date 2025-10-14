@@ -167,6 +167,11 @@ class Agent(Executable):
         # Sub-agent registry (tools now managed by ToolManager only)
         self._sub_agents: dict[str, Agent] = {}
 
+        # Database-driven architecture support
+        self._db_agent_id: str | None = None  # Database agent ID (set by AgentFactory)
+        self._sub_agent_ids: list[str] = []  # Sub-agent IDs for lazy loading
+        self._sub_agents_cache: dict[str, Agent] = {}  # Cache for loaded sub-agents
+
         # Knowledge base management
         self._registered_knowledge_bases: list[str] = []
 
@@ -692,6 +697,65 @@ class Agent(Executable):
                 return sub_agent
 
         return None
+
+    def register_sub_agent_id(self, agent_id: str) -> None:
+        """
+        Register a sub-agent ID for lazy loading (database-driven architecture).
+
+        This method stores the agent ID without loading the full agent instance.
+        The agent will be loaded on-demand when accessed via get_sub_agent().
+
+        Args:
+            agent_id: Database UUID of the sub-agent
+        """
+        if agent_id not in self._sub_agent_ids:
+            self._sub_agent_ids.append(agent_id)
+
+    async def get_sub_agent(self, agent_id: str) -> Optional["Agent"]:
+        """
+        Lazy load a sub-agent by ID (database-driven architecture).
+
+        This method loads the sub-agent from database on first access,
+        then caches it for subsequent calls.
+
+        Args:
+            agent_id: Database UUID of the sub-agent
+
+        Returns:
+            Loaded agent instance or None if not found
+
+        Raises:
+            ImportError: If AgentFactory is not available
+        """
+        # Check cache first
+        if agent_id in self._sub_agents_cache:
+            return self._sub_agents_cache[agent_id]
+
+        # Load from database using AgentFactory
+        try:
+            from framework.agents.agent_factory import AgentFactory
+
+            sub_agent = await AgentFactory.create_from_db(agent_id, llm_service=self._llm_service)
+            if sub_agent:
+                self._sub_agents_cache[agent_id] = sub_agent
+                return sub_agent
+            return None
+
+        except Exception as e:
+            from framework.logging.enhanced_logger import get_logger
+
+            logger = get_logger(__name__)
+            logger.error(f"Failed to load sub-agent {agent_id}: {e}")
+            return None
+
+    def list_sub_agent_ids(self) -> list[str]:
+        """
+        List registered sub-agent IDs (database-driven architecture).
+
+        Returns:
+            List of sub-agent database UUIDs
+        """
+        return self._sub_agent_ids.copy()
 
     @cached_property
     def get_tool_definitions(self) -> list[dict[str, Any]]:

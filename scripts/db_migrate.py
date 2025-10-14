@@ -95,20 +95,23 @@ async def verify_database():
         return False
 
 
-async def main():
+def main():
     """Main migration runner."""
     logger.info("=" * 60)
     logger.info("AgentFlow Database Migration")
     logger.info("=" * 60)
 
-    # Run migrations
+    # Run migrations (synchronous - Alembic handles async internally)
     migration_success = run_migrations()
     if not migration_success:
         logger.error("Migration failed, exiting with error code 1")
         return 1
 
-    # Verify database
-    verification_success = await verify_database()
+    # Verify database (async)
+    async def verify():
+        return await verify_database()
+
+    verification_success = asyncio.run(verify())
     if not verification_success:
         logger.error("Database verification failed, exiting with error code 1")
         return 1
@@ -120,5 +123,5 @@ async def main():
 
 
 if __name__ == "__main__":
-    exit_code = asyncio.run(main())
+    exit_code = main()
     sys.exit(exit_code)

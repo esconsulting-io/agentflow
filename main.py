@@ -359,41 +359,28 @@ async def lifespan(app: FastAPI):
     # Startup
     logger.info("Starting application initialization...")
 
-    # Initialize core services and agents
-    from core.startup import complete_initialization, initialize_app
+    # Initialize with new database-driven architecture
+    from core.startup import initialize_application
 
-    services = await initialize_app()
+    application = await initialize_application()
 
     # Register the master agent from startup
-    if "master_agent" in services:
-        master_agent = services["master_agent"]
-        if isinstance(master_agent, Agent):
-            agent_id = agent_registry.register(master_agent)
-            logger.info(f"Registered master agent '{MASTER_AGENT_NAME}' with ID '{agent_id}'")
+    master_agent = application.master_agent
+    if isinstance(master_agent, Agent):
+        agent_id = agent_registry.register(master_agent)
+        logger.info(f"Registered master agent '{MASTER_AGENT_NAME}' with ID '{agent_id}'")
 
-            # Process pending sub-agent auto-registrations BEFORE complete_initialization
-            # This ensures sub-agents are available when tools try to register with them
-            from framework.registry import process_pending_sub_agent_registrations
-
-            logger.info("Processing pending sub-agent auto-registrations...")
-            process_pending_sub_agent_registrations(agent_registry)
-
-            # Register any sub-agents that were just processed
-            sub_agents = master_agent.get_sub_agents()
-            for sub_agent in sub_agents:
-                if isinstance(sub_agent, Agent):
-                    sub_agent_id = agent_registry.register(sub_agent)
-                    logger.info(f"Registered sub-agent '{sub_agent.name}' with ID '{sub_agent_id}'")
-                else:
-                    logger.warning(f"Sub-agent '{sub_agent.name}' is not an Agent instance: {type(sub_agent)}")
-        else:
-            logger.warning(f"Master agent is not an Agent instance: {type(master_agent)}")
+        # Register sub-agents (loaded from database via lazy loading)
+        for sub_agent_id in master_agent._sub_agent_ids:
+            try:
+                sub_agent = await master_agent.get_sub_agent(sub_agent_id)
+                if sub_agent and isinstance(sub_agent, Agent):
+                    registered_id = agent_registry.register(sub_agent)
+                    logger.info(f"Registered sub-agent '{sub_agent.name}' with ID '{registered_id}'")
+            except Exception as e:
+                logger.error(f"Failed to load sub-agent {sub_agent_id}: {e}")
     else:
-        logger.warning("Master agent not found in services during startup")
-
-    # Complete initialization with deferred registrations
-    # Skip sub-agent registration since it was already processed above
-    complete_initialization(services, agent_registry, skip_sub_agent_registration=True)
+        logger.warning(f"Master agent is not an Agent instance: {type(master_agent)}")
 
     # Initialize knowledge bases if configured
     logger.debug(f"GLOBAL_KNOWLEDGE_BASES configured: {len(GLOBAL_KNOWLEDGE_BASES) if GLOBAL_KNOWLEDGE_BASES else 0}")
@@ -526,6 +513,9 @@ async def lifespan(app: FastAPI):
         logger.info("Starting application shutdown cleanup...")
 
         try:
+            # Shutdown the application (handles database cleanup)
+            await application.shutdown()
+
             # Clean up knowledge base resources
             await _cleanup_knowledge_bases()
 
@@ -909,15 +899,11 @@ async def list_agents():
     # Ensure registry populated when lifespan isn't executed (e.g., in-process ASGI tests)
     try:
         if not agent_registry:
-            from core.startup import complete_initialization, initialize_app
+            from core.startup import initialize_application
 
-            services = await initialize_app()
-            if "master_agent" in services and isinstance(services["master_agent"], Agent):
-                agent_registry.register(services["master_agent"])  # type: ignore
-                from framework.registry import process_pending_sub_agent_registrations
-
-                process_pending_sub_agent_registrations(agent_registry)
-                complete_initialization(services, agent_registry, skip_sub_agent_registration=True)
+            application = await initialize_application()
+            if application.master_agent and isinstance(application.master_agent, Agent):
+                agent_registry.register(application.master_agent)  # type: ignore
     except Exception:
         pass
 
@@ -1109,6 +1095,6 @@ if __name__ == "__main__":
     try:
         _kill_process_on_port(port)
         logger.info(f"Starting Uvicorn server on port {port}...", event=LogEventType.SYSTEM_INFO)
-        uvicorn.run("app:app", host="0.0.0.0", port=port, reload=False)
+        uvicorn.run("main:app", host="0.0.0.0", port=port, reload=False)
     except Exception as e:
         logger.exception(f"Error starting server: {e}", event=LogEventType.SYSTEM_ERROR)
