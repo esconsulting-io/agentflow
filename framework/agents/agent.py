@@ -21,7 +21,7 @@ from functools import cached_property
 from typing import TYPE_CHECKING, Any, Optional, Union
 
 if TYPE_CHECKING:
-    from ..llm.llm_service import LLMService
+    from ..llm.llm_protocol import LLMService
     from .conversation_memory import ConversationMemoryManager
 
 from config.settings import (
@@ -406,7 +406,7 @@ class Agent(Executable):
 
         # Try to get from registry first
         try:
-            from ..llm.llm_service import (
+            from ..llm.llm_protocol import (
                 LLMService,  # Lazy import to avoid circular dependency
             )
 
@@ -452,7 +452,7 @@ class Agent(Executable):
         if self._llm_service is not None:
             return True
         try:
-            from ..llm.llm_service import (
+            from ..llm.llm_protocol import (
                 LLMService,  # Lazy import to avoid circular dependency
             )
 
@@ -1187,11 +1187,11 @@ class Agent(Executable):
                     total_count=len(self.tool_manager.list_tools()),
                 )
         else:
-            # None - backward compatibility fallback (use all tools)
-            # This shouldn't happen from UI but may occur from direct API calls
+            # None means use all tools
+            # This handles cases where sub-agents or programmatic calls don't specify tools
             tools = self.tool_manager.get_tool_definitions()
             logger.debug(
-                f"Using all tools for agent '{self.name}': {len(tools)} tools (selected_tools=None fallback)",
+                f"Using all tools for agent '{self.name}': {len(tools)} tools (backward compatibility - None provided)",
                 agent=self.name,
                 tool_count=len(tools),
             )

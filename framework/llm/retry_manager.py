@@ -357,11 +357,3 @@ def retry(
         return wrapper
 
     return decorator
-
-
-# Backwards compatibility aliases
-def with_retry_from_tool(func):
-    return retry(from_tool=True)(func)
-
-
-with_retry = retry

@@ -154,7 +154,6 @@ test_discovery:
     - "tests/integration"
     - "tests/api"
     - "tests/knowledge"
-    - "tests/evaluation"
     - "tests"  # Root level tests
 
   # File patterns to include

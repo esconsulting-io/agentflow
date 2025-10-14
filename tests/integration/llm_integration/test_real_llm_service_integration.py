@@ -89,11 +89,11 @@ class TestRealLLMServiceIntegration:
         test_metadata = math_request.pop("_test_metadata")
 
         # Import here to avoid circular imports in fixtures
-        from framework.llm.llm_service import OpenAICompletionService
+        from framework.llm.litellm_service import LiteLLMService
 
         llm_service = ServiceRegistry.get("llm_service")
-        if not isinstance(llm_service, OpenAICompletionService):
-            pytest.skip(f"Expected OpenAICompletionService, got {type(llm_service)}")
+        if not isinstance(llm_service, LiteLLMService):
+            pytest.skip(f"Expected LiteLLMService, got {type(llm_service)}")
 
         start_time = time.time()
 
@@ -176,11 +176,11 @@ class TestRealLLMServiceIntegration:
 
         test_metadata = streaming_request.pop("_test_metadata")
 
-        from framework.llm.llm_service import OpenAICompletionService
+        from framework.llm.litellm_service import LiteLLMService
 
         llm_service = ServiceRegistry.get("llm_service")
-        if not isinstance(llm_service, OpenAICompletionService):
-            pytest.skip("Expected OpenAICompletionService for streaming test")
+        if not isinstance(llm_service, LiteLLMService):
+            pytest.skip("Expected LiteLLMService for streaming test")
 
         start_time = time.time()
 
@@ -268,11 +268,11 @@ class TestRealLLMServiceIntegration:
         # Get cost test scenarios
         cost_scenarios = await RealLLMTestDataFactory.create_real_cost_test_scenarios()
 
-        from framework.llm.llm_service import OpenAICompletionService
+        from framework.llm.litellm_service import LiteLLMService
 
         llm_service = ServiceRegistry.get("llm_service")
-        if not isinstance(llm_service, OpenAICompletionService):
-            pytest.skip("Expected OpenAICompletionService for cost testing")
+        if not isinstance(llm_service, LiteLLMService):
+            pytest.skip("Expected LiteLLMService for cost testing")
 
         cost_results = []
 
@@ -373,11 +373,11 @@ class TestRealLLMServiceIntegration:
 
         test_metadata = business_request.pop("_test_metadata")
 
-        from framework.llm.llm_service import OpenAICompletionService
+        from framework.llm.litellm_service import LiteLLMService
 
         llm_service = ServiceRegistry.get("llm_service")
-        if not isinstance(llm_service, OpenAICompletionService):
-            pytest.skip("Expected OpenAICompletionService for workflow test")
+        if not isinstance(llm_service, LiteLLMService):
+            pytest.skip("Expected LiteLLMService for workflow test")
 
         start_time = time.time()
 
@@ -453,11 +453,11 @@ class TestRealLLMServiceIntegration:
         """
         print("\n🛡️ Testing LLM error resilience and recovery...")
 
-        from framework.llm.llm_service import OpenAICompletionService
+        from framework.llm.litellm_service import LiteLLMService
 
         llm_service = ServiceRegistry.get("llm_service")
-        if not isinstance(llm_service, OpenAICompletionService):
-            pytest.skip("Expected OpenAICompletionService for error testing")
+        if not isinstance(llm_service, LiteLLMService):
+            pytest.skip("Expected LiteLLMService for error testing")
 
         error_scenarios = [
             {

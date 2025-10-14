@@ -31,7 +31,7 @@ async def search_knowledge_bases(
     metadata_filters: dict[str, Any] | None = None,
     kb_filter: list[str] | None = None,  # Optional list of KB IDs to search
     agent_name: str | None = None,
-    # New options
+    # Advanced options
     dynamic_threshold_percentile: float | None = None,  # 0-100; when set, derive threshold per query
     mmr_lambda: float = 0.5,  # Diversification strength for MMR
     # passthroughs accepted by vector backends/endpoints
@@ -422,23 +422,23 @@ async def search_knowledge_bases(
             candidates = docs.copy()
             # Precompute embeddings lazily for top-N pool to cap cost
             pool = candidates[: min(len(candidates), max(k * 5, k))]
-            try:
-                contents = [d.content for d in pool]
-                embeddings = []
-                kb_list = KnowledgeBase.list()
-                if (
-                    kb_list
-                    and getattr(kb_list[0], "embedder", None)
-                    and hasattr(kb_list[0].embedder, "embed_documents")
-                ):
-                    # Guard the embedder call with a timeout to prevent hanging the entire retrieval
-                    try:
-                        embeddings = await asyncio.wait_for(kb_list[0].embedder.embed_documents(contents), timeout=8.0)
-                    except asyncio.TimeoutError:
-                        # Timeout: skip embeddings; fallback to relevance-only diversification
-                        embeddings = []
-            except Exception:
-                embeddings = []
+            contents = [d.content for d in pool]
+            embeddings = []
+            kb_list = KnowledgeBase.list()
+            if (
+                kb_list
+                and getattr(kb_list[0], "embedder", None)
+                and hasattr(kb_list[0].embedder, "embed_documents")
+            ):
+                # Guard the embedder call with a timeout to prevent hanging
+                try:
+                    embeddings = await asyncio.wait_for(kb_list[0].embedder.embed_documents(contents), timeout=8.0)
+                except asyncio.TimeoutError as e:
+                    raise RuntimeError("Embedding generation timed out after 8 seconds") from e
+                except Exception as e:
+                    raise RuntimeError(f"Embedding generation failed: {e}") from e
+            else:
+                raise RuntimeError("No embedder available for MMR diversification")
 
             def sim(i: int, j: int) -> float:
                 if not embeddings:

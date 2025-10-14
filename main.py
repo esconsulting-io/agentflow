@@ -55,11 +55,8 @@ try:
         llm_router,
         management_router,
         prompts_router,
-        rag_analytics_router,
-        rag_evaluation_dev_router,
         s3_management_router,
         tool_cache_router,
-        tracked_data_points_router,
         universal_attachments_router,
     )
     from app.endpoints import kb_router as agent_kb_router
@@ -84,11 +81,8 @@ except ImportError:
             llm_router,
             management_router,
             prompts_router,
-            rag_analytics_router,
-            rag_evaluation_dev_router,
             s3_management_router,
             tool_cache_router,
-            tracked_data_points_router,
             universal_attachments_router,
         )
         from app.endpoints import kb_router as agent_kb_router
@@ -104,9 +98,7 @@ except ImportError:
         emails_router = None
         enrichment_router = None
         prompts_router = None
-        tracked_data_points_router = None
         s3_management_router = None
-        rag_analytics_router = None
         approval_router = None
         llm_router = None
         tool_cache_router = None
@@ -396,15 +388,6 @@ async def lifespan(app: FastAPI):
     # Note: Knowledge bases are initialized in core/startup.py via initialize_app_clean()
     # No duplicate initialization needed here
 
-    # Start single evaluation worker for RAG evaluation dev API
-    try:
-        from app.endpoints.rag_evaluation_dev import start_evaluation_worker
-
-        await start_evaluation_worker()
-        logger.info("Evaluation worker started (single in-process queue)")
-    except Exception as _w_err:
-        logger.warning(f"Failed to start evaluation worker: {_w_err}")
-
     logger.info("Application startup complete.")
 
     try:
@@ -427,14 +410,6 @@ async def lifespan(app: FastAPI):
                     logger.debug(f"Persisting {len(persistent_uuids)} UUID mappings before shutdown")
             except Exception as e:
                 logger.warning(f"Failed to persist UUIDs during shutdown: {e}")
-
-            # Stop evaluation worker
-            try:
-                from app.endpoints.rag_evaluation_dev import stop_evaluation_worker
-
-                await stop_evaluation_worker()
-            except Exception as _sw_err:
-                logger.warning(f"Failed to stop evaluation worker: {_sw_err}")
 
             # Clean up service registry
             _cleanup_services()
@@ -542,7 +517,7 @@ app = FastAPI(
 
     ## Rate Limits
 
-    No rate limits are currently enforced, but they may be added in production deployments.
+    LiteLLM handles rate limiting internally for API providers.
     """,
     version="1.0.0",
     contact={
@@ -637,17 +612,12 @@ if enrichment_router:
     app.include_router(enrichment_router)
 if prompts_router:
     app.include_router(prompts_router)
-    if tracked_data_points_router:
-        app.include_router(tracked_data_points_router)
     if s3_management_router:
         app.include_router(s3_management_router)
 if approval_router:
     app.include_router(approval_router)
 if "llm_router" in globals() and llm_router:
     app.include_router(llm_router)
-if rag_analytics_router:
-    app.include_router(rag_analytics_router)
-    app.include_router(rag_evaluation_dev_router)
 if tool_cache_router:
     app.include_router(tool_cache_router)
 

@@ -15,7 +15,6 @@ from typing import Any
 from config.settings import (
     DEFAULT_AGENT_LLM_CONFIG,
     DEFAULT_ENABLE_PLANNING,
-    DEFAULT_ENABLE_REASONING,
     DEFAULT_ENABLE_REFLECTION,
     MASTER_AGENT_NAME,
 )
@@ -52,15 +51,18 @@ async def _parse_llm_json_response(llm_service: Any, prompt: str, config: dict[s
         Parsed JSON response as dictionary
     """
     try:
+        model = config["model"]  # No fallback - config must provide model
+        temperature = config.get("temperature", 0.3)
+        
         logger.debug(
-            f"Making LLM call with model: {config.get('model', 'gpt-4')}, temperature: {config.get('temperature', 0.3)}"
+            f"Making LLM call with model: {model}, temperature: {temperature}"
         )
         logger.debug(f"Prompt length: {len(prompt)} characters")
 
         response = await llm_service.create_completion(
             messages=[{"role": "user", "content": prompt}],
-            model=config.get("model", "gpt-4"),
-            temperature=config.get("temperature", 0.3),
+            model=model,
+            temperature=temperature,
         )
 
         content = response.choices[0].message.content
@@ -146,7 +148,6 @@ class ResearchState:
 
     # Phase flags
     use_planning: bool = DEFAULT_ENABLE_PLANNING
-    use_reasoning: bool = DEFAULT_ENABLE_REASONING
     use_reflection: bool = DEFAULT_ENABLE_REFLECTION
 
     # Cognitive phase results
@@ -171,7 +172,6 @@ async def deep_research(
     sources_per_iteration: int = DEFAULT_AGENT_LLM_CONFIG.get("sources_per_iteration", 3),
     # Optional cognitive phases
     use_planning: bool = DEFAULT_ENABLE_PLANNING,  # Strategic research planning
-    use_reasoning: bool = DEFAULT_ENABLE_REASONING,  # Gap analysis and reasoning
     use_reflection: bool = DEFAULT_ENABLE_REFLECTION,  # Quality evaluation and completion assessment
     # Advanced options
     include_citations: bool = True,  # Include source citations
@@ -187,7 +187,7 @@ async def deep_research(
 
     1. **Strategic Planning** (optional) - AI generates diverse search strategies tailored to the query
     2. **Web Research Execution** - Enhanced search with quality filtering and metadata extraction
-    3. **Gap Analysis** (optional) - AI identifies missing information and contradictions
+    3. **Gap Analysis** - AI identifies missing information and contradictions
     4. **Quality Assessment** (optional) - AI evaluates research completeness and confidence
     5. **Synthesis & Citation** - AI combines findings into comprehensive, well-cited responses
 
@@ -198,7 +198,6 @@ async def deep_research(
         sources_per_iteration (int, optional): Number of sources to gather per iteration. Defaults to 3.
 
         use_planning (bool, optional): Enable AI-driven strategic research planning. Defaults to True.
-        use_reasoning (bool, optional): Enable AI-driven gap analysis and insight extraction. Defaults to True.
         use_reflection (bool, optional): Enable AI-driven quality assessment and completion evaluation. Defaults to True.
 
         include_citations (bool, optional): Generate formatted citations for all sources. Defaults to True.
@@ -245,7 +244,6 @@ async def deep_research(
         max_iterations=max_iterations,
         quality_threshold=quality_threshold,
         use_planning=use_planning,
-        use_reasoning=use_reasoning,
         use_reflection=use_reflection,
     )
 
@@ -452,28 +450,21 @@ async def deep_research(
             }
 
             # Phase 3: Gap Analysis - Analyze findings and identify gaps
-            if use_reasoning:
+            try:
+                gap_analysis = await _gap_analysis_phase(llm_service, state, query)
 
-                try:
-                    gap_analysis = await _gap_analysis_phase(llm_service, state, query)
-
-                    # Update state with gap analysis results
-                    state.knowledge_gaps = gap_analysis.get("knowledge_gaps", [])
-                    state.current_quality_score = gap_analysis.get("quality_score", state.current_quality_score)
-                    logger.info(f"Gap analysis completed: {len(state.knowledge_gaps)} gaps identified")
-                except Exception as e:
-                    logger.warning(f"Gap analysis failed: {e}")
-                    # Fallback quality calculation - more conservative
-                    # Base score on unique findings, iteration progress, and reasonable thresholds
-                    unique_findings_score = min(0.6, len(state.all_findings) / 10.0)  # Max 60% from quantity alone
-                    iteration_progress = (
-                        state.iterations_completed / state.max_iterations * 0.4
-                    )  # Max 40% from progress
-                    state.current_quality_score = unique_findings_score + iteration_progress
-            else:
-                # Simple quality check fallback based on findings count - more conservative
-                unique_findings_score = min(0.6, len(state.all_findings) / 10.0)  # Max 60% from quantity
-                iteration_progress = state.iterations_completed / state.max_iterations * 0.4  # Max 40% from progress
+                # Update state with gap analysis results
+                state.knowledge_gaps = gap_analysis.get("knowledge_gaps", [])
+                state.current_quality_score = gap_analysis.get("quality_score", state.current_quality_score)
+                logger.info(f"Gap analysis completed: {len(state.knowledge_gaps)} gaps identified")
+            except Exception as e:
+                logger.warning(f"Gap analysis failed: {e}")
+                # Fallback quality calculation - more conservative
+                # Base score on unique findings, iteration progress, and reasonable thresholds
+                unique_findings_score = min(0.6, len(state.all_findings) / 10.0)  # Max 60% from quantity alone
+                iteration_progress = (
+                    state.iterations_completed / state.max_iterations * 0.4
+                )  # Max 40% from progress
                 state.current_quality_score = unique_findings_score + iteration_progress
 
             # Phase 4: Quality Assessment - Evaluate research completeness
@@ -558,7 +549,6 @@ async def deep_research(
                 "completion_reason": ("quality_threshold_met" if is_complete else "max_iterations_reached"),
                 "cognitive_phases_used": {
                     "planning": use_planning and state.research_plan is not None,
-                    "reasoning": use_reasoning,
                     "reflection": use_reflection,
                 },
                 "average_result_rank": (
@@ -617,22 +607,17 @@ Return your response as JSON with this structure:
 
     try:
         logger.debug("Starting planning phase LLM call")
-        # Use basic config for planning
+        # Use config for planning
         planning_config = {
-            "model": DEFAULT_AGENT_LLM_CONFIG.get("model", "gpt-4o"),
+            "model": DEFAULT_AGENT_LLM_CONFIG["model"],  # No fallback
             "temperature": 0.3,
         }
         result = await _parse_llm_json_response(llm_service, planning_prompt, planning_config)
         logger.debug(f"Planning phase result: {result}")
         return result
     except Exception as e:
-        logger.warning(f"Planning phase failed: {e}. Using fallback strategy.")
-        return {
-            "search_strategies": [query, f"best {query}", f"{query} 2025 guide"],
-            "information_areas": ["basic_information", "examples", "applications"],
-            "priority_sources": ["authoritative", "recent"],
-            "methodology_notes": "Fallback strategy due to planning phase failure",
-        }
+        logger.error(f"Planning phase failed: {e}")
+        raise RuntimeError(f"Research planning phase failed: {e}") from e
 
 
 async def _generate_initial_queries(llm_service: Any, query: str) -> list[str]:
@@ -648,25 +633,16 @@ Return JSON: {{"queries": ["query1", "query2", "query3"]}}"""
 
     try:
         logger.debug("Starting initial query generation LLM call")
-        # Use basic config for query generation
+        # Use config for query generation
         query_config = {
-            "model": DEFAULT_AGENT_LLM_CONFIG.get("model", "gpt-4o"),
+            "model": DEFAULT_AGENT_LLM_CONFIG["model"],  # No fallback
             "temperature": 0.3,
         }
         result = await _parse_llm_json_response(llm_service, prompt, query_config)
         return result.get("queries", [query])
     except Exception as e:
-        logger.warning(f"Initial query generation failed: {e}")
-        # Better diverse fallback queries
-        base_terms = query.split()[:3]  # Take first 3 words
-        if len(base_terms) >= 2:
-            return [
-                query,  # Original query
-                f"{' '.join(base_terms)} best options",  # Different approach
-                f"{' '.join(base_terms)} recommendations 2025",  # Year-specific
-            ]
-        else:
-            return [query, f"best {query}", f"{query} recommendations"]
+        logger.error(f"Initial query generation failed: {e}")
+        raise RuntimeError(f"Query generation failed: {e}") from e
 
 
 async def _generate_gap_targeted_queries(
@@ -697,12 +673,12 @@ Return JSON: {{"queries": ["query1", "query2", "query3"]}}"""
 
     try:
         logger.debug("Starting gap-targeted query generation LLM call")
-        # Use basic config for gap-targeted queries
-        reasoning_config = {
-            "model": DEFAULT_AGENT_LLM_CONFIG.get("model", "gpt-4o"),
+        # Use config for gap-targeted queries
+        query_config = {
+            "model": DEFAULT_AGENT_LLM_CONFIG["model"],  # No fallback
             "temperature": 0.3,
         }
-        result = await _parse_llm_json_response(llm_service, prompt, reasoning_config)
+        result = await _parse_llm_json_response(llm_service, prompt, query_config)
         return result.get("queries", [f"{original_query} additional information"])
     except Exception as e:
         logger.warning(f"Gap-targeted query generation failed: {e}")
@@ -737,12 +713,12 @@ Return JSON:
 
     try:
         logger.debug("Starting gap analysis LLM call")
-        # Use basic config for gap analysis
-        reasoning_config = {
-            "model": DEFAULT_AGENT_LLM_CONFIG.get("model", "gpt-4o"),
+        # Use config for gap analysis
+        analysis_config = {
+            "model": DEFAULT_AGENT_LLM_CONFIG["model"],  # No fallback
             "temperature": 0.3,
         }
-        result = await _parse_llm_json_response(llm_service, prompt, reasoning_config)
+        result = await _parse_llm_json_response(llm_service, prompt, analysis_config)
         logger.debug(f"Gap analysis result: {result}")
         return result
     except Exception as e:
@@ -790,12 +766,12 @@ Return JSON:
 
     try:
         logger.debug("Starting quality assessment LLM call")
-        # Use basic config for quality assessment
-        reflection_config = {
-            "model": DEFAULT_AGENT_LLM_CONFIG.get("model", "gpt-4o"),
+        # Use config for quality assessment
+        assessment_config = {
+            "model": DEFAULT_AGENT_LLM_CONFIG["model"],  # No fallback
             "temperature": 0.2,
         }
-        result = await _parse_llm_json_response(llm_service, prompt, reflection_config)
+        result = await _parse_llm_json_response(llm_service, prompt, assessment_config)
         logger.debug(f"Quality assessment result: {result}")
         return result
     except Exception as e:
@@ -847,13 +823,9 @@ Write in a professional, analytical tone suitable for business/research use."""
     try:
         logger.debug("Starting synthesis LLM call")
 
-        # Robust config handling
+        # Use config for synthesis
         synthesis_config = DEFAULT_AGENT_LLM_CONFIG.get("synthesis_llm_config", {})
-        model = (
-            synthesis_config.get("model")
-            if isinstance(synthesis_config, dict)
-            else DEFAULT_AGENT_LLM_CONFIG.get("model", "gpt-4o")
-        )
+        model = synthesis_config.get("model") if isinstance(synthesis_config, dict) else DEFAULT_AGENT_LLM_CONFIG["model"]
         temperature = synthesis_config.get("temperature") if isinstance(synthesis_config, dict) else 0.2
 
         logger.debug(f"Using model: {model}, temperature: {temperature}")

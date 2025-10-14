@@ -2,9 +2,9 @@ import asyncio
 import os
 from typing import Any
 
+import litellm
 from openai import AsyncOpenAI
 
-from framework.constants import CHARS_PER_TOKEN_ESTIMATE
 from framework.knowledge.base import BaseEmbedder
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.timeout_utils import run_with_timeout
@@ -159,8 +159,13 @@ class OpenAIEmbedder(BaseEmbedder):
         current_token_count = 0
 
         for doc in documents:
-            # Rough token estimation
-            doc_tokens = len(doc) // CHARS_PER_TOKEN_ESTIMATE
+            # Accurate token estimation using LiteLLM
+            try:
+                doc_tokens = litellm.token_counter(model=self.model, text=doc)
+            except Exception:
+                # If token counting fails, use a conservative estimate to avoid API errors
+                # Assume worst case: ~2 chars per token (conservative for safety)
+                doc_tokens = len(doc) // 2
 
             # If adding this document would exceed token limit, process current batch
             if current_batch and (current_token_count + doc_tokens > max_tokens_per_request):

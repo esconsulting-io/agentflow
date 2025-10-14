@@ -6,8 +6,6 @@ from config.settings import (
     master_agent,
     settings,
 )
-
-# Legacy imports for backwards compatibility
 from core.startup import create_services, initialize_app_clean
 
 __all__ = [

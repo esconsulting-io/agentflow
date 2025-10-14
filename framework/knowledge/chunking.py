@@ -7,7 +7,7 @@ from typing import Any
 import yaml
 from pydantic import BaseModel, Field
 
-# Use LiteLLM for token counting instead of tiktoken for better performance
+# LiteLLM is required for token counting
 try:
     import litellm
 
@@ -15,15 +15,7 @@ try:
 except ImportError:
     LITELLM_AVAILABLE = False
     litellm = None
-
-# Legacy tiktoken fallback (deprecated - prefer LiteLLM)
-try:
-    import tiktoken
-
-    TIKTOKEN_AVAILABLE = True
-except ImportError:
-    TIKTOKEN_AVAILABLE = False
-    tiktoken = None
+    # Will raise error if token counting is needed without LiteLLM
 from langchain_text_splitters import (
     HTMLHeaderTextSplitter,
     MarkdownHeaderTextSplitter,
@@ -49,39 +41,44 @@ except ImportError:
 
 import hashlib
 
-from framework.constants import CHARS_PER_TOKEN_ESTIMATE
 from framework.knowledge.base.document import Document
 from framework.knowledge.metadata_extractor import DocumentMetadata, metadata_extractor
 
 logger = logging.getLogger(__name__)
 
+# Import default model for token counting
+from config.settings import DEFAULT_AGENT_LLM_MODEL
 
-def _count_tokens_optimized(text: str, model: str = "gpt-4") -> int:
+
+def _count_tokens_optimized(text: str, model: str | None = None) -> int:
     """
-    Optimized token counting using LiteLLM (preferred) or tiktoken (fallback).
+    Token counting using LiteLLM with the system's default model.
 
-    🚀 PERFORMANCE: Uses LiteLLM's fast token counting when available.
+    Args:
+        text: Text to count tokens for
+        model: Model to use for tokenization (defaults to DEFAULT_AGENT_LLM_MODEL)
+
+    Raises:
+        RuntimeError: If LiteLLM is not available or token counting fails
     """
     if not text:
         return 0
 
-    # Prefer LiteLLM for performance
-    if LITELLM_AVAILABLE and litellm:
-        try:
-            return litellm.token_counter(model=model, text=text)
-        except Exception as e:
-            logger.debug(f"LiteLLM token counting failed: {e}")
+    if not LITELLM_AVAILABLE or not litellm:
+        raise RuntimeError(
+            "LiteLLM is required for token counting but is not installed. "
+            "Install with: pip install litellm>=1.74.0"
+        )
 
-    # Fallback to tiktoken if LiteLLM fails
-    if TIKTOKEN_AVAILABLE and tiktoken:
-        try:
-            encoding = tiktoken.get_encoding("cl100k_base")
-            return len(encoding.encode(text))
-        except Exception as e:
-            logger.debug(f"Tiktoken counting failed: {e}")
-
-    # Final fallback: character estimation
-    return max(1, len(text) // CHARS_PER_TOKEN_ESTIMATE)
+    # Use the actual default model from settings, not a hardcoded value
+    target_model = model or DEFAULT_AGENT_LLM_MODEL
+    
+    try:
+        return litellm.token_counter(model=target_model, text=text)
+    except Exception as e:
+        raise RuntimeError(
+            f"LiteLLM token counting failed for model '{target_model}': {e}"
+        ) from e
 
 
 def extract_chunk_provenance(
@@ -165,8 +162,7 @@ class ChunkingConfig(BaseModel):
     chunk_overlap: int = Field(default=200, ge=0)
     overlap_percentage: float = Field(default=0.15, ge=0.0, le=0.5)
 
-    # Token configuration
-    encoding_name: str = "cl100k_base"  # GPT-3.5/4 tokenizer
+    # Token configuration (LiteLLM handles tokenization automatically)
     preserve_sentence_boundaries: bool = True
     preserve_paragraph_boundaries: bool = True
 
@@ -221,24 +217,13 @@ class BaseChunker(ABC):
         self.config = config if config is not None else ChunkingConfig(**kwargs)
         self.tokenizer = None
         if self.config.length_function == LengthFunction.TOKEN:
-            # 🚀 PREFER LiteLLM for fast token counting (supports all providers)
-            if LITELLM_AVAILABLE and litellm:
-                # LiteLLM handles tokenization internally - no need for explicit tokenizer
-                logger.debug("Using LiteLLM for token-based chunking (high performance)")
-                self.tokenizer = "litellm"  # Flag to use LiteLLM
-            elif TIKTOKEN_AVAILABLE and tiktoken:
-                try:
-                    self.tokenizer = tiktoken.get_encoding(self.config.encoding_name)
-                    logger.warning("Using tiktoken fallback (slower than LiteLLM) - consider installing LiteLLM")
-                except Exception as e:
-                    logger.warning(f"Failed to load tokenizer {self.config.encoding_name}: {e}")
-                    logger.warning("Falling back to character-based length function")
-                    self.config.length_function = LengthFunction.CHARACTER
-            else:
-                logger.warning(
-                    "Neither LiteLLM nor tiktoken available. Falling back to character-based length function"
+            if not LITELLM_AVAILABLE or not litellm:
+                raise RuntimeError(
+                    "TOKEN length function requires LiteLLM but it is not installed. "
+                    "Install with: pip install litellm>=1.74.0"
                 )
-                self.config.length_function = LengthFunction.CHARACTER
+            logger.debug("Using LiteLLM for token-based chunking (high performance)")
+            self.tokenizer = "litellm"  # Flag to use LiteLLM
 
     def chunk_text(self, text: str, metadata: dict[str, Any] | None = None) -> list[EnhancedDocument]:
         """Chunk text into documents with enhanced metadata.
@@ -386,12 +371,8 @@ class BaseChunker(ABC):
     def _get_length_function(self):
         """Get the appropriate length function based on configuration."""
         if self.config.length_function == LengthFunction.TOKEN and self.tokenizer:
-            if self.tokenizer == "litellm":
-                # Use optimized LiteLLM token counting
-                return lambda x: _count_tokens_optimized(x, "gpt-4")
-            else:
-                # Legacy tiktoken fallback
-                return lambda x: len(self.tokenizer.encode(x))
+            # Use LiteLLM token counting with default model
+            return lambda x: _count_tokens_optimized(x)
         elif self.config.length_function == LengthFunction.WORD:
             return lambda x: len(x.split())
         else:
@@ -407,9 +388,7 @@ class BaseChunker(ABC):
     def _calculate_quality_metrics(self, text: str) -> ChunkQualityMetrics:
         """Calculate quality metrics for a chunk."""
         if self.tokenizer == "litellm":
-            token_count = _count_tokens_optimized(text, "gpt-4")
-        elif self.tokenizer:
-            token_count = len(self.tokenizer.encode(text))
+            token_count = _count_tokens_optimized(text)
         else:
             token_count = 0
         character_count = len(text)
@@ -429,7 +408,7 @@ class BaseChunker(ABC):
         """Validate if chunk meets quality requirements."""
         if self.tokenizer:
             if self.tokenizer == "litellm":
-                token_count = _count_tokens_optimized(chunk, "gpt-4")
+                token_count = _count_tokens_optimized(chunk)
             else:
                 token_count = len(self.tokenizer.encode(chunk))
             if token_count < self.config.min_tokens_per_chunk:
@@ -471,8 +450,8 @@ class BaseChunker(ABC):
 
         for chunk in chunks:
             if self.tokenizer == "litellm":
-                chunk_tokens = _count_tokens_optimized(chunk, "gpt-4")
-                current_tokens = _count_tokens_optimized(current_chunk, "gpt-4") if current_chunk else 0
+                chunk_tokens = _count_tokens_optimized(chunk)
+                current_tokens = _count_tokens_optimized(current_chunk) if current_chunk else 0
             else:
                 chunk_tokens = len(self.tokenizer.encode(chunk))
                 current_tokens = len(self.tokenizer.encode(current_chunk)) if current_chunk else 0
@@ -626,9 +605,10 @@ class SemanticChunker(BaseChunker):
 
     def chunk_text(self, text: str, metadata: dict[str, Any] | None = None) -> list[EnhancedDocument]:
         if not self.semantic_splitter:
-            # Fallback to recursive chunking
-            recursive_chunker = RecursiveChunker(self.config)
-            return recursive_chunker.chunk_text(text, metadata)
+            raise RuntimeError(
+                "Semantic chunking is not available. Either langchain-experimental or OpenAI embeddings "
+                "are not installed. Install with: pip install langchain-experimental langchain-openai"
+            )
 
         try:
             chunks = self.semantic_splitter.split_text(text)
@@ -662,9 +642,7 @@ class SemanticChunker(BaseChunker):
 
         except Exception as e:
             logger.error(f"Semantic chunking failed: {e}")
-            # Fallback to recursive chunking
-            recursive_chunker = RecursiveChunker(self.config)
-            return recursive_chunker.chunk_text(text, metadata)
+            raise RuntimeError(f"Semantic chunking failed: {e}") from e
 
 
 class _LocalHashEmbeddings:
@@ -699,9 +677,10 @@ class TokenAwareChunker(BaseChunker):
 
     def chunk_text(self, text: str, metadata: dict[str, Any] | None = None) -> list[EnhancedDocument]:
         if not self.tokenizer:
-            logger.warning("No tokenizer available, falling back to recursive chunking")
-            recursive_chunker = RecursiveChunker(self.config)
-            return recursive_chunker.chunk_text(text, metadata)
+            raise RuntimeError(
+                "TokenAwareChunker requires TOKEN length function but tokenizer is not available. "
+                "LiteLLM must be installed for token-based chunking."
+            )
 
         # Use character-based splitting initially, then apply token limits
         overlap = self._calculate_overlap(self.config.chunk_size)
@@ -732,7 +711,7 @@ class TokenAwareChunker(BaseChunker):
         while chunks_to_process:
             chunk, original_index, split_depth = chunks_to_process.pop(0)
             if self.tokenizer == "litellm":
-                token_count = _count_tokens_optimized(chunk, "gpt-4")
+                token_count = _count_tokens_optimized(chunk)
             else:
                 token_count = len(self.tokenizer.encode(chunk))
 
@@ -1058,10 +1037,8 @@ def _load_chunking_configs() -> dict[str, ChunkingConfig]:
         return configs
 
     except Exception as e:
-        logger.warning(f"Failed to load chunking config from {config_path}: {e}")
-        # Fallback to minimal default config
-        default_config = ChunkingConfig()
-        return {"text": default_config}
+        logger.error(f"Failed to load chunking config from {config_path}: {e}")
+        raise RuntimeError(f"Failed to load chunking configuration: {e}") from e
 
 
 def get_document_type_config(source_type: str, custom_config: ChunkingConfig | None = None) -> ChunkingConfig:

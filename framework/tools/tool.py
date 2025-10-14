@@ -80,8 +80,11 @@ class SecureExecutor:
     def execute_securely(self, code: str, function_name: str, args: tuple, kwargs: dict) -> SecureExecutionResult:
         """Execute function call securely in sandbox."""
         if not self._use_wasm and not self._has_restricted_python():
-            # No sandboxing available - execute directly (fallback)
-            return self._execute_direct(code, function_name, args, kwargs)
+            raise RuntimeError(
+                "No secure execution environment available. "
+                "WASM is disabled and RestrictedPython is not installed. "
+                "Cannot execute code without sandboxing for security reasons."
+            )
 
         start_time = time.time()
 
@@ -281,38 +284,6 @@ class SecureExecutor:
             )
         finally:
             sys.stdout = old_stdout
-
-    def _execute_direct(self, code: str, function_name: str, args: tuple, kwargs: dict) -> SecureExecutionResult:
-        """Direct execution fallback when no sandboxing is available."""
-        start_time = time.time()
-
-        try:
-            # Execute code to define function
-            namespace = {}
-            exec(code, namespace)
-
-            # Get the function
-            func = namespace.get(function_name)
-            if not func:
-                return SecureExecutionResult(
-                    success=False,
-                    error=f"Function '{function_name}' not found",
-                    execution_time=time.time() - start_time,
-                )
-
-            # Call function directly
-            result = func(*args, **kwargs)
-            execution_time = time.time() - start_time
-
-            return SecureExecutionResult(success=True, result=result, execution_time=execution_time)
-
-        except Exception as e:
-            execution_time = time.time() - start_time
-            return SecureExecutionResult(
-                success=False,
-                error=f"Direct execution failed: {str(e)}",
-                execution_time=execution_time,
-            )
 
 
 class Tool(Executable):
@@ -1239,10 +1210,6 @@ class Tool(Executable):
             "retry_strategy": getattr(self, "retry_strategy", None),
             "max_retries": getattr(self, "max_retries", 3),
         }
-
-
-# Backward compatibility alias
-BaseTool = Tool
 
 
 # Utility functions for secure tool registration

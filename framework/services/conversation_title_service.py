@@ -1,6 +1,6 @@
 """Conversation title generation service for in-memory conversations."""
 
-from framework.llm.llm_service import LLMService
+from framework.llm.llm_protocol import LLMService
 from framework.logging.enhanced_logger import get_logger
 from framework.services.service_registry import ServiceRegistry
 

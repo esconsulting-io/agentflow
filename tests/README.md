@@ -101,7 +101,6 @@ performance/
 ├── benchmarks/          # Performance benchmarks
 ├── load_tests/         # Load testing
 ├── evaluation/         # RAG evaluation & analytics
-│   ├── rag_evaluation/
 │   └── analytics/
 └── stress_tests/       # Stress testing
 ```

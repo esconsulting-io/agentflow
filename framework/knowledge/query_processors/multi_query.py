@@ -91,7 +91,7 @@ Output (newline-separated, exactly {num_queries} lines):"""
         self.llm_service = llm_service
         if not self.llm_service:
             try:
-                from framework.llm.llm_service import (
+                from framework.llm.llm_protocol import (
                     LLMService,  # Lazy import to avoid circular dependency
                 )
 

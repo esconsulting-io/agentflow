@@ -1,6 +1,6 @@
 from typing import Any
 
-from framework.llm.llm_service import LLMService
+from framework.llm.llm_protocol import LLMService
 
 # LLMService imported lazily to avoid circular imports
 from framework.logging.enhanced_logger import get_logger

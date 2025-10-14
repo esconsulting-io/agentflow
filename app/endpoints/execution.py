@@ -23,7 +23,8 @@ from app.endpoints.shared import (
     logger,
 )
 from framework.attachments import get_attachment_content
-from framework.llm.token_counter import default_token_counter
+import litellm
+from config.settings import DEFAULT_AGENT_LLM_MODEL
 from framework.models.enums import FileType
 from framework.services.conversation_title_service import ConversationTitleService
 from framework.utils.sse import create_sse_response
@@ -241,7 +242,7 @@ async def chat_with_agent(request: BaseAgentRequest, agent_id: str = Path(..., d
         # STEP 4: Handle knowledge base search - search and add results if knowledge_base_ids are provided
         kb_search_start = time.perf_counter()
         kb_results = None
-        kb_metadata_info = None  # NEW: Store KB metadata for enhanced messages
+        kb_metadata_info = None  # Store KB metadata for enhanced messages
         kb_search_ms = 0.0  # Initialize timing variable
 
         if request.knowledge_base_ids:
@@ -255,7 +256,7 @@ async def chat_with_agent(request: BaseAgentRequest, agent_id: str = Path(..., d
                 from framework.knowledge.knowledge_base import KnowledgeBase
                 from tools.internal.retrieval import search_knowledge_bases
 
-                # NEW: Get metadata for mentioned knowledge bases
+                # Get metadata for mentioned knowledge bases
                 kb_metadata_info = []
                 for kb_id in request.knowledge_base_ids:
                     try:
@@ -318,16 +319,12 @@ async def chat_with_agent(request: BaseAgentRequest, agent_id: str = Path(..., d
         else:
             kb_search_ms = (time.perf_counter() - kb_search_start) * 1000.0
 
-        # NEW: Transform @ mentions in the message with KB context
+        # Transform @ mentions in the message with KB context
         transformed_user_message = enhanced_message
         if request.knowledge_base_ids and kb_metadata_info:
             logger.info(f"Original message with mentions: {enhanced_message}")
             transformed_user_message = transform_kb_mentions_in_message(transformed_user_message, kb_metadata_info)
             logger.info(f"Transformed message: {transformed_user_message}")
-
-        # REMOVED: tracked data points processing for simplified unified mention system
-        # Tracked data point resolution has been removed to simplify the mention system
-        tracked_data_resolved = None
 
         # Combine contexts: Use combined prompt if both files and KB results, otherwise use individual formats
         if request.attachment_ids and file_contents and kb_results:
@@ -360,7 +357,7 @@ async def chat_with_agent(request: BaseAgentRequest, agent_id: str = Path(..., d
             formatted_kb_documents = format_documents(kb_formatted_results)
             formatted_file_documents = format_file_documents_for_context(file_contents)
 
-            # NEW: Build KB metadata section for combined context
+            # Build KB metadata section for combined context
             kb_info_section = ""
             if kb_metadata_info and len(kb_metadata_info) > 0:
                 kb_descriptions = []
@@ -421,7 +418,7 @@ Guidance: When referencing the above knowledge base material, include inline cit
             # Build enhanced KB context with metadata
             formatted_documents = format_documents(formatted_results)
 
-            # NEW: Include KB metadata in context
+            # Include KB metadata in context
             kb_info_section = ""
             if kb_metadata_info and len(kb_metadata_info) > 0:
                 kb_descriptions = []
@@ -451,7 +448,7 @@ Guidance: When referencing the above knowledge base material, include inline cit
             enhanced_message = kb_context + "\n\n" + transformed_user_message
 
         # Final token validation for the complete enhanced message
-        total_tokens = default_token_counter.count_tokens(enhanced_message)
+        total_tokens = litellm.token_counter(model=DEFAULT_AGENT_LLM_MODEL, text=enhanced_message)
         if total_tokens > 100_000:
             context_details = []
             if request.attachment_ids and file_contents:
@@ -471,7 +468,6 @@ Guidance: When referencing the above knowledge base material, include inline cit
             context_summary.append(f"{len(file_contents)} attachments")
         if kb_results:
             context_summary.append(f"{kb_results['total_results']} KB results")
-        # REMOVED: tracked data points from context summary
 
         if context_summary:
             logger.info(f"Final enhanced message with {', '.join(context_summary)} ({total_tokens:,} tokens total)")

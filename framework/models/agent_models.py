@@ -121,7 +121,7 @@ class KnowledgeConfig(BaseModel):
     # Enhanced chunking configuration
     chunking_config: ChunkingConfig | None = None
 
-    # Legacy parameters (for backward compatibility)
+    # Direct configuration parameters (used when chunking_config is not provided)
     chunk_size: int = 500  # Size of text chunks for processing
     chunk_overlap: int = 50  # Overlap between chunks
     top_k: int = 10  # Number of top documents to retrieve
@@ -135,12 +135,12 @@ class KnowledgeConfig(BaseModel):
         if self.chunking_config:
             return self.chunking_config
 
-        # Create default config from legacy parameters
+        # Create default config from direct parameters
         from framework.knowledge.chunking import get_document_type_config
 
         base_config = get_document_type_config(self.source_type)
 
-        # Override with legacy values for backward compatibility
+        # Override with configured values
         base_config.chunk_size = self.chunk_size
         base_config.chunk_overlap = self.chunk_overlap
 

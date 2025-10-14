@@ -364,14 +364,12 @@ These files exceed 2000 lines and should be split:
 3. `app/endpoints/management.py` (2202 lines)
 
 ## Current TODOs in Codebase
-- `app/endpoints/tracked_data_points.py:149` - Filter data points based on agent type
 - `app/endpoints/prompts.py:35` - Replace in-memory storage with persistent storage
 
 ## Testing Strategy
 - **Unit tests** in `tests/unit/`
 - **Integration tests** in `tests/integration/`
 - **API tests** in `tests/api/`
-- **Evaluation benchmarks** in `tests/evaluation/`
 - Test markers: `@pytest.mark.integration`, `@pytest.mark.slow`, `@pytest.mark.smoke`
 
 ## Debugging Tips

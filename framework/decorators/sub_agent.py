@@ -274,13 +274,6 @@ def create_sub_agent_schema(sub_agent_name: str, sub_agent_config: dict[str, Any
             ),
         ),
         "additional_context": (str, Field(..., description=context_description)),
-        "conversation_id": (
-            Optional[str],
-            Field(
-                default=None,
-                description="The ID of the current conversation, if available.",
-            ),
-        ),
         "model": (
             Optional[str],
             Field(
@@ -400,7 +393,7 @@ def create_sub_agent_wrapper(sub_agent_class: type, master_agent_name: str) -> C
                 parent_call_id=parent_call_id,
                 message_id=message_id,
                 reset_conversation_history=reset_conversation_history,
-                **kwargs,  # Fixed: Pass through kwargs which includes verbose
+                **kwargs,  # Pass through kwargs
             ):
                 yield event
 

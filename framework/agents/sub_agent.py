@@ -82,10 +82,31 @@ class SubAgent(Agent):
 
         # Store registration metadata
         self._registration_metadata: dict[str, Any] | None = None
+        
+        # Track if prompt context has been loaded
+        self._prompt_context_loaded = False
 
         # Auto-configure as tool if not decorated
         if not hasattr(self.__class__, "_agent_config"):
             self._auto_configure_as_tool()
+
+    async def _load_prompt_context(self) -> None:
+        """
+        Load prompt context automatically before execution.
+        
+        This loads context variables (user, salesforce, etc.) so they're
+        available in system prompts. Loads once per agent instance.
+        """
+        if not self._prompt_context_loaded:
+            try:
+                from framework.context import context
+                await context.load_async()
+                self._prompt_context_loaded = True
+                logger.debug(f"Loaded prompt context for {self.name}")
+            except Exception as e:
+                # If loading fails, we'll use defaults - don't block execution
+                logger.debug(f"Failed to load prompt context for {self.name}: {e}")
+                self._prompt_context_loaded = True  # Mark as attempted
 
     def _auto_configure_as_tool(self) -> None:
         """
@@ -319,6 +340,11 @@ class SubAgent(Agent):
         Yields:
             Events from sub-agent execution
         """
+        # Sub-agents need selected_tools set (framework requirement, not user input)
+        # Default to all tools since sub-agents should have access to their tools
+        if 'selected_tools' not in kwargs or kwargs['selected_tools'] is None:
+            kwargs['selected_tools'] = ['all']
+        
         # Create call ID for this sub-agent call
         call_id = build_call_id("sub_agent")
 
@@ -393,6 +419,9 @@ class SubAgent(Agent):
         Yields:
             Events from sub-agent execution
         """
+        # Auto-load prompt context before execution
+        await self._load_prompt_context()
+        
         # Handle conversation store operations (load history, apply memory management)
         reset_requested = kwargs.pop("reset_conversation_history", None)
 

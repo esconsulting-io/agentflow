@@ -20,12 +20,9 @@ from typing import Any
 
 import litellm
 
-from framework.constants import CHARS_PER_TOKEN_ESTIMATE
+from config.settings import DEFAULT_AGENT_LLM_MODEL
 from framework.logging.enhanced_logger import get_logger
 from framework.models.core_models import LLMParams
-
-from .cost_calculator import CostCalculator, default_cost_calculator
-from .token_counter import TokenCounter, default_token_counter
 
 logger = get_logger()
 
@@ -330,11 +327,9 @@ class LiteLLMService:
         # Existing features from OpenAICompletionService
         enable_token_counting: bool = True,
         enable_cost_tracking: bool = True,
-        token_counter: TokenCounter | None = None,
-        cost_calculator: CostCalculator | None = None,
         # LiteLLM specific features
         request_timeout: int = 60,
-        # 🚀 NEW: Advanced caching features for performance optimization
+        # Advanced caching features for performance optimization
         enable_response_caching: bool = True,
         cache_ttl: int = 3600,  # 1 hour default TTL
         cache_max_size: int = 1000,
@@ -366,12 +361,10 @@ class LiteLLMService:
         if os.getenv("LITELLM_DEBUG", "0") == "1":
             litellm.set_verbose = True
 
-        # Token counting and cost tracking (same as OpenAI service)
+        # Token counting and cost tracking (via LiteLLM)
         self.enable_token_counting = enable_token_counting
         self.enable_cost_tracking = enable_cost_tracking
         self.enable_overhead_monitoring = enable_overhead_monitoring
-        self.token_counter = token_counter or default_token_counter
-        self.cost_calculator = cost_calculator or default_cost_calculator
 
         # Statistics tracking
         self.total_requests = 0
@@ -597,19 +590,45 @@ class LiteLLMService:
                     if (
                         hasattr(choice, "delta")
                         and choice.delta
-                        and hasattr(choice.delta, "content")
+                        and                         hasattr(choice.delta, "content")
                         and choice.delta.content
                     ):
-                        # Quick estimation for streaming chunks (average chars per token)
-                        # This is much faster than tiktoken for small chunks
-                        token_count = max(1, len(choice.delta.content) // CHARS_PER_TOKEN_ESTIMATE)
+                        # Use LiteLLM token counting for accurate streaming metrics
+                        try:
+                            token_count = litellm.token_counter(model=model, text=choice.delta.content)
+                        except Exception:
+                            # If token counting fails for this chunk, estimate as 1 token
+                            # (better to undercount than fail the stream)
+                            token_count = 1
+                        
                         output_tokens += token_count
 
                         # Add incremental output metrics to context immediately
                         if self.enable_cost_tracking:
-                            # Quick cost estimation for streaming chunks
-                            # This avoids expensive per-chunk cost lookups
-                            incremental_cost = token_count * 0.000002  # Rough estimate ~$2/1M output tokens
+                            # Calculate actual cost for this chunk using LiteLLM
+                            try:
+                                # Create minimal response object for cost calculation
+                                temp_chunk_response = type(
+                                    "obj",
+                                    (object,),
+                                    {
+                                        "usage": type(
+                                            "usage",
+                                            (object,),
+                                            {
+                                                "prompt_tokens": 0,
+                                                "completion_tokens": token_count,
+                                                "total_tokens": token_count,
+                                            },
+                                        )(),
+                                        "model": model,
+                                    },
+                                )()
+                                incremental_cost = litellm.completion_cost(completion_response=temp_chunk_response)
+                            except Exception:
+                                # Fallback to zero cost if calculation fails for this chunk
+                                incremental_cost = 0.0
+                            
                             context.add_llm_metrics(0, token_count, incremental_cost, model, None, None)
                         else:
                             context.add_llm_metrics(0, token_count, 0.0, model, None, None)
@@ -680,7 +699,7 @@ class LiteLLMService:
         # Use provided model or fall back to default
         target_model = model or self.default_model
 
-        # 🚀 NEW: Check response cache for non-streaming requests (streaming responses are harder to cache)
+        # Check response cache for non-streaming requests (streaming responses are harder to cache)
         cache_kwargs = {
             "tools": tools,
             "tool_choice": tool_choice,
@@ -697,7 +716,7 @@ class LiteLLMService:
                 logger.info(f"🎯 Cache HIT for model '{target_model}' (skipping LLM call)")
                 return cached_response
 
-        # 🚀 NEW: Apply prompt caching to messages (mark system prompts as cacheable)
+        # Apply prompt caching to messages (mark system prompts as cacheable)
         if self.enable_prompt_caching:
             messages = _mark_cacheable_messages(messages)
 
@@ -914,11 +933,11 @@ class LiteLLMService:
                     except Exception:
                         pass
 
-            # 🚀 NEW: Monitor LiteLLM overhead from headers (conditionally)
+            # Monitor LiteLLM overhead from headers (conditionally)
             if self.enable_overhead_monitoring:
                 self._monitor_overhead_header(result)
 
-            # 🚀 NEW: Cache successful non-streaming responses
+            # Cache successful non-streaming responses
             if (
                 not stream and self.enable_response_caching and self.response_cache and temperature <= 0.1
             ):  # Only cache deterministic requests

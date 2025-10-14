@@ -44,11 +44,8 @@ class TestRouterImports:
             "universal_router",
         ),
         ("prompts_router", "app.endpoints.prompts", "router"),
-        ("tracked_data_points_router", "app.endpoints.tracked_data_points", "router"),
         ("s3_management_router", "app.endpoints.s3_management", "router"),
         ("approval_router", "app.endpoints.approval", "router"),
-        ("rag_analytics_router", "app.endpoints.rag_analytics", "router"),
-        ("rag_evaluation_dev_router", "app.endpoints.rag_evaluation_dev", "router"),
     ]
 
     def test_all_routers_can_be_imported(self):
@@ -180,10 +177,7 @@ class TestRouterImports:
                 llm_router,
                 management_router,
                 prompts_router,
-                rag_analytics_router,
-                rag_evaluation_dev_router,
                 s3_management_router,
-                tracked_data_points_router,
                 universal_attachments_router,
             )
 
@@ -197,10 +191,7 @@ class TestRouterImports:
                 attachments_router,
                 universal_attachments_router,
                 prompts_router,
-                tracked_data_points_router,
                 s3_management_router,
-                rag_analytics_router,
-                rag_evaluation_dev_router,
             ]
 
             # Verify all are APIRouter instances
@@ -341,10 +332,7 @@ class TestRegressionSpecific:
                 llm_router,
                 management_router,
                 prompts_router,
-                rag_analytics_router,
-                rag_evaluation_dev_router,
                 s3_management_router,
-                tracked_data_points_router,
                 universal_attachments_router,
             )
             from app.endpoints import kb_router as agent_kb_router
@@ -357,12 +345,9 @@ class TestRegressionSpecific:
                 capabilities_router,
                 execution_router,
                 llm_router,
-                management_router,  # This was the problematic one
+                management_router,
                 prompts_router,
-                rag_analytics_router,
-                rag_evaluation_dev_router,
                 s3_management_router,
-                tracked_data_points_router,
                 universal_attachments_router,
                 agent_kb_router,
                 approval_router,

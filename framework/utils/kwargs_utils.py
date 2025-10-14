@@ -44,22 +44,6 @@ def extract_client_ids(request: BaseModel) -> tuple[str, str]:
     return conversation_id, message_id
 
 
-# Keep the old name for backward compatibility but mark as deprecated
-def generate_ids(
-    request: BaseModel,
-    conversation_id_prefix: str = "conv",
-    message_id_prefix: str = "msg",
-) -> tuple[str, str]:
-    """
-    DEPRECATED: Use extract_client_ids() instead.
-
-    This function name is misleading - we should extract client-provided IDs, not generate them.
-    NOTE: This function will now fail if IDs are not provided by the client.
-    """
-    logger.warning("generate_ids() is deprecated. Use extract_client_ids() instead.")
-    return extract_client_ids(request)
-
-
 def build_overrides(request: BaseModel, allowed_keys: list[str], override_suffix: str = "_override") -> dict[str, Any]:
     """
     Build a dictionary of overrides from a request model.

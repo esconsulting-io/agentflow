@@ -91,7 +91,7 @@ async def _create_litellm_service():
     # LiteLLM service configuration
     request_timeout = int(os.getenv("LITELLM_TIMEOUT", "60"))
 
-    # 🚀 NEW: Advanced caching configuration via environment variables
+    # Advanced caching configuration via environment variables
     enable_response_caching = os.getenv("LITELLM_RESPONSE_CACHING", "true").lower() == "true"
     enable_prompt_caching = os.getenv("LITELLM_PROMPT_CACHING", "true").lower() == "true"
     cache_ttl = int(os.getenv("LITELLM_CACHE_TTL", "3600"))  # 1 hour default
@@ -326,14 +326,19 @@ async def _initialize_knowledge_bases(services: dict[str, Any]) -> None:
         logger.debug(f"Loading KB {i+1}/{len(GLOBAL_KNOWLEDGE_BASES)}: {kb_name}")
         
         try:
-            # Check if file paths exist
+            # Check if file paths exist (skip for website/URL sources)
+            source_type = kb_config.get("source_type", "file")
             source_paths = kb_config.get("source_paths", [])
-            for path in source_paths:
-                if os.path.exists(path):
-                    logger.debug(f"File exists: {path}")
-                else:
-                    logger.error(f"File missing: {path}")
-                    raise FileNotFoundError(f"Knowledge base source file not found: {path}")
+            
+            if source_type == "file":
+                for path in source_paths:
+                    if os.path.exists(path):
+                        logger.debug(f"File exists: {path}")
+                    else:
+                        logger.error(f"File missing: {path}")
+                        raise FileNotFoundError(f"Knowledge base source file not found: {path}")
+            else:
+                logger.debug(f"Skipping file existence check for source_type: {source_type}")
             
             logger.debug("Creating KnowledgeBase instance...")
             kb = KnowledgeBase(**kb_config)

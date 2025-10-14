@@ -218,7 +218,7 @@ class TestServiceIntegrationPatterns:
 
     def test_agent_llm_service_access_pattern(self, isolated_service_registry, test_assertions):
         """Test the pattern used in framework/agents/agent.py."""
-        from framework.llm.llm_service import LLMService
+        from framework.llm.llm_protocol import LLMService
 
         # Use unified test factory
         services = TestServiceFactory.setup_minimal_test_environment()
@@ -294,7 +294,7 @@ class TestServiceIntegrationPatterns:
 
     def test_knowledge_base_llm_service_pattern(self, isolated_service_registry):
         """Test the pattern used in framework/knowledge/knowledge_base.py."""
-        from framework.llm.llm_service import LLMService
+        from framework.llm.llm_protocol import LLMService
 
         # Use unified test factory
         services = TestServiceFactory.setup_minimal_test_environment()

@@ -8,7 +8,7 @@ from starlette.responses import StreamingResponse  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
 from framework.knowledge.chunking import ChunkingStrategy, get_document_type_config
-from framework.llm.llm_service import LLMService
+from framework.llm.llm_protocol import LLMService
 from framework.services import ServiceRegistry
 from framework.utils.file_utils import SUPPORTED_FILE_TYPES, save_temp_file
 

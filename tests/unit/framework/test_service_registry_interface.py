@@ -113,7 +113,7 @@ class TestServiceRegistryInterface:
 
     def test_existing_codebase_compatibility_patterns(self, isolated_service_registry):
         """Test the exact patterns used in the existing codebase."""
-        from framework.llm.llm_service import LLMService
+        from framework.llm.llm_protocol import LLMService
 
         # Use unified test factory
         services = TestServiceFactory.setup_minimal_test_environment()

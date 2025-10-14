@@ -1,4 +1,3 @@
-# Export functions from system_prompts for backward compatibility
 # API functions for frontend
 from framework.prompts.api import (
     build_prompt_preview,
@@ -36,6 +35,7 @@ from framework.prompts.system_prompts import (
     DEFAULT_REFLECTION_CONTEXT_PROMPT,
     DEFAULT_RETRIEVAL_CONTEXT_PROMPT,
     DEFAULT_SELF_REFLECTION_PROMPT,
+    build_agent_prompt,
     create_system_prompt,
     estimate_attachment_tokens,
     format_context_section,
@@ -56,6 +56,7 @@ from framework.prompts.system_prompts import (
 # Complete list of exports
 __all__ = [
     # System prompt creation
+    "build_agent_prompt",
     "create_system_prompt",
     "get_system_prompt",
     "get_modular_system_prompt",

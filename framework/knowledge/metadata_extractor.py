@@ -160,7 +160,7 @@ class MetadataExtractor:
             if use_llm:
                 try:
                     # Defer import to avoid hard dependency if service is not available
-                    from framework.llm.llm_service import LLMService
+                    from framework.llm.llm_protocol import LLMService
                     from framework.services import ServiceRegistry
 
                     llm_service = ServiceRegistry.get("llm_service", LLMService)

@@ -20,7 +20,7 @@ async def create_knowledge_base(
     files: list[UploadFile] = File(None),
     archive: UploadFile | None = File(None),
     archive_bytes: bytes | None = File(None),
-    # NEW: Website crawling parameters
+    # Website crawling parameters
     website_url: str | None = Form(None),
     source_type: str = Form("file"),  # Allow explicit source type specification
     max_crawl_depth: int = Form(3),
@@ -51,7 +51,7 @@ async def create_knowledge_base(
     default_field_alphas: str | None = Form(None),
     enable_reranking: bool = Form(False),
     reranker_model: str | None = Form(None),
-    # NEW: ML Processing Parameters
+    # ML Processing Parameters
     enable_ml_processing: bool = Form(False),
     enable_layout_detection: bool = Form(True),
     enable_table_extraction: bool = Form(True),
@@ -325,7 +325,7 @@ async def create_knowledge_base(
 
         if (not description or not description.strip()) and enable_llm_enrichment:
             try:
-                from framework.llm.llm_service import LLMService
+                from framework.llm.llm_protocol import LLMService
                 from framework.services import ServiceRegistry
 
                 llm_service = ServiceRegistry.get("llm_service", LLMService)
@@ -337,9 +337,11 @@ async def create_knowledge_base(
                     f"Files (sample):\n{file_list_preview}\n\n"
                     "Return only the description."
                 )
+                from config.settings import DEFAULT_ENRICHMENT_LLM_MODEL
+                
                 completion = await llm_service.create_chat_completion(
                     messages=[{"role": "user", "content": prompt}],
-                    model="gpt-4o-mini",
+                    model=DEFAULT_ENRICHMENT_LLM_MODEL,
                     temperature=0.2,
                     stream=False,
                 )

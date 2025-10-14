@@ -77,9 +77,6 @@ class BaseAgentRequest(BaseModel):
     # Knowledge base integration
     knowledge_base_ids: list[str] | None = None  # List of knowledge base IDs to search
 
-    # REMOVED: tracked_data_point_ids for simplified unified mention system
-    # Tracked data points integration removed for cleaner architecture
-
     # Execution control
     stream: bool = True
     verbose: bool = False
@@ -87,7 +84,7 @@ class BaseAgentRequest(BaseModel):
     # LLM overrides
     model_override: str | None = None
     temperature_override: float | None = None
-    # New fine-grained generation overrides
+    # Fine-grained generation overrides
     max_tokens_override: int | None = None
     top_p_override: float | None = Field(default=None, ge=0.0, le=1.0)
     frequency_penalty_override: float | None = None
@@ -473,36 +470,11 @@ def get_agent_registry():
     if _agent_registry is not None:
         return _agent_registry
 
-    # Fallback: Try to import from main module
-    try:
-        # Try importing from the main module
-        import main  # type: ignore
-
-        return main.agent_registry  # type: ignore
-    except ImportError:
-        try:
-            # Try importing from __main__ (when run as script)
-            import __main__
-
-            if hasattr(__main__, "agent_registry"):
-                return __main__.agent_registry
-        except ImportError:
-            pass
-
-        # Try to get from sys.modules
-        import sys
-
-        main_module = sys.modules.get("__main__")
-        if main_module and hasattr(main_module, "agent_registry"):
-            return main_module.agent_registry
-
-        # Try to get from main module if imported
-        main_module = sys.modules.get("main")
-        if main_module and hasattr(main_module, "agent_registry"):
-            return main_module.agent_registry
-
-        # Final fallback - this should not happen in normal operation
-        raise ImportError("Could not import agent_registry from main module")
+    # Agent registry must be set by calling set_agent_registry() during initialization
+    raise RuntimeError(
+        "Agent registry not initialized. "
+        "set_agent_registry() must be called during application startup."
+    )
 
 
 def get_agent_by_id(agent_id: str) -> Agent:
