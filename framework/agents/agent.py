@@ -294,6 +294,9 @@ class Agent(Executable):
         This is useful when tools are registered after agent initialization.
         Returns the number of new tools registered.
         """
+        logger.info(
+            f"🔄 Reloading tools for agent '{self.name}' - current tools: {len(self.tool_manager.list_tools())}"
+        )
         try:
             # Import the global registry
             from ..registry import global_tool_registry
@@ -316,6 +319,9 @@ class Agent(Executable):
 
             if new_tools_count > 0:
                 logger.info(f"Reloaded {new_tools_count} new tools for agent '{self.name}'")
+
+            final_tool_count = len(self.tool_manager.list_tools())
+            logger.info(f"✅ Agent '{self.name}' now has {final_tool_count} total tools after reload")
 
             return new_tools_count
 
@@ -757,10 +763,12 @@ class Agent(Executable):
         """
         return self._sub_agent_ids.copy()
 
-    @cached_property
+    @property
     def get_tool_definitions(self) -> list[dict[str, Any]]:
         """Get OpenAI-compatible tool definitions for registered tools."""
-        return self.tool_manager.get_openai_tools()
+        tools = self.tool_manager.get_openai_tools()
+        logger.debug(f"get_tool_definitions for '{self.name}': returning {len(tools)} tools")
+        return tools
 
     def get_capabilities(self) -> dict[str, bool]:
         """
@@ -1214,20 +1222,45 @@ class Agent(Executable):
         Yields:
             Events with LLM response tokens
         """
+        # DEBUG: Log selected_tools parameter
+        logger.info(f"🔍 chat() called with selected_tools={selected_tools} (type={type(selected_tools)})")
+
         # Get tools if available - apply filtering if selected_tools is provided
-        if selected_tools is not None:
-            tools = self.tool_manager.get_filtered_tool_definitions(tool_filter=selected_tools)
-            logger.debug(
+        # IMPORTANT: Empty list [] means "no tools", None means "all tools"
+        if selected_tools is not None and len(selected_tools) > 0:
+            # Strip agent name prefix if present (format: 'AgentName::tool_name')
+            # The UI sends tools in the format 'MainAgent::get_current_weather'
+            # but filtering expects just 'get_current_weather'
+            normalized_tools = []
+            for tool_id in selected_tools:
+                if isinstance(tool_id, str) and "::" in tool_id:
+                    # Strip the agent prefix
+                    normalized_tools.append(tool_id.split("::", 1)[1])
+                else:
+                    normalized_tools.append(tool_id)
+
+            logger.info(f"   Normalized {len(selected_tools)} tools: {normalized_tools[:5]}...")
+            tools = self.tool_manager.get_filtered_tool_definitions(tool_filter=normalized_tools)
+            logger.info(
                 f"Using filtered tools for agent '{self.name}': {len(tools)} tools selected from {len(self.tool_manager.list_tools())} total",
                 agent=self.name,
                 selected_tools=selected_tools,
                 filtered_count=len(tools),
                 total_count=len(self.tool_manager.list_tools()),
             )
+        elif selected_tools is not None and len(selected_tools) == 0:
+            # Empty list explicitly means no tools
+            tools = []
+            logger.warning(
+                f"⚠️ selected_tools=[] - explicitly disabling all tools for agent '{self.name}'",
+                agent=self.name,
+            )
         else:
-            tools = self.get_tool_definitions()
-            logger.debug(
-                f"Using all available tools for agent '{self.name}': {len(tools)} tools",
+            # None or not provided - use all tools
+            tools = self.get_tool_definitions
+            logger.info(
+                f"🔧 TOOLS FOR LLM: Agent '{self.name}' has {len(tools)} tools. "
+                f"First 5: {[t['function']['name'] for t in tools[:5]] if tools else 'none'}",
                 agent=self.name,
                 tool_count=len(tools),
             )
@@ -1257,6 +1290,17 @@ class Agent(Executable):
         # Validate required configuration keys exist
         self._validate_llm_config(llm_config)
 
+        # Log what we're about to send to LLM for debugging
+        tool_choice = "auto" if tools else "none"
+        logger.info(
+            f"🚀 CALLING LLM: model={llm_config['model']}, tools={len(tools) if tools else 0}, "
+            f"tool_choice={tool_choice}, temp={llm_config['temperature']}"
+        )
+        if not tools:
+            logger.error(f"❌ NO TOOLS being passed to LLM for agent '{self.name}'!")
+        elif len(tools) < 10:
+            logger.warning(f"⚠️ Only {len(tools)} tools for LLM (expected 40+)")
+
         # Create streaming chat completion with timeout (LLM service has its own retry)
         stream_generator = await asyncio.wait_for(
             self.llm_service.create_chat_completion(
@@ -1265,7 +1309,7 @@ class Agent(Executable):
                 temperature=llm_config["temperature"],
                 stream=True,
                 tools=tools,
-                tool_choice="auto" if tools else "none",
+                tool_choice=tool_choice,
                 context=context,
                 max_tokens=max_tokens_override,
                 top_p=top_p_override,

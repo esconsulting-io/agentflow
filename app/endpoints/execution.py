@@ -148,6 +148,10 @@ async def chat_with_agent(request: BaseAgentRequest, agent_id: str = Path(..., d
         agent = get_agent_by_id(agent_id)
         agent_lookup_ms = (time.perf_counter() - agent_lookup_start) * 1000.0
 
+        # DEBUG: Log agent instance and tool count
+        tool_count = len(agent.get_tools())
+        logger.info(f"🔍 Agent lookup: {agent.name} (id={id(agent)}, tools={tool_count})")
+
         # STEP 2: Extract client IDs
         ids_start = time.perf_counter()
         conversation_id, message_id = extract_client_ids(request)

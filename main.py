@@ -367,6 +367,9 @@ async def lifespan(app: FastAPI):
     # Register the master agent from startup
     master_agent = application.master_agent
     if isinstance(master_agent, Agent):
+        logger.info(
+            f"📝 Registering master agent in old registry: id={id(master_agent)}, tools={len(master_agent.get_tools())}"
+        )
         agent_id = agent_registry.register(master_agent)
         logger.info(f"Registered master agent '{MASTER_AGENT_NAME}' with ID '{agent_id}'")
 

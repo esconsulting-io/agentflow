@@ -125,7 +125,18 @@ class AgentFactory:
         # Store the database agent_id on the instance
         agent._db_agent_id = agent_id
 
-        # Load tools from database (if agent_tools table exists)
+        # Initialize the agent to register its tools from decorators
+        # This will call _register_capability_tools and _register_agent_specific_tools
+        agent._ensure_initialized()
+
+        # Reload tools from global registry to ensure we get all tools
+        # This is important because tools may have been loaded after agent creation
+        new_tools = agent.reload_tools_from_registry()
+        if new_tools > 0:
+            logger.debug(f"Loaded {new_tools} additional tools from registry for agent '{agent.name}'")
+
+        # Load additional tools from database (if agent_tools table exists)
+        # This is for future use when we have an agent_tools table
         await cls._load_agent_tools(agent, agent_id)
 
         # Load sub-agents if this is a master agent
@@ -195,11 +206,11 @@ class AgentFactory:
                         tool_name = row[0]
                         config = row[1] or {}
 
-                        # Get tool from tool manager
+                        # Get tool from global registry
                         # Tools are registered globally, so we can look them up
-                        from framework.tools.tool_manager import ToolManager
+                        from framework.registry import global_tool_registry
 
-                        tool = ToolManager.get_tool_by_name(tool_name)
+                        tool = global_tool_registry.get_tool(tool_name)
                         if tool:
                             agent.register_tool(tool, config)
                             logger.debug(f"Loaded tool '{tool_name}' for agent '{agent.name}'")
