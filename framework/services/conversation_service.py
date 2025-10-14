@@ -43,20 +43,13 @@ class ConversationService:
             updated_at=datetime.utcnow(),
             is_active=True,
         )
-
         db = await get_database()
-        if db is None:
-            logger.warning("Database not configured, cannot create conversation")
-            return None
         return await db.create_conversation(conversation)
 
     @staticmethod
     async def get_conversation(conversation_id: str) -> ConversationData | None:
         """Get a conversation by ID."""
         db = await get_database()
-        if db is None:
-            logger.debug("Database not configured, cannot get conversation")
-            return None
         return await db.get_conversation(conversation_id)
 
     @staticmethod
@@ -91,9 +84,6 @@ class ConversationService:
 
         logger.info(f"Sending updates to database: {updates}")
         db = await get_database()
-        if db is None:
-            logger.warning("Database not configured, cannot update conversation")
-            return None
 
         result = await db.update_conversation(conversation_id, updates)
 
@@ -111,27 +101,18 @@ class ConversationService:
     ) -> list[ConversationData]:
         """List conversations with pagination."""
         db = await get_database()
-        if db is None:
-            logger.debug("Database not configured, returning empty list")
-            return []
         return await db.list_conversations(limit=limit, offset=offset, agent_id=agent_id)
 
     @staticmethod
     async def delete_conversation(conversation_id: str) -> bool:
         """Delete a conversation and all related data."""
         db = await get_database()
-        if db is None:
-            logger.warning("Database not configured, cannot delete conversation")
-            return False
         return await db.delete_conversation(conversation_id)
 
     @staticmethod
     async def search_conversations(query: str, limit: int = 20) -> list[ConversationData]:
         """Search conversations by content."""
         db = await get_database()
-        if db is None:
-            logger.debug("Database not configured, returning empty search results")
-            return []
         return await db.search_conversations(query, limit)
 
     @staticmethod
@@ -162,11 +143,7 @@ class ConversationService:
             timestamp=datetime.utcnow(),
             metadata=metadata,
         )
-
         db = await get_database()
-        if db is None:
-            logger.warning("Database not configured, cannot add message")
-            return None
 
         created_message = await db.create_message(message)
 
@@ -181,9 +158,6 @@ class ConversationService:
     async def get_message(message_id: str) -> MessageData | None:
         """Get a message by ID."""
         db = await get_database()
-        if db is None:
-            logger.debug("Database not configured, cannot get message")
-            return None
         return await db.get_message(message_id)
 
     # Tool Call Management Methods
@@ -192,11 +166,7 @@ class ConversationService:
         """Create a new tool call record in the database."""
         try:
             logger.info(f"ConversationService.create_tool_call called for {tool_call_data.get('call_id')}")
-
-            db = await get_database()
-            if db is None:
-                logger.warning("Database not configured, cannot create tool call")
-                return None
+        db = await get_database()
 
             result = await db.create_tool_call(tool_call_data)
 
@@ -218,11 +188,7 @@ class ConversationService:
         try:
             logger.info(f"ConversationService.update_tool_call called for {call_id}")
             logger.debug(f"Update parameters: {updates}")
-
-            db = await get_database()
-            if db is None:
-                logger.warning("Database not configured, cannot update tool call")
-                return None
+        db = await get_database()
 
             result = await db.update_tool_call(call_id, updates)
 
@@ -243,11 +209,7 @@ class ConversationService:
         """List tool calls for a conversation."""
         try:
             logger.info(f"ConversationService.list_tool_calls called for conversation {conversation_id}")
-
-            db = await get_database()
-            if db is None:
-                logger.warning("Database not configured, returning empty tool call list")
-                return []
+        db = await get_database()
 
             result = await db.list_tool_calls(conversation_id, limit, offset)
 
@@ -266,11 +228,7 @@ class ConversationService:
         """Get a specific tool call record."""
         try:
             logger.info(f"ConversationService.get_tool_call called for {call_id}")
-
-            db = await get_database()
-            if db is None:
-                logger.warning("Database not configured, cannot get tool call")
-                return None
+        db = await get_database()
 
             result = await db.get_tool_call(call_id)
 
@@ -289,9 +247,6 @@ class ConversationService:
     async def get_conversation_messages(conversation_id: str, limit: int = 100, offset: int = 0) -> list[MessageData]:
         """Get messages for a conversation."""
         db = await get_database()
-        if db is None:
-            logger.debug("Database not configured, returning empty message list")
-            return []
         return await db.get_conversation_messages(conversation_id, limit, offset)
 
     @staticmethod
@@ -312,20 +267,13 @@ class ConversationService:
 
         if not updates:
             return await ConversationService.get_message(message_id)
-
         db = await get_database()
-        if db is None:
-            logger.warning("Database not configured, cannot update message")
-            return None
         return await db.update_message(message_id, updates)
 
     @staticmethod
     async def delete_message(message_id: str) -> bool:
         """Delete a message."""
         db = await get_database()
-        if db is None:
-            logger.warning("Database not configured, cannot delete message")
-            return False
         return await db.delete_message(message_id)
 
     @staticmethod
@@ -414,9 +362,6 @@ class ConversationService:
     async def bulk_add_messages(conversation_id: str, messages: list[dict[str, Any]]) -> list[MessageData]:
         """Add multiple messages in a single transaction."""
         db = await get_database()
-        if db is None:
-            logger.warning("Database not configured, cannot bulk add messages")
-            return []
 
         message_data_list = []
 
@@ -470,29 +415,19 @@ class ConversationService:
             metadata=metadata or {},
             uploaded_at=datetime.utcnow(),
         )
-
         db = await get_database()
-        if db is None:
-            logger.warning("Database not configured, cannot add attachment")
-            return None
         return await db.create_attachment(attachment)
 
     @staticmethod
     async def get_message_attachments(message_id: str) -> list[AttachmentData]:
         """Get attachments for a message."""
         db = await get_database()
-        if db is None:
-            logger.debug("Database not configured, returning empty attachment list")
-            return []
         return await db.get_message_attachments(message_id)
 
     @staticmethod
     async def get_conversation_stats(conversation_id: str) -> dict[str, Any]:
         """Get statistics for a conversation."""
         db = await get_database()
-        if db is None:
-            logger.warning("Database not configured, returning empty stats")
-            return {}
 
         # Get basic conversation info
         conversation = await db.get_conversation(conversation_id)

@@ -19,7 +19,7 @@ from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.database.connection import get_database, is_database_configured
 from framework.logging.enhanced_logger import get_logger
 from framework.services import ServiceRegistry
-from framework.services.in_memory_conversation_store import InMemoryConversationStore
+from framework.services.postgresql_conversation_store import PostgreSQLConversationStore
 
 logger = get_logger()
 
@@ -194,12 +194,13 @@ class Application:
 
     async def _initialize_services(self) -> None:
         """Initialize additional services."""
-        # Register conversation store
+        # Register PostgreSQL-backed conversation store for sub-agent threads
         try:
-            ServiceRegistry.register("conversation_store", InMemoryConversationStore())
-            logger.debug("ConversationStore registered")
+            ServiceRegistry.register("conversation_store", PostgreSQLConversationStore())
+            logger.debug("PostgreSQL ConversationStore registered")
         except Exception as e:
-            logger.warning(f"Failed to register ConversationStore: {e}")
+            logger.error(f"Failed to register ConversationStore: {e}")
+            raise RuntimeError("ConversationStore is required for sub-agent functionality") from e
 
         # Initialize S3 service if available
         try:

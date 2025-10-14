@@ -2,7 +2,7 @@
 Database connection management for AgentFlow.
 
 This module provides a centralized way to get database instances and manage
-connections across different database backends. Gracefully handles missing DATABASE_URL.
+connections across different database backends. Database is required for all operations.
 """
 
 import os
@@ -16,6 +16,7 @@ logger = get_logger()
 
 # Global database instance
 _database_instance: DatabaseInterface | None = None
+_initialization_attempted = False
 
 
 def parse_database_url(database_url: str) -> DatabaseConfig:
@@ -62,20 +63,29 @@ def create_database_instance(config: DatabaseConfig) -> DatabaseInterface:
         raise ValueError(f"Unsupported database type: {config.database_type}")
 
 
-async def get_database() -> DatabaseInterface | None:
+async def get_database() -> DatabaseInterface:
     """
     Get the global database instance, creating it if necessary.
 
-    Returns None if DATABASE_URL is not set (graceful degradation).
-    """
-    global _database_instance
+    Raises:
+        RuntimeError: If DATABASE_URL is not set or database initialization fails.
 
-    if _database_instance is None:
+    Returns:
+        Initialized database instance.
+    """
+    global _database_instance, _initialization_attempted
+
+    if _database_instance is None and not _initialization_attempted:
+        _initialization_attempted = True
+
         # Get database URL from environment
         database_url = os.getenv("DATABASE_URL")
         if not database_url:
-            logger.debug("DATABASE_URL not set, database persistence disabled")
-            return None
+            raise RuntimeError(
+                "DATABASE_URL environment variable is required but not set. "
+                "Set it to a valid PostgreSQL connection string (e.g., "
+                "postgresql://user:pass@localhost:5432/agentflow)"
+            )
 
         try:
             # Parse configuration
@@ -88,8 +98,10 @@ async def get_database() -> DatabaseInterface | None:
             logger.info(f"Database initialized: {config.database_type}")
         except Exception as e:
             logger.error(f"Failed to initialize database: {e}")
-            logger.warning("Database persistence disabled, falling back to in-memory storage")
-            return None
+            raise RuntimeError(f"Database initialization failed: {e}") from e
+
+    if _database_instance is None:
+        raise RuntimeError("Database instance is None after initialization attempt")
 
     return _database_instance
 
@@ -105,12 +117,17 @@ async def close_database() -> None:
 
 
 async def health_check_database() -> bool:
-    """Check if the database is healthy."""
+    """
+    Check if the database is healthy.
+
+    Returns:
+        True if database is healthy, False otherwise.
+
+    Raises:
+        RuntimeError: If database is not configured.
+    """
     try:
         db = await get_database()
-        if db is None:
-            logger.debug("Database not configured")
-            return False
         return await db.health_check()
     except Exception as e:
         logger.error(f"Database health check failed: {e}")
@@ -124,7 +141,7 @@ class DatabaseSession:
     def __init__(self):
         self.db: DatabaseInterface | None = None
 
-    async def __aenter__(self) -> DatabaseInterface | None:
+    async def __aenter__(self) -> DatabaseInterface:
         self.db = await get_database()
         return self.db
 
@@ -138,23 +155,20 @@ async def ensure_database_initialized() -> bool:
     """
     Ensure the database is initialized and ready for use.
 
-    Returns True if database is ready, False if not configured.
+    Returns:
+        True if database is ready, False if health check fails.
+
+    Raises:
+        RuntimeError: If DATABASE_URL is not set or initialization fails.
     """
-    try:
-        db = await get_database()
-        if db is None:
-            logger.info("Database not configured, using in-memory storage")
-            return False
+    db = await get_database()  # This will raise if not configured
 
-        if not await db.health_check():
-            logger.warning("Database health check failed")
-            return False
-
-        logger.info("Database is ready")
-        return True
-    except Exception as e:
-        logger.error(f"Failed to initialize database: {e}")
+    if not await db.health_check():
+        logger.warning("Database health check failed")
         return False
+
+    logger.info("Database is ready")
+    return True
 
 
 def get_database_config_from_env() -> DatabaseConfig | None:

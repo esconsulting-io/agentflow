@@ -107,10 +107,7 @@ class AgentPersistenceService:
     async def load_agents_from_database() -> list[AgentConfig]:
         """Load all active agents from the database."""
         try:
-            db = await get_database()
-            if db is None:
-                logger.debug("Database not configured, cannot load agents")
-                return []
+        db = await get_database()
 
             agents = await db.list_agents(active_only=True, limit=100)
             logger.info(f"Loaded {len(agents)} agents from database")
@@ -123,10 +120,7 @@ class AgentPersistenceService:
     async def save_agent_to_database(agent_data: AgentConfig) -> bool:
         """Save an agent to the database."""
         try:
-            db = await get_database()
-            if db is None:
-                logger.debug("Database not configured, cannot save agent")
-                return False
+        db = await get_database()
 
             saved_agent = await db.create_agent(agent_data)
             if saved_agent:
@@ -143,10 +137,7 @@ class AgentPersistenceService:
     async def update_agent_in_database(agent_id: str, updates: dict[str, Any]) -> bool:
         """Update an agent in the database."""
         try:
-            db = await get_database()
-            if db is None:
-                logger.debug("Database not configured, cannot update agent")
-                return False
+        db = await get_database()
 
             updated_agent = await db.update_agent(agent_id, updates)
             if updated_agent:
@@ -163,10 +154,7 @@ class AgentPersistenceService:
     async def get_agent_from_database(agent_id: str) -> AgentConfig | None:
         """Get a specific agent from the database."""
         try:
-            db = await get_database()
-            if db is None:
-                logger.debug("Database not configured, cannot get agent")
-                return None
+        db = await get_database()
 
             agent = await db.get_agent(agent_id)
             if agent:
@@ -180,10 +168,7 @@ class AgentPersistenceService:
     async def get_agent_by_name(name: str) -> AgentConfig | None:
         """Get a specific agent from the database by name."""
         try:
-            db = await get_database()
-            if db is None:
-                logger.debug("Database not configured, cannot get agent")
-                return None
+        db = await get_database()
 
             agent = await db.get_agent_by_name(name)
             if agent:
@@ -225,8 +210,7 @@ class AgentPersistenceService:
             default_agent = await AgentPersistenceService.create_default_agent()
 
             # Save to database if configured
-            db = await get_database()
-            if db is not None:
+        db = await get_database()
                 success = await AgentPersistenceService.save_agent_to_database(default_agent)
                 if not success:
                     logger.warning("Failed to save default agent to database, but will continue with in-memory agent")
