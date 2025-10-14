@@ -427,11 +427,8 @@ class ComprehensiveAPITests:
         """Create a KB (pgvector if available) and test filters_sql pushdown via REST search endpoint."""
         print_section("KB SEARCH WITH filters_sql")
 
-        # Check PG availability; if not present, skip gracefully
-        pg_available = bool(
-            os.environ.get("PG_DSN")
-            or (os.environ.get("PG_HOST") and os.environ.get("PG_DATABASE") and os.environ.get("PG_USER"))
-        )
+        # Check DATABASE_URL availability; if not present, skip gracefully
+        pg_available = bool(os.environ.get("DATABASE_URL"))
 
         vector_db_type = "pgvector" if pg_available else "faiss"
 

@@ -50,15 +50,13 @@ class PGVectorDB(BaseVectorDB, HybridSearchMixin):
         additional_vector_fields: list[str] | None = None,
     ):
         super().__init__(content_type=content_type, fusion_strategy=fusion_strategy)
-        self._dsn = dsn or os.getenv("PG_DSN")
+        # Use DATABASE_URL as the single source of truth
+        self._dsn = dsn or os.getenv("DATABASE_URL")
         if not self._dsn:
-            # Also support separate env vars
-            host = os.getenv("PG_HOST", "localhost")
-            port = os.getenv("PG_PORT", "5432")
-            user = os.getenv("PG_USER", "postgres")
-            password = os.getenv("PG_PASSWORD", "")
-            database = os.getenv("PG_DATABASE", "postgres")
-            self._dsn = f"postgresql://{user}:{password}@{host}:{port}/{database}"
+            raise ValueError(
+                "DATABASE_URL is required but not configured. "
+                "Please set DATABASE_URL environment variable to a valid PostgreSQL connection string."
+            )
 
         self._pool: asyncpg.Pool | None = None
         self.table_name = table_name

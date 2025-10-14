@@ -2,7 +2,6 @@ import asyncio
 import logging
 import os
 import sys
-import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path as PathLibPath
 from typing import Any
@@ -159,8 +158,13 @@ class AgentRegistry:
     def register(self, agent: Agent, agent_id: str | None = None) -> str:
         """Register an agent and return its UUID."""
         if agent_id is None:
-            # Try to get existing UUID for this agent name first
-            agent_id = self._get_persistent_uuid(agent.name)
+            # Check if agent has a database ID from startup
+            if hasattr(agent, "_db_agent_id") and agent._db_agent_id:
+                agent_id = agent._db_agent_id
+                logger.info(f"Using database ID for '{agent.name}': {agent_id}")
+            else:
+                # Try to get existing UUID for this agent name first
+                agent_id = self._get_persistent_uuid(agent.name)
 
         # Check for duplicate names
         if agent.name in self._name_to_id:
@@ -235,41 +239,41 @@ class AgentRegistry:
 
     def _get_persistent_uuid(self, agent_name: str) -> str:
         """
-        Get persistent UUID for agent from database or generate new one.
+        Get persistent UUID for agent from database cache.
 
-        Priority:
-        1. Database (if configured and agent exists)
-        2. Generate new UUID (will be synced to database by startup.py)
+        DATABASE IS REQUIRED - All agent IDs must come from the database.
+        The agent ID cache must be populated during startup before any
+        agents are registered.
+
+        Args:
+            agent_name: Name of the agent
+
+        Returns:
+            Agent ID from database cache
+
+        Raises:
+            RuntimeError: If agent ID not found in cache (database must be populated first)
+
+        Note: This should rarely be called directly. Agents should have their
+        _db_agent_id set during startup, which takes precedence in register().
         """
-        # Try to get from database (if configured)
-        try:
-            import asyncio
+        from framework.database.agent_id_cache import get_agent_id
 
-            from framework.services.agent_persistence_service import (
-                AgentPersistenceService,
-            )
+        # Get ID from cache (populated at startup from database)
+        agent_id = get_agent_id(agent_name)
 
-            # Attempt to get agent from database
-            try:
-                # Try to use existing event loop
-                loop = asyncio.get_running_loop()
-                # Can't run asyncio.run() in running loop, generate new ID
-                # Database sync will happen in startup.py
-                logger.debug(f"Event loop running, {agent_name} will be synced to database later")
-                return str(uuid.uuid4())
-            except RuntimeError:
-                # No running loop, safe to use asyncio.run()
-                agent = asyncio.run(AgentPersistenceService.get_agent_by_name(agent_name))
-                if agent:
-                    logger.info(f"Loaded {agent_name} ID from database: {agent.agent_id}")
-                    return agent.agent_id
-        except Exception as e:
-            logger.debug(f"Could not load {agent_name} from database, will generate new ID: {e}")
+        if agent_id:
+            logger.debug(f"Retrieved {agent_name} ID from DB cache: {agent_id}")
+            return agent_id
 
-        # Generate new UUID (will be synced to database by startup.py)
-        new_id = str(uuid.uuid4())
-        logger.debug(f"Generated new ID for {agent_name}: {new_id} (will sync to database)")
-        return new_id
+        # If not in cache, this is an error - DB should have been populated
+        error_msg = (
+            f"Agent '{agent_name}' not found in database cache. "
+            f"All agents must be seeded in the database before registration. "
+            f"Run migrations to ensure default agents are seeded."
+        )
+        logger.error(error_msg)
+        raise RuntimeError(error_msg)
 
     def _persist_uuid(self, agent_name: str, agent_id: str) -> None:
         """

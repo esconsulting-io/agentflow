@@ -24,7 +24,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(level
 logger = logging.getLogger(__name__)
 
 
-async def run_migrations():
+def run_migrations():
     """Run database migrations using Alembic."""
     try:
         # Check if DATABASE_URL is set
@@ -102,7 +102,7 @@ async def main():
     logger.info("=" * 60)
 
     # Run migrations
-    migration_success = await run_migrations()
+    migration_success = run_migrations()
     if not migration_success:
         logger.error("Migration failed, exiting with error code 1")
         return 1

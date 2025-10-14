@@ -510,25 +510,30 @@ def complete_initialization(
 
 
 async def initialize_persisted_agents() -> None:
-    """Initialize agents from database persistence."""
-    try:
-        from framework.services.agent_persistence_service import AgentPersistenceService
+    """
+    Initialize agents from database persistence and load agent ID cache.
 
-        logger.info("🗄️ Initializing persisted agents from database...")
+    DATABASE IS REQUIRED - This function will raise an exception if the
+    database is not configured or cannot be accessed. The application
+    will not start without a properly configured database.
 
-        # Load existing agents from database
-        existing_agents = await AgentPersistenceService.load_agents_from_database()
+    Raises:
+        RuntimeError: If database is not configured or cannot be accessed
+    """
+    from framework.database.agent_id_cache import load_agent_ids_from_database
 
-        if not existing_agents:
-            logger.info("No agents found in database, will create default agent during startup")
-        else:
-            logger.info(f"Found {len(existing_agents)} persisted agents in database")
-            for agent_data in existing_agents:
-                logger.debug(f"  - {agent_data.name} (ID: {agent_data.agent_id})")
+    logger.info("🗄️ Initializing persisted agents from database...")
 
-    except Exception as e:
-        logger.error(f"Error initializing persisted agents: {e}")
-        logger.info("Continuing with standard agent initialization")
+    # Load agent IDs into cache - this is the single source of truth
+    # This will raise RuntimeError if DB is not configured
+    agent_id_map = await load_agent_ids_from_database()
+
+    if not agent_id_map:
+        logger.info("No agents found in database, will create default agents during startup")
+    else:
+        logger.info(f"✅ Loaded {len(agent_id_map)} agent IDs into cache")
+        for name, agent_id in agent_id_map.items():
+            logger.debug(f"  - {name}: {agent_id}")
 
 
 async def create_or_load_master_agent():
@@ -539,15 +544,14 @@ async def create_or_load_master_agent():
         logger.info("🤖 Creating or loading master agent...")
 
         # Ensure default agent exists in database
-        await AgentPersistenceService.ensure_default_agent_exists()
+        agent_data = await AgentPersistenceService.ensure_default_agent_exists()
 
-        # For now, create a standard MasterAgent instance
-        # In the future, we could load configuration from agent_data
+        # Create MasterAgent instance (configuration will be loaded from agent_data)
         master_agent = MasterAgent(name=MASTER_AGENT_NAME)
 
-        # Agent ID will be assigned by AgentRegistry and synced to database
-        # by sync_agents_to_database() after registration
-        logger.debug("Master agent will be synced to database after registration")
+        # Store the database agent_id so the registry can use it
+        master_agent._db_agent_id = agent_data.agent_id
+        logger.info(f"Master agent will use database ID: {agent_data.agent_id}")
 
         logger.info(f"✅ Successfully loaded/created master agent: {master_agent.name}")
         return master_agent
@@ -561,8 +565,13 @@ async def create_or_load_master_agent():
 
 
 async def sync_agents_to_database(agent_registry) -> None:
-    """Sync all registered agents to the database with current statistics."""
+    """
+    Sync all registered agents to the database with current statistics.
+
+    This also updates the agent ID cache to keep it in sync with the database.
+    """
     try:
+        from framework.database.agent_id_cache import cache_agent_id
         from framework.services.agent_persistence_service import AgentPersistenceService
 
         logger.info("🔄 Syncing agents to database with updated statistics...")
@@ -571,6 +580,8 @@ async def sync_agents_to_database(agent_registry) -> None:
         for agent_id, agent in agent_registry.list_all():
             try:
                 await AgentPersistenceService.sync_agent_to_database(agent, agent_id)
+                # Update cache to keep it in sync with database
+                cache_agent_id(agent.name, agent_id)
             except Exception as sync_error:
                 logger.error(f"Failed to sync agent '{agent.name}' to database: {sync_error}")
 

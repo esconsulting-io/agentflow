@@ -1498,14 +1498,10 @@ async def export_subagent_as_mcp(agent_id: str, subagent_id: str, options: MCPEx
                 "OPENAI_API_KEY=",
                 "ANTHROPIC_API_KEY=",
             ]
-            # PGVector variables
+            # PGVector/Database variables
             if (options.kb_backend or "").lower() == "pgvector":
                 sample_env_lines += [
-                    "PG_HOST=localhost",
-                    "PG_PORT=5432",
-                    "PG_USER=postgres",
-                    "PG_PASSWORD=postgres",
-                    "PG_DATABASE=agent_kb",
+                    "DATABASE_URL=postgresql://postgres:postgres@localhost:5432/agent_kb",
                 ]
             # Service-specific keys
             if any(s.lower().startswith("salesforce") for s in options.include_services):
@@ -1568,15 +1564,17 @@ async def export_subagent_as_mcp(agent_id: str, subagent_id: str, options: MCPEx
                 import psycopg2
 
                 def get_dsn():
-                    dsn = os.getenv('PG_DSN')
-                    if dsn:
-                        return dsn
-                    host = os.getenv('PG_HOST', 'localhost')
-                    port = os.getenv('PG_PORT', '5432')
-                    user = os.getenv('PG_USER', 'postgres')
-                    password = os.getenv('PG_PASSWORD', '')
-                    database = os.getenv('PG_DATABASE', 'postgres')
-                    return f"host={host} port={port} user={user} password={password} dbname={database}"
+                    """Get PostgreSQL DSN from DATABASE_URL."""
+                    database_url = os.getenv('DATABASE_URL')
+                    if not database_url:
+                        raise ValueError("DATABASE_URL environment variable is required")
+                    # Convert postgresql:// URL to psycopg2 DSN format
+                    # postgresql://user:password@host:port/database -> host=host port=port user=user password=password dbname=database
+                    if database_url.startswith('postgresql://'):
+                        from urllib.parse import urlparse
+                        parsed = urlparse(database_url)
+                        return f"host={parsed.hostname} port={parsed.port or 5432} user={parsed.username} password={parsed.password or ''} dbname={parsed.path[1:]}"
+                    return database_url
 
                 def main():
                     root = os.path.join(os.getcwd(), 'data', 'pgvector')
@@ -1798,14 +1796,16 @@ async def export_subagent_as_mcp(agent_id: str, subagent_id: str, options: MCPEx
             def _pgvector_search(query_vec: List[float], top_k: int, threshold: float) -> List[Dict[str, Any]]:
                 if psycopg2 is None:
                     return []
-                dsn = os.getenv('PG_DSN')
-                if not dsn:
-                    host = os.getenv('PG_HOST', 'localhost')
-                    port = os.getenv('PG_PORT', '5432')
-                    user = os.getenv('PG_USER', 'postgres')
-                    password = os.getenv('PG_PASSWORD', '')
-                    database = os.getenv('PG_DATABASE', 'postgres')
-                    dsn = f"host={host} port={port} user={user} password={password} dbname={database}"
+                database_url = os.getenv('DATABASE_URL')
+                if not database_url:
+                    return []
+                # Convert postgresql:// URL to psycopg2 DSN format
+                if database_url.startswith('postgresql://'):
+                    from urllib.parse import urlparse
+                    parsed = urlparse(database_url)
+                    dsn = f"host={parsed.hostname} port={parsed.port or 5432} user={parsed.username} password={parsed.password or ''} dbname={parsed.path[1:]}"
+                else:
+                    dsn = database_url
                 conn = psycopg2.connect(dsn)
                 try:
                     cur = conn.cursor()
@@ -1848,7 +1848,7 @@ async def export_subagent_as_mcp(agent_id: str, subagent_id: str, options: MCPEx
                         if os.path.isdir(kb_dir):
                             aggregated.extend(_faiss_search(query_vec, kb_dir, top_k, threshold))
                 # Optionally search PGVector if configured
-                if os.getenv('PG_HOST') or os.getenv('PG_DSN'):
+                if os.getenv('DATABASE_URL'):
                     aggregated.extend(_pgvector_search(query_vec, top_k, threshold))
                 # Format context
                 if not aggregated:
