@@ -131,8 +131,11 @@ async def search_knowledge_bases(
             except Exception:
                 mmr_lambda = 0.5  # type: ignore
 
-        # Filter to specific KBs if requested
-        available_kbs = [kb for kb in all_kbs if kb.id in kb_filter] if kb_filter else all_kbs
+        # Filter to specific KBs if requested (supports both ID and name)
+        if kb_filter:
+            available_kbs = [kb for kb in all_kbs if kb.id in kb_filter or kb.name in kb_filter]
+        else:
+            available_kbs = all_kbs
 
         if not available_kbs:
             return {

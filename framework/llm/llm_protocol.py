@@ -39,7 +39,6 @@ class LLMService(Protocol):
         context: Any | None = None,
         # OpenAI reasoning parameters for o1 models
         reasoning_effort: str | None = None,
-        include_reasoning: bool | None = None,
     ) -> Any:
         """Create a chat completion (streaming or non-streaming based on stream parameter)."""
         pass

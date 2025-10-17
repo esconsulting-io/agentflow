@@ -175,10 +175,12 @@ class MetadataExtractor:
                         "Document content (truncated if long):\n" + content[:4000]
                     )
 
+                    from config.settings import DEFAULT_ENRICHMENT_LLM_MODEL, DEFAULT_ENRICHMENT_LLM_TEMPERATURE
+                    
                     completion = await llm_service.create_chat_completion(
                         messages=[{"role": "user", "content": prompt}],
-                        model="gpt-4o-mini",
-                        temperature=0.2,
+                        model=DEFAULT_ENRICHMENT_LLM_MODEL,
+                        temperature=DEFAULT_ENRICHMENT_LLM_TEMPERATURE,
                         stream=False,
                     )
 

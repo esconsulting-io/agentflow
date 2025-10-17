@@ -337,12 +337,12 @@ async def create_knowledge_base(
                     f"Files (sample):\n{file_list_preview}\n\n"
                     "Return only the description."
                 )
-                from config.settings import DEFAULT_ENRICHMENT_LLM_MODEL
+                from config.settings import DEFAULT_ENRICHMENT_LLM_MODEL, DEFAULT_ENRICHMENT_LLM_TEMPERATURE
                 
                 completion = await llm_service.create_chat_completion(
                     messages=[{"role": "user", "content": prompt}],
                     model=DEFAULT_ENRICHMENT_LLM_MODEL,
-                    temperature=0.2,
+                    temperature=DEFAULT_ENRICHMENT_LLM_TEMPERATURE,
                     stream=False,
                 )
                 if completion and hasattr(completion, "choices") and completion.choices:

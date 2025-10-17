@@ -121,7 +121,8 @@ Output (newline-separated, exactly {num_queries} lines):"""
             # Get configuration (kwargs can override config)
             num_queries = kwargs.get("num_queries", self.get_config("num_queries", 3))
             include_original = kwargs.get("include_original", self.get_config("include_original", True))
-            model = kwargs.get("model", self.get_config("model", "gpt-4o-mini"))
+            from config.settings import DEFAULT_TOOL_LLM_MODEL
+            model = kwargs.get("model", self.get_config("model", DEFAULT_TOOL_LLM_MODEL))
             temperature = kwargs.get("temperature", self.get_config("temperature", 0.3))
             max_tokens = kwargs.get("max_tokens", self.get_config("max_tokens", 200))
             prompt_template = kwargs.get(

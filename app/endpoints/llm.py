@@ -45,7 +45,6 @@ class LLMChatRequest(BaseModel):
     seed: int | None = None
 
     # Reasoning controls
-    include_reasoning: bool | None = None
     reasoning_effort: str | None = None  # e.g., "low" | "medium" | "high" (provider-specific)
 
 
@@ -171,22 +170,6 @@ async def llm_chat(request: LLMChatRequest):
                 usage = None
 
             total_ms = (time.perf_counter() - handler_start) * 1000.0
-
-            # Extract reasoning metadata if requested
-            reasoning_metadata = {}
-            if request.include_reasoning:
-                from framework.utils.reasoning_utils import (
-                    get_full_reasoning_content,
-                    get_reasoning_summary,
-                    has_reasoning_content,
-                )
-
-                has_reasoning = has_reasoning_content(result)
-                reasoning_metadata = {
-                    "has_reasoning": has_reasoning,
-                    "content": (get_full_reasoning_content(result) if has_reasoning else None),
-                    "summary": get_reasoning_summary(result) if has_reasoning else None,
-                }
 
             # Build standardized response
             response_data = {

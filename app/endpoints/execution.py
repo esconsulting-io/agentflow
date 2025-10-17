@@ -529,8 +529,6 @@ Guidance: When referencing the above knowledge base material, include inline cit
         # Add reasoning parameters if provided
         if hasattr(request, "reasoning_effort") and request.reasoning_effort is not None:
             kwargs["reasoning_effort"] = request.reasoning_effort
-        if hasattr(request, "include_reasoning") and request.include_reasoning is not None:
-            kwargs["include_reasoning"] = request.include_reasoning
 
         with temporary_capability_overrides(agent.config, capability_overrides):
             # Execute the agent with appropriate message format

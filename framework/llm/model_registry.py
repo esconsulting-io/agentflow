@@ -60,10 +60,13 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
     # OpenAI GPT-5 series
     "gpt-5": ModelSpec("GPT-5", 400000, "openai", "OpenAI's latest flagship model"),
     "openai/gpt-5": ModelSpec("GPT-5", 400000, "openai", "OpenAI's latest flagship model"),
+    "openai/responses/gpt-5": ModelSpec("GPT-5", 400000, "openai", "OpenAI's latest flagship model (Responses API)"),
     "gpt-5-mini": ModelSpec("GPT-5 mini", 400000, "openai", "Smaller, cost-optimized GPT-5"),
     "openai/gpt-5-mini": ModelSpec("GPT-5 mini", 400000, "openai", "Smaller, cost-optimized GPT-5"),
+    "openai/responses/gpt-5-mini": ModelSpec("GPT-5 mini", 400000, "openai", "GPT-5 mini (Responses API - clean reasoning)"),
     "gpt-5-nano": ModelSpec("GPT-5 nano", 400000, "openai", "Fastest, most efficient GPT-5"),
     "openai/gpt-5-nano": ModelSpec("GPT-5 nano", 400000, "openai", "Fastest, most efficient GPT-5"),
+    "openai/responses/gpt-5-nano": ModelSpec("GPT-5 nano", 400000, "openai", "GPT-5 nano (Responses API - clean reasoning)"),
     # Anthropic Claude Models
     "claude-3-5-sonnet-20241022": ModelSpec("Claude 3.5 Sonnet", 200000, "anthropic", "Anthropic's most capable model"),
     "anthropic/claude-3-5-sonnet-20241022": ModelSpec(

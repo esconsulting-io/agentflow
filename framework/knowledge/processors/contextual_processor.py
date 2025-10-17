@@ -253,7 +253,7 @@ Provide a brief context (1-2 sentences) that situates this chunk within the docu
                     summary_resp = await self.llm_service.create_chat_completion(
                         messages=[{"role": "user", "content": summary_prompt}],
                         model=self.config.model,
-                        temperature=0.2,
+                        temperature=self.config.temperature,
                         stream=False,
                     )
                     if hasattr(summary_resp, "choices") and summary_resp.choices:

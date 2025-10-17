@@ -398,10 +398,12 @@ async def preview_knowledge_base(
                 f"Metadata keys: {sorted(metadata_keys)[:20]}\n\n"
                 f"Samples:\n{preview_blob}"
             )
+            from config.settings import DEFAULT_ENRICHMENT_LLM_MODEL, DEFAULT_ENRICHMENT_LLM_TEMPERATURE
+            
             completion = await llm_service.create_chat_completion(
                 messages=[{"role": "user", "content": prompt}],
-                model="gpt-4o-mini",
-                temperature=0.2,
+                model=DEFAULT_ENRICHMENT_LLM_MODEL,
+                temperature=DEFAULT_ENRICHMENT_LLM_TEMPERATURE,
                 stream=False,
             )
             content = None

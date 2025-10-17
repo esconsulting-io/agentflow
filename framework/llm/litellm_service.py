@@ -684,7 +684,6 @@ class LiteLLMService:
         context: Any | None = None,
         # Reasoning-related (optional, safely ignored by unsupported providers)
         reasoning_effort: str | None = None,
-        include_reasoning: bool | None = None,
     ) -> Any:
         """
         Create chat completions using LiteLLM with advanced caching (supports 100+ providers).
@@ -846,9 +845,9 @@ class LiteLLMService:
                     f"Mapped reasoning_effort '{effective_reasoning_effort}' → '{mapped_effort}' for provider '{provider_prefix}'"
                 )
 
-        if include_reasoning is not None:
-            litellm_params["include_reasoning"] = include_reasoning
-
+        # Note: include_reasoning parameter was removed - it's not supported by OpenAI API
+        # The parameter only exists for o1/o3 reasoning models and is handled differently
+        
         # Configure LiteLLM to drop unsupported parameters instead of failing
         litellm_params["drop_params"] = True
 
