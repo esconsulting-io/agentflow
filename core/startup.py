@@ -503,40 +503,6 @@ def _validate_litellm_api_keys(default_model: str, fallback_models: list):
         logger.warning("Some models may not work without proper API keys.")
 
 
-
-
-def load_agents_only() -> None:
-    """
-    Load only agent modules to ensure agents exist before tool registration.
-    
-    This triggers @agent and @sub_agent decorators, making agents available
-    for tools to register with during the subsequent load_tools_only() call.
-    """
-    logger.info("🤖 Loading agent modules...")
-    ensure_package_loaded("agents", recursive=True)
-    logger.debug("Agent module loading complete")
-
-
-def load_tools_only() -> None:
-    """
-    Load only tool modules after agents are registered.
-    
-    This triggers @tool decorators, and tools can immediately find their
-    target agents since agents were loaded and registered first.
-    """
-    logger.info("🔧 Loading tool modules...")
-    ensure_package_loaded("tools", recursive=True)
-    logger.debug("Tool module loading complete")
-    """
-    Legacy create_services for backward compatibility.
-
-    Returns:
-        Services dictionary
-    """
-    app = await get_application()
-    return app.get_services()
-
-
 def complete_initialization(
     services: dict[str, Any], agent_registry, skip_sub_agent_registration: bool = False
 ) -> None:
