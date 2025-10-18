@@ -39,6 +39,7 @@ class Agent(Base):
     name = Column(String(255), nullable=False)
     description = Column(Text)
     icon = Column(String(100))
+    agent_type = Column(String(50), nullable=False, server_default="generic")
     tool_count = Column(Integer, default=0, nullable=False)
     sub_agent_count = Column(Integer, default=0, nullable=False)
     llm_config = Column(JSON)
@@ -73,6 +74,7 @@ class Agent(Base):
         Index("idx_agents_name", "name"),
         Index("idx_agents_is_active", "is_active"),
         Index("idx_agents_created_at", "created_at"),
+        Index("idx_agent_type", "agent_type"),
         Index("idx_agents_enable_planning", "enable_planning"),
         Index("idx_agents_enable_reasoning", "enable_reasoning"),
         Index("idx_agents_enable_reflection", "enable_reflection"),

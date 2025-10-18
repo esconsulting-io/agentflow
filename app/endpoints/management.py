@@ -40,6 +40,33 @@ from framework.models.approval_models import ApprovalConfig
 # Create router
 router = APIRouter(prefix="/agent", tags=["agent-management"])
 
+
+# =============================================================================
+# HELPER FUNCTIONS
+# =============================================================================
+
+
+async def get_sub_agent_by_id(agent, subagent_id: str):
+    """
+    Get sub-agent by ID, supporting both database-driven and in-memory architectures.
+
+    Args:
+        agent: Parent agent instance
+        subagent_id: Sub-agent ID (UUID) or name
+
+    Returns:
+        Sub-agent instance or None if not found
+    """
+    # Database-driven architecture: use async lazy loading
+    if hasattr(agent, "get_sub_agent"):
+        sub_agent = await agent.get_sub_agent(subagent_id)
+        if sub_agent:
+            return sub_agent
+
+    # Fallback to sync method for old architecture or cache lookup
+    return agent.get_sub_agent_by_identifier(subagent_id)
+
+
 # =============================================================================
 # AGENT MANAGEMENT
 # =============================================================================
@@ -398,26 +425,58 @@ async def list_sub_agents(agent_id: str = Path(..., description="The agent ID"))
         agent = get_agent_by_id(agent_id)
 
         sub_agents = []
-        agent_sub_agents = agent.get_sub_agents()
-        for sub_agent in agent_sub_agents:
-            # Get tool schema from sub-agent if available
-            tool_schema = {}
-            if hasattr(sub_agent, "get_tool_definition"):
-                try:
-                    tool_definition = sub_agent.get_tool_definition()
-                    tool_schema = tool_definition.get("function", {}).get("parameters", {})
-                except Exception:
-                    tool_schema = {}
 
-            sub_agents.append(
-                SubAgentInfo(
-                    id=getattr(sub_agent, "id", sub_agent.name),  # Fallback to name for backward compatibility
-                    name=sub_agent.name,
-                    description=getattr(sub_agent, "description", None),
-                    icon=getattr(sub_agent, "icon", None),
-                    tool_schema=tool_schema,
+        # Database-driven architecture: load sub-agents from _sub_agent_ids
+        if hasattr(agent, "_sub_agent_ids") and agent._sub_agent_ids:
+            for sub_agent_id in agent._sub_agent_ids:
+                try:
+                    sub_agent = await agent.get_sub_agent(sub_agent_id)
+                    if not sub_agent:
+                        continue
+
+                    # Get tool schema from sub-agent if available
+                    tool_schema = {}
+                    if hasattr(sub_agent, "get_tool_definition"):
+                        try:
+                            tool_definition = sub_agent.get_tool_definition()
+                            tool_schema = tool_definition.get("function", {}).get("parameters", {})
+                        except Exception:
+                            tool_schema = {}
+
+                    sub_agents.append(
+                        SubAgentInfo(
+                            id=getattr(sub_agent, "_db_agent_id", sub_agent_id),
+                            name=sub_agent.name,
+                            description=getattr(sub_agent, "description", None),
+                            icon=getattr(sub_agent, "icon", None),
+                            tool_schema=tool_schema,
+                        )
+                    )
+                except Exception as e:
+                    logger.warning(f"Failed to load sub-agent {sub_agent_id}: {e}")
+                    continue
+        else:
+            # Fallback to old in-memory architecture
+            agent_sub_agents = agent.get_sub_agents()
+            for sub_agent in agent_sub_agents:
+                # Get tool schema from sub-agent if available
+                tool_schema = {}
+                if hasattr(sub_agent, "get_tool_definition"):
+                    try:
+                        tool_definition = sub_agent.get_tool_definition()
+                        tool_schema = tool_definition.get("function", {}).get("parameters", {})
+                    except Exception:
+                        tool_schema = {}
+
+                sub_agents.append(
+                    SubAgentInfo(
+                        id=getattr(sub_agent, "id", sub_agent.name),  # Fallback to name for backward compatibility
+                        name=sub_agent.name,
+                        description=getattr(sub_agent, "description", None),
+                        icon=getattr(sub_agent, "icon", None),
+                        tool_schema=tool_schema,
+                    )
                 )
-            )
 
         return sub_agents
     except HTTPException:
@@ -438,7 +497,7 @@ async def get_sub_agent_info(
         agent = get_agent_by_id(agent_id)
 
         # Find the sub-agent using ID
-        sub_agent = agent.get_sub_agent_by_identifier(subagent_id)
+        sub_agent = await get_sub_agent_by_id(agent, subagent_id)
 
         if not sub_agent:
             raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
@@ -526,7 +585,7 @@ async def register_tool(
 
         if request.target_sub_agent_id:
             # Attach to a specific sub-agent under this agent
-            sub_agent = agent.get_sub_agent_by_identifier(request.target_sub_agent_id)
+            sub_agent = await get_sub_agent_by_id(agent, request.target_sub_agent_id)
             if sub_agent:
                 sub_agent.register_tool(tool)
 
@@ -909,7 +968,7 @@ async def unregister_sub_agent(
         agent = get_agent_by_id(agent_id)
 
         # Find the sub-agent first
-        sub_agent = agent.get_sub_agent_by_identifier(subagent_id)
+        sub_agent = await get_sub_agent_by_id(agent, subagent_id)
         if not sub_agent:
             raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
 
@@ -935,7 +994,8 @@ async def get_subagent_tools(agent_id: str, subagent_id: str) -> list[ToolInfo]:
     """
     try:
         agent = get_agent_by_id(agent_id)
-        sub_agent = agent.get_sub_agent_by_identifier(subagent_id)
+
+        sub_agent = await get_sub_agent_by_id(agent, subagent_id)
         if not sub_agent:
             raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
 
@@ -968,7 +1028,7 @@ async def register_subagent_tool(
         agent = get_agent_by_id(agent_id)
 
         # Find the sub-agent using ID
-        sub_agent = agent.get_sub_agent_by_identifier(subagent_id)
+        sub_agent = await get_sub_agent_by_id(agent, subagent_id)
 
         if not sub_agent:
             raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
@@ -1015,7 +1075,7 @@ async def create_subagent_tool(
         agent = get_agent_by_id(agent_id)
 
         # Find the sub-agent using ID
-        sub_agent = agent.get_sub_agent_by_identifier(subagent_id)
+        sub_agent = await get_sub_agent_by_id(agent, subagent_id)
 
         if not sub_agent:
             raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
@@ -1054,7 +1114,7 @@ async def unregister_subagent_tool(
         agent = get_agent_by_id(agent_id)
 
         # Find the sub-agent using ID
-        sub_agent = agent.get_sub_agent_by_identifier(subagent_id)
+        sub_agent = await get_sub_agent_by_id(agent, subagent_id)
 
         if not sub_agent:
             raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
@@ -1099,7 +1159,7 @@ async def get_subagent_config(agent_id: str, subagent_id: str) -> SubAgentConfig
             return {}
 
     # Find the sub-agent using either ID or name
-    sub_agent = agent.get_sub_agent_by_identifier(subagent_id)
+    sub_agent = await get_sub_agent_by_id(agent, subagent_id)
 
     if not sub_agent:
         raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
@@ -1148,7 +1208,7 @@ async def update_subagent_config(
             return {}
 
     # Find the sub-agent
-    sub_agent = agent.get_sub_agent_by_identifier(subagent_id)
+    sub_agent = await get_sub_agent_by_id(agent, subagent_id)
     if not sub_agent:
         raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
 
@@ -1270,7 +1330,7 @@ async def export_subagent_as_mcp(agent_id: str, subagent_id: str, options: MCPEx
         from zipfile import ZIP_DEFLATED, ZipFile
 
         agent = get_agent_by_id(agent_id)
-        sub_agent = agent.get_sub_agent_by_identifier(subagent_id)
+        sub_agent = await get_sub_agent_by_id(agent, subagent_id)
         if not sub_agent:
             raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
 

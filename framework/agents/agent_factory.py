@@ -152,9 +152,10 @@ class AgentFactory:
         Determine agent type from agent data.
 
         Checks multiple sources in order:
-        1. metadata.agent_type (after migration)
-        2. Name-based mapping (backward compatibility)
-        3. Default to 'generic'
+        1. agent_type field (from database column)
+        2. metadata.agent_type (backward compatibility)
+        3. Name-based mapping (backward compatibility)
+        4. Default to 'generic'
 
         Args:
             agent_data: Agent configuration from database
@@ -162,7 +163,11 @@ class AgentFactory:
         Returns:
             Agent type string
         """
-        # Check metadata for agent_type
+        # Check agent_type field first (most direct)
+        if hasattr(agent_data, "agent_type") and agent_data.agent_type:
+            return agent_data.agent_type
+
+        # Check metadata for agent_type (backward compatibility)
         if agent_data.metadata and "agent_type" in agent_data.metadata:
             return agent_data.metadata["agent_type"]
 
@@ -224,9 +229,12 @@ class AgentFactory:
     @classmethod
     async def _load_sub_agents(cls, master_agent: Agent, master_id: str) -> None:
         """
-        Load sub-agent relationships from database.
+        Load sub-agent relationships from database and register them as tools.
 
-        Note: This requires the agent_relationships table from migration 004.
+        CRITICAL: Sub-agents must be registered as TOOLS with the master agent
+        so the LLM can call them. Simply storing IDs is not enough!
+
+        Note: This requires the agent_relationships table from migration 003.
         If the table doesn't exist yet, this silently continues.
 
         Args:
@@ -249,12 +257,33 @@ class AgentFactory:
                     )
                     relationships = result.fetchall()
 
+                    logger.info(f"Loading {len(relationships)} sub-agents for master agent '{master_agent.name}'")
+
                     for row in relationships:
                         child_id = str(row[0])
-                        # Sub-agents are stored as IDs for lazy loading
-                        if hasattr(master_agent, "register_sub_agent_id"):
-                            master_agent.register_sub_agent_id(child_id)
-                        logger.debug(f"Registered sub-agent {child_id} for master agent '{master_agent.name}'")
+
+                        try:
+                            # CRITICAL: Load the full sub-agent instance and register as tool
+                            # This ensures the master agent can call it via tool calling
+                            sub_agent = await cls.create_from_db(child_id, llm_service=master_agent._llm_service)
+
+                            # Register the sub-agent both as an agent AND as a tool
+                            # register_sub_agent_id() for lazy loading reference
+                            if hasattr(master_agent, "register_sub_agent_id"):
+                                master_agent.register_sub_agent_id(child_id)
+
+                            # register_sub_agent() to create tool wrapper and make it callable
+                            if hasattr(master_agent, "register_sub_agent"):
+                                master_agent.register_sub_agent(sub_agent)
+                                logger.info(
+                                    f"✅ Registered sub-agent '{sub_agent.name}' as tool for '{master_agent.name}'"
+                                )
+                            else:
+                                logger.warning("Master agent missing register_sub_agent method")
+
+                        except Exception as e:
+                            logger.error(f"Failed to load and register sub-agent {child_id}: {e}")
+                            continue
 
         except Exception as e:
             # Table might not exist yet (before migration)

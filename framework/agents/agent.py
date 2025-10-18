@@ -687,13 +687,28 @@ class Agent(Executable):
         """
         Get a sub-agent by name or ID.
 
+        WARNING: This is a SYNCHRONOUS method that only returns already-loaded sub-agents.
+        For database-driven architecture, use `await get_sub_agent(agent_id)` instead.
+
         Args:
             identifier: Sub-agent name or ID (UUID)
 
         Returns:
-            Sub-agent instance if found, None otherwise
+            Sub-agent instance if found in cache, None otherwise
         """
-        # Primary: lookup by name (sub-agents are stored by name)
+        # Database-driven architecture: check cache first
+        if hasattr(self, "_sub_agents_cache") and identifier in self._sub_agents_cache:
+            return self._sub_agents_cache.get(identifier)
+
+        # Check cache by matching agent IDs
+        if hasattr(self, "_sub_agents_cache"):
+            for sub_agent in self._sub_agents_cache.values():
+                if hasattr(sub_agent, "_db_agent_id") and sub_agent._db_agent_id == identifier:
+                    return sub_agent
+                if hasattr(sub_agent, "name") and sub_agent.name == identifier:
+                    return sub_agent
+
+        # Old architecture: lookup by name (sub-agents are stored by name)
         if identifier in self._sub_agents:
             return self._sub_agents.get(identifier)
 

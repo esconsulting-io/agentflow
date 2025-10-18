@@ -653,11 +653,15 @@ class PostgreSQLDatabase(DatabaseInterface):
         """Create a new agent."""
         try:
             async with self.async_session_factory() as session:
+                # Determine agent_type (defaults to 'generic' via database column default)
+                agent_type = getattr(agent, "agent_type", None) or "generic"
+
                 db_agent = Agent(
                     agent_id=agent.agent_id,
                     name=agent.name,
                     description=agent.description,
                     icon=agent.icon,
+                    agent_type=agent_type,
                     tool_count=agent.tool_count,
                     sub_agent_count=agent.sub_agent_count,
                     llm_config=agent.llm_config,
@@ -1185,11 +1189,20 @@ class PostgreSQLDatabase(DatabaseInterface):
         """Convert SQLAlchemy Agent to AgentConfig."""
         from framework.models.agent_models import AgentConfig
 
+        # Extract agent_type from database column
+        agent_type = getattr(db_agent, "agent_type", None)
+
+        # Build metadata dictionary with agent_type for backward compatibility
+        metadata = db_agent.extra_metadata or {}
+        if agent_type:
+            metadata = {**metadata, "agent_type": agent_type}
+
         return AgentConfig(
             agent_id=db_agent.agent_id,
             name=db_agent.name,
             description=db_agent.description,
             icon=db_agent.icon,
+            agent_type=agent_type,
             tool_count=db_agent.tool_count,
             sub_agent_count=db_agent.sub_agent_count,
             llm_config=db_agent.llm_config,
@@ -1211,7 +1224,7 @@ class PostgreSQLDatabase(DatabaseInterface):
             max_conversation_messages=db_agent.max_conversation_messages,
             target_conversation_messages=db_agent.target_conversation_messages,
             preserve_recent_turns=db_agent.preserve_recent_turns,
-            metadata=db_agent.extra_metadata,
+            metadata=metadata,
             created_at=db_agent.created_at,
             updated_at=db_agent.updated_at,
             is_active=db_agent.is_active,

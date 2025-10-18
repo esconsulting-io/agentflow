@@ -159,6 +159,7 @@ class AgentConfig(BaseAgentInfo):
 
     # Database fields (optional for backward compatibility)
     agent_id: str | None = None  # UUID, optional for creation, required for persistence
+    agent_type: str | None = None  # Agent type (master, salesforce, meetings, etc.)
     created_at: datetime | None = None
     updated_at: datetime | None = None
     is_active: bool = True

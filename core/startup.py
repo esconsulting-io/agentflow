@@ -101,7 +101,12 @@ class Application:
         agent_count = await self.registry.get_agent_count()
         logger.info(f"✅ Registry initialized with {agent_count} agents")
 
-        # Step 5: Load master agent
+        # Step 5: Load tools BEFORE loading agents (tools must be in global registry first)
+        logger.info("🔨 Loading application tools...")
+        await self._load_application_tools()
+        logger.info("✅ Application tools loaded")
+
+        # Step 6: Load master agent (now tools are available in global registry)
         logger.info("🤖 Loading master agent from database...")
         self.master_agent = await self.registry.get_agent_by_name("MainAgent")
 
@@ -113,30 +118,20 @@ class Application:
 
         logger.info(f"✅ Master agent loaded: {self.master_agent.name} (ID: {self.master_agent._db_agent_id})")
 
-        # Step 6: Initialize additional services
+        # Step 7: Initialize additional services
         logger.info("🔧 Initializing additional services...")
         await self._initialize_services()
         logger.info("✅ Additional services initialized")
 
-        # Step 7: Load tools for agents
-        await self._load_application_tools()
-
-        # Step 8: Reload tools for master agent now that all tools are loaded
-        logger.info("🔄 Reloading tools for master agent...")
+        # Step 8: Verify tools are loaded and invalidate cache if needed
+        logger.info("🔍 Verifying master agent tools...")
         if self.master_agent:
-            logger.info(
-                f"   Master agent instance before reload: id={id(self.master_agent)}, tools={len(self.master_agent.get_tools())}"
-            )
-            new_tools = self.master_agent.reload_tools_from_registry()
-            logger.info(f"✅ Loaded {new_tools} additional tools for master agent")
-            logger.info(
-                f"   Master agent instance after reload: id={id(self.master_agent)}, tools={len(self.master_agent.get_tools())}"
-            )
+            tool_count = len(self.master_agent.get_tools())
+            logger.info(f"✅ Master agent has {tool_count} tools loaded")
 
-            # CRITICAL: Invalidate the registry cache so API requests get the updated agent
-            # The cached agent was created before tools were loaded
+            # CRITICAL: Invalidate the registry cache so API requests get fresh agents with tools
             await self.registry.invalidate_cache()
-            logger.info("🔄 Invalidated registry cache to ensure updated agent is used")
+            logger.info("🔄 Invalidated registry cache to ensure fresh agent loads include tools")
 
         self._initialized = True
         logger.info("✅ AgentFlow startup completed successfully!")
